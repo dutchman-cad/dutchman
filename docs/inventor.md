@@ -409,3 +409,15 @@ side. The known Inventor side Boolean must agree with the typed kept choice;
 other options stay unsupported. An unread body target requires a one-body timeline
 proof; a resolved producer target must identify an earlier body. One-side retention
 requires SolidCraft 0.40 or newer. Replay and geometry verification remain enabled.
+
+Inventor attached-plate and attached-bend native options are accepted only when
+they exactly repeat their typed operands. Attachment-edge comparisons include
+selection order, native provenance, and witnesses, as the source states them. A
+bend's attachment label must match its single native attachment label; its
+paired-plate, relief dimensions, and transition radius must match their
+corresponding typed fields. Missing typed counterparts and differing options
+stop history with the option's name. This check does not establish edge identity
+or bend equivalence: all existing input edge, construction, target-version,
+replay, and geometry checks still apply. A native attachment pick is taken only
+when its identity and witness agree with one edge of the feature's input state.
+Native `inventor:SheetMetalCorner` operations remain unsupported.
