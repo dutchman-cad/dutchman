@@ -347,7 +347,7 @@ fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
 }
 
 #[test]
-fn a_selection_may_state_its_source_record_beside_named_picks() {
+fn a_body_selection_may_state_the_record_that_lists_its_named_bodies() {
     let mut selection = json!({"at":{"kind":"input"},"native":["record"],
         "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body"}}]}});
     let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
@@ -359,13 +359,21 @@ fn a_selection_may_state_its_source_record_beside_named_picks() {
         ["body"]
     );
 
-    // Any other field stays refused by name.
-    selection["domain"] = json!("part");
-    let other = input_bodies(&selection, "consumer", &plan).unwrap_err();
-    assert!(other.contains("it states domain"), "{other}");
+    // The record never replaces a body that a pick leaves unnamed.
+    let mut unnamed = selection.clone();
+    unnamed["picks"]["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"target":{"kind":"native","value":{}}}));
+    assert!(input_bodies(&unnamed, "consumer", &plan).is_err());
 
-    // Without named picks the record is the only statement, and nothing reads it.
+    for records in [json!(["record", "other"]), json!([" "]), json!("record")] {
+        selection["native"] = records;
+        let refused = input_bodies(&selection, "consumer", &plan).unwrap_err();
+        assert!(refused.contains("exactly one source record"), "{refused}");
+    }
+
     let unread = json!({"at":{"kind":"input"},"native":["record"],"picks":{"kind":"unread"}});
     let refused = input_bodies(&unread, "consumer", &plan).unwrap_err();
-    assert!(refused.contains("it states native"), "{refused}");
+    assert!(refused.contains("only a source record"), "{refused}");
 }

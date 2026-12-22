@@ -273,7 +273,7 @@ fn selection_ids(
     topology: &Value,
     feature: &str,
 ) -> Result<Value, String> {
-    super::ops::refuse_selection(selection, &["at", "picks"])?;
+    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
     if !selection
         .get("at")
         .is_some_and(|at| at_input(at, state_input_after(topology)))
