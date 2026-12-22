@@ -1438,7 +1438,16 @@ fn search(
             continue;
         }
         if meta.is_dir() {
-            search(root, &path, depth + 1, out, skipped, include, left, nested_zips);
+            search(
+                root,
+                &path,
+                depth + 1,
+                out,
+                skipped,
+                include,
+                left,
+                nested_zips,
+            );
         } else if meta.is_file()
             && Format::from_path(&path).is_none()
             && !crate::tool_library::is_library(&path)
@@ -3078,7 +3087,11 @@ mod tests {
         assert_eq!(converted_names(&flat), converted_names(&wrapped));
         assert_eq!(
             flat.jobs.iter().map(|job| &job.output).collect::<Vec<_>>(),
-            wrapped.jobs.iter().map(|job| &job.output).collect::<Vec<_>>()
+            wrapped
+                .jobs
+                .iter()
+                .map(|job| &job.output)
+                .collect::<Vec<_>>()
         );
         assert_eq!(flat.skipped, wrapped.skipped);
     }
@@ -3653,6 +3666,7 @@ mod tests {
             output: dir.path().join("synthetic.sc"),
             replace: false,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         };
         let path = dir.path().join("journal.jsonl");
@@ -3913,6 +3927,9 @@ mod interrupted_journal_tests {
         let mut journal = super::Journal::open(&path).unwrap();
         writeln!(journal.file, "{{}}").unwrap();
         journal.file.flush().unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "{\"unfinished\":\n{}\n");
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "{\"unfinished\":\n{}\n"
+        );
     }
 }
