@@ -2180,3 +2180,8 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+See the [environment variable reference](command-line.md#environment-variables) for
+runtime settings and platform paths, including their effects and defaults.
+Build metadata and test controls are listed in
+[Environment variables for development](../CONTRIBUTING.md#environment-variables-for-development).
