@@ -376,6 +376,19 @@ pub(super) fn named_feature(pick: &Value) -> Option<&str> {
         .flatten()
 }
 
+const NOT_EARLIER: &str = "its target body is named by a feature that does not come earlier";
+const NO_RESULT: &str = "its target body is named by a feature without a stored result";
+const NO_NEW_BODY: &str = "its target body is named by a feature that made no new body";
+const CONSUMED: &str =
+    "its target body no longer exists before this feature: an earlier feature consumed it";
+
+fn comes_earlier(producer: &str, feature: &str, plan: &Plan) -> bool {
+    matches!(
+        (plan.positions.get(producer), plan.positions.get(feature)),
+        (Some(producer), Some(feature)) if producer < feature
+    )
+}
+
 /// The one body an earlier feature made, while the consumer's input still holds it.
 fn feature_body<'a>(
     producer: &str,
@@ -383,40 +396,175 @@ fn feature_body<'a>(
     held: &[Value],
     plan: &'a Plan,
 ) -> Result<&'a str, String> {
-    let earlier = matches!(
-        (plan.positions.get(producer), plan.positions.get(feature)),
-        (Some(producer), Some(feature)) if producer < feature
-    );
-    if !earlier {
-        return Err("its target body is named by a feature that does not come earlier".into());
+    if !comes_earlier(producer, feature, plan) {
+        return Err(NOT_EARLIER.into());
     }
-    let made = plan
-        .target_producers
-        .get(producer)
-        .ok_or("its target body is named by a feature without a stored result")?;
-    let [body] = made.as_slice() else {
-        return Err(format!(
+    let made = plan.target_producers.get(producer).ok_or(NO_RESULT)?;
+    let body = match made.as_slice() {
+        [body] => body,
+        [] => return Err(NO_NEW_BODY.into()),
+        _ => {
+            return Err(format!(
             "its target body is named by a feature that made {} bodies; exactly one is supported",
             made.len()
-        ));
+        ))
+        }
     };
     if !held.iter().any(|v| v.as_str() == Some(body)) {
-        return Err(
-            "its target body no longer exists before this feature: an earlier feature consumed it"
-                .into(),
-        );
+        return Err(CONSUMED.into());
     }
     Ok(body)
 }
 
-/// Resolve operands against the consumer's exact stored evaluation. Native text is
-/// provenance; only resolved topology or an edge/face witness can prove ownership.
-pub(super) fn input_bodies(
+/// The most features whose bodies are matched to the input bodies of one selection.
+const MAX_MATCHED_PRODUCERS: usize = 16;
+
+/// Proves that a selection is every input body when a feature it names cannot be told apart by
+/// its own result: each pick names a different earlier feature, and the picks can be assigned
+/// one to one to all the input bodies. Which body belongs to which feature stays unknown.
+/// `None` when this proof does not apply, so the reason from [`input_bodies`] stands.
+pub(super) fn every_body_by_producer(
     value: &Value,
     feature: &str,
     plan: &Plan,
-) -> Result<Vec<String>, String> {
-    super::ops::refuse_stated(value, &["at", "picks"], &[])?;
+) -> Option<Result<(), String>> {
+    let (_, held, picks) = input_picks(value, feature, plan).ok()?;
+    let producers = picks
+        .iter()
+        .map(|pick| {
+            super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])
+                .ok()?;
+            named_feature(pick).filter(|_| pick.get("witness").is_none())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let known = |producer: &&str| {
+        plan.target_producers
+            .get(*producer)
+            .is_some_and(|made| made.len() == 1)
+    };
+    if producers.iter().all(known) {
+        return None;
+    }
+    Some(match_producers(&producers, feature, held, plan))
+}
+
+fn match_producers(
+    producers: &[&str],
+    feature: &str,
+    held: &[Value],
+    plan: &Plan,
+) -> Result<(), String> {
+    if producers.len() > MAX_MATCHED_PRODUCERS {
+        return Err(format!(
+            "its targets are named by {} features; at most {MAX_MATCHED_PRODUCERS} can be matched to their bodies",
+            producers.len()
+        ));
+    }
+    if producers.iter().collect::<BTreeSet<_>>().len() != producers.len() {
+        return Err("its body selection names one feature twice, and the bodies that feature made cannot be told apart".into());
+    }
+    let mut candidates = Vec::with_capacity(producers.len());
+    for &producer in producers {
+        if !comes_earlier(producer, feature, plan) {
+            return Err(NOT_EARLIER.into());
+        }
+        let made = match plan.target_producers.get(producer).map(Vec::as_slice) {
+            Some(known @ [_]) => known,
+            _ => {
+                let window = plan
+                    .target_windows
+                    .get(producer)
+                    .filter(|window| comes_earlier(&window.stored_after, feature, plan))
+                    .ok_or(NO_RESULT)?;
+                if window.bodies.is_empty() {
+                    return Err(NO_NEW_BODY.into());
+                }
+                window.bodies.as_slice()
+            }
+        };
+        let made: BTreeSet<&str> = made.iter().map(String::as_str).collect();
+        let still_held: Vec<usize> = held
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| body.as_str().is_some_and(|id| made.contains(id)))
+            .map(|(at, _)| at)
+            .collect();
+        if still_held.is_empty() {
+            return Err(CONSUMED.into());
+        }
+        candidates.push(still_held);
+    }
+    if producers.len() != held.len() {
+        return Err(format!(
+            "its targets are named by {} features and its input holds {} bodies; a Boolean targeting only some input bodies is not supported yet",
+            producers.len(),
+            held.len()
+        ));
+    }
+    let mut taken = vec![None; held.len()];
+    for pick in 0..candidates.len() {
+        if !assign(pick, &candidates, &mut vec![false; held.len()], &mut taken) {
+            return Err(
+                "its target bodies cannot be matched one to one with the features that name them"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One augmenting path of a bipartite matching: gives `pick` a body, moving earlier picks to
+/// other bodies of their own where needed.
+fn assign(
+    pick: usize,
+    candidates: &[Vec<usize>],
+    tried: &mut [bool],
+    taken: &mut [Option<usize>],
+) -> bool {
+    for &body in candidates.get(pick).map(Vec::as_slice).unwrap_or_default() {
+        if tried
+            .get_mut(body)
+            .is_none_or(|seen| std::mem::replace(seen, true))
+        {
+            continue;
+        }
+        let free = match taken.get(body).copied().flatten() {
+            None => true,
+            Some(other) => assign(other, candidates, tried, taken),
+        };
+        if free {
+            if let Some(slot) = taken.get_mut(body) {
+                *slot = Some(pick);
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Admits the one source record that lists the bodies of a selection, beside picks that name each
+/// of them. Any other record statement is refused.
+fn one_source_record(selection: &Value) -> Result<(), String> {
+    let Some(records) = selection.get("native").filter(|v| super::ops::stated(v)) else {
+        return Ok(());
+    };
+    if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+        return Err("its body selection states only a source record, which is not read".into());
+    }
+    match records.as_array().map(Vec::as_slice) {
+        Some([Value::String(record)]) if !record.trim().is_empty() => Ok(()),
+        _ => Err("its body selection does not state exactly one source record".into()),
+    }
+}
+
+/// The consumer's one input state with its bodies, and the named picks of a selection at it.
+fn input_picks<'a>(
+    value: &'a Value,
+    feature: &str,
+    plan: &'a Plan,
+) -> Result<(&'a Value, &'a [Value], &'a [Value]), String> {
+    super::ops::refuse_stated(value, &["at", "picks", "native"], &[])?;
+    one_source_record(value)?;
     let mut states = plan
         .input_topologies
         .iter()
@@ -445,6 +593,17 @@ pub(super) fn input_bodies(
                 && value.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
         })
         .ok_or("its body picks are missing or exceed the limit")?;
+    Ok((state, held.as_slice(), picks.as_slice()))
+}
+
+/// Resolve operands against the consumer's exact stored evaluation. Native text is
+/// provenance; only resolved topology or an edge/face witness can prove ownership.
+pub(super) fn input_bodies(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Vec<String>, String> {
+    let (state, held, picks) = input_picks(value, feature, plan)?;
     let refusal = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
     let mut bodies = BTreeSet::new();
     for pick in picks {

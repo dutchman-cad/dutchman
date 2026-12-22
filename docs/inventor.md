@@ -336,12 +336,6 @@ have a unique name from an earlier mapped feature. Surface targets remain unsupp
 explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
 checks continue to apply.
 
-An extrusion that joins or cuts, and a hole, can name the target body by the feature that made it. The
-stored state after that feature must hold exactly one new body, and the input of the later feature
-must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
-and a feature that comes later are refused with separate reasons. When the input holds other
-bodies as well, a Boolean on only some of them stays refused.
-
 Shell projection keeps resolved uniform wall thickness and its stated side. Face
 thickness overrides equal to the default wall are accepted only when their face
 selections belong to the feature's input topology. Unequal face thicknesses remain
@@ -367,3 +361,11 @@ history. A fixed constraint on a 3D sketch with stored solved geometry is report
 as not supported yet and left out; its solved curve is retained. A fixed operand
 without stored solved geometry still stops that sketch. Replay and geometry
 verification continue to apply.
+
+An extrusion that joins or cuts, and a hole, can name the target body by the feature that made it. The
+stored state after that feature must hold exactly one new body, and the input of the later feature
+must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
+and a feature that comes later are refused with separate reasons. When the input holds other
+bodies as well, a Boolean on only some of them stays refused. A Boolean or hole that names several
+features whose bodies cannot be told apart still maps when the names account for every input body
+(docs/history.md).
