@@ -11,9 +11,21 @@ use crate::{document, SolidCraftWriter};
 impl SolidCraftWriter {
     pub(crate) fn check_opening(
         &self,
+        bytes: Vec<u8>,
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn crate::SolidCraftEvaluator>>,
+    ) -> Result<Vec<u8>, Error> {
+        self.check_opening_recording(bytes, report, evaluator, true)
+    }
+
+    /// [`Self::check_opening`]; `record` is off when the caller measures each part against its
+    /// source afterwards.
+    pub(crate) fn check_opening_recording(
+        &self,
         mut bytes: Vec<u8>,
         report: &mut Report,
         evaluator: Option<&std::sync::Arc<dyn crate::SolidCraftEvaluator>>,
+        record: bool,
     ) -> Result<Vec<u8>, Error> {
         if self.memory_refusal().is_some() {
             return Ok(bytes);
@@ -32,6 +44,7 @@ impl SolidCraftWriter {
         };
         let work = crate::work::Budget::new(64, "final opening verification");
         let mut reported_warnings = BTreeSet::new();
+        let mut filled_empty = false;
         for _ in 0..64 {
             work.charge().map_err(failure)?;
             let remaining = budget;
@@ -74,6 +87,19 @@ impl SolidCraftWriter {
                 })
                 .collect();
             if failures.is_empty() {
+                if !filled_empty && crate::empty_bodies::any_suspect(&result) {
+                    filled_empty = true;
+                    if let Some(filled) = crate::empty_bodies::fill(cli.as_ref(), budget, &bytes) {
+                        filled.report(report);
+                        if record && report.missing_geometry().next().is_none() {
+                            filled.record_missing(report);
+                        }
+                        if let Some(rewritten) = filled.bytes {
+                            bytes = rewritten;
+                            continue;
+                        }
+                    }
+                }
                 for row in result
                     .get("timeline")
                     .and_then(Value::as_array)
@@ -396,7 +422,7 @@ fn repair_imports(
 }
 
 /// Copy our own generated payloads byte for byte, replacing the document and repaired blobs.
-fn replace_document(
+pub(crate) fn replace_document(
     mut archive: zip::ZipArchive<Cursor<&[u8]>>,
     doc: &Value,
     blobs: &BTreeMap<String, Vec<u8>>,
