@@ -131,3 +131,10 @@ cuts across bends and cuts normal to the flat remain unsupported.
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+An extrude or cutout whose sketch closes no region, such as a rib or a side-closed cutout that
+the source closes against existing faces, isn't supported yet. Its history line says "its
+profile sketch is open" with the number of curve ends that touch no other curve, and the
+original geometry is kept. Dutchman says this only when the sketch's lines and arcs provably
+close nothing. A sketch with other curves, with curves that cross or come within a micrometer
+of each other, or with constraints that could still move it is written, and SolidCraft decides.

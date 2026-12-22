@@ -280,6 +280,74 @@ fn residuals(sketch: &Sketch, constraint: &Value, v: &[f64]) -> Option<Vec<f64>>
     })
 }
 
+/// How far (mm) a constraint may be from holding for the sketch to count as solved: the
+/// widest gap the sketch writer itself closes.
+const SETTLED: f64 = 1e-4;
+/// The same for an angle, in radians.
+const SETTLED_ANGLE: f64 = 1e-6;
+
+/// Whether the sketch is already solved as written, so SolidCraft's solver leaves every curve
+/// where it is. `false` also when it uses a curve or constraint this analysis does not model.
+pub(super) fn at_rest(points: &[Value], curves: &[Value], constraints: &[Value]) -> bool {
+    let Some(sketch) = Sketch::read(points, curves) else {
+        return false;
+    };
+    let v = &sketch.start;
+    let round = sketch.shapes.iter().flatten().all(|shape| match *shape {
+        Shape::Arc(c, a, b) => {
+            let radius = |end| norm(sub(point(v, end), point(v, c)));
+            (radius(a) - radius(b)).abs() <= SETTLED
+        }
+        Shape::Line(..) | Shape::Circle(..) => true,
+    });
+    round
+        && constraints
+            .iter()
+            .filter(|c| c.get("driven").and_then(Value::as_bool) != Some(true))
+            .all(|c| settled(&sketch, c) == Some(true))
+}
+
+/// Whether `constraint` holds at the written positions; `None` for a kind that is not modeled.
+fn settled(sketch: &Sketch, constraint: &Value) -> Option<bool> {
+    let v = &sketch.start;
+    let kind = constraint.get("type")?.as_str()?;
+    let now = residuals(sketch, constraint, v)?;
+    let first = *now.first()?;
+    let value = || constraint.get("value").and_then(Value::as_f64);
+    // Lengths compare without their sign, which only tells the side they are measured on.
+    let measures = |length: f64| (first.abs() - length.abs()).abs() <= SETTLED;
+    Some(match kind {
+        "distance" | "distance_x" | "distance_y" | "length" | "point_line_distance" | "radius" => {
+            measures(value()?)
+        }
+        "diameter" => measures(value()? / 2.0),
+        // An angle is stated up to a half turn (`flip`).
+        "angle" | "line_angle" => {
+            let off = (first - value()?).rem_euclid(std::f64::consts::PI);
+            off.min(std::f64::consts::PI - off) <= SETTLED_ANGLE
+        }
+        _ => {
+            // Products of a line's direction with a length: over the longest line, how far an
+            // end is from where the constraint wants it. A tangency's first residual is a gap.
+            let longest = ["a", "b"]
+                .iter()
+                .filter_map(|key| match sketch.shape(index(constraint, key)?)? {
+                    Shape::Line(x, y) => Some(norm(sub(point(v, y), point(v, x)))),
+                    _ => None,
+                })
+                .fold(1.0, f64::max);
+            now.iter().enumerate().all(|(i, residual)| {
+                let scale = match kind {
+                    "parallel" | "perpendicular" | "collinear" => longest,
+                    "tangent" if i > 0 => longest,
+                    _ => 1.0,
+                };
+                residual.abs() <= SETTLED * scale
+            })
+        }
+    })
+}
+
 /// The Jacobian rows of every equation, by central differences.
 fn jacobian(sketch: &Sketch, constraints: &[&Value]) -> Option<Vec<Vec<f64>>> {
     let n = sketch.start.len();

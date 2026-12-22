@@ -2854,6 +2854,17 @@ fn a_retained_prefix_with_a_measured_source_state_difference_uses_the_final_impo
 
 /// The design's container with parameter `name`'s expression changed, every other entry kept.
 fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
+    with_document(bytes, |document| {
+        for param in document["params"].as_array_mut().unwrap() {
+            if param["name"] == name {
+                param["expr"] = json!(expr);
+            }
+        }
+    })
+}
+
+/// The design's container with its document changed by `edit`, every other entry kept.
+fn with_document(bytes: &[u8], edit: impl Fn(&mut Value)) -> Vec<u8> {
     let mut archive = ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -2863,11 +2874,7 @@ fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
         entry.read_to_end(&mut data).unwrap();
         if path == "document.json" {
             let mut document: Value = serde_json::from_slice(&data).unwrap();
-            for param in document["params"].as_array_mut().unwrap() {
-                if param["name"] == name {
-                    param["expr"] = json!(expr);
-                }
-            }
+            edit(&mut document);
             data = serde_json::to_vec(&document).unwrap();
         }
         out.start_file(path, zip::write::SimpleFileOptions::default())
@@ -33262,4 +33269,127 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         "{}",
         history_line(&report)
     );
+}
+
+/// The cube's sketch with its square replaced by `curves`, taken whole by the extrude.
+fn whole_sketch_of(curves: Vec<Value>, constraints: Vec<Value>) -> Model {
+    let mut wire = cube_wire_with_history(10.0, whole_sketch(), None);
+    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    wire["model"]["sketch_entities"] = Value::Array(curves);
+    wire["model"]["sketch_constraints"] = Value::Array(constraints);
+    cube_model(&wire)
+}
+
+/// Three sides of a rectangle.
+fn three_sides() -> Vec<Value> {
+    vec![
+        line(1, [1.0, 1.0], [9.0, 1.0]),
+        line(2, [9.0, 1.0], [9.0, 7.0]),
+        line(3, [9.0, 7.0], [1.0, 7.0]),
+    ]
+}
+
+#[test]
+fn an_extrude_of_an_open_sketch_stops_with_its_free_ends() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &whole_sketch_of(three_sides(), Vec::new()),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains(
+            "its profile sketch is open: 2 curve ends touch no other curve, so it closes no region"
+        ),
+        "{report:?}"
+    );
+    assert_eq!(
+        report.outcome().unwrap().features[1].status,
+        dutchman_core::FeatureStatus::Blocked
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|feature| feature["type"] != "extrude"));
+}
+
+#[test]
+fn an_extrude_whose_sketch_may_close_is_still_written() {
+    let _integration_test = crate::parallel_test();
+    let end = |side: &str, key: u32| json!({"kind": side, "value": format!("f3d:model:sketch-entity#{key}")});
+    let joined = json!({"id": "f3d:model:sketch-constraint#1", "sketch": SKETCH,
+        "definition": {"kind": "coincident_loci", "loci": [end("end", 4), end("start", 1)]}});
+    let arch = entity(
+        4,
+        json!({"kind": "nurbs", "curve": {"degree": 2, "periodic": false,
+            "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            "poles": {"kind": "polynomial", "points": [
+                {"u": 1.0, "v": 7.0}, {"u": -2.0, "v": 4.0}, {"u": 1.0, "v": 1.0}]}}}),
+    );
+    for (name, last, constraints) in [
+        ("closed", line(4, [1.0, 7.0], [1.0, 1.0]), vec![]),
+        ("rounded", line(4, [1.0, 7.0], [1.0, 1.0005]), vec![]),
+        ("resting", line(4, [1.0, 7.0], [5.0, 1.0]), vec![]),
+        ("spline", arch, vec![]),
+        // Drawn open, and closed by its constraint once SolidCraft solves the sketch.
+        ("joined", line(4, [1.0, 7.0], [1.0, 1.05]), vec![joined]),
+    ] {
+        let mut curves = three_sides();
+        curves.push(last);
+        let (document, report) = convert(
+            &whole_sketch_of(curves, constraints),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert_eq!(
+            report.outcome().unwrap().mode,
+            Mode::History,
+            "{name}: {report:?}"
+        );
+        assert_eq!(document["features"][1]["type"], "extrude", "{name}");
+    }
+}
+
+/// What the open-profile check rests on: SolidCraft does not bridge the smallest gap it calls
+/// open, so the check never stops an extrude SolidCraft would have built.
+#[test]
+fn solidcraft_refuses_the_open_profiles_the_writer_stops() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let mut curves = three_sides();
+    curves.push(line(4, [1.0, 7.0], [1.0, 1.0]));
+    let (design, _) = written_with(
+        &whole_sketch_of(curves, Vec::new()),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(volumes(&cli, &design).len(), 1);
+    // The last side ends this far short of the first, on a point of its own.
+    for gap in [0.0015, 0.05, 3.0] {
+        let open = with_document(&design, |document| {
+            let sketch = &mut document["features"][0]["sketch"];
+            let points = sketch["points"].as_array_mut().unwrap();
+            points.push(json!({"id": "p99", "pos": [1.0, 1.0 + gap], "fixed": false}));
+            let end = points.len() - 1;
+            sketch["curves"][3]["b"] = json!(end);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (input, output) = (
+            dir.path().join("open.solidcraft"),
+            dir.path().join("eval.json"),
+        );
+        std::fs::write(&input, open).unwrap();
+        // The exit status reports the failed feature too; the timeline says which.
+        std::process::Command::new(&cli)
+            .arg("eval")
+            .arg(&input)
+            .arg("--json-out")
+            .arg(&output)
+            .status()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
+        let timeline = result["timeline"].as_array().unwrap();
+        assert!(
+            timeline.iter().any(|entry| !entry["error"].is_null()),
+            "{gap}: {result}"
+        );
+    }
 }

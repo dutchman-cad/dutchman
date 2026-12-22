@@ -535,6 +535,22 @@ pub(crate) fn map(
         ctx.profile_unverified = !proven;
     }
 
+    // SolidCraft has nothing to extrude in a sketch that closes no region, and refuses it. This
+    // is the last check, so a feature stopped for another reason keeps that reason.
+    if !surface && thin.is_none() && profiles.get("type").and_then(Value::as_str) == Some("all") {
+        if let Some(ends) = preceding
+            .iter()
+            .find(|row| row.get("id").and_then(Value::as_u64) == Some(sketch_feature))
+            .and_then(super::open_profile::open_ends)
+        {
+            return Err(format!(
+                "its profile sketch is open: {ends} curve ends touch no other curve, so it \
+                 closes no region; a profile the source closes against existing faces is not \
+                 supported yet"
+            ));
+        }
+    }
+
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
