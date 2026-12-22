@@ -1080,6 +1080,18 @@ impl Plan {
         // names survive beside the resolved values.
         let bound = binder.take();
         if built.is_ok() {
+            if normalized
+                .pointer("/value/helix/shape/value/taper/value/kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "parameter" | "negated"))
+            {
+                report.push_coded(
+                    Severity::Degraded,
+                    &header.name,
+                    "design-history/helix-taper-resolved",
+                    "the zero helix taper is kept as its resolved angle; later changes to its parameter do not carry over",
+                );
+            }
             header.bound = bound;
             for option in ignored {
                 report.push_coded(

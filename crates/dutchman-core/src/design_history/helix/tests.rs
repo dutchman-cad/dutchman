@@ -211,3 +211,144 @@ fn resolved_region_keeps_earlier_sketch_and_suppression_guards() {
         "its helix profile is suppressed"
     );
 }
+
+#[test]
+fn cylindrical_taper_and_all_laws_keep_hand() {
+    for law in ["pitch_height", "pitch_turns", "height_turns"] {
+        let mut doc = document(law, "left");
+        let shape = &mut doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]
+            ["shape"]["value"];
+        if law != "pitch_height" {
+            shape["law"]["value"]["turns"] = json!({"kind":"literal","value":4.0});
+            shape["law"]["value"]
+                .as_object_mut()
+                .unwrap()
+                .remove(if law == "pitch_turns" {
+                    "height"
+                } else {
+                    "pitch"
+                });
+        }
+        shape["taper"] = json!({"kind":"angle","value":{"kind":"literal","value":0.0}});
+        let row = operand(&doc).unwrap();
+        assert_eq!(row["construction"]["cone_angle"], 0.0);
+        assert_eq!(row["construction"]["left_handed"], true);
+        assert_eq!(row["construction"]["pitch"], 5.0);
+    }
+}
+
+#[test]
+fn taper_parameter_is_reported_as_bound() {
+    let mut doc = document("pitch_height", "right");
+    doc["design"]["parameters"] = json!([{
+        "id":"test:design:parameter#angle", "name":"cone",
+        "kind":{"kind":"quantity","value":{"length":0,"mass":0,"angle":1,"time":0}},
+        "value":{"kind":"number","value":0.0}
+    }]);
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"]["value"]
+        ["taper"] =
+        json!({"kind":"angle","value":{"kind":"parameter","value":"test:design:parameter#angle"}});
+    let design = &doc["design"];
+    let binder = Binder::new(design);
+    let sketches = BTreeMap::from([("test:model:sketch#s", &design["sketches"][0])]);
+    let earlier = BTreeMap::from([("sketch-owner", &design["features"][0])]);
+    normalize(
+        &design["features"][1]["definition"]["operation"]["value"],
+        &sketches,
+        &earlier,
+        &binder,
+        None,
+    )
+    .unwrap();
+    assert_eq!(binder.take(), ["cone"]);
+}
+
+#[test]
+fn taper_and_spiral_refusals_are_distinct() {
+    for (taper, reason) in [
+        (
+            json!({"kind":"angle","value":{"kind":"literal","value":0.2}}),
+            "non-zero",
+        ),
+        (json!({"kind":"angle","value":{"kind":"unread"}}), "unread"),
+        (
+            json!({"kind":"growth","value":{"kind":"literal","value":0.0}}),
+            "kind growth",
+        ),
+    ] {
+        let mut doc = document("pitch_height", "right");
+        doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"]
+            ["value"]["taper"] = taper;
+        assert!(operand(&doc).unwrap_err().contains(reason));
+    }
+    let mut doc = document("pitch_height", "right");
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"] = json!({"kind":"spiral","value":{"law":{"kind":"pitch_turns","value":{
+            "pitch":{"kind":"literal","value":5.0},"turns":{"kind":"literal","value":4.0}}}}});
+    assert!(operand(&doc).unwrap_err().contains("spiral"));
+}
+
+#[test]
+fn flat_end_requires_off_and_zero() {
+    let mut doc = document("pitch_height", "right");
+    let path = "/design/features/1/definition/operation/value/native_options";
+    *doc.pointer_mut(path).unwrap() =
+        json!({"inventor:flat_end":{"kind":"bool","value":{"kind":"literal","value":false}}});
+    assert!(operand(&doc).is_ok());
+    doc.pointer_mut(path).unwrap()["inventor:flat_end"]["value"]["value"] = json!(true);
+    assert!(operand(&doc).unwrap_err().contains("flat_end"));
+    for key in [
+        "flat_start_angle",
+        "flat_end_angle",
+        "start_transition_angle",
+        "end_transition_angle",
+    ] {
+        *doc.pointer_mut(path).unwrap() =
+            json!({key:{"kind":"angle","value":{"kind":"literal","value":0.0}}});
+        assert!(operand(&doc).is_ok());
+        doc.pointer_mut(path).unwrap()[key]["value"]["value"] = json!(0.1);
+        assert!(operand(&doc).unwrap_err().contains(key));
+    }
+}
+
+#[test]
+fn first_solid_join_needs_no_earlier_body_and_a_readable_prefix() {
+    let doc = document("pitch_height", "right");
+    let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"join"},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+    let mut plan = Plan::new(&doc["design"]).unwrap();
+    // Without a stored input state, the timeline alone proves that no body comes before.
+    plan.input_topologies.clear();
+    assert_eq!(
+        super::super::ops::scoped_op(&output, "coil", &plan).unwrap(),
+        "new_body"
+    );
+    for operation in ["extrude", "unread", "import"] {
+        let mut plan = Plan::new(&doc["design"]).unwrap();
+        plan.input_topologies.clear();
+        plan.features.insert(
+            "sketch-owner".into(),
+            json!({"definition":{"operation":{"kind":operation}}}),
+        );
+        assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
+    }
+    plan.input_topologies = vec![json!({"input_of":"coil","bodies":[]})];
+    assert_eq!(
+        super::super::ops::scoped_op(&output, "coil", &plan).unwrap(),
+        "new_body"
+    );
+    plan.input_topologies[0]["bodies"] = json!(["body"]);
+    assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
+    plan.input_topologies[0]["bodies"] = json!([]);
+    for operation in ["extrude", "unread", "import"] {
+        plan.features.insert(
+            "sketch-owner".into(),
+            json!({"definition":{"operation":{"kind":operation}}}),
+        );
+        assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
+    }
+    for op in ["cut", "intersect"] {
+        let mut output = output.clone();
+        output["boolean"]["op"]["kind"] = json!(op);
+        assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
+    }
+}

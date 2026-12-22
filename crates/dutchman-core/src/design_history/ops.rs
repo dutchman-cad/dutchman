@@ -637,6 +637,24 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+/// The operation of a helical sweep. A join with unread targets follows the extrusion rule:
+/// it makes a new body only when the timeline has no earlier possible body producer and no
+/// stored input state holds a body. A source without stored states has no empty state to show.
+pub(super) fn scoped_op(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<&'static str, String> {
+    let boolean = output.get("boolean").unwrap_or(&Value::Null);
+    if boolean.get("targets").is_none() {
+        return required_op(output);
+    }
+    if boolean.get("op").and_then(kind) != Some("join") {
+        return Err("its helix target bodies are not supported yet for cut or intersect".into());
+    }
+    extrude_op(output, feature, plan)
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -947,6 +965,25 @@ pub(super) fn swept_profile(
     Ok((selected, vec![carrier.to_owned()]))
 }
 
+/// A single selected whole loop cannot contain another selected loop.
+/// Other profiles still need a stated hole policy.
+fn draft_profile_has_no_holes(profile: &Value) -> bool {
+    let profile = if kind(profile) == Some("planar") {
+        payload(profile)
+    } else {
+        profile
+    };
+    match kind(profile) {
+        Some("sketch_profiles") => profile
+            .pointer("/value/profiles")
+            .and_then(Value::as_array)
+            .is_some_and(|profiles| {
+                profiles.len() == 1 && profiles.first().and_then(Value::as_u64).is_some()
+            }),
+        _ => false,
+    }
+}
+
 /// Restates an extrude's taper on the sides of its projected extent.
 fn extrude_draft(
     draft: &Value,
@@ -966,6 +1003,7 @@ fn extrude_draft(
         Some("with_outer") => {
             row.insert("inner_wire_taper".into(), json!("same_as_outer"));
         }
+        None if row.get("profile").is_some_and(draft_profile_has_no_holes) => {}
         _ => return Err(UNSUPPORTED.into()),
     }
     // CADIR's positive draft narrows material; the writer's positive taper grows it
@@ -1468,6 +1506,15 @@ fn blend(
         let mut groups = Vec::new();
         let mut flip = None;
         for set in sets {
+            if kind == "fillet" {
+                match super::json::kind(set) {
+                    Some("faces") => return Err("face fillets are not supported yet".into()),
+                    Some("full_round") => {
+                        return Err("full-round fillets are not supported yet".into());
+                    }
+                    _ => {}
+                }
+            }
             let mut row =
                 json!({"edges": set.get("edges").ok_or("its input edges are not given")?});
             let size = if kind == "fillet" {
@@ -2832,6 +2879,22 @@ mod blend_tests {
     }
 
     #[test]
+    fn face_fillet_forms_report_the_stated_form_before_reading_edges() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for (form, reason) in [
+            ("faces", "face fillets are not supported yet"),
+            ("full_round", "full-round fillets are not supported yet"),
+        ] {
+            let operation = json!({"sets":[{"kind":form}]});
+            assert_eq!(
+                blend("fillet", &operation, "blend", &[], false, &binder).unwrap_err(),
+                reason
+            );
+        }
+    }
+
+    #[test]
     fn variable_fillet_projection_evaluates_stations_and_names_the_start() {
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
         let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
@@ -3155,6 +3218,54 @@ mod blend_tests {
 mod face_extent_tests {
     use super::super::tests::{feature_id, sketch_id, square_sketch};
     use super::*;
+
+    #[test]
+    fn unstated_hole_draft_requires_one_proven_loop() {
+        let draft = json!({"neutral":"origin","end":{"kind":"literal","value":0.125}});
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"amount","value":{"kind":"literal","value":8.0}}});
+        for (profile, admitted) in [
+            (
+                json!({"kind":"sketch_profiles","value":{"sketch":"s","profiles":[0]}}),
+                true,
+            ),
+            (
+                json!({"kind":"sketch_profiles","value":{"sketch":"s","profiles":[0,1]}}),
+                false,
+            ),
+            (
+                json!({"kind":"sketch_profiles","value":{"sketch":"s","profiles":[]}}),
+                false,
+            ),
+            (
+                json!({"kind":"sketch_selection","value":{"sketch":"s","selections":["opaque"]}}),
+                false,
+            ),
+            (json!({"kind":"unresolved"}), false),
+        ] {
+            let mut row = Map::new();
+            row.insert("profile".into(), json!({"kind":"planar","value":profile}));
+            row.insert(
+                "extent".into(),
+                json!({"kind":"one_sided","side":{"kind":"blind","distance":8.0}}),
+            );
+            let result = extrude_draft(&draft, Some(&span), &mut row, &Binder::new(&Value::Null));
+            assert_eq!(result.is_ok(), admitted);
+            if admitted {
+                assert_eq!(row["extent"]["side"]["draft"], json!(-0.125));
+                assert!(!row.contains_key("inner_wire_taper"));
+                let mut unknown_neutral = draft.clone();
+                unknown_neutral.as_object_mut().unwrap().remove("neutral");
+                assert!(extrude_draft(
+                    &unknown_neutral,
+                    Some(&span),
+                    &mut row,
+                    &Binder::new(&Value::Null)
+                )
+                .is_err());
+            }
+        }
+    }
 
     #[test]
     fn stated_extrusion_modes_are_named_in_the_refusal() {
