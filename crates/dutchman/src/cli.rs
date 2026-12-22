@@ -1649,7 +1649,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             let written =
                 dutchman::write_file(&log, batch::full_log(&report).as_bytes(), options.replace);
             match written {
-                Ok(log) if !json => human_eprintln!("dutchman: every loss, in full: {}", log.display()),
+                Ok(log) if !json => {
+                    human_eprintln!("dutchman: every loss, in full: {}", log.display())
+                }
                 Ok(_) => {}
                 Err(err) => log_failure(&log, &err),
             }
@@ -1917,7 +1919,9 @@ fn diagnose(
                     human_eprintln!("dutchman: {done} of {total} parts done");
                 }
             }
-            Event::Restarted => human_eprintln!("dutchman: reading the design again for the next part"),
+            Event::Restarted => {
+                human_eprintln!("dutchman: reading the design again for the next part")
+            }
         }
     };
     match diagnose::run(input, out, &settings, &on_event) {

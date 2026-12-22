@@ -493,10 +493,12 @@ mod tests {
             (f64::NAN, f64::INFINITY),
             (f64::NEG_INFINITY, 0.0),
         ] {
-            let body = |volume| json!({
-                "volume_mm3": volume, "area_mm2": volume,
-                "bbox": {"min": [0,0,0], "max": [0,0,0]}, "edges": 1
-            });
+            let body = |volume| {
+                json!({
+                    "volume_mm3": volume, "area_mm2": volume,
+                    "bbox": {"min": [0,0,0], "max": [0,0,0]}, "edges": 1
+                })
+            };
             let report = compare_values(
                 &json!({"bodies": [body(source_volume)]}),
                 &json!({"bodies": [body(reference_volume)]}),

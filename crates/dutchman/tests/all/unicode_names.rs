@@ -48,7 +48,10 @@ fn unicode_names_survive_conversion_and_reports() {
         let document: Value = serde_json::from_str(&text).unwrap();
         // The design keeps its sketch history, so it holds the feature and no imported body.
         for name in [&part, &feature] {
-            assert!(contains_string(&document, name), "missing {name}: {document}");
+            assert!(
+                contains_string(&document, name),
+                "missing {name}: {document}"
+            );
         }
         let mut parts = writer.verdicts(&model);
         for verdict in &mut parts {

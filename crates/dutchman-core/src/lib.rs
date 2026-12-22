@@ -89,8 +89,8 @@ pub use format::Format;
 pub use locate::{PartSearch, MAX_SEARCHED};
 pub use memory::available_memory;
 pub use progress::{
-    elapsed, elapsed_ms, FeatureGuard, FeatureStep, MeasureGuard, MemberEvent, MemberObserver, Progress,
-    ProgressEvent, RunningStep, StepGuard, StepKind,
+    elapsed, elapsed_ms, FeatureGuard, FeatureStep, MeasureGuard, MemberEvent, MemberObserver,
+    Progress, ProgressEvent, RunningStep, StepGuard, StepKind,
 };
 
 /// The neutral model every conversion passes through.

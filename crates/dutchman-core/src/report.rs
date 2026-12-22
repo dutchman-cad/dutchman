@@ -1768,10 +1768,7 @@ mod tests {
                 for constructor in ["Err(", ".ok_or("] {
                     for tail in production.split(constructor).skip(1) {
                         let tail = tail.trim_start();
-                        let tail = tail
-                            .strip_prefix("format!(")
-                            .unwrap_or(tail)
-                            .trim_start();
+                        let tail = tail.strip_prefix("format!(").unwrap_or(tail).trim_start();
                         let Some(tail) = tail.strip_prefix('"') else {
                             continue;
                         };
@@ -1805,7 +1802,11 @@ mod tests {
         for row in crate::plain_notes::PLAIN_NOTES {
             check(row.sentence);
         }
-        for reason in ["", "its profile could not be resolved", "Already a sentence."] {
+        for reason in [
+            "",
+            "its profile could not be resolved",
+            "Already a sentence.",
+        ] {
             check(reason);
             assert_eq!(
                 feature_reason(&feature_reason(reason)),

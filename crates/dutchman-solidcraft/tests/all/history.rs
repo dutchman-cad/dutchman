@@ -8216,7 +8216,9 @@ fn compatibility_floor_blocks_composite_chains_but_keeps_single_stages() {
             feature.reason.as_deref(),
             Some("Needs SolidCraft 0.25 patch 1 or newer (target 0.18).")
         );
-        assert!(history_line(&report).contains("needs SolidCraft 0.25 patch 1 or newer (target 0.18)"));
+        assert!(
+            history_line(&report).contains("needs SolidCraft 0.25 patch 1 or newer (target 0.18)")
+        );
         assert!(!types(&document)
             .iter()
             .any(|(kind, _)| kind == "mirror" || kind == "pattern"));
@@ -31538,7 +31540,8 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
 
 #[test]
 fn unicode_feature_names_survive_the_sc_container() {
-    for name in ["押し出し", "Выдавливание", "بثق", "🛠️👩‍🔧", "e\u{301}"] {
+    for name in ["押し出し", "Выдавливание", "بثق", "🛠️👩‍🔧", "e\u{301}"]
+    {
         let mut model = cube_with_history(10.0, first_profile(), None);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let extrude = wire["model"]["features"]
