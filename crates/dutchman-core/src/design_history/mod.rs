@@ -334,6 +334,11 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         plan.references = reference::references(ir, &plan.features);
     }
     plan.split_out = ir.fragment;
+    plan.saves_sheet = ir
+        .geometry
+        .bodies
+        .iter()
+        .any(|body| body.kind == cadmpeg_ir::topology::BodyKind::Sheet);
     if plan.order.scopes.len() == 1 && ops::one_component_builds(&plan) {
         plan.final_body_count = Some(
             ir.geometry
@@ -700,6 +705,8 @@ struct Plan {
     final_body_count: Option<usize>,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
     split_out: bool,
+    /// The source saves a sheet body.
+    saves_sheet: bool,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -830,6 +837,7 @@ impl Plan {
             unevaluated_blends: BTreeSet::new(),
             final_body_count: None,
             split_out: false,
+            saves_sheet: false,
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,

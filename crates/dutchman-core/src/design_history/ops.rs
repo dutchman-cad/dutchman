@@ -686,6 +686,11 @@ pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
     if before.count != 1 {
         return false;
     }
+    // After a possible split a saved sheet may come from a step that states no result form
+    // and is counted as a body, so the saved solids no longer show how many pieces there are.
+    if before.may_split && plan.saves_sheet && !every_result_states_solid(plan) {
+        return false;
+    }
     // The saved bodies only contradict or confirm the timeline. They never say how many
     // bodies an earlier step met.
     let all = stated_bodies(plan, None);
@@ -696,6 +701,16 @@ pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
         (Some(saved), Some(all)) => saved <= all.count,
         _ => !before.may_split,
     }
+}
+
+/// Whether every step that starts a body states that the body is a solid.
+fn every_result_states_solid(plan: &Plan) -> bool {
+    plan.positions.keys().all(|id| {
+        step_operation(id, plan).is_none_or(|operation| {
+            operation.pointer("/value/output/boolean").and_then(kind) != Some("new_body")
+                || operation.pointer("/value/output/body").and_then(kind) == Some("solid")
+        })
+    })
 }
 
 /// Whether no step after `position` can join two pieces of a body or remove a whole piece, so
@@ -753,6 +768,14 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
         }
         match kind(operation)? {
             "extrude" | "revolve" if operation.pointer("/value/profile").is_some() => {
+                // A sheet is not a body that a solid cut or a hole can take, and the saved
+                // count holds solids only.
+                if operation
+                    .pointer("/value/output/body")
+                    .is_some_and(|body| kind(body) != Some("solid"))
+                {
+                    return None;
+                }
                 let boolean = operation.pointer("/value/output/boolean")?;
                 match (kind(boolean)?, boolean.get("op").and_then(kind)) {
                     ("new_body", _) => bodies.count = bodies.count.checked_add(1)?,
@@ -3804,6 +3827,21 @@ mod timeline_body_tests {
             "hole",
             &plan(vec![block(), unknown])
         ));
+        let mut sheet = block();
+        sheet["definition"]["operation"]["value"]["output"]["body"] = json!({"kind":"sheet"});
+        // A surface is no body, before the hole or after it.
+        assert!(!sole_body_without_state("hole", &plan(vec![sheet.clone()])));
+        let cut = extrude(json!({"kind":"apply","op":{"kind":"cut"}}));
+        for later in [sheet, block()] {
+            let mut design = plan(vec![block(), cut.clone()]);
+            let at = design.positions.len();
+            design.positions.insert("later".to_owned(), at);
+            design.owners.insert("later".to_owned(), None);
+            design.features.insert("later".to_owned(), later);
+            design.final_body_count = Some(2);
+            design.saves_sheet = true;
+            assert!(!sole_body_without_state("hole", &design));
+        }
         let mut part = plan(vec![block()]);
         part.split_out = true;
         assert!(!sole_body_without_state("hole", &part));

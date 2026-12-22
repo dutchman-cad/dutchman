@@ -3068,7 +3068,8 @@ history, the hole takes the only body that the earlier steps leave. `losses[]` t
 `Info` note with code `design-history/target-body-inferred` and the hole's name in `subject`.
 The schema is unchanged. The hole stops with a reason when the earlier steps leave several
 bodies, when one of them doesn't say whether it is active, or when another component builds a
-body.
+body. A step that states a surface result ends the proof. So does a saved sheet body after a
+possible split, unless every step that starts a body states a solid.
 
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
