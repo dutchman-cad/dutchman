@@ -438,10 +438,12 @@ pub(super) fn profile<'a>(
                 .sketch_of(id)
                 .ok_or("its profile entity does not resolve to one sketch")?
         }
-        _ => {
-            return Err(
-                "its profile target is not a sketch, sketch region, or sketch entity".into(),
-            )
+        Some("feature_result") => feature_sketch(target, plan)?,
+        other => {
+            return Err(format!(
+                "its profile target kind {} is not supported yet",
+                other.unwrap_or("unstated")
+            ))
         }
     };
     let entity_profile = named
@@ -463,6 +465,7 @@ pub(super) fn profile<'a>(
                     .and_then(|id| sketches.sketch_of(id))
                     == Some(sketch)
             }
+            Some("feature_result") => feature_sketch(target, plan)? == sketch,
             Some("native") => {
                 super::json::native_pick_text(pick).is_some()
                     && named
@@ -489,6 +492,24 @@ pub(super) fn profile<'a>(
         .get_key_value(sketch)
         .ok_or("its profile sketch is not part of the history")?;
     Ok((sketch.as_str(), carrier))
+}
+
+/// A feature reference is a sketch only when exactly one sketch names it as carrier.
+fn feature_sketch<'a>(target: &Value, plan: &'a Plan) -> Result<&'a str, String> {
+    let producer = payload(target)
+        .as_str()
+        .ok_or("its feature_result profile identity is missing")?;
+    let mut held = plan
+        .sketch_features
+        .iter()
+        .filter(|(_, carrier)| carrier.as_str() == producer);
+    let (sketch, _) = held
+        .next()
+        .ok_or("its feature_result profile is not exactly one sketch")?;
+    if held.next().is_some() {
+        return Err("its feature_result profile is not exactly one sketch".into());
+    }
+    Ok(sketch)
 }
 
 /// The feature row that carries `sketch`, once it is proven available before `feature`.
@@ -886,6 +907,42 @@ fn feature_profile(selection: &Value) -> Option<&str> {
         .flatten()
 }
 
+/// Whether the picks are faces known only by their stored surface. A list with a sketch pick
+/// is not: the sketch reader takes it as a whole, or refuses it as a whole.
+fn witnessed_faces(selection: &Value) -> bool {
+    selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| {
+            picks
+                .iter()
+                .any(|pick| pick.pointer("/witness/surface").is_some())
+                && !picks.iter().any(|pick| {
+                    pick.pointer("/target/kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| kind.starts_with("sketch"))
+                })
+        })
+}
+
+fn profile_target_reason(selection: &Value, reason: String) -> String {
+    let kinds: std::collections::BTreeSet<_> = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|pick| {
+            pick.pointer("/target/kind")
+                .and_then(Value::as_str)
+                .unwrap_or("unstated")
+        })
+        .collect();
+    format!(
+        "its profile targets ({}) are not supported yet: {reason}",
+        kinds.into_iter().collect::<Vec<_>>().join(", ")
+    )
+}
+
 pub(super) fn swept_profile(
     selection: Option<&Value>,
     feature: &str,
@@ -913,6 +970,11 @@ pub(super) fn swept_profile(
             super::body::historical(selection, feature, plan)?,
             Vec::new(),
         ));
+    }
+    if let Some(selection) = selection.filter(|selection| witnessed_faces(selection)) {
+        let faces = extent::input_faces(selection, feature, &plan.input_topologies)
+            .map_err(|reason| profile_target_reason(selection, reason))?;
+        return Ok((faces, Vec::new()));
     }
     let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
     let selection = sketches.profile_selection(selection.unwrap_or(&Value::Null), sketch)?;
@@ -3042,6 +3104,28 @@ mod face_extent_tests {
             swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
         assert_eq!(selected["value"]["entities"], json!([entity]));
         assert_eq!(dependencies, [feature_id(1)]);
+        let mut feature_pick = selection.clone();
+        feature_pick["picks"]["value"] =
+            json!([{"target":{"kind":"feature_result","value":feature_id(1)}}]);
+        assert_eq!(
+            profile(Some(&feature_pick), &feature_id(2), &plan, &sketches).unwrap(),
+            (sketch_id(1).as_str(), feature_id(1).as_str())
+        );
+        feature_pick["picks"]["value"][0]["target"]["value"] = json!(feature_id(2));
+        assert!(
+            profile(Some(&feature_pick), &feature_id(2), &plan, &sketches)
+                .unwrap_err()
+                .contains("feature_result")
+        );
+        for target_kind in ["unresolved", "body", "curve", "edge", "vertex"] {
+            feature_pick["picks"]["value"][0]["target"] =
+                json!({"kind":target_kind,"value":"generic"});
+            assert!(
+                profile(Some(&feature_pick), &feature_id(2), &plan, &sketches)
+                    .unwrap_err()
+                    .contains(target_kind)
+            );
+        }
     }
 
     #[test]
@@ -3135,6 +3219,33 @@ mod face_extent_tests {
         let (row, dependencies) = run(&face_profile, &plan).unwrap();
         assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
         assert!(dependencies.is_empty());
+        // A planar witness without a resolved ID used to fall through to sketch refusal.
+        face_profile["profile"]["picks"]["value"] = json!([{
+            "target":{"kind":"native"}, "witness":{"surface":surface}}]);
+        let (row, _) = run(&face_profile, &plan).unwrap();
+        assert_eq!(
+            row["value"]["profile"]["value"]["value"]["faces"],
+            json!(["test:brep:face#1"])
+        );
+        let mut mixed = face_profile.clone();
+        mixed["profile"]["picks"]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+            "target":{"kind":"sketch","value":sketch_id(1)}}));
+        assert!(run(&mixed, &plan).is_err());
+        plan.input_topologies[0]["face_geometry"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+            "face":"other-face", "surface":surface}));
+        plan.input_topologies[0]["faces"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("other-face"));
+        assert!(run(&face_profile, &plan)
+            .unwrap_err()
+            .contains("more than one"));
         plan.input_topologies.clear();
         assert!(run(&face_profile, &plan).unwrap_err().contains("topology"));
         assert!(run(&operation, &plan).unwrap_err().contains("topology"));

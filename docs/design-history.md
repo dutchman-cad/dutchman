@@ -326,3 +326,10 @@ shell, draft, pattern, or blend replay checks.
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside
 its original geometry.
+
+Input profile picks with a surface witness use the stored topology immediately before
+that step. A witness must identify exactly one face; the writer still proves its
+complete boundary and matches it against the replayed input body. Mixed face and
+sketch picks are refused as a complete selection. A feature reference used as a
+sketch must carry exactly one sketch. Existing feature-result sweep operands retain
+their producer identity and the writer's existing proof.
