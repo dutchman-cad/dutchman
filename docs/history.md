@@ -681,6 +681,15 @@ hidden **Editable history (unverified)** component beside the visible original, 
 `mode: partial_history` and verification `unverified`. In an assembly each part with a mapped
 history is written that way, inside the part's own component.
 
+Fusion profile picks on different line or circle carriers can share one complete stretch.
+When both ends and the path between them agree, reconstruction keeps one boundary edge,
+including a shared whole circle; separate hole boundaries remain separate. Picked pieces that
+only partly overlap are refused by name, as are such picks on different carriers that state
+opposite directions; a direction stated by only one of them is kept. Complementary arcs of one
+circle stay two edges. Identical whole ellipses give one edge, but ellipses that coincide where
+intersections are needed are refused. The existing native selection
+proof still applies; no tolerance or budget changes.
+
 A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
 region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
 side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
@@ -1036,3 +1045,10 @@ joins the one body that a stored input state holds. It can make a new body only 
 and no stored input state holds a body. Earlier unread steps or imported
 bodies keep the refusal, as do cut and intersect with unread targets. Replay and
 geometry verification still apply.
+
+An unread hole target in a multibody input can map when the hole's own stored input
+and output states prove exactly one changed body and preserve every body identity.
+The hole names only that earlier body on targets supporting scoped bodies (SolidCraft
+0.44 or newer). Missing, duplicated or non-current states, unchanged bodies, several changed bodies, and bodies
+appearing or vanishing retain the original geometry with a named reason. Stored
+evaluation bases are storage dependencies, not the hole's input state.

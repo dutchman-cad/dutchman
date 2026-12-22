@@ -4327,8 +4327,19 @@ fn a_first_join_revolve_becomes_a_new_body() {
         vec![
             feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
             feature(2, "Revolve", op),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let written = project(&mut ir, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    assert_eq!(
+        operation(rows(&ir).last().unwrap())["value"]["op"],
+        "new_body"
+    );
 }
 
+#[test]
 fn a_complete_sketch_outside_history_is_carried_once_before_its_first_consumer() {
     let (sketch, entities) = square_sketch(1, 1);
     let ir = design_only(
@@ -4466,12 +4477,6 @@ fn a_native_region_profile_uses_its_explicit_earlier_sketch_boundary() {
         vec![square_sketch(1, 1)],
         None,
     );
-    let written = project(&mut ir, &mut Report::default()).unwrap();
-    assert_eq!(written.unprojected, 0);
-    assert_eq!(
-        operation(rows(&ir).last().unwrap())["value"]["op"],
-        "new_body"
-
     let mut design = serde_json::to_value(&ir.design).unwrap();
     design["features"][1]["definition"]["operation"]["value"]["profile"] =
         native_region_selection(1);

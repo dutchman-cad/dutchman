@@ -13,7 +13,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
-use cadmpeg_core::decode::ResourceLimits;
+use cadmpeg_core::decode::{DecodeArena, DecodeContext, ResourceLimits};
 use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::edit::state_view::{EvaluationResolver, ResolvedState};
 use cadmpeg_ir::design::evaluation::{Evaluation, StateBase, StateDelta};
@@ -23,6 +23,7 @@ use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::schema::EntitySchema;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -726,6 +727,57 @@ impl<'a> StateIndex<'a> {
         target
     }
 
+    /// A single modified body, using the feature's timeline endpoints rather than
+    /// the storage base (which may point forward in the timeline).
+    pub(super) fn unique_hole_target(&self, feature: &str) -> Result<String, String> {
+        let missing = "its input or output state is missing";
+        let place = self.outputs.places.get(feature).ok_or(missing)?;
+        let input = self.sole_current_state(place.scope, &place.before, "input")?;
+        let output = self.sole_current_state(place.scope, &place.after, "output")?;
+        let old = body_records(input.state.records()).ok_or(missing)?;
+        let new = body_records(output.state.records()).ok_or(missing)?;
+        if !old.keys().eq(new.keys()) {
+            return Err("a body appeared or vanished across the hole".into());
+        }
+        let mut changed = old
+            .iter()
+            .filter(|(id, records)| new.get(*id) != Some(*records));
+        let (target, _) = changed.next().ok_or("no body changed across the hole")?;
+        if changed.next().is_some() {
+            return Err("several bodies changed across the hole; multiple hole targets are not supported yet".into());
+        }
+        Ok(target.clone())
+    }
+
+    /// The only stored state of `scope` at `position`, when it is current.
+    fn sole_current_state(
+        &self,
+        scope: &DesignScope,
+        position: &Position,
+        side: &str,
+    ) -> Result<Rc<StoredState>, String> {
+        let missing = || "its input or output state is missing".to_owned();
+        let (kind, id) = position_key(position);
+        let mut stored = self
+            .evaluations
+            .states
+            .get(&(scope.definition.as_str(), kind, id))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|evaluation| evaluation.configuration == scope.active_configuration);
+        let evaluation = stored.next().ok_or_else(missing)?;
+        if stored.next().is_some() {
+            return Err(format!(
+                "its {side} state is ambiguous: several states are stored there"
+            ));
+        }
+        if evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current {
+            return Err(format!("its {side} state is not current"));
+        }
+        self.resolve(evaluation).ok_or_else(missing)
+    }
+
     /// Exact equality of two uniquely stored, current states, including topology,
     /// names, ownership, membership, and placements. Missing content is no proof.
     pub(super) fn unchanged(&self, feature: &str) -> bool {
@@ -947,6 +999,93 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
         })
         .clone();
     Some((evaluation.id.as_str().to_owned(), named, state))
+}
+
+/// Compare complete reachable topology, including edits that retain face identities.
+/// Parent links supply the downward ownership edges; typed identity references supply
+/// geometry and boundary dependencies. Shared carriers are included in both bodies.
+fn body_records(topology: &Topology) -> Option<BTreeMap<String, BTreeMap<String, Value>>> {
+    let wire = serde_json::to_value(topology).ok()?;
+    let rows: BTreeMap<&str, &Value> = wire
+        .as_object()?
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for row in rows.values() {
+        for key in ["body", "region", "shell", "face", "loop"] {
+            if let Some(parent) = row.get(key).and_then(Value::as_str) {
+                children
+                    .entry(parent)
+                    .or_default()
+                    .push(row.get("id")?.as_str()?);
+            }
+        }
+    }
+    let arena = DecodeArena::new();
+    let policy = crate::decode::policy();
+    let ctx = DecodeContext::for_loaded_input(&arena, &policy, 0).ok()?;
+    let mut links = BTreeMap::new();
+    reference_links(&ctx, &topology.bodies, &mut links)?;
+    reference_links(&ctx, &topology.regions, &mut links)?;
+    reference_links(&ctx, &topology.shells, &mut links)?;
+    reference_links(&ctx, &topology.faces, &mut links)?;
+    reference_links(&ctx, &topology.loops, &mut links)?;
+    reference_links(&ctx, &topology.coedges, &mut links)?;
+    reference_links(&ctx, &topology.edges, &mut links)?;
+    reference_links(&ctx, &topology.vertices, &mut links)?;
+    reference_links(&ctx, &topology.points, &mut links)?;
+    reference_links(&ctx, &topology.surfaces, &mut links)?;
+    reference_links(&ctx, &topology.curves, &mut links)?;
+    reference_links(&ctx, &topology.subds, &mut links)?;
+    reference_links(&ctx, &topology.pcurves, &mut links)?;
+    reference_links(&ctx, &topology.procedural_surfaces, &mut links)?;
+    reference_links(&ctx, &topology.procedural_curves, &mut links)?;
+    let mut result = BTreeMap::new();
+    for body in &topology.bodies {
+        let mut queue = vec![body.id.as_str()];
+        let mut records = BTreeMap::new();
+        while let Some(id) = queue.pop() {
+            if records.contains_key(id) {
+                continue;
+            }
+            let row = rows.get(id)?;
+            records.insert(id.to_owned(), (*row).clone());
+            queue.extend(children.get(id).into_iter().flatten().copied());
+            // A reference to a record outside the topology arenas has no row to compare.
+            queue.extend(
+                links
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .filter(|target| rows.contains_key(target)),
+            );
+        }
+        result.insert(body.id.as_str().to_owned(), records);
+    }
+    Some(result)
+}
+
+/// The identities each record's typed reference fields name. Names and other text are
+/// not references, even when they spell an identity.
+fn reference_links<'a, T: EntitySchema>(
+    ctx: &DecodeContext<'_>,
+    records: &'a [T],
+    links: &mut BTreeMap<&'a str, Vec<String>>,
+) -> Option<()> {
+    for record in records {
+        let targets = links.entry(record.identity()).or_default();
+        record
+            .visit_references(ctx, &mut |target| {
+                targets.push(target.to_owned());
+                Ok(())
+            })
+            .ok()?;
+    }
+    Some(())
 }
 
 /// The ids of the faces of `body` in `topology`.

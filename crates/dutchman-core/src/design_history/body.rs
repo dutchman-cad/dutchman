@@ -396,30 +396,6 @@ fn feature_body<'a>(
     held: &[Value],
     plan: &'a Plan,
 ) -> Result<&'a str, String> {
-    let earlier = matches!(
-        (plan.positions.get(producer), plan.positions.get(feature)),
-        (Some(producer), Some(feature)) if producer < feature
-    );
-    if !earlier {
-        return Err("its target body is named by a feature that does not come earlier".into());
-    }
-    let made = plan
-        .target_producers
-        .get(producer)
-        .ok_or("its target body is named by a feature without a stored result")?;
-    let [body] = made.as_slice() else {
-        return Err(format!(
-            "its target body is named by a feature that made {} bodies; exactly one is supported",
-            made.len()
-        ));
-    };
-    if !held.iter().any(|v| v.as_str() == Some(body)) {
-        return Err(
-            "its target body no longer exists before this feature: an earlier feature consumed it"
-                .into(),
-        );
-}
-
     if !comes_earlier(producer, feature, plan) {
         return Err(NOT_EARLIER.into());
     }
@@ -439,10 +415,6 @@ fn feature_body<'a>(
     }
     Ok(body)
 }
-
-/// Resolve operands against the consumer's exact stored evaluation. Native text is
-/// provenance; only resolved topology or an edge/face witness can prove ownership.
-pub(super) fn input_bodies(
 
 /// The most features whose bodies are matched to the input bodies of one selection.
 const MAX_MATCHED_PRODUCERS: usize = 16;

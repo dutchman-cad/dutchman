@@ -668,7 +668,8 @@ pub(super) fn unread_join_output(output: &Value) -> bool {
 
 /// The operation of a helical sweep. A join with unread targets follows the extrusion rule:
 /// it joins the one body a stored input state holds, and it makes a new body only when the
-/// timeline has no earlier possible body producer and no stored input state holds a body. A source without stored states has no empty state to show.
+/// timeline has no earlier possible body producer and no stored input state holds a body. A source
+/// without stored states has no empty state to show.
 pub(super) fn scoped_op(
     output: &Value,
     feature: &str,
@@ -681,12 +682,7 @@ pub(super) fn scoped_op(
     if boolean.get("op").and_then(kind) != Some("join") {
         return Err("its helix target bodies are not supported yet for cut or intersect".into());
     }
-    coil_op(output, feature, plan)
-}
-
-/// The extrusion rule for a coil, which finds its input states through the plan's index.
-pub(super) fn coil_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
-    target_op(output, feature, plan, || plan.input_states(feature))
+    extrude_op(output, feature, plan)
 }
 
 /// An unread join is unambiguous only before any possible body-producing feature.
@@ -696,20 +692,6 @@ pub(super) fn extrude_op(
     output: &Value,
     feature: &str,
     plan: &Plan,
-) -> Result<&'static str, String> {
-    target_op(output, feature, plan, || {
-        plan.input_topologies
-            .iter()
-            .filter(move |state| text(state, "input_of") == Some(feature))
-    })
-}
-
-/// `states` yields every stored input state of `feature`.
-fn target_op<'a, I: Iterator<Item = &'a Value>>(
-    output: &Value,
-    feature: &str,
-    plan: &Plan,
-    states: impl Fn() -> I,
 ) -> Result<&'static str, String> {
     let Some(boolean) = output.get("boolean") else {
         return required_op(output);
@@ -736,15 +718,7 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
-                if plan.single_body_inputs.contains(feature) {
-                    return Ok(match op {
-                        "join" => "join",
-                        "cut" => "cut",
-                        _ => "intersect",
-                    });
-}
-
-                let mut inputs = states();
+                let mut inputs = plan.input_states(feature);
                 if let (Some(input), None) = (inputs.next(), inputs.next()) {
                     if input
                         .get("bodies")
@@ -770,31 +744,17 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
         return Ok("join");
     }
     let refusal = "unread join targets are not supported yet when an earlier body may exist";
-    if !plan.positions.contains_key(feature)
-        || plan.after_possible_body.contains(feature)
-        || plan.stored_inputs.contains(feature)
-    {
-}
-
-    let position = plan.positions.get(feature).ok_or(refusal)?;
-    let earlier_body = plan.positions.iter().any(|(id, earlier)| {
-        earlier < position
-            && plan.owners.get(id) == plan.owners.get(feature)
-            && !matches!(
-                plan.features
-                    .get(id)
-                    .and_then(|f| f.pointer("/definition/operation"))
-                    .and_then(kind),
-                Some("sketch" | "datum")
-            )
-    });
-    let cached_body = states().any(|state| {
+    let cached_body = plan.input_states(feature).any(|state| {
         state
             .get("bodies")
             .and_then(Value::as_array)
             .is_some_and(|b| !b.is_empty())
     });
-    if earlier_body || cached_body {
+    if !plan.positions.contains_key(feature)
+        || plan.after_possible_body.contains(feature)
+        || plan.stored_inputs.contains(feature)
+        || cached_body
+    {
         return Err(refusal.into());
     }
     if output.get("body") != Some(&json!({"kind":"solid"}))
@@ -3622,14 +3582,14 @@ mod boolean_target_tests {
             "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
         plan.input_topologies
             .push(json!({"input_of":"consumer","bodies":["body-a"]}));
-        plan.index_input_states();
+        plan.input_index.take();
         assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "join");
         plan.input_topologies[0]["bodies"] = json!(["body-a", "body-b"]);
-        plan.index_input_states();
+        plan.input_index.take();
         assert!(extrude_op(&output, "consumer", &plan).is_err());
         plan.input_topologies[0]["bodies"] = json!(["body-a"]);
         plan.input_topologies.push(plan.input_topologies[0].clone());
-        plan.index_input_states();
+        plan.input_index.take();
         assert!(extrude_op(&output, "consumer", &plan).is_err());
     }
 

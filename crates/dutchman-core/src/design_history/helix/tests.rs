@@ -322,14 +322,15 @@ fn first_solid_join_needs_no_earlier_body_and_a_readable_prefix() {
         super::super::ops::scoped_op(&output, "coil", &plan).unwrap(),
         "new_body"
     );
+    // The same timeline with a possible body producer before the coil.
+    let after = |operation: &str| {
+        let mut doc = doc.clone();
+        doc["design"]["features"][0]["definition"]["operation"] =
+            json!({"kind":operation,"value":{}});
+        Plan::new(&doc["design"]).unwrap()
+    };
     for operation in ["extrude", "unread", "import"] {
-        let mut plan = Plan::new(&doc["design"]).unwrap();
-        plan.input_topologies.clear();
-        plan.features.insert(
-            "sketch-owner".into(),
-            json!({"definition":{"operation":{"kind":operation}}}),
-        );
-        assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
+        assert!(super::super::ops::scoped_op(&output, "coil", &after(operation)).is_err());
     }
     set_input_bodies(&mut plan, json!([]));
     assert_eq!(
@@ -345,10 +346,8 @@ fn first_solid_join_needs_no_earlier_body_and_a_readable_prefix() {
     assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
     set_input_bodies(&mut plan, json!([]));
     for operation in ["extrude", "unread", "import"] {
-        plan.features.insert(
-            "sketch-owner".into(),
-            json!({"definition":{"operation":{"kind":operation}}}),
-        );
+        let mut plan = after(operation);
+        set_input_bodies(&mut plan, json!([]));
         assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
     }
     for op in ["cut", "intersect"] {
