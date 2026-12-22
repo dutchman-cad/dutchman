@@ -34,6 +34,10 @@ fn model(kind: &str) -> Model {
     if kind == "revolve" {
         arena["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "revolve", "value": {"op": "new_body", "construction": {"kind": "resolved", "value": {"profile": {"kind": "sketch", "value": "synthetic:test:sketch#1"}, "axis": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "direction": {"x": 0.0, "y": 1.0, "z": 0.0}}, "extent": {"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}}}}}});
     }
+    if kind == "quarter" {
+        // A quarter turn about +Y of a circle at +X: its axis has to be flipped.
+        arena["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "revolve", "value": {"op": "new_body", "construction": {"kind": "resolved", "value": {"profile": {"kind": "sketch", "value": "synthetic:test:sketch#1"}, "axis": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "direction": {"x": 0.0, "y": 1.0, "z": 0.0}}, "extent": {"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2}}}}}}});
+    }
     if kind == "pattern" {
         arena["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:feature#3", "ordinal": 2, "name": "Copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "synthetic:test:feature#2"}], "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 3, "omitted_instances": [], "symmetric": false}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     }
@@ -150,6 +154,35 @@ fn with_unmapped_suffix(mut model: Model) -> Model {
         .push(json!({"id": "synthetic:test:feature#3", "ordinal": 2, "name": "Unmapped", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported feature", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
+}
+
+/// The revolve row of `model("quarter")` as written: the axis reversed, the angle kept.
+fn turns_toward_the_sketch_normal(script: &str) {
+    let row = script
+        .lines()
+        .find(|line| line.contains("\\\"type\\\":\\\"revolve\\\""))
+        .unwrap();
+    assert!(
+        row.contains("\\\"dir\\\":[0.00000000000000000e0,-1.00000000000000000e0,"),
+        "{row}"
+    );
+    assert!(row.contains("-90 deg"), "{row}");
+}
+
+#[test]
+fn a_partial_revolve_is_aimed_in_a_whole_history() {
+    let (script, report) = written(&model("quarter"), FreeCadWriter::new());
+    assert_eq!(report.outcome().unwrap().mode, Mode::History);
+    turns_toward_the_sketch_normal(&script);
+}
+
+#[test]
+fn a_partial_revolve_is_aimed_in_a_partial_history() {
+    let model = with_unmapped_suffix(model("quarter"));
+    let (script, report) = written(&model, FreeCadWriter::new());
+    assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
+    assert!(script.contains("selected = partial_history("));
+    turns_toward_the_sketch_normal(&script);
 }
 
 #[test]
