@@ -456,6 +456,87 @@ impl<'a> Sketches<'a> {
         }
     }
 
+    /// Whether the sketch holds exactly one closed region, so that any pick of a part of it
+    /// can only be that region.
+    pub(super) fn has_one_region(&self, sketch: &str) -> bool {
+        let Some(record) = self.sketches.get(sketch) else {
+            return false;
+        };
+        let loops = rows(record, "loops")
+            .filter(|entry| kind(entry) == Some("boundary"))
+            .count();
+        let mut curves = Vec::new();
+        for entity in self.entities.get(sketch).into_iter().flatten() {
+            if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            // A curve the design does not solve could bound a further region.
+            let Ok(Some(row)) = entity_row(entity, sketch) else {
+                return false;
+            };
+            let Some(geometry) = row.get("geometry") else {
+                return false;
+            };
+            if kind(geometry) != Some("point") {
+                curves.push(geometry.clone());
+            }
+        }
+        loops <= 1 && fragments::one_region(&curves.iter().collect::<Vec<_>>())
+    }
+
+    /// Whether the sketch curve `entity` is a straight line that lies on the model-space line
+    /// through `origin` along `direction`.
+    pub(super) fn curve_on_line(
+        &self,
+        entity: &str,
+        origin: [f64; 3],
+        direction: [f64; 3],
+    ) -> bool {
+        self.curve_line(entity).is_some_and(|points| {
+            let length = direction.iter().map(|c| c * c).sum::<f64>().sqrt();
+            length > 0.0
+                && points.iter().all(|point| {
+                    let offset: [f64; 3] = std::array::from_fn(|i| point[i] - origin[i]);
+                    let along = (0..3).map(|i| offset[i] * direction[i]).sum::<f64>() / length;
+                    let away = (0..3)
+                        .map(|i| (offset[i] - along * direction[i] / length).powi(2))
+                        .sum::<f64>()
+                        .sqrt();
+                    away <= 1e-6
+                })
+        })
+    }
+
+    /// Two model-space points of a straight sketch curve.
+    fn curve_line(&self, entity: &str) -> Option<[[f64; 3]; 2]> {
+        let entity = self.entity(entity)?;
+        let sketch = text(entity, "sketch")?;
+        let placed = self.placement(self.sketches.get(sketch)?);
+        let frame = placed.get("frame")?;
+        let origin = vector(frame.get("origin")?)?;
+        let u = vector(frame.get("u_axis")?)?;
+        let n = vector(frame.get("normal")?)?;
+        let v = [
+            n[1] * u[2] - n[2] * u[1],
+            n[2] * u[0] - n[0] * u[2],
+            n[0] * u[1] - n[1] * u[0],
+        ];
+        let row = entity_row(entity, sketch).ok()??;
+        let geometry = row.get("geometry")?;
+        let pair = |p: &Value| Some((p.get("u")?.as_f64()?, p.get("v")?.as_f64()?));
+        let (a, b) = match kind(geometry)? {
+            "line" => (pair(geometry.get("start")?)?, pair(geometry.get("end")?)?),
+            "reference_line" => {
+                let through = pair(geometry.get("origin")?)?;
+                let along = pair(geometry.get("direction")?)?;
+                (through, (through.0 + along.0, through.1 + along.1))
+            }
+            _ => return None,
+        };
+        let model = |(x, y): (f64, f64)| std::array::from_fn(|i| origin[i] + x * u[i] + y * v[i]);
+        Some([model(a), model(b)])
+    }
+
     fn solid_boundary(&self, sketch: &str) -> Value {
         json!(self
             .entities

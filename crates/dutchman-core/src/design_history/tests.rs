@@ -4117,3 +4117,126 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+fn native_name() -> Value {
+    json!({"codec": "synthetic", "value": {"kind": "text", "value": "7"}})
+}
+
+/// A pick of an unnamed part of sketch `n`, with cached geometry as a source may add it.
+fn part_of_sketch(n: u32) -> Value {
+    json!({"target": {"kind": "native", "value": {
+            "within": {"kind": "sketch", "value": sketch_id(n)}}},
+        "native": native_name(),
+        "witness": {"point": {"x": 1.0, "y": 1.0, "z": 0.0}, "curves": []}})
+}
+
+fn picked(picks: Vec<Value>) -> Value {
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}})
+}
+
+/// Projects one feature with `sketches`, and returns how many features were not projected
+/// and the refusal.
+fn one_feature(operation: Value, sketches: Vec<(Value, Vec<Value>)>) -> (CadIr, usize, String) {
+    let mut ir = design_only(vec![feature(1, "Feature", operation)], sketches, None);
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    let refusal = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some(CODE_FEATURE))
+        .map_or_else(String::new, |loss| loss.detail.clone());
+    (ir, written.unprojected, refusal)
+}
+
+#[test]
+fn a_part_of_a_sketch_with_one_region_is_that_region() {
+    let mut operation = extrude(1, Some(blind(5.0)), new_body());
+    operation["value"]["profile"] = picked(vec![part_of_sketch(1)]);
+    let (ir, unprojected, refusal) = one_feature(operation, vec![square_sketch(1, 1)]);
+    assert_eq!(unprojected, 0, "{refusal}");
+    assert_eq!(
+        rows(&ir),
+        rows(&{
+            let mut whole = block(Some(blind(5.0)));
+            let mut wire = crate::ir_wire::to_value(&whole).unwrap();
+            wire["design"]["features"][0]["name"] = json!("Feature");
+            whole = crate::ir_wire::from_value(wire).unwrap();
+            project(&mut whole, &mut Report::default()).unwrap();
+            whole
+        })
+    );
+}
+
+#[test]
+fn a_part_of_a_sketch_that_may_hold_two_regions_is_refused() {
+    let line = |k: u32, a: [f64; 2], b: [f64; 2]| {
+        json!({"id": format!("test:design:sketch-entity#9{k}"), "sketch": sketch_id(1),
+            "definition": {"kind": "free", "value": {"kind": "line", "value": {
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}}},
+            "roles": [], "native_options": {}, "source_settings": {}})
+    };
+    let mut operation = extrude(1, Some(blind(5.0)), new_body());
+    operation["value"]["profile"] = picked(vec![part_of_sketch(1)]);
+    let (sketch, mut entities) = square_sketch(1, 1);
+    entities.push(line(0, [0.0, 0.0], [10.0, 10.0]));
+    let (_, unprojected, refusal) = one_feature(operation.clone(), vec![(sketch, entities)]);
+    assert_eq!(unprojected, 1);
+    assert!(refusal.contains("exactly one closed region"), "{refusal}");
+
+    // Two sketches leave the profile's own sketch open.
+    operation["value"]["profile"] = picked(vec![part_of_sketch(1), part_of_sketch(2)]);
+    let (_, unprojected, refusal) =
+        one_feature(operation, vec![square_sketch(1, 1), square_sketch(2, 1)]);
+    assert_eq!(unprojected, 1);
+    assert!(refusal.contains("several sketches"), "{refusal}");
+}
+
+/// A revolve of sketch 1 about the Y axis whose axis names the curves of `picks`.
+fn revolve_about(picks: Vec<Value>) -> Value {
+    let mut operation = revolve(1, blind(1.0));
+    operation["value"]["axis"]["inputs"] = json!([{
+        "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+        "reference": {"kind": "picks", "value": picked(picks)}}]);
+    operation
+}
+
+/// Side `k` of square sketch `n`, picked with the source's name for it.
+fn side(n: u32, k: u32) -> Value {
+    json!({"target": {"kind": "sketch_entity",
+            "value": format!("test:design:sketch-entity#{n}{k}")},
+        "native": native_name()})
+}
+
+#[test]
+fn a_named_axis_curve_on_the_stated_axis_is_kept() {
+    // Side 3 of the square runs along the Y axis, in the profile sketch and in a second one.
+    for sketch in [1, 2] {
+        let (ir, unprojected, refusal) = one_feature(
+            revolve_about(vec![side(sketch, 3)]),
+            vec![square_sketch(1, 1), square_sketch(2, 1)],
+        );
+        assert_eq!(unprojected, 0, "{refusal}");
+        let projected = json!(rows(&ir)).to_string();
+        assert!(
+            projected.contains(&format!("\"sketch\":\"{}\"", sketch_id(sketch))),
+            "{projected}"
+        );
+        assert!(projected.contains("sketch_curves"), "{projected}");
+    }
+}
+
+#[test]
+fn an_unproven_axis_reference_is_refused_with_its_own_reason() {
+    let sketches = || vec![square_sketch(1, 1), square_sketch(2, 1)];
+    let mut restricted = side(1, 3);
+    restricted["context"] = json!({"kind": "definition", "value": {"definition": SCOPE}});
+    for (picks, reason) in [
+        (vec![side(1, 1)], "does not lie on the axis"),
+        (vec![side(1, 3), side(2, 3)], "several sketches"),
+        (vec![restricted], "another component"),
+    ] {
+        let (_, unprojected, refusal) = one_feature(revolve_about(picks), sketches());
+        assert_eq!(unprojected, 1);
+        assert!(refusal.contains(reason), "{reason}: {refusal}");
+    }
+}

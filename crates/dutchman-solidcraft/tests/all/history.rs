@@ -25054,6 +25054,35 @@ fn design_only_extents_follow_what_the_design_states() {
 }
 
 #[test]
+fn a_design_only_pick_of_the_only_region_of_a_sketch_is_mapped() {
+    let _integration_test = crate::parallel_test();
+    let span = design_span(json!({"kind": "at_origin"}), design_amount(10.0));
+    let model = design_block(span);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"]["picks"]
+        ["value"] = json!([
+        {"target": {"kind": "native", "value": {
+                "within": {"kind": "sketch", "value": "se:design:sketch#1"}}},
+            "native": {"codec": "synthetic", "value": {"kind": "text", "value": "7"}},
+            "witness": {"point": {"x": 1.0, "y": 1.0, "z": 0.0}, "curves": []}}
+    ]);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (document, report) = projected(model);
+    assert_eq!(
+        types(&document)[..2],
+        [("sketch".to_owned(), false), ("extrude".to_owned(), false)]
+    );
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
 fn a_design_only_cut_follows_the_body_it_cuts() {
     let _integration_test = crate::parallel_test();
     let model = design_cube(
