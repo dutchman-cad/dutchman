@@ -24,19 +24,7 @@ pub(crate) fn drop_zone_families() -> Vec<String> {
 
 /// The drop zone's list of what it converts, generated from the format registry.
 pub(crate) fn drop_zone_formats() -> String {
-    let families = drop_zone_families();
-    if crate::i18n::current_locale() == crate::i18n::Locale::De {
-        match families.split_last() {
-            Some((last, rest)) if !rest.is_empty() => crate::i18n::format(
-                crate::i18n::current_locale(),
-                crate::i18n::Text::FormatListAnd,
-                &[("programs", &rest.join(", ")), ("last", last)],
-            ),
-            _ => families.concat(),
-        }
-    } else {
-        dutchman_core::join_list(&families, dutchman_core::Conjunction::And)
-    }
+    crate::i18n::join_and(crate::i18n::current_locale(), &drop_zone_families())
 }
 
 /// Query on a worker once per process: module discovery can launch executables.
@@ -107,18 +95,7 @@ fn board_programs_with_module(info: Option<&module::Info>, available: bool) -> O
 
 pub(crate) fn board_line(locale: crate::i18n::Locale, programs: &[String]) -> String {
     use crate::i18n::{format, Text};
-    let programs = if locale == crate::i18n::Locale::En {
-        dutchman_core::join_list(programs, dutchman_core::Conjunction::And)
-    } else {
-        match programs.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format(
-                locale,
-                Text::FormatListAnd,
-                &[("programs", &rest.join(", ")), ("last", last)],
-            ),
-            _ => programs.concat(),
-        }
-    };
+    let programs = crate::i18n::join_and(locale, programs);
     format(locale, Text::DropZoneBoards, &[("programs", &programs)])
 }
 

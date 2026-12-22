@@ -4222,5 +4222,9 @@
   "addins.script": {
     "source": "The add-in's installer stopped: {detail}",
     "text": "Das Installationsprogramm des Add-ins wurde beendet: {detail}"
+  },
+  "check.details": {
+    "source": "{memory} of memory and {time}",
+    "text": "{memory} Arbeitsspeicher und {time}"
   }
 }

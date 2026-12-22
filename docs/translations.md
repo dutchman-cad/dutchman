@@ -5,7 +5,9 @@ including update, privacy, Onshape, Fusion export, diagnosis, and reporting dial
 The conversion page uses the catalogs for its controls, file dialogs, headings,
 buttons, and tooltips. Product and format names remain unchanged. Numeric values
 use decimal commas in German; file names, paths, URLs, and version strings do not.
-Choose German with `DUTCHMAN_LANGUAGE=de` (or `de-DE`).
+Choose German with `DUTCHMAN_LANGUAGE=de`. A region after it, as in `de-AT`, selects German
+too. Without the variable the app is in English: the system's language (`LANG`) does not choose
+one.
 
 Messages supplied by the converter, operating system, external programs, and report
 service retain their supplied language. The Discord bot message also stays English
@@ -46,8 +48,9 @@ argument, and system reason inside them are not translated.
 
 `python3 scripts/check-german-ui.py` walks the GUI Rust source for literal widget
 text, including nested labels, tooltips, dialog titles, and formatted labels. The
-script checks that catalog lookups have an English entry and that every English
-entry has a current, nonempty German translation. Its unit tests run with the CI
+script also checks every language's catalog: ids in the code without English, ids in a catalog
+that English no longer has, `Text` variants that no code draws, empty texts, and placeholders
+that differ. A reviewed language must also translate every id from the current English. Its unit tests run with the CI
 script tests. Each migrated widget must reference its `Text` variant directly;
 reverse lookups by English text are rejected. Variant names describe the control,
 while existing catalog ids remain stable. Rust catalog tests additionally walk
@@ -61,6 +64,7 @@ a literal. Short labels and wrapping explanations help the 1280×800 window fit.
 All catalogs are in `crates/dutchman-gui/locales/`:
 
 - `en.json` is the source: each string's stable id and its English.
+- `languages.json` records whether each other language is a `draft` or `reviewed`.
 - `<tag>.json` holds one language's translations. Each entry keeps the English it was made
   from, so a later change to the English is caught:
 
@@ -70,24 +74,26 @@ All catalogs are in `crates/dutchman-gui/locales/`:
   }
   ```
 
-- `<tag>.pending.json` lists the ids still waiting for a translation, with their current
-  English.
+- `<tag>.pending.json`, for a reviewed language only, lists ids still waiting for a
+  translation. It stays empty. Draft languages have no such file.
 
-Every English id is in exactly one of a language's two files. The app shows English for a
-pending id and for a translation whose `source` no longer matches the English, so a reworded
-string never shows an out-of-date translation.
+The app shows English for a missing translation and for one whose `source` no longer matches
+the English, so a reworded string never shows an out-of-date translation.
 
 ## Adding or changing an English string
 
 1. Add the id to `texts!` in `crates/dutchman-gui/src/i18n.rs` and draw it with
    `i18n::text(locale, Text::…)`.
-2. Add the id and its English to `en.json`, and its German translation to `de.json`. German entries must not remain pending.
+2. Add the id and its English to `en.json`, and its German translation to `de.json`. You do
+   not need to touch a draft language.
 3. Give each place its own id, even where the English is the same today: a heading and a
    dialog title that both read "Check a folder" may need different words in another
    language.
-4. When you reword an existing string, change it in `en.json` and in each pending file that
-   lists it. A language that had translated it now fails the tests until the entry moves back
-   to its pending file or is translated again.
+4. When you reword an existing string, change it in `en.json`, translate it again in `de.json`,
+   and copy the new English into its `source`. A draft keeps its old translation, which a
+   reviewer can adapt; the check lists it, and the app shows English until then.
+5. When you remove a string, run `python3 scripts/check-german-ui.py --drop-removed` to delete
+   its translations from every language.
 
 ## Placeholders
 
@@ -102,16 +108,18 @@ any order. Placeholders are filled in once: a value that contains braces is show
 
 ## Translating
 
-Move an id from `<tag>.pending.json` to `<tag>.json`, with the English as `source` and your
-translation as `text`. Translations come from people who speak the language; please don't
-submit machine translation unreviewed.
+In `<tag>.json`, give the id the current English as `source` and your translation as `text`.
+`python3 scripts/check-german-ui.py` lists what a draft has yet to translate or update. A
+reviewed language takes translations only from people who speak it; please don't submit
+unreviewed machine translation to one.
 
 ## Checks
 
 `cargo test -p dutchman-gui --locked` checks that every id in the code has English and that the
-English catalog has no other ids, that each language covers every id once, that no translation
-was made from older English, that every string has exactly the placeholders the code fills in,
-that each translation keeps its English's placeholders, and that no text is empty.
+English catalog has no other ids, that each language has a status, that no catalog has an id
+English lacks or an empty text, that a reviewed language translates every id from the current
+English, that every English string has exactly the placeholders the code fills in, and that
+each current translation keeps them.
 
 The circuit board model-folder controls and source messages accept an explicit
 `DUTCHMAN_LANGUAGE=de` (or `de-DE`) override; `LANG` does not select these messages.

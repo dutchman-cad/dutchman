@@ -1278,6 +1278,8 @@ texts! {
     OpenActivityLog => "activity.open_file",
     ActivityExplain => "activity.explain",
     ShowActivity => "activity.show",
+
+    CheckDetails => "check.details" [memory, time],
 }
 
 /// A language the app has a catalog for.
@@ -1294,8 +1296,70 @@ pub(crate) enum Locale {
 
 impl Locale {
     /// Every language with a catalog.
-    #[cfg(test)]
     pub(crate) const ALL: &'static [Locale] = &[Locale::En, Locale::De];
+
+    /// The language subtag its catalog files are named after.
+    pub(crate) fn tag(self) -> &'static str {
+        match self {
+            Locale::En => "en",
+            Locale::De => "de",
+            #[cfg(test)]
+            Locale::Pending => "pending",
+        }
+    }
+
+    /// The language of a tag such as `de`, `de-AT`, or `de_AT`; the region does not matter.
+    fn from_tag(tag: &str) -> Option<Locale> {
+        let language = tag.split(['-', '_']).next()?;
+        Locale::ALL
+            .iter()
+            .copied()
+            .find(|locale| locale.tag().eq_ignore_ascii_case(language))
+    }
+
+    fn decimal_separator(self) -> char {
+        match self {
+            #[cfg(test)]
+            Locale::Pending => '.',
+            Locale::En => '.',
+            Locale::De => ',',
+        }
+    }
+}
+
+/// "A, B, and C" in the language's list wording. English keeps its serial comma.
+pub(crate) fn join_and<S: AsRef<str>>(locale: Locale, items: &[S]) -> String {
+    if locale == Locale::En {
+        return dutchman_core::join_list(items, dutchman_core::Conjunction::And);
+    }
+    let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => {
+            let rest = rest.join(", ");
+            format(
+                locale,
+                Text::FormatListAnd,
+                &[("programs", &rest), ("last", last)],
+            )
+        }
+        _ => items.concat(),
+    }
+}
+
+/// A number of Onshape API calls with the language's thousands separator.
+pub(crate) fn calls_text(locale: Locale, calls: u32) -> String {
+    let text = dutchman::onshape::calls_text(calls);
+    match locale {
+        #[cfg(test)]
+        Locale::Pending => text,
+        Locale::En => text,
+        Locale::De => text.replace(',', "."),
+    }
+}
+
+/// A quantity of the converter's estimate, such as "1.8 GB", as the language writes it.
+fn quantity(locale: Locale, value: &str) -> String {
+    value.replace('.', &locale.decimal_separator().to_string())
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1342,12 +1406,13 @@ fn catalogs() -> &'static Catalogs {
     static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
     // The catalogs are built into the app and the tests read every one, so an empty map
     // here (showing ids) can only come from a catalog edit that skipped the tests.
+    let translation = |done: &str, pending: &str| Translation {
+        done: serde_json::from_str(done).unwrap_or_default(),
+        pending: serde_json::from_str(pending).unwrap_or_default(),
+    };
     CATALOGS.get_or_init(|| Catalogs {
         en: serde_json::from_str(EN).unwrap_or_default(),
-        de: Translation {
-            done: serde_json::from_str(DE).unwrap_or_default(),
-            pending: serde_json::from_str(DE_PENDING).unwrap_or_default(),
-        },
+        de: translation(DE, DE_PENDING),
     })
 }
 
@@ -1451,31 +1516,26 @@ pub(crate) fn decimal(
     decimals: std::ops::RangeInclusive<usize>,
 ) -> String {
     let text = eframe::egui::emath::format_with_decimals_in_range(value, decimals);
-    match locale {
-        #[cfg(test)]
-        Locale::Pending => text,
-        Locale::En => text,
-        Locale::De => text.replace('.', ","),
+    match locale.decimal_separator() {
+        '.' => text,
+        separator => text.replace('.', &separator.to_string()),
     }
 }
 
 /// Accepts the locale's decimal separator when editing a numeric control.
 pub(crate) fn parse_decimal(locale: Locale, text: &str) -> Option<f64> {
-    match locale {
-        #[cfg(test)]
-        Locale::Pending => text.trim().parse().ok(),
-        Locale::En => text.trim().parse().ok(),
-        Locale::De => text.trim().replace(',', ".").parse().ok(),
+    match locale.decimal_separator() {
+        '.' => text.trim().parse().ok(),
+        separator => text.trim().replace(separator, ".").parse().ok(),
     }
 }
 
 /// Explicit app language override; LANG does not select Dutchman's UI language.
 pub(crate) fn current_locale() -> Locale {
-    if std::env::var("DUTCHMAN_LANGUAGE").is_ok_and(|v| v == "de" || v == "de-DE") {
-        Locale::De
-    } else {
-        Locale::En
-    }
+    std::env::var("DUTCHMAN_LANGUAGE")
+        .ok()
+        .and_then(|tag| Locale::from_tag(&tag))
+        .unwrap_or_default()
 }
 
 /// Match the shared core's complete templates without translating file or design names.
@@ -1548,11 +1608,17 @@ fn check_text_in(locale: Locale, source: &str) -> String {
                 break;
             };
             let value = if key == "details" {
-                check_text_in(locale, &value.replacen(" of memory and ", ", ", 1)).replacen(
-                    ", ",
-                    " Arbeitsspeicher und ",
-                    1,
-                )
+                match value.split_once(" of memory and ") {
+                    Some((memory, time)) => format(
+                        locale,
+                        Text::CheckDetails,
+                        &[
+                            ("memory", &check_text_in(locale, memory)),
+                            ("time", &check_text_in(locale, time)),
+                        ],
+                    ),
+                    None => check_text_in(locale, value),
+                }
             } else if key == "memory" || key == "time" {
                 check_text_in(locale, value)
             } else if matches!(key, "value" | "low" | "high") {
@@ -1567,7 +1633,7 @@ fn check_text_in(locale: Locale, source: &str) -> String {
                     matched = false;
                     break;
                 }
-                value.replace('.', ",")
+                quantity(locale, value)
             } else if matches!(key, "target" | "outcome") {
                 check_text_in(locale, value)
             } else {
@@ -2537,7 +2603,7 @@ mod tests {
                 "shared control exceeds {MAX_CHARS} characters: {label:?}"
             );
         }
-        for locale in [Locale::En, Locale::De] {
+        for &locale in Locale::ALL {
             for control in controls {
                 let label = text(locale, control);
                 let length = label.chars().count();
@@ -2557,6 +2623,75 @@ mod tests {
     /// Each language other than English, with its translations and its pending file.
     fn translations() -> Vec<(Locale, &'static str, &'static str)> {
         vec![(Locale::De, DE, DE_PENDING)]
+    }
+
+    #[test]
+    fn every_language_has_a_status_and_reviewed_ones_are_complete() {
+        let statuses: BTreeMap<String, BTreeMap<String, String>> =
+            serde_json::from_str(include_str!("../locales/languages.json")).unwrap();
+        let tags: BTreeSet<&str> = translations()
+            .iter()
+            .map(|(locale, ..)| locale.tag())
+            .collect();
+        assert_eq!(
+            statuses.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+            tags
+        );
+        for (locale, _, pending) in translations() {
+            let status = statuses[locale.tag()]["status"].as_str();
+            assert!(
+                matches!(status, "draft" | "reviewed"),
+                "{locale:?}: {status}"
+            );
+            let pending: BTreeMap<String, String> = serde_json::from_str(pending).unwrap();
+            assert!(
+                status == "draft" || pending.is_empty(),
+                "{locale:?} is reviewed"
+            );
+        }
+    }
+
+    #[test]
+    fn a_language_tag_selects_its_language_in_any_region() {
+        for (tag, locale) in [
+            ("de", Locale::De),
+            ("de-DE", Locale::De),
+            ("de_AT", Locale::De),
+            ("DE", Locale::De),
+            ("en-GB", Locale::En),
+        ] {
+            assert_eq!(Locale::from_tag(tag), Some(locale), "{tag}");
+        }
+        for tag in ["", "it", "german", "pending"] {
+            assert_eq!(Locale::from_tag(tag), None, "{tag}");
+        }
+    }
+
+    #[test]
+    fn lists_use_the_language_words() {
+        let items = ["Fusion", "Inventor"];
+        assert_eq!(join_and(Locale::En, &items), "Fusion and Inventor");
+        assert_eq!(join_and(Locale::De, &items), "Fusion und Inventor");
+        assert_eq!(join_and(Locale::De, &["Fusion"]), "Fusion");
+        assert_eq!(join_and::<&str>(Locale::De, &[]), "");
+    }
+
+    #[test]
+    fn call_counts_use_the_language_thousands_separator() {
+        for (locale, expected) in [(Locale::En, "2,500"), (Locale::De, "2.500")] {
+            assert_eq!(calls_text(locale, 2500), expected);
+            assert_eq!(calls_text(locale, 24), "24");
+        }
+    }
+
+    #[test]
+    fn estimates_translate_both_halves_of_the_details() {
+        let source = "plate.f3d needs about 2.5 GB of memory and under a minute to convert.";
+        assert_eq!(
+            check_text_in(Locale::De, source),
+            "plate.f3d benötigt etwa 2,5 GB Arbeitsspeicher und unter einer Minute für die Konvertierung."
+        );
+        assert_eq!(check_text_in(Locale::En, source), source);
     }
 
     #[test]
@@ -2655,35 +2790,54 @@ mod tests {
         }
     }
 
+    /// Whether languages.json marks the language as a draft, which may lag behind English.
+    fn is_draft(locale: Locale) -> bool {
+        let statuses: BTreeMap<String, BTreeMap<String, String>> =
+            serde_json::from_str(include_str!("../locales/languages.json")).unwrap();
+        statuses[locale.tag()]["status"] == "draft"
+    }
+
     #[test]
-    fn each_language_translates_or_lists_as_pending_every_english_id() {
+    fn each_reviewed_language_covers_the_english_ids_and_drafts_add_none() {
         let en = en();
         for (locale, done, pending) in translations() {
+            let tag = locale.tag();
+            let draft = is_draft(locale);
             let done: BTreeMap<String, Entry> = serde_json::from_str(done).unwrap();
             let pending: BTreeMap<String, String> = serde_json::from_str(pending).unwrap();
-            for id in done.keys() {
+            for id in done.keys().chain(pending.keys()) {
+                assert!(
+                    en.contains_key(id),
+                    "{tag}: {id} is not in en.json; run \
+                     python3 scripts/check-german-ui.py --drop-removed"
+                );
+            }
+            for (id, entry) in &done {
                 assert!(
                     !pending.contains_key(id),
-                    "{locale:?}: {id} is both done and pending"
+                    "{tag}: {id} is both done and pending; delete it from {tag}.pending.json"
+                );
+                assert!(
+                    !entry.text.trim().is_empty(),
+                    "{tag}: {id} is empty; write its translation in {tag}.json"
                 );
             }
-            let covered: BTreeSet<&String> = done.keys().chain(pending.keys()).collect();
-            let english: BTreeSet<&String> = en.keys().collect();
-            assert_eq!(
-                covered, english,
-                "{locale:?} does not cover the English ids"
-            );
-            for (id, entry) in &done {
-                assert_eq!(
-                    &entry.source, &en[id],
-                    "{locale:?}: {id} was translated from older English; translate it again"
-                );
-                assert!(!entry.text.trim().is_empty(), "{locale:?}: {id} is empty");
+            if draft {
+                // Missing and older translations show English until a translator updates them.
+                continue;
             }
-            for (id, english) in &pending {
+            for (id, english) in &en {
+                let entry = done.get(id);
+                assert!(
+                    entry.is_some(),
+                    "{tag}: {id} is not translated; add it to {tag}.json with its English as \
+                     \"source\""
+                );
                 assert_eq!(
-                    english, &en[id],
-                    "{locale:?}: pending {id} is not the current English"
+                    entry.map(|entry| &entry.source),
+                    Some(english),
+                    "{tag}: {id} was translated from older English; translate the new English \
+                     in {tag}.json and copy it into \"source\""
                 );
             }
         }
@@ -2693,10 +2847,11 @@ mod tests {
     fn the_built_in_catalogs_load() {
         let catalogs = catalogs();
         assert_eq!(catalogs.en.len(), Text::ALL.len());
-        assert_eq!(
-            catalogs.de.done.len() + catalogs.de.pending.len(),
-            Text::ALL.len()
-        );
+        for &locale in Locale::ALL {
+            if let Some(translation) = catalogs.translation(locale) {
+                assert!(!translation.done.is_empty(), "{locale:?} did not load");
+            }
+        }
     }
 
     #[test]
@@ -2710,10 +2865,12 @@ mod tests {
 
     #[test]
     fn a_language_shows_english_for_every_pending_id() {
-        let pending: BTreeMap<String, String> = serde_json::from_str(DE_PENDING).unwrap();
-        for &id in Text::ALL {
-            if pending.contains_key(id.id()) {
-                assert_eq!(text(Locale::De, id), text(Locale::En, id));
+        for (locale, _, pending) in translations() {
+            let pending: BTreeMap<String, String> = serde_json::from_str(pending).unwrap();
+            for &id in Text::ALL {
+                if pending.contains_key(id.id()) {
+                    assert_eq!(text(locale, id), text(Locale::En, id));
+                }
             }
         }
     }
@@ -2748,9 +2905,13 @@ mod tests {
 
     #[test]
     fn each_translation_keeps_the_placeholders_of_its_english() {
+        let en = en();
         for (locale, done, _) in translations() {
             let done: BTreeMap<String, Entry> = serde_json::from_str(done).unwrap();
             for (id, entry) in &done {
+                if en.get(id) != Some(&entry.source) {
+                    continue;
+                }
                 assert_eq!(
                     placeholders_in(&entry.text),
                     placeholders_in(&entry.source),

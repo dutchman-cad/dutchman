@@ -1,6 +1,16 @@
-"""Check German desktop catalogs and static text passed to UI widgets."""
+"""Check the desktop app's catalogs in every language and static text passed to UI widgets.
+
+    python3 scripts/check-german-ui.py                  # check
+    python3 scripts/check-german-ui.py --drop-removed   # delete translations of ids that
+                                                        # en.json no longer has
+
+A reviewed language must translate every text from the current English. A draft language may
+miss texts or keep ones made from older English: they are listed, not failures, and the app
+shows English for them.
+"""
 import json
 import re
+import sys
 from pathlib import Path
 # Tokenize comments and strings before looking for calls; punctuation in either cannot alter nesting.
 TOKEN=re.compile(r"""//[^\n]*|/\*[\s\S]*?\*/|r"[^"]*"|r(#+)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|[A-Za-z_][A-Za-z_0-9]*|\S""", re.DOTALL)
@@ -45,22 +55,24 @@ def literals(s):
 
 
 def production_source(source):
-    # Remove test-only items, preserving offsets and line numbers for diagnostics.
+    # Remove test-only items, preserving offsets and line numbers for diagnostics. The item
+    # can be a block, a statement, or a single enum variant, field, or match arm.
     ranges = []
     for match in re.finditer(r'#\[cfg\(test\)\]', source):
         depth = 0
-        opened = False
         for token in TOKEN.finditer(source, match.end()):
             value = token.group()
-            if value == '{':
+            if value in ('{', '(', '['):
                 depth += 1
-                opened = True
-            elif value == '}':
+            elif value in ('}', ')', ']'):
+                if depth == 0:
+                    ranges.append((match.start(), token.start()))
+                    break
                 depth -= 1
-                if opened and depth == 0:
+                if depth == 0 and value == '}':
                     ranges.append((match.start(), token.end()))
                     break
-            elif value == ';' and not opened:
+            elif value in (';', ',') and depth == 0:
                 ranges.append((match.start(), token.end()))
                 break
     for start, end in reversed(ranges):
@@ -69,42 +81,189 @@ def production_source(source):
 
 ROOT = Path(__file__).resolve().parents[1]
 
-def unreferenced_widget_keys(definitions, production):
-    """Do not let a reverse English lookup hide dead Text variants from the audit."""
-    keys = re.findall(
-        r'([A-Za-z_][A-Za-z_0-9]*)\s*=>\s*"(ui\.(?:audit|helper|formatted)_\d+)"',
-        definitions,
+# Texts that nothing draws since the combined update window replaced the module panel's own
+# buttons. Removing an id from here or from the code must happen in both places.
+KNOWN_UNUSED = {
+    'module_update.available',
+    'module_update.check',
+    'module_update.install',
+    'module_update.up_to_date',
+    'module_update.updated',
+}
+
+
+def declared_texts(definitions):
+    """The `(variant, id, placeholders)` rows of the `texts!` table."""
+    block = re.search(r'^texts! \{$(.*?)^\}$', definitions, re.DOTALL | re.MULTILINE)
+    rows = re.findall(
+        r'^\s*([A-Z]\w*)\s*=>\s*"([^"]+)"(?:\s*\[([^\]]*)\])?,',
+        block.group(1) if block else definitions,
+        re.MULTILINE,
     )
-    used = set(re.findall(r'\bText::([A-Za-z_][A-Za-z_0-9]*)', production))
-    return [f'{key}: Text::{variant} has no production call site'
-            for variant, key in keys if variant not in used]
+    return [(variant, key, {name.strip() for name in names.split(',') if name.strip()})
+            for variant, key, names in rows]
 
 
-def audit(root=ROOT):
-    catalogs = root / 'crates/dutchman-gui/locales'
-    en = json.loads((catalogs / 'en.json').read_text())
-    de = json.loads((catalogs / 'de.json').read_text())
+def unreferenced_keys(definitions, production, known=frozenset()):
+    """Every `Text` variant needs production code that draws it; a reverse English lookup
+    must not hide a dead one."""
+    code = ''.join(token.group() + ' ' for token in TOKEN.finditer(production)
+                   if not token.group().startswith(('//', '/*')))
+    used = set(re.findall(r'\bText : : ([A-Za-z_][A-Za-z_0-9]*)', code))
+    rows = declared_texts(definitions)
+    unused = {key for variant, key, _ in rows if variant not in used}
+    failures = [f'{key}: Text::{variant} has no production call site; draw it, or remove it '
+                'from texts! and en.json, then run '
+                'python3 scripts/check-german-ui.py --drop-removed'
+                for variant, key, _ in rows if key in unused and key not in known]
+    failures.extend(f'{key}: listed as unused, but it is drawn or gone; drop it from KNOWN_UNUSED'
+                    ' in scripts/check-german-ui.py'
+                    for key in sorted(known - unused))
+    return failures
+
+
+def placeholders(text):
+    return set(re.findall(r'\{([^{}]*)\}', text))
+
+
+def load(path):
+    def unique(pairs):
+        keys = [key for key, _ in pairs]
+        repeated = sorted({key for key in keys if keys.count(key) > 1})
+        if repeated:
+            raise ValueError(f'{path.name}: repeated ids {repeated}; keep one entry of each')
+        return dict(pairs)
+    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique)
+
+
+def catalog_failures(catalogs, definitions, notes=None):
+    """Missing, unused, stale, and mismatched texts across English and every language.
+
+    What a draft language has yet to translate goes to `notes`, not to the failures.
+    """
+    notes = [] if notes is None else notes
+    en = load(catalogs / 'en.json')
+    languages = load(catalogs / 'languages.json')
     failures = []
-    production = []
-    for key, source in en.items():
-        if key not in de or de[key]['source'] != source or not de[key]['text'].strip():
-            failures.append(f'{key}: missing current German translation')
-    for path in (root / 'crates/dutchman-gui/src').rglob('*.rs'):
+
+    rows = declared_texts(definitions)
+    ids = [key for _, key, _ in rows]
+    failures.extend(f'{key}: id used twice in texts!; give each text its own id'
+                    for key in sorted(set(ids)) if ids.count(key) > 1)
+    failures.extend(f'{key}: no English; add it to en.json'
+                    for key in sorted(set(ids) - set(en)))
+    failures.extend(f'{key}: in en.json but not in the code; add it to texts! or delete it'
+                    for key in sorted(set(en) - set(ids)))
+    for _, key, names in rows:
+        if key in en and placeholders(en[key]) != names:
+            failures.append(f'{key}: English placeholders differ from the ones listed in texts!; '
+                            'make them match')
+    failures.extend(f'{key}: empty English; write it in en.json'
+                    for key, text in en.items() if not text.strip())
+
+    files = {path.name.split('.')[0] for path in catalogs.glob('*.json')} - {'en', 'languages'}
+    failures.extend(f'{tag}: add both {tag}.json and its status in languages.json, or neither'
+                    for tag in sorted(files ^ set(languages)))
+    for tag in sorted(files & set(languages)):
+        status = languages[tag].get('status')
+        if status not in ('draft', 'reviewed'):
+            failures.append(f'{tag}: set its status in languages.json to "draft" or "reviewed"')
+        draft = status == 'draft'
+        done = load(catalogs / f'{tag}.json')
+        pending_path = catalogs / f'{tag}.pending.json'
+        pending = load(pending_path) if pending_path.exists() else {}
+        if draft and pending_path.exists():
+            failures.append(f'{tag}: drafts have no pending file; delete {tag}.pending.json')
+            pending = {}
+        failures.extend(f'{tag}: {key}: not in en.json; run '
+                        'python3 scripts/check-german-ui.py --drop-removed'
+                        for key in sorted((set(done) | set(pending)) - set(en)))
+        failures.extend(f'{tag}: {key}: both translated and pending; delete it from '
+                        f'{tag}.pending.json' for key in sorted(set(done) & set(pending)))
+        for key, source in en.items():
+            entry = done.get(key)
+            if entry is not None and not entry['text'].strip():
+                failures.append(f'{tag}: {key}: empty translation; write one in {tag}.json')
+            if key in pending:
+                if pending[key] != source:
+                    failures.append(f'{tag}: {key}: pending English is out of date; copy it from '
+                                    f'en.json into {tag}.pending.json')
+                if not draft:
+                    failures.append(f'{tag}: {key}: missing current translation; translate it in '
+                                    f'{tag}.json and delete it from {tag}.pending.json')
+            elif entry is None:
+                if draft:
+                    notes.append(f'{tag}: {key}: not translated yet')
+                else:
+                    failures.append(f'{tag}: {key}: missing translation; add it to {tag}.json with '
+                                    'its English as "source"')
+            elif entry['source'] != source:
+                if draft:
+                    notes.append(f'{tag}: {key}: translated from older English')
+                else:
+                    failures.append(f'{tag}: {key}: stale; translate the new English in '
+                                    f'{tag}.json and copy it into "source"')
+            elif placeholders(entry['text']) != placeholders(source):
+                failures.append(f'{tag}: {key}: placeholders differ from the English; keep every '
+                                f'{{name}} of it in {tag}.json')
+    return failures
+
+
+def drop_removed(catalogs):
+    """Delete the translations and pending entries of ids that en.json no longer has."""
+    en = load(catalogs / 'en.json')
+    for path in sorted(catalogs.glob('*.json')):
+        if path.name in ('en.json', 'languages.json'):
+            continue
+        entries = load(path)
+        kept = {key: entry for key, entry in entries.items() if key in en}
+        if kept != entries:
+            path.write_text(json.dumps(kept, indent=2, ensure_ascii=False) + '\n',
+                            encoding='utf-8')
+
+
+def audit(root=ROOT, notes=None):
+    catalogs = root / 'crates/dutchman-gui/locales'
+    definitions = (root / 'crates/dutchman-gui/src/i18n.rs').read_text(encoding='utf-8')
+    failures = catalog_failures(catalogs, definitions, notes)
+    production = [production_source(definitions)]
+    for path in sorted((root / 'crates/dutchman-gui/src').rglob('*.rs')):
         if 'tests' in path.parts or path.name == 'i18n.rs':
             continue
-        source = production_source(path.read_text())
+        source = production_source(path.read_text(encoding='utf-8'))
         for start, (_, value) in literals(source).items():
             if value in {'electronics', 'app', '<company>.onshape.com', '{RELEASES}/tag/{}'}:  # Source ids, a host hint, and release URLs are language-neutral.
                 continue
-            failures.append(f'{path.relative_to(root)}:{source[:start].count(chr(10))+1}: {value}')
+            failures.append(f'{path.relative_to(root)}:{source[:start].count(chr(10))+1}: {value}: '
+                            'draw it from the catalogs, not as a literal (docs/translations.md)')
         if re.search(r'\bui_text\s*\(', source):
-            failures.append(f'{path.relative_to(root)}: use an explicit Text key')
-        production.append(source)
-    definitions = (root / 'crates/dutchman-gui/src/i18n.rs').read_text()
-    failures.extend(unreferenced_widget_keys(definitions, '\n'.join(production)))
+            failures.append(f'{path.relative_to(root)}: use an explicit Text key instead of ui_text')
+        if path.name != 'tests.rs' and not path.stem.endswith('_tests'):
+            production.append(source)
+    failures.extend(unreferenced_keys(definitions, '\n'.join(production), KNOWN_UNUSED))
     return failures
 
+def main(arguments):
+    catalogs = ROOT / 'crates/dutchman-gui/locales'
+    if arguments == ['--drop-removed']:
+        drop_removed(catalogs)
+    elif arguments:
+        print(__doc__)
+        return 2
+    notes = []
+    failures = audit(notes=notes)
+    if notes:
+        print('\n'.join(notes))
+    if failures:
+        print('\n'.join(failures))
+        return 1
+    for tag, language in load(catalogs / 'languages.json').items():
+        if language['status'] == 'draft':
+            waiting = sum(note.startswith(f'{tag}: ') for note in notes)
+            print(f'{tag}: draft awaiting review, {waiting} texts to translate or update')
+    print('UI catalog and widget audit passed')
+    return 0
+
+
 if __name__ == '__main__':
-    failures = audit()
-    print('\n'.join(failures) if failures else 'German UI catalog and widget audit passed')
-    raise SystemExit(bool(failures))
+    raise SystemExit(main(sys.argv[1:]))

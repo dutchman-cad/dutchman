@@ -47,10 +47,11 @@ pub(crate) fn show(
         }
         None => snapshot.installed(id).to_owned(),
     };
-    let update = if locale == Locale::De {
-        "aktualisieren"
-    } else {
+    // English keeps a little room beside its short word.
+    let update = if locale == Locale::En {
         "Update "
+    } else {
+        i18n::text(locale, Text::UpdatesRowUpdate)
     };
     let skip = i18n::text(locale, Text::UpdatesRowSkip);
     let button_width = |ui: &egui::Ui, label: &str| {

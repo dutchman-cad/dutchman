@@ -1439,7 +1439,7 @@ impl App {
                     self.onshape_note = Some(note);
                 }
                 Message::Estimated(calls) => {
-                    let calls = dutchman::onshape::calls_text(calls);
+                    let calls = crate::i18n::calls_text(self.onshape_locale, calls);
                     self.set_transfer_caption(crate::i18n::format(
                         self.onshape_locale,
                         crate::i18n::Text::OnshapeApiEstimate,
@@ -1565,12 +1565,7 @@ impl App {
                         .filter(|source| matches!(source, crate::paste::Source::Onshape(_)))
                         .count()
                         .saturating_add(1);
-                    let calls_text = dutchman::onshape::calls_text(calls);
-                    let calls_text = if locale == i18n::Locale::De {
-                        calls_text.replace(',', ".")
-                    } else {
-                        calls_text
-                    };
+                    let calls_text = i18n::calls_text(locale, calls);
                     ui.label(i18n::format(
                         locale,
                         Text::OnshapeBatchQuestion,

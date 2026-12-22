@@ -312,14 +312,18 @@ ignore the hook. Without the variable, writes proceed normally.
 
 ### Desktop control text
 
-Keep English and German button labels and column headers within **43 Unicode characters**
+Keep button labels and column headers in every catalog language within **43 Unicode characters**
 (`str::chars().count()`, not UTF-8 bytes). The longest current
 label, the German **In CAD Lifeboat öffnen (ohne API-Schlüssel)**, is exactly 43 characters.
 The `button_and_column_header_strings_stay_within_length_budget` test in
-`crates/dutchman-gui/src/i18n.rs` checks the control inventory in both displayed languages,
-including English fallback for pending translations. Add new button and column-header IDs
+`crates/dutchman-gui/src/i18n.rs` checks the control inventory in every language,
+including English fallback for missing translations. Add new button and column-header IDs
 and every conditional label to that inventory. Placeholder names count as written in the
 catalog; user data, such as design names and formatted counts, can be longer.
+
+When you add or reword English, translate it in every `reviewed` language (today: German).
+A `draft` language never fails your change: the check lists what it lacks, and the app shows
+English there. See [docs/translations.md](docs/translations.md).
 
 Keep labels concise instead of raising the budget to make a failing test pass. A character
 budget is an early warning, not a pixel-width guarantee: review English and German screenshots
