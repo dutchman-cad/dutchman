@@ -2,6 +2,7 @@
 mod assembly;
 mod bodies;
 mod generate;
+mod loops;
 mod prefix;
 mod revolve;
 mod rows;
