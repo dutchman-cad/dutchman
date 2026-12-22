@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 #[cfg(test)]
 use crate::Format;
 use crate::{Error, Model, Progress, Report, Severity};
+pub(crate) use archive::failure as bundle_failure;
 use archive::Bundle;
 
 type Mapping<T> = Result<T, String>;
@@ -118,15 +119,21 @@ impl History {
             let rows = self.arena(name);
             let mut records = Vec::with_capacity(rows.len());
             for row in rows {
-                let identity = cadmpeg_ir::ids::Identity::try_from(
-                    row.get("id")
-                        .and_then(Value::as_str)
-                        .ok_or("a history row has no id")?,
-                )
-                .map_err(|error| error.to_string())?;
-                let Value::Object(fields) = row.clone() else {
+                let row_id = row
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or("a history row has no id")?;
+                let identity =
+                    cadmpeg_ir::ids::Identity::try_from(format!("{row_id}-native-history"))
+                        .map_err(|error| error.to_string())?;
+                let Value::Object(mut fields) = row.clone() else {
                     return Err("a history row is not an object".into());
                 };
+                fields.remove("id");
+                fields.insert(
+                    "dutchman_history_id".into(),
+                    Value::String(row_id.to_owned()),
+                );
                 records.push(
                     cadmpeg_ir::native::NativeRecord::new(identity, fields)
                         .map_err(|error| error.to_string())?,

@@ -105,7 +105,7 @@ field. Whole-boundary projection recovers traversal from connected geometry and
 hole membership; direction flags belong only to the projected model view.
 
 Synthetic snapshot responses must include the tables emitted by `snapshot.fs`:
-`entityIds`, `entities`, `createdBy`, `variables`, and `sketchPlanes`, along with
+`entityIds`, `entities`, `featureCreations`, `variables`, and `sketchPlanes`, along with
 `schemaVersion`. Empty tables are explicit; missing tables test snapshot refusal.
 Keep these mocks on public offline conversion, including incomplete-plane cases.
 
@@ -145,3 +145,9 @@ Shared writer loft fixtures can state a direct region reference or wrap it as a
 profile (optionally planar). Preserve the reference tag while translating both
 forms: selected regions must not become whole-sketch picks. Native sweep refusal
 tests assert the typed selection diagnostic, retaining the blocked-feature checks.
+
+Established-reader replay fixtures call `read_onshape_in_tree` explicitly: a successful
+codec read may retain native variable operations or omit historical hole topology.
+Public-route admission tests remain separate. Typed thin-wall writer fixtures translate
+edited model rows into a complete design timeline and discard the native history cache
+before changing the typed output; a lone extrusion row is not a complete sketch history.

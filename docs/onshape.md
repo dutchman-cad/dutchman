@@ -3,14 +3,15 @@
 Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
 design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
 legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
-Malformed containers and resource limits do not trigger that fallback. Unsupported individual
-features remain named native operations; they do not switch the entire bundle to the legacy reader.
+The fallback also applies when the codec reports incomplete rollback boundaries or an
+unsupported history operand: those histories need the established reader’s producer and
+required-control checks. The codec’s typed source history remains available for diagnosis
+and inspection while the fallback history drives conversion. Malformed containers and resource limits do not trigger that fallback.
+Unsupported individual features remain named native operations.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
-existing `.onshape-bundle` to convert it offline. **Assembly** links can be fetched,
-but assembly bundle conversion is not supported yet. For placed assembly geometry,
-request the optional assembly STEP and convert that file separately; it supplies
-geometry without Onshape feature history or mates.
+existing `.onshape-bundle` to convert it offline. Bundles fetched from **Assembly** links
+convert with each instance at its saved position; mates are not supported yet.
 
 In the desktop app, choose **Connect Onshape** (or **Onshape connected ✓**), then
 paste the tab's browser address. The panel first offers **Export without an API key
@@ -44,7 +45,7 @@ access, and making a bundle (`dutchman onshape fetch` or the app) still happens 
 SolidCraft.
 
 If a bundle download is cut off, Dutchman names the missing or incomplete ZIP header
-or directory. A bundle without its manifest reports `manifest.json is missing`.
+or directory and keeps the bundle reader's diagnostic. A bundle without its manifest reports `manifest.json is missing`.
 Download the bundle again with `dutchman onshape fetch` using the same Part Studio
 link, then convert the new bundle.
 
@@ -55,7 +56,7 @@ Sketch-only bundles omit STEP and convert to a design with sketches. Older fetch
 Part Studio sketch-information response. New fetches use the shared FeatureScript
 snapshot described below. Features and bodydetails remain raw REST responses.
 The reader accepts stored and deflated members, without
-extracting them to disk. Assemblies are not supported yet. A manifest with several Part Studio elements must
+extracting them to disk. A manifest with several Part Studio elements and no assembly must
 name its root with `root_element`; conversion starts with that studio.
 
 A Part Studio with several parts converts as one design holding every part as a
