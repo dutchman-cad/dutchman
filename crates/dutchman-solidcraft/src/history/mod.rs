@@ -4941,6 +4941,14 @@ fn operation(feature: &Value) -> &Value {
     operation_enum(feature).get("value").unwrap_or(&Value::Null)
 }
 
+/// Whether `state` is `feature`'s own input. A state that a selection pins is another position,
+/// stored beside it under the same feature.
+fn own_input_state(state: &Value, feature: &Value) -> bool {
+    state.get("input_of").is_some()
+        && state.get("input_of") == feature.get("id")
+        && state.get("selection_at").is_none()
+}
+
 fn operation_kind(feature: &Value) -> Option<&str> {
     operation_enum(feature).get("kind").and_then(Value::as_str)
 }

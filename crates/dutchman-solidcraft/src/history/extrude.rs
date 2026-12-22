@@ -42,9 +42,40 @@ pub(super) fn boolean_targets(
             "{REASON} before SolidCraft 0.44.0; choose a newer target"
         ));
     }
+    if let Some(names) = held_names(feature, selection, ctx) {
+        return Ok(Some(names));
+    }
     super::modify::body_names(feature, selection, ctx)
         .map(Some)
         .map_err(|why| format!("{REASON}: {why}"))
+}
+
+/// The names of an input selection whose every body an earlier feature named by the id the
+/// input state holds it by, as a design-layer state does. `None` leaves the selection to the
+/// matching of states that hold bodies by ids of their own.
+fn held_names(feature: &Value, selection: &Value, ctx: &Context) -> Option<Vec<String>> {
+    if selection.get("kind")?.as_str()? != "historical" {
+        return None;
+    }
+    let state = ctx.row(
+        "feature_input_topologies",
+        selection.pointer("/value/state")?.as_str()?,
+    )?;
+    if state.get("input_of")? != feature.get("id")? {
+        return None;
+    }
+    let held = state.get("bodies")?.as_array()?;
+    let selected = selection
+        .pointer("/value/bodies")?
+        .as_array()
+        .filter(|ids| !ids.is_empty() && ids.len() <= 256)?;
+    if !selected.iter().all(|id| held.contains(id)) {
+        return None;
+    }
+    let bodies = json!({"kind": "bodies", "value": selected});
+    let names = super::modify::body_names(feature, &bodies, ctx).ok()?;
+    let distinct: std::collections::BTreeSet<_> = names.iter().collect();
+    (distinct.len() == names.len()).then_some(names)
 }
 
 /// Maps an extrude feature whose operation is `definition`.
@@ -212,7 +243,7 @@ pub(crate) fn map(
         }
         let mut states = states
             .iter()
-            .filter(|state| state.get("input_of") == feature.get("id"));
+            .filter(|state| super::own_input_state(state, feature));
         let state = states.next().ok_or("through-next extrude is not supported yet without stored input face geometry; cadmpeg must supply the feature's input topology")?;
         if states.next().is_some() {
             return Err("through-next extrude input topology is not uniquely resolved".to_owned());
@@ -1389,6 +1420,30 @@ fn mm(length: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_boolean_targets_resolve_states_that_hold_final_body_ids() {
+        let held = ["test:brep:body#0", "test:brep:body#1"];
+        let model = json!({"feature_input_topologies":[
+            {"id":"input","input_of":"consumer","bodies":held}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_44_0;
+        ctx.named_bodies.extend([
+            (held[0].into(), "Body A".into()),
+            (held[1].into(), "Body B".into()),
+        ]);
+        let definition = json!({"targets":{"kind":"historical","value":{
+            "state":"input","bodies":[held[1]]}}});
+        let consumer = json!({"id":"consumer","ordinal":3});
+        assert_eq!(
+            boolean_targets(&consumer, &definition, &ctx).unwrap(),
+            Some(vec!["Body B".into()])
+        );
+        // Another feature's state, and a body no earlier feature named, prove nothing.
+        assert!(boolean_targets(&json!({"id":"other","ordinal":3}), &definition, &ctx).is_err());
+        ctx.named_bodies.truncate(1);
+        assert!(boolean_targets(&consumer, &definition, &ctx).is_err());
+    }
 
     #[test]
     fn scoped_boolean_targets_preserve_the_other_body() {

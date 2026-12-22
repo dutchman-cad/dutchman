@@ -992,6 +992,7 @@ topology retains operation types and dimensions for the history mapper to report
 
 Extrude and revolve joins, cuts, and intersections can name a strict subset of their
 input bodies on SolidCraft 0.44 and newer. Each selected body must resolve through the
-shared input-state proof to an earlier named replay body. Missing or ambiguous input
+shared input-state proof to an earlier named replay body. A state that holds bodies by
+the ids earlier features output them under is matched by id. Missing or ambiguous input
 states and unresolved body names stop the history with a reason; older targets keep
 the original geometry. Selecting the complete input set keeps the previous mapping.
