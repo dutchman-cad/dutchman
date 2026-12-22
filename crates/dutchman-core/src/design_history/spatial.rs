@@ -52,7 +52,11 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
         .map(|r| constraint_row(r, id, &ids))
         .collect::<Result<Vec<_>, _>>()?;
     for constraint in &constraints {
-        if constraint.pointer("/definition/kind").and_then(Value::as_str) == Some("fixed") {
+        if constraint
+            .pointer("/definition/kind")
+            .and_then(Value::as_str)
+            == Some("fixed")
+        {
             let target = constraint
                 .pointer("/definition/entity")
                 .and_then(Value::as_str);

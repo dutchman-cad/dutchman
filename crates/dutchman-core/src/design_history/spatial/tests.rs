@@ -182,7 +182,9 @@ fn fixed_relations_keep_only_proven_solved_entities() {
     source["spatial_sketch_entities"][0]["definition"] = json!({
         "kind":"defined","value":{"form":{"kind":"native","value":"Curve"}}
     });
-    assert!(project(&source, "s").unwrap_err().contains("solved geometry"));
+    assert!(project(&source, "s")
+        .unwrap_err()
+        .contains("solved geometry"));
     source["spatial_sketch_constraints"][0]["relation"]["value"]["of"]["value"] = json!("missing");
     assert!(project(&source, "s").is_err());
 }
