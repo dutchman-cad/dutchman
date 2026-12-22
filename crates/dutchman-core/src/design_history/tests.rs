@@ -4135,8 +4135,8 @@ fn open_cut_sides_reach_the_projected_row() {
         project(&mut ir, &mut report).unwrap();
         let cut_row = rows(&ir)
             .into_iter()
-            .find(|r| operation(r)["open_side"] == side)
+            .find(|r| operation(r)["value"]["open_side"] == side)
             .unwrap();
-        assert_eq!(operation(&cut_row)["op"], "cut");
+        assert_eq!(operation(&cut_row)["value"]["op"], "cut");
     }
 }
