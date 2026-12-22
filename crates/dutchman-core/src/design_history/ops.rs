@@ -672,6 +672,34 @@ fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<V
     ))
 }
 
+/// `output` without its target list, when the input state cannot prove the list and every pick
+/// names a body only by the feature that made it. The writer resolves those from the design
+/// record or refuses the extrude; it never applies them to every body.
+fn without_writer_targets(output: &Value, feature: &str, plan: &Plan) -> Option<Value> {
+    let targets = output.pointer("/boolean/targets")?;
+    let picks = targets.pointer("/picks/value")?.as_array()?;
+    let by_producer = |pick: &Value| {
+        super::pick::states_only(pick, super::pick::NAME_AND_WITNESS)
+            && pick
+                .get("target")
+                .is_some_and(|target| super::body::topology_target(target, "body"))
+    };
+    if kind(targets) != Some("selected")
+        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || picks.is_empty()
+        || !picks.iter().all(by_producer)
+        || boolean_subset(output, feature, plan).is_ok()
+    {
+        return None;
+    }
+    let mut output = output.clone();
+    output
+        .get_mut("boolean")?
+        .as_object_mut()?
+        .remove("targets");
+    Some(output)
+}
+
 // Keep proof collection and its sole reader on the same exact output contract.
 pub(super) fn reads_join_proof(output: &Value) -> bool {
     output
@@ -1299,6 +1327,8 @@ fn extrude(
             row.insert("direction".to_owned(), json!({"kind": "unresolved"}));
         }
     }
+    let by_writer = without_writer_targets(output, feature, plan);
+    let output = by_writer.as_ref().unwrap_or(output);
     row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
     if let Some(targets) = boolean_subset(output, feature, plan)? {
         row.insert("targets".into(), targets);
@@ -3442,6 +3472,35 @@ mod boolean_target_tests {
         assert!(extrude_op(&output, "consumer", &plan)
             .unwrap_err()
             .contains("ambiguous"));
+    }
+
+    #[test]
+    fn only_unproven_picks_by_producer_are_left_to_the_writer() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        plan.input_topologies
+            .push(json!({"id":"input","input_of":"consumer",
+            "bodies":["test:geometry:body#1","test:geometry:body#2"]}));
+        let output = |pick: Value| {
+            json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[pick]}}}})
+        };
+        let producer = json!({"kind":"feature_result","value":"test:design:feature#producer"});
+        let left =
+            without_writer_targets(&output(json!({"target":producer})), "consumer", &plan).unwrap();
+        assert_eq!(left["boolean"].get("targets"), None);
+        assert_eq!(extrude_op(&left, "consumer", &plan).unwrap(), "cut");
+        for pick in [
+            json!({"target":{"kind":"native","value":{}}}),
+            json!({"target":producer,"context":{}}),
+            json!({"target":producer,"resolved":[{"kind":"body","value":"test:geometry:body#1"}]}),
+        ] {
+            assert_eq!(
+                without_writer_targets(&output(pick), "consumer", &plan),
+                None
+            );
+        }
     }
 }
 

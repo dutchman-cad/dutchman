@@ -991,7 +991,7 @@ picks, missing members, and ambiguous matches retain their refusal. Missing inpu
 topology retains operation types and dimensions for the history mapper to report.
 
 Extrude and revolve joins, cuts, and intersections can name a strict subset of their
-input bodies on SolidCraft 0.44 and newer. Each selected body must resolve through the
+input bodies on SolidCraft 0.59 and newer. Each selected body must resolve through the
 shared input-state proof to an earlier named replay body. A state that holds bodies by
 the ids earlier features output them under is matched by id. Missing or ambiguous input
 states and unresolved body names stop the history with a reason; older targets keep

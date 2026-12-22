@@ -409,7 +409,8 @@ impl<'a> Trial<'a> {
             }
             Ok(_) => return None,
         };
-        // An inferred scope cannot override the source's explicit historical targets.
+        // Target bodies the typed record states win: an inferred scope that names other
+        // bodies is not tried, leaving the trial without a scope or the ordinary mapping.
         if let (Some(targets), Some(stored)) = (targets, mapped.get("targets")) {
             if *stored != json!(targets) {
                 return None;
