@@ -95,7 +95,10 @@ fn normalize(
     readable(operation)?;
     if let Some(options) = operation.get("native_options").and_then(Value::as_object) {
         for (key, option) in options {
-            let local = key.rsplit(':').next().unwrap_or(key);
+            // Only Inventor's end controls have an established meaning.
+            let Some(local) = key.strip_prefix("inventor:") else {
+                continue;
+            };
             if matches!(local, "flat_start" | "flat_end") {
                 if kind(option) != Some("bool")
                     || payload(option).get("kind").and_then(Value::as_str) != Some("literal")
@@ -105,8 +108,13 @@ fn normalize(
                         "helix {local} is on or unread and is not supported yet"
                     ));
                 }
-            } else if local.contains("angle") && (local.contains("start") || local.contains("end"))
-            {
+            } else if matches!(
+                local,
+                "start_transition_angle"
+                    | "start_flat_angle"
+                    | "end_transition_angle"
+                    | "end_flat_angle"
+            ) {
                 if kind(option) != Some("angle") || binder.number(payload(option)) != Ok(0.0) {
                     return Err(format!(
                         "helix {local} is non-zero or unread and is not supported yet"
