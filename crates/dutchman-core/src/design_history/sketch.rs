@@ -152,6 +152,14 @@ impl<'a> Sketches<'a> {
         let edges = boundary
             .as_array()
             .ok_or("the selected boundary is not stated")?;
+        if edges.iter().any(|edge| {
+            text(edge, "entity")
+                .and_then(|id| self.entity(id))
+                .and_then(|entity| entity.get("definition"))
+                .is_some_and(|definition| form_name(definition) == "sldprt:text")
+        }) {
+            return Err("the sketch contains text, which is not projected yet".into());
+        }
         let is_point = |edge: &Value| {
             text(edge, "entity")
                 .and_then(|id| self.entity(id))
@@ -245,9 +253,25 @@ impl<'a> Sketches<'a> {
                 self.clean_region(sketch, region)?;
             } else if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch") {
                 let boundary = self.solid_boundary(sketch);
-                let filtered = self.curve_boundary(sketch, &boundary)?;
+                // Only exact native helper forms may be omitted from a whole-sketch
+                // pick. An explicit entity pick must retain its stated operand.
+                let curves = self.without_helpers(sketch, &boundary);
+                let filtered = self.curve_boundary(sketch, &curves)?;
+                if filtered.as_array().into_iter().flatten().any(|edge| {
+                    text(edge, "entity")
+                        .and_then(|id| self.entity(id))
+                        .is_some_and(unsolved)
+                }) {
+                    return Err("a boundary curve has no solved geometry".into());
+                }
                 if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
-                    self.prove_curve_boundary(sketch, &filtered)?;
+                    if let Err(reason) = self.prove_curve_boundary(sketch, &filtered) {
+                        // Before point filtering, whole-sketch picks reached the writer
+                        // unchanged. Preserve that behavior for closed arrangements such
+                        // as dividing diagonals or separate rings, never missing geometry.
+                        self.require_closed_arrangement(sketch, &filtered, reason)?;
+                        continue;
+                    }
                     *pick = json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,
                         "region":{"outer":filtered,"holes":[]}}}});
                 }
@@ -273,6 +297,98 @@ impl<'a> Sketches<'a> {
             );
         }
         fragments::whole_ring(boundary, &geometries, false)
+    }
+
+    /// Remove only native helpers whose identity and roles prove they bound no area.
+    fn without_helpers(&self, sketch: &str, boundary: &Value) -> Value {
+        let keep = |edge: &&Value| {
+            let Some(entity) = text(edge, "entity").and_then(|id| self.entity(id)) else {
+                return true;
+            };
+            let Some(definition) = entity.get("definition") else {
+                return true;
+            };
+            if !unsolved(entity) {
+                return true;
+            }
+            match form_name(definition) {
+                "creo:saved_dummy" => false,
+                "creo:point" => {
+                    let harmless = match entity.get("roles") {
+                        None => true,
+                        Some(Value::Array(roles)) => roles.iter().all(|role| {
+                            matches!(role.get("role").and_then(kind), Some("start" | "end"))
+                                && text(role, "of").and_then(|id| self.entity(id)).is_some_and(
+                                    |owner| {
+                                        text(owner, "sketch") == Some(sketch)
+                                            && owner.get("construction").and_then(Value::as_bool)
+                                                == Some(true)
+                                    },
+                                )
+                        }),
+                        _ => false,
+                    };
+                    !harmless
+                }
+                _ => true,
+            }
+        };
+        json!(boundary
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(keep)
+            .collect::<Vec<_>>())
+    }
+
+    /// Compatibility fallback for fully solved closed line/circle arrangements.
+    fn require_closed_arrangement(
+        &self,
+        sketch: &str,
+        filtered: &Value,
+        reason: String,
+    ) -> Result<(), String> {
+        if filtered
+            .as_array()
+            .is_none_or(|edges| edges.is_empty() || edges.len() > 4096)
+        {
+            return Err(reason);
+        }
+        let mut endpoints = Vec::new();
+        for edge in filtered.as_array().into_iter().flatten() {
+            let row = text(edge, "entity")
+                .and_then(|id| self.entity(id))
+                .ok_or("a boundary curve is missing")?;
+            let row = entity_row(row, sketch)?.ok_or("a boundary curve has no solved geometry")?;
+            let geometry = row
+                .get("geometry")
+                .ok_or("a boundary curve has no geometry")?;
+            match text(geometry, "kind") {
+                Some("circle") => {}
+                Some("line") => {
+                    endpoints.push(
+                        geometry
+                            .get("start")
+                            .ok_or("a boundary curve has no start")?
+                            .clone(),
+                    );
+                    endpoints.push(
+                        geometry
+                            .get("end")
+                            .ok_or("a boundary curve has no end")?
+                            .clone(),
+                    );
+                }
+                _ => return Err(reason),
+            }
+        }
+        if endpoints
+            .iter()
+            .any(|point| endpoints.iter().filter(|other| *other == point).count() < 2)
+        {
+            return Err(reason);
+        }
+        Ok(())
     }
 
     fn solid_boundary(&self, sketch: &str) -> Value {
@@ -819,23 +935,20 @@ impl Sketches<'_> {
                 }
             }
         }
-        if boundaries.is_empty()
-            && self.entities.get(sketch).into_iter().flatten().any(|e| {
-                e.get("construction").and_then(Value::as_bool) != Some(true)
-                    && entity_row(e, sketch).ok().flatten().is_some_and(|row| {
-                        row.pointer("/geometry/kind").and_then(Value::as_str) == Some("point")
-                    })
-            })
-        {
+        if boundaries.is_empty() {
             let boundary = self.solid_boundary(sketch);
-            if let Ok(filtered) = self.curve_boundary(sketch, &boundary) {
+            let helpers_removed = self.without_helpers(sketch, &boundary);
+            let Ok(filtered) = self.curve_boundary(sketch, &helpers_removed) else {
+                return boundaries;
+            };
+            if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
                 if self.prove_curve_boundary(sketch, &filtered).is_ok() {
                     if let Some(ring) = self.whole_boundary(sketch, &filtered, false) {
                         boundaries.push(ring);
                     }
                 }
+                return boundaries;
             }
-            return boundaries;
         }
         // A closed curve supplies its own whole boundary even when no consumer
         // has a resolved region. The writer still proves nesting and uniqueness
@@ -2007,6 +2120,142 @@ mod curve_kind_audit_tests {
                 sketches.retraced_outline("s", &boundary).is_some(),
                 accepted
             );
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod native_helper_tests {
+    use super::*;
+
+    fn selected(mut entities: Vec<Value>, form: &str) -> Result<Value, String> {
+        entities.push(
+            json!({"id":"helper", "sketch":super::super::tests::sketch_id(1),
+            "construction":false,"roles":[],"definition":{"kind":"defined","value":{
+                "form":{"kind":"native","value":form},"solved":null}}}),
+        );
+        let design = json!({"sketch_entities":entities});
+        Sketches::new(&design).profile_selection(
+            &json!({"picks":{"kind":"named","value":[{"target":{"kind":"sketch",
+                "value":super::super::tests::sketch_id(1)}}]}}),
+            &super::super::tests::sketch_id(1),
+        )
+    }
+
+    #[test]
+    fn whole_sketch_helpers_require_a_closed_solved_outline() {
+        let (_, rectangle) = super::super::tests::square_sketch(1, 1);
+        let mut circle = rectangle[0].clone();
+        circle["definition"] = json!({"kind":"free","value":{"kind":"circle","value":{
+            "center":{"u":0.,"v":0.},"radius":3.}}});
+        for helper in ["creo:saved_dummy", "creo:point"] {
+            for outline in [rectangle.clone(), vec![circle.clone()]] {
+                let selection = selected(outline, helper).unwrap();
+                assert_eq!(
+                    selection["picks"]["value"][0]["target"]["kind"],
+                    "sketch_region"
+                );
+            }
+            let mut unsolved = rectangle.clone();
+            unsolved[0]["definition"] = json!({"kind":"defined","value":{
+                "form":{"kind":"native","value":"creo:line"},"solved":null}});
+            assert!(selected(unsolved, helper)
+                .unwrap_err()
+                .contains("no solved geometry"));
+            assert!(selected(rectangle.iter().skip(1).cloned().collect(), helper).is_err());
+        }
+        assert!(selected(rectangle.clone(), "creo:unknown").is_err());
+        // A point forces proof of the remaining unknown operand too.
+        let mut with_point = rectangle.clone();
+        let mut point = rectangle[0].clone();
+        point["id"] = json!("point");
+        point["definition"] = json!({"kind":"free","value":{
+            "kind":"point","value":{"u":0.,"v":0.}}});
+        with_point.push(point);
+        assert!(selected(with_point.clone(), "creo:unknown")
+            .unwrap_err()
+            .contains("no solved geometry"));
+        assert_eq!(
+            selected(with_point, "sldprt:text").unwrap_err(),
+            "the sketch contains text, which is not projected yet"
+        );
+    }
+    #[test]
+    fn dividing_lines_and_separate_rings_keep_whole_sketch_selection() {
+        let (_, rectangle) = super::super::tests::square_sketch(1, 1);
+        let mut divided = rectangle.clone();
+        for (id, start, end) in [("d1", (0., 0.), (10., 10.)), ("d2", (10., 0.), (0., 10.))] {
+            let mut line = rectangle[0].clone();
+            line["id"] = json!(id);
+            line["construction"] = json!(false);
+            line["definition"]["value"]["value"] = json!({
+                "start":{"u":start.0,"v":start.1},"end":{"u":end.0,"v":end.1}});
+            divided.push(line);
+        }
+        let original = super::super::tests::whole_sketch(1)["picks"].clone();
+        assert_eq!(
+            selected(divided.clone(), "creo:point").unwrap()["picks"],
+            original
+        );
+        divided[0]["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"},"solved":null}});
+        assert!(selected(divided, "creo:point").is_err());
+        let mut separate = rectangle.clone();
+        for (i, mut line) in rectangle.into_iter().enumerate() {
+            line["id"] = json!(format!("other{i}"));
+            for endpoint in ["start", "end"] {
+                let u = line["definition"]["value"]["value"][endpoint]["u"]
+                    .as_f64()
+                    .unwrap();
+                line["definition"]["value"]["value"][endpoint]["u"] = json!(u + 30.);
+            }
+            separate.push(line);
+        }
+        assert_eq!(selected(separate, "creo:point").unwrap()["picks"], original);
+    }
+
+    #[test]
+    fn native_points_must_only_reference_construction_endpoints() {
+        let (_, mut entities) = super::super::tests::square_sketch(1, 1);
+        let mut point = json!({"id":"point", "sketch":super::super::tests::sketch_id(1),
+            "definition":{"kind":"defined","value":{"form":{"kind":"native",
+                "value":"creo:point"},"solved":null}},
+            "roles":[{"of":entities[0]["id"],"role":{"kind":"start"}}]});
+        entities.push(point.clone());
+        assert!(selected(entities.clone(), "creo:saved_dummy").is_err());
+        let _ = entities.pop();
+        let mut axis = entities[0].clone();
+        axis["id"] = json!("axis");
+        axis["construction"] = json!(true);
+        axis["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"},"solved":null}});
+        point["roles"][0]["of"] = json!("axis");
+        entities.extend([axis, point]);
+        assert!(selected(entities, "creo:saved_dummy").is_ok());
+    }
+    #[test]
+    fn projected_loop_table_uses_the_same_helper_filter_as_selection() {
+        let (sketch, rectangle) = super::super::tests::square_sketch(1, 1);
+        let mut circle = rectangle[0].clone();
+        circle["definition"] = json!({"kind":"free","value":{"kind":"circle","value":{
+            "center":{"u":0.,"v":0.},"radius":3.}}});
+        for mut entities in [rectangle, vec![circle]] {
+            entities.push(
+                json!({"id":"helper", "sketch":super::super::tests::sketch_id(1),
+                "definition":{"kind":"defined","value":{
+                    "form":{"kind":"native","value":"creo:point"}}},"roles":[]}),
+            );
+            let design = json!({"sketches":[sketch],"sketch_entities":entities});
+            let sketches = Sketches::new(&design);
+            assert_eq!(
+                sketches
+                    .boundaries(&super::super::tests::sketch_id(1))
+                    .len(),
+                1
+            );
+            let (row, _, _) = sketches.build(&super::super::tests::sketch_id(1)).unwrap();
+            assert_eq!(row["profiles"].as_array().unwrap().len(), 1);
         }
     }
 }
