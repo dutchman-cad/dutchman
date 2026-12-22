@@ -656,35 +656,39 @@ pub struct Seen {
     pub name: String,
     pub version: Option<semver::Version>,
     pub path: PathBuf,
-    /// Why its `info` could not be read, when it could not.
+    /// Why its version is not known, when it is not.
     pub problem: Option<String>,
 }
 
-/// The module name in a program's file name (`dutchman-<name>` and, on Windows, `.exe`).
-pub fn program_name(path: &Path) -> Option<String> {
-    let file = path.file_name()?.to_str()?;
-    let file = file.strip_suffix(".exe").unwrap_or(file);
-    let name = file.strip_prefix("dutchman-")?;
-    module_host::valid_name(name).then(|| name.to_owned())
-}
-
-/// What `installed` found, as the names and versions this file works with.
-pub fn seen(installed: &[module_host::Installed]) -> Vec<Seen> {
-    installed
-        .iter()
-        .filter_map(|found| match &found.info {
-            Ok(info) => Some(Seen {
-                name: info.name.clone(),
-                version: Some(info.version.clone()),
-                path: found.path.clone(),
-                problem: None,
-            }),
-            Err(why) => Some(Seen {
-                name: program_name(&found.path)?,
-                version: None,
-                path: found.path.clone(),
-                problem: Some(why.clone()),
-            }),
+/// The modules in `folder`, without starting any: what we recorded when we installed one, as long
+/// as the program is still that one. Of any other program only the name is known.
+pub fn found_in(folder: &Path) -> Vec<Seen> {
+    let records = read_records(folder);
+    module_host::programs_in(folder)
+        .into_iter()
+        .map(|(name, path)| {
+            let record = records.iter().find(|record| record.name == name);
+            let same = record.is_some_and(|record| {
+                module_package::sha256_file(&path, MAX_PROGRAM)
+                    .is_ok_and(|(hash, _)| hash == record.sha256)
+            });
+            let version = record
+                .filter(|_| same)
+                .and_then(|record| semver::Version::parse(&record.version).ok());
+            let problem = match (record, same) {
+                (None, _) => Some("we did not install it, so we do not know its version"),
+                (Some(_), false) => {
+                    Some("it changed since we installed it, so we do not know its version")
+                }
+                (Some(_), true) if version.is_none() => Some("its version was not recorded"),
+                (Some(_), true) => None,
+            };
+            Seen {
+                name,
+                version,
+                path,
+                problem: problem.map(str::to_owned),
+            }
         })
         .collect()
 }
