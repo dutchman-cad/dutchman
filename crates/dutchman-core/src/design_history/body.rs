@@ -409,6 +409,21 @@ fn feature_body<'a>(
     Ok(body)
 }
 
+/// Admits the one source record that lists the bodies of a selection, beside picks that name each
+/// of them. Any other record statement is refused.
+fn one_source_record(selection: &Value) -> Result<(), String> {
+    let Some(records) = selection.get("native").filter(|v| super::ops::stated(v)) else {
+        return Ok(());
+    };
+    if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+        return Err("its body selection states only a source record, which is not read".into());
+    }
+    match records.as_array().map(Vec::as_slice) {
+        Some([Value::String(record)]) if !record.trim().is_empty() => Ok(()),
+        _ => Err("its body selection does not state exactly one source record".into()),
+    }
+}
+
 /// Resolve operands against the consumer's exact stored evaluation. Native text is
 /// provenance; only resolved topology or an edge/face witness can prove ownership.
 pub(super) fn input_bodies(
@@ -416,7 +431,8 @@ pub(super) fn input_bodies(
     feature: &str,
     plan: &Plan,
 ) -> Result<Vec<String>, String> {
-    super::ops::refuse_stated(value, &["at", "picks"], &[])?;
+    super::ops::refuse_stated(value, &["at", "picks", "native"], &[])?;
+    one_source_record(value)?;
     let mut states = plan
         .input_topologies
         .iter()
