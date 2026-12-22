@@ -1,13 +1,23 @@
 # Translating the desktop app
 
-The desktop app has English and German catalogs. German covers every `Text` key,
-including update, privacy, Onshape, Fusion export, diagnosis, and reporting dialogs.
+The desktop app has English and German catalogs, and a first draft in French that
+awaits review by native speakers (see [Draft languages](#draft-languages)). German covers every
+`Text` key, including update, privacy, Onshape, Fusion export, diagnosis, and reporting dialogs.
 The conversion page uses the catalogs for its controls, file dialogs, headings,
 buttons, and tooltips. Product and format names remain unchanged. Numeric values
-use decimal commas in German; file names, paths, URLs, and version strings do not.
-Choose German with `DUTCHMAN_LANGUAGE=de`. A region after it, as in `de-AT`, selects German
-too. Without the variable the app is in English: the system's language (`LANG`) does not choose
-one.
+use decimal commas in German and French; file names, paths, URLs, and version
+strings do not.
+
+## Choosing a language
+
+Set `DUTCHMAN_LANGUAGE` to `de` or `fr`. A region after it, as in `de-AT` or `fr-CA`,
+selects the same language. Without the variable the app is in English: the system's
+language (`LANG`) does not choose one. Where this page says that German shows an entry or a
+dialog, the other languages do the same from their own catalogs.
+
+Each language also has its own list wording ("A, B und C", "A, B et C"), thousands
+separator for Onshape API call counts, and estimate units (French writes Go and Mo). French sets
+a no-break space before `:`, `;`, `?`, and `!`, and inside « ».
 
 Messages supplied by the converter, operating system, external programs, and report
 service retain their supplied language. The Discord bot message also stays English
@@ -112,6 +122,51 @@ In `<tag>.json`, give the id the current English as `source` and your translatio
 `python3 scripts/check-german-ui.py` lists what a draft has yet to translate or update. A
 reviewed language takes translations only from people who speak it; please don't submit
 unreviewed machine translation to one.
+
+## Draft languages
+
+A draft language is a complete or partial first translation that no native speaker has reviewed
+yet. It may have been written without one, so expect wrong terms and unnatural sentences.
+`languages.json` marks it `"status": "draft"`, the app offers it only through
+`DUTCHMAN_LANGUAGE`, and it may lag behind the English: a missing or older translation is
+listed by the check, never a failure.
+
+French is a draft. It addresses the reader as *vous*, and keeps product names, format names,
+and the menu names of other programs as written.
+
+| English | French |
+| --- | --- |
+| design | conception |
+| part | pièce |
+| body | corps |
+| feature, feature history | fonction, historique des fonctions |
+| sketch | esquisse |
+| joint | liaison |
+| mate | contrainte |
+| assembly | assemblage |
+| add-in | complément |
+| circuit board | circuit imprimé, carte |
+| output folder | dossier de sortie |
+| report (noun) | rapport |
+| settings | paramètres |
+| update | mise à jour, mettre à jour |
+| count (statistics) | décompte |
+| direct message | message privé |
+
+To review a draft as a native speaker:
+
+1. Run the app with `DUTCHMAN_LANGUAGE=fr` and go through the windows you can reach.
+2. Read the whole of `<tag>.json`, including the messages you cannot easily reach. Each entry
+   shows the English beside the translation.
+3. Correct what is wrong, translate what `python3 scripts/check-german-ui.py` lists for the
+   language, and update the glossary above if you change a term.
+4. Run the check again and open a pull request that says you speak the language and have read
+   every entry.
+
+A language stops being a draft when a native speaker has done this, the check lists nothing for
+it, and we merge the change that sets its status to `reviewed`. From then on it follows the
+same rules as German: every text translated from the current English, and translations only
+from people who speak it.
 
 ## Checks
 

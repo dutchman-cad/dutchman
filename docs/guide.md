@@ -1918,7 +1918,7 @@ checking duration is available. It uses the format's size-based loading and hist
 replay model; complex surfaces and a busy machine can take substantially longer.
 When the checking duration cannot be estimated, the estimate says so explicitly.
 The desktop shows conversion time separately from an unknown check duration, with
-localized memory and duration estimates in English and German.
+localized memory and duration estimates in the desktop app's [languages](translations.md).
 During checking, the terminal and desktop receive progress every five seconds with
 elapsed time. `--json` sends progress events on stderr; the final JSON report on stdout
 is unchanged. `--no-verify` skips the SolidCraft check, saving time but leaving the

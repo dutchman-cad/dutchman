@@ -700,8 +700,9 @@ fn places_note(report: &Value, found: Option<&str>) -> String {
                     _ => i18n::text(locale, Text::SolidCraftFound).to_owned(),
                 };
                 format!(
-                    "• {}: {outcome}",
-                    place["place"].as_str().unwrap_or_default()
+                    "• {}{}{outcome}",
+                    place["place"].as_str().unwrap_or_default(),
+                    i18n::colon(locale)
                 )
             })
             .collect::<Vec<_>>()

@@ -1289,6 +1289,8 @@ pub(crate) enum Locale {
     En,
     /// German; board controls use the explicit app language override.
     De,
+    /// French, a draft until a native speaker has reviewed it (`locales/languages.json`).
+    Fr,
     /// Synthetic language whose entire catalog is pending; never available in the app.
     #[cfg(test)]
     Pending,
@@ -1296,19 +1298,20 @@ pub(crate) enum Locale {
 
 impl Locale {
     /// Every language with a catalog.
-    pub(crate) const ALL: &'static [Locale] = &[Locale::En, Locale::De];
+    pub(crate) const ALL: &'static [Locale] = &[Locale::En, Locale::De, Locale::Fr];
 
     /// The language subtag its catalog files are named after.
     pub(crate) fn tag(self) -> &'static str {
         match self {
             Locale::En => "en",
             Locale::De => "de",
+            Locale::Fr => "fr",
             #[cfg(test)]
             Locale::Pending => "pending",
         }
     }
 
-    /// The language of a tag such as `de`, `de-AT`, or `de_AT`; the region does not matter.
+    /// The language of a tag such as `fr`, `fr-CA`, or `de_AT`; the region does not matter.
     fn from_tag(tag: &str) -> Option<Locale> {
         let language = tag.split(['-', '_']).next()?;
         Locale::ALL
@@ -1322,8 +1325,17 @@ impl Locale {
             #[cfg(test)]
             Locale::Pending => '.',
             Locale::En => '.',
-            Locale::De => ',',
+            Locale::De | Locale::Fr => ',',
         }
+    }
+}
+
+/// The colon between a label and what follows it. French sets a no-break space before it.
+pub(crate) fn colon(locale: Locale) -> &'static str {
+    if locale == Locale::Fr {
+        "\u{a0}: "
+    } else {
+        ": "
     }
 }
 
@@ -1354,12 +1366,19 @@ pub(crate) fn calls_text(locale: Locale, calls: u32) -> String {
         Locale::Pending => text,
         Locale::En => text,
         Locale::De => text.replace(',', "."),
+        Locale::Fr => text.replace(',', "\u{a0}"),
     }
 }
 
 /// A quantity of the converter's estimate, such as "1.8 GB", as the language writes it.
 fn quantity(locale: Locale, value: &str) -> String {
-    value.replace('.', &locale.decimal_separator().to_string())
+    let value = value.replace('.', &locale.decimal_separator().to_string());
+    if locale == Locale::Fr {
+        // French counts in octets.
+        value.replace(" GB", "\u{a0}Go").replace(" MB", "\u{a0}Mo")
+    } else {
+        value
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1379,6 +1398,7 @@ struct Translation {
 struct Catalogs {
     en: BTreeMap<String, String>,
     de: Translation,
+    fr: Translation,
 }
 
 impl Catalogs {
@@ -1386,6 +1406,7 @@ impl Catalogs {
         match locale {
             Locale::En => None,
             Locale::De => Some(&self.de),
+            Locale::Fr => Some(&self.fr),
             #[cfg(test)]
             Locale::Pending => {
                 static PENDING: OnceLock<Translation> = OnceLock::new();
@@ -1401,6 +1422,7 @@ impl Catalogs {
 const EN: &str = include_str!("../locales/en.json");
 const DE: &str = include_str!("../locales/de.json");
 const DE_PENDING: &str = include_str!("../locales/de.pending.json");
+const FR: &str = include_str!("../locales/fr.json");
 
 fn catalogs() -> &'static Catalogs {
     static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
@@ -1413,6 +1435,7 @@ fn catalogs() -> &'static Catalogs {
     CATALOGS.get_or_init(|| Catalogs {
         en: serde_json::from_str(EN).unwrap_or_default(),
         de: translation(DE, DE_PENDING),
+        fr: translation(FR, "{}"),
     })
 }
 
@@ -1681,7 +1704,11 @@ fn result_text_in(locale: Locale, source: &str) -> String {
         }
     }
     if let Some(subject) = source.strip_suffix(": geometry not supported yet") {
-        return std::format!("{subject}: {}", text(locale, Text::ResultGeometry));
+        return std::format!(
+            "{subject}{}{}",
+            colon(locale),
+            text(locale, Text::ResultGeometry)
+        );
     }
     if let Some(translated) = history_summary_in(locale, source) {
         return translated;
@@ -1697,7 +1724,8 @@ fn result_text_in(locale: Locale, source: &str) -> String {
     {
         if !subject.is_empty() && !feature.is_empty() && !feature.contains(". ") {
             return std::format!(
-                "{subject}: {}",
+                "{subject}{}{}",
+                colon(locale),
                 format(locale, Text::ResultUnsupported, &[("feature", feature)])
             );
         }
@@ -1798,9 +1826,9 @@ fn format_line_in(locale: Locale, source: &str) -> String {
     for id in FORMAT_WORDS {
         if let Some(head) = source
             .strip_suffix(text(Locale::En, id))
-            .filter(|head| head.ends_with(": "))
+            .and_then(|head| head.strip_suffix(": "))
         {
-            return std::format!("{head}{}", text(locale, id));
+            return std::format!("{head}{}{}", colon(locale), text(locale, id));
         }
     }
     source.to_owned()
@@ -1891,16 +1919,18 @@ fn rest_imported_in(locale: Locale, source: &str) -> Option<String> {
             let numeric = values
                 .iter()
                 .all(|(key, value)| key != "count" || value.bytes().all(|b| b.is_ascii_digit()));
-            let reason_ok = tail.is_empty()
-                || tail
-                    .strip_prefix(&std::format!(" {from}: "))
-                    .is_some_and(|reason| reason.ends_with('.'));
-            if !numeric || from.is_empty() || !reason_ok {
+            let reason = tail
+                .strip_prefix(&std::format!(" {from}: "))
+                .filter(|reason| reason.ends_with('.'));
+            if !numeric || from.is_empty() || (!tail.is_empty() && reason.is_none()) {
                 continue;
             }
             let sentence = filled(locale, id, &values);
+            let tail = reason.map_or_else(String::new, |reason| {
+                std::format!(" {from}{}{reason}", colon(locale))
+            });
             return Some(match part {
-                Some(part) => std::format!("{part}: {sentence}{tail}"),
+                Some(part) => std::format!("{part}{}{sentence}{tail}", colon(locale)),
                 None => std::format!("{sentence}{tail}"),
             });
         }
@@ -2029,7 +2059,16 @@ pub(crate) fn result_summary(source: &str) -> String {
         .split(' ')
         .map(|word| {
             let bare = word.trim_end_matches([',', ':']);
-            format!("{}{}", board_text(bare), &word[bare.len()..])
+            let tail = word.get(bare.len()..).unwrap_or_default();
+            let translated = board_text(bare);
+            // A translated label takes its own language's colon.
+            match tail.strip_prefix(':') {
+                Some(after) if translated != bare => {
+                    let colon = colon(current_locale()).trim_end();
+                    format!("{translated}{colon}{after}")
+                }
+                _ => format!("{translated}{tail}"),
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -2352,6 +2391,8 @@ mod tests {
             assert_eq!(parse_decimal(locale, interval), Some(2.5));
         }
         assert_eq!(decimal(Locale::De, 0.0, 1..=1), "0,0");
+        assert_eq!(decimal(Locale::Fr, 2.5, 1..=1), "2,5");
+        assert_eq!(parse_decimal(Locale::Fr, "2,5"), Some(2.5));
         assert_eq!(decimal(Locale::De, 600.0, 0..=3), "600");
         assert_eq!(parse_decimal(Locale::De, "2.5"), Some(2.5));
         assert_eq!(parse_decimal(Locale::De, "keine Zahl"), None);
@@ -2622,7 +2663,7 @@ mod tests {
 
     /// Each language other than English, with its translations and its pending file.
     fn translations() -> Vec<(Locale, &'static str, &'static str)> {
-        vec![(Locale::De, DE, DE_PENDING)]
+        vec![(Locale::De, DE, DE_PENDING), (Locale::Fr, FR, "{}")]
     }
 
     #[test]
@@ -2657,12 +2698,14 @@ mod tests {
             ("de", Locale::De),
             ("de-DE", Locale::De),
             ("de_AT", Locale::De),
-            ("DE", Locale::De),
+            ("fr", Locale::Fr),
+            ("fr-CA", Locale::Fr),
+            ("FR", Locale::Fr),
             ("en-GB", Locale::En),
         ] {
             assert_eq!(Locale::from_tag(tag), Some(locale), "{tag}");
         }
-        for tag in ["", "it", "german", "pending"] {
+        for tag in ["", "it", "french", "pending"] {
             assert_eq!(Locale::from_tag(tag), None, "{tag}");
         }
     }
@@ -2672,26 +2715,79 @@ mod tests {
         let items = ["Fusion", "Inventor"];
         assert_eq!(join_and(Locale::En, &items), "Fusion and Inventor");
         assert_eq!(join_and(Locale::De, &items), "Fusion und Inventor");
-        assert_eq!(join_and(Locale::De, &["Fusion"]), "Fusion");
-        assert_eq!(join_and::<&str>(Locale::De, &[]), "");
+        assert_eq!(join_and(Locale::Fr, &items), "Fusion et Inventor");
+        assert_eq!(join_and(Locale::Fr, &["Fusion"]), "Fusion");
+        assert_eq!(join_and::<&str>(Locale::Fr, &[]), "");
     }
 
     #[test]
     fn call_counts_use_the_language_thousands_separator() {
-        for (locale, expected) in [(Locale::En, "2,500"), (Locale::De, "2.500")] {
+        for (locale, expected) in [
+            (Locale::En, "2,500"),
+            (Locale::De, "2.500"),
+            (Locale::Fr, "2\u{a0}500"),
+        ] {
             assert_eq!(calls_text(locale, 2500), expected);
             assert_eq!(calls_text(locale, 24), "24");
         }
     }
 
     #[test]
-    fn estimates_translate_both_halves_of_the_details() {
+    fn french_estimates_translate_both_halves_of_the_details() {
         let source = "plate.f3d needs about 2.5 GB of memory and under a minute to convert.";
         assert_eq!(
             check_text_in(Locale::De, source),
             "plate.f3d benötigt etwa 2,5 GB Arbeitsspeicher und unter einer Minute für die Konvertierung."
         );
         assert_eq!(check_text_in(Locale::En, source), source);
+        // The expected text comes from the catalog: a draft may still show English here.
+        let locale = Locale::Fr;
+        let memory = format(
+            locale,
+            Text::EstimateAbout,
+            &[("value", &quantity(locale, "2.5 GB"))],
+        );
+        let details = format(
+            locale,
+            Text::CheckDetails,
+            &[
+                ("memory", &memory),
+                ("time", text(locale, Text::EstimateUnderMinute)),
+            ],
+        );
+        assert_eq!(
+            check_text_in(locale, source),
+            format(
+                locale,
+                Text::CheckFile,
+                &[("name", "plate.f3d"), ("details", &details)]
+            )
+        );
+    }
+
+    #[test]
+    fn french_sets_a_no_break_space_before_a_colon() {
+        assert_eq!(colon(Locale::Fr), "\u{a0}: ");
+        assert_eq!(colon(Locale::En), ": ");
+        let geometry = text(Locale::En, Text::ResultGeometry);
+        let reads = text(Locale::En, Text::FormatReadsGeometry);
+        let locale = Locale::Fr;
+        assert_eq!(
+            result_text_in(locale, &std::format!("body: {geometry}")),
+            std::format!(
+                "body{}{}",
+                colon(locale),
+                text(locale, Text::ResultGeometry)
+            )
+        );
+        assert_eq!(
+            format_line_in(locale, &std::format!("Fusion .f3d: {reads}")),
+            std::format!(
+                "Fusion .f3d{}{}",
+                colon(locale),
+                text(locale, Text::FormatReadsGeometry)
+            )
+        );
     }
 
     #[test]
@@ -2989,6 +3085,7 @@ mod tests {
                 .collect(),
                 pending: english(&[("a.pending", "Open")]),
             },
+            ..Catalogs::default()
         };
         assert_eq!(lookup(&catalogs, Locale::De, "a.done"), "[Save]");
         assert_eq!(lookup(&catalogs, Locale::En, "a.done"), "Save");
