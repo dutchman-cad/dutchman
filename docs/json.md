@@ -3071,7 +3071,9 @@ bodies, when one of them doesn't say whether it is active, or when another compo
 body. A step that states a surface result ends the proof. So does a saved sheet body after a
 possible split, unless every step that starts a body states a solid. A saved body that is not
 proven to be a solid or a sheet counts as a possible solid, and after a possible split it keeps
-the target unread.
+the target unread. A later hole also keeps the target unread when a join, cut, or intersection
+could have split the body. Where only holes could have split it, Dutchman assumes that no later
+hole removes one of the pieces completely.
 
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
