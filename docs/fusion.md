@@ -1402,6 +1402,18 @@ are not interpreted. This fallback preserves join, cut, intersection, and tool r
 Several picks of one body in a Combine, Move, or Boolean target count as that one body;
 a repeat that names one body and resolves to another, and a repeated pattern seed, stay unsupported.
 
+One body pick can resolve to several entries, for example a body and some of its faces.
+In a Combine and in the targets of a Boolean or a hole, Dutchman follows each entry to its
+body in the shape stored just before the step: a body by its own identity there, a face
+through the body that owns it, and an edge through the body that owns the faces beside it.
+Entries that all lead to the same body count as that body. When they lead to different
+bodies, a list (the tools of a Combine, or the targets of a Boolean or a hole) uses each
+body once, in the order the pick states them; the target of a Combine must be one body, so
+the step is refused with the number of bodies. An entry that the stored shape does not hold,
+an edge shared by two bodies, and an entry that is not a body, face, or edge are refused with
+separate reasons. A Boolean or hole that would then act on only some of the bodies present
+stays refused.
+
 Whole selected design-layer profile boundaries read only their named carriers.
 An unrelated curve does not block that boundary's projection. Fragment selections
 still require the sketch's complete nonconstruction arrangement to prove their

@@ -581,7 +581,13 @@ fn boolean_projection_keeps_both_produced_operands() {
         }
     }
     plan.positions.insert("tool-maker".into(), 3);
-    assert!(combine_selection(Some(&pick("test:model:body#tool")), "f", &plan).is_err());
+    assert!(combine_selection(
+        Some(&pick("test:model:body#tool")),
+        "f",
+        &plan,
+        input_body_list
+    )
+    .is_err());
 }
 
 #[test]
@@ -600,13 +606,14 @@ fn accepted_combine_operands_do_not_require_stored_result_resolution() {
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"feature_result","value":"test:design:feature#1"},
         "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}});
-    let (row, dependencies) = combine_selection(Some(&selection), "consumer", &plan).unwrap();
+    let (row, dependencies) =
+        combine_selection(Some(&selection), "consumer", &plan, input_bodies).unwrap();
     assert_eq!(row, json!({"kind":"bodies","value":["test:model:body#1"]}));
     assert!(dependencies.is_empty());
     let native = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"native","value":{}}}]}});
     assert_eq!(
-        combine_selection(Some(&native), "consumer", &plan).unwrap_err(),
+        combine_selection(Some(&native), "consumer", &plan, input_bodies).unwrap_err(),
         // The refusal now also says why no body could be bound.
         "a native body reference is not supported yet: no resolved body in an earlier evaluation"
     );
@@ -788,18 +795,28 @@ fn a_witnessed_combine_pick_needs_its_body_in_the_input() {
     let result = json!({"kind":"feature_result","value":"test:design:feature#1"});
     // An earlier step made the body, but the Combine's own input does not hold it.
     for target in [&native, &result] {
-        assert!(
-            combine_selection(Some(&pick(target.clone(), true)), "consumer", &plan)
-                .unwrap_err()
-                .contains("not in this step's input")
-        );
-        assert!(combine_selection(Some(&pick(target.clone(), false)), "consumer", &plan).is_ok());
+        assert!(combine_selection(
+            Some(&pick(target.clone(), true)),
+            "consumer",
+            &plan,
+            input_bodies
+        )
+        .unwrap_err()
+        .contains("not in this step's input"));
+        assert!(combine_selection(
+            Some(&pick(target.clone(), false)),
+            "consumer",
+            &plan,
+            input_bodies
+        )
+        .is_ok());
     }
     // Once the input holds it, the witness changes nothing.
     plan.input_topologies =
         vec![json!({"id":"before","input_of":"consumer","bodies":["test:model:body#a"]})];
     for target in [native, result] {
-        let (row, _) = combine_selection(Some(&pick(target, true)), "consumer", &plan).unwrap();
+        let (row, _) =
+            combine_selection(Some(&pick(target, true)), "consumer", &plan, input_bodies).unwrap();
         assert_eq!(
             row,
             json!({"kind":"historical","value":{"state":"before","bodies":["test:model:body#a"]}})
@@ -956,7 +973,8 @@ fn repeated_picks_of_one_body_count_once_in_a_combine() {
         vec![picked(1, 2), picked(2, 1), picked(1, 2)],
         vec![picked(1, 2), picked(2, 1), alias.clone()],
     ] {
-        let (row, _) = combine_selection(Some(&named_picks(&picks)), "consumer", &plan).unwrap();
+        let (row, _) =
+            combine_selection(Some(&named_picks(&picks)), "consumer", &plan, input_bodies).unwrap();
         assert_eq!(
             row,
             json!({"kind":"bodies","value":["test:model:body#2","test:model:body#1"]})
@@ -965,7 +983,13 @@ fn repeated_picks_of_one_body_count_once_in_a_combine() {
         assert!(selection(Some(&named_picks(&picks))).is_err());
     }
     // A mark with no other pick to repeat is not proof of anything.
-    assert!(combine_selection(Some(&named_picks(&[alias])), "consumer", &plan).is_err());
+    assert!(combine_selection(
+        Some(&named_picks(&[alias])),
+        "consumer",
+        &plan,
+        input_bodies
+    )
+    .is_err());
 }
 
 #[test]
@@ -1006,7 +1030,7 @@ fn a_repeat_does_not_hide_a_pick_that_is_refused_on_its_own() {
         for error in [
             input_bodies(&selected, "consumer", &plan).unwrap_err(),
             moved_bodies(Some(&selected)).unwrap_err(),
-            combine_selection(Some(&selected), "consumer", &plan).unwrap_err(),
+            combine_selection(Some(&selected), "consumer", &plan, input_bodies).unwrap_err(),
         ] {
             assert!(error.contains("ambiguous"), "{error}");
         }
@@ -1019,7 +1043,7 @@ fn a_repeat_does_not_hide_a_pick_that_is_refused_on_its_own() {
     for bad in [several, instance] {
         let selected = named_picks(&[picked(1, 2), bad]);
         assert!(input_bodies(&selected, "consumer", &plan).is_err());
-        assert!(combine_selection(Some(&selected), "consumer", &plan).is_err());
+        assert!(combine_selection(Some(&selected), "consumer", &plan, input_bodies).is_err());
     }
     let mut ambiguous = input_plan();
     let state = ambiguous.input_topologies[0].clone();
@@ -1054,7 +1078,7 @@ fn a_pinned_combine_operand_counts_one_body_once_and_a_seed_list_does_not() {
     let mut selected = named_picks(&[pick.clone(), pick]);
     selected["at"] = json!({"kind":"pinned","value":{"kind":"after",
         "value":{"kind":"feature","value":"test:design:feature#1"}}});
-    let (row, _) = combine_selection(Some(&selected), "consumer", &plan).unwrap();
+    let (row, _) = combine_selection(Some(&selected), "consumer", &plan, input_bodies).unwrap();
     assert_eq!(
         row,
         json!({"kind":"generated","value":{"bodies":[
@@ -1232,14 +1256,16 @@ fn an_earlier_result_is_not_bound_by_a_witnessed_native_pick() {
     let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"native","value":{}},"witness":{"curves":[],"point":{"x":0.0,"y":0.0,"z":0.0}},
         "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}});
-    assert!(combine_selection(Some(&selection), "consumer", &plan)
-        .unwrap_err()
-        .contains("native body reference"));
+    assert!(
+        combine_selection(Some(&selection), "consumer", &plan, input_bodies)
+            .unwrap_err()
+            .contains("native body reference")
+    );
     selection["picks"]["value"][0]
         .as_object_mut()
         .unwrap()
         .remove("witness");
-    let (row, _) = combine_selection(Some(&selection), "consumer", &plan).unwrap();
+    let (row, _) = combine_selection(Some(&selection), "consumer", &plan, input_bodies).unwrap();
     assert_eq!(row["kind"], "generated");
 }
 
