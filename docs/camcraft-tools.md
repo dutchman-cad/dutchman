@@ -71,8 +71,8 @@ from Fusion (`.tools`).
   differ, the report names the values written and the operation they came from.
 - Speed and feed that are incomplete or have no usable unit are not used; the tool gets the
   placeholders 1000 rpm and 100 mm/min, reported as degraded.
-- Ramp, lead-in, lead-out, and retract feeds, surface speed, the feeds given per revolution and per tooth, and
-  coolant are listed as not carried.
+- Ramp, lead-in, lead-out, and retract feeds, surface speed, the feeds given per revolution and
+  per tooth, and coolant are listed as not carried.
 - A tool stored more than once with the same sizes is written once.
 - A description, tool material, or holder shape the design keeps outside its named values is not
   readable yet. Such a tool is named from its type and size, such as
