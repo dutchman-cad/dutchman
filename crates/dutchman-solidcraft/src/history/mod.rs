@@ -3741,7 +3741,7 @@ fn check_version(document: &Value) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "CADIR version \"{version}\" is not supported yet (Dutchman reads {})",
+            "unsupported CADIR version \"{version}\" (Dutchman reads {})",
             IR_VERSIONS.join(", ")
         ))
     }
@@ -4896,7 +4896,13 @@ fn map_feature(
                     class.len() == 8 && class.bytes().all(|byte| byte.is_ascii_hexdigit())
                 }) =>
         {
-            Err("This native feature construction is not supported yet; the original geometry is kept. Report this feature if you need editable history.".to_owned())
+            let class = definition
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Err(format!(
+                "{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"
+            ))
         }
         _ => Err(format!("{} is not mapped yet", kind(feature))),
     }

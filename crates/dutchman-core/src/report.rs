@@ -1710,8 +1710,13 @@ mod tests {
     fn every_feature_loss_constructor_reads_as_a_sentence() {
         fn check(raw: &str) {
             assert!(!raw.contains(":?"), "Debug output in reason: {raw}");
+            // A repeated sketch entity can only be found again by its identity.
+            let names_duplicate = raw.contains("occurs more than once");
             for placeholder in ["{id}", "{source_id}", "{feature_id}", "{sketch_id}"] {
-                assert!(!raw.contains(placeholder), "Internal identity in reason: {raw}");
+                assert!(
+                    names_duplicate || !raw.contains(placeholder),
+                    "Internal identity in reason: {raw}"
+                );
             }
             let mut expanded = String::new();
             let mut argument = false;

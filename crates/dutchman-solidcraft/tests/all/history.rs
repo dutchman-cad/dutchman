@@ -29618,7 +29618,7 @@ fn inventor_native_record_classes_explain_the_stop_without_guessing_sheet_metal(
             .find(|f| f.name.as_deref() == Some(name))
             .unwrap();
         assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked);
-        assert_eq!(row.reason.as_deref(), Some("This native feature construction is not supported yet; the original geometry is kept. Report this feature if you need editable history."));
+        assert_eq!(row.reason.as_deref(), Some("InventorClass:abcd1234 is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID."));
         assert_eq!(
             outcome
                 .features

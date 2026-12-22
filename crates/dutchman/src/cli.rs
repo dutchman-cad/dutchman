@@ -1183,7 +1183,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             }
             Err(error) => {
                 if json {
-                    human_println!(
+                    println!(
                         "{}",
                         json::failure(dutchman::repro::SCHEMA, json::input(&input), &error)
                     );
