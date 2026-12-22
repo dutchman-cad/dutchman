@@ -133,6 +133,7 @@ pub(super) fn read(
         source_file: path.file_name().map(|s| s.to_string_lossy().into_owned()),
         assembly: None,
         source_step: None,
+        preview: None,
         merge_bodies: false,
         openscad: None,
         configuration_geometry: Default::default(),
