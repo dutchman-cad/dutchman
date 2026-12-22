@@ -945,6 +945,9 @@ fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
     assert!(index.resolve_calls.get() >= 2);
     let place = index.outputs.places.get(feature_id(2).as_str()).unwrap();
     assert!(super::bodies(&index, place.scope, &place.before).is_some());
+}
+
+#[test]
 fn a_projection_copies_the_design_once_and_no_stored_geometry() {
     use crate::design_history::{design_rows, project, project_design, DESIGN_COPIES};
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
