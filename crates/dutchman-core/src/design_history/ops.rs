@@ -27,6 +27,15 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    // Repeated options are compared as the source states them: proving picks drops names.
+    let checked;
+    let operation = if kind(operation) == Some("sheet_metal") {
+        checked = json!({"kind":"sheet_metal",
+            "value":super::sheet::checked_attachment_options(payload(operation))?});
+        &checked
+    } else {
+        operation
+    };
     let normalized = super::native_picks::normalize(operation, feature, &plan.input_topologies);
     let operation = &normalized;
     if kind(operation) == Some("native")

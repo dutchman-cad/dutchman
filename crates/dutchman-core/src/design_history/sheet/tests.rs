@@ -379,7 +379,7 @@ fn attached_plate_keeps_profile_side_and_sketch_dependency() {
         json!({"kind":"ordered_selection","value":value["kind"]["value"]["attachment"]});
     assert_eq!(
         project(
-            &repeated,
+            &checked_attachment_options(&repeated).unwrap(),
             &feature_id(2),
             &plan,
             &Sketches::new(&d),
@@ -649,5 +649,81 @@ fn attached_options_require_complete_exact_typed_duplicates() {
             .contains("inventor:attachment_edges"));
     }
     // Equality only discharges the duplicate option. Existing recipe checks still run.
-    assert!(run(source).is_err());
+    assert!(run(checked).is_err());
+}
+
+// A plate or bend as Inventor states it: native picks proven by their witnesses, and options
+// that repeat the typed operands before those proofs.
+#[test]
+fn repeated_options_and_witnessed_native_picks_reach_the_attached_rows() {
+    let d = design();
+    let point = |x: f64, y: f64| json!({"x":x,"y":y,"z":0.0});
+    let direction = json!({"x":1.0,"y":0.0,"z":0.0});
+    let edges = ["test:geometry:edge#a", "test:geometry:edge#b"];
+    let sample = |edge: &str, y: f64| {
+        json!({"edge":edge,"start":point(0.0,y),"end":point(4.0,y),"interior":point(2.0,y),
+            "tangent":direction,"curve_kind":"line"})
+    };
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"input","input_of":feature_id(2),"edges":edges,
+            "edge_geometry":[sample(edges[0], 0.0), sample(edges[1], 3.0)]}));
+    let pick = |name: u32, y: f64| {
+        json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"inventor","value":{"kind":"integers","value":[name]}},
+            "witness":{"point":point(2.0,y),"direction":direction,
+                "endpoints":[point(0.0,y),point(4.0,y)],"curves":[]}})
+    };
+    let attachment = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[pick(1, 0.0), pick(2, 3.0)]},
+        "native":["inventor:pmdc:feature-property#183"]});
+    let option = json!({"kind":"ordered_selection","value":attachment});
+    let project_value = |plan: &Plan, value: &Value| {
+        super::super::ops::project(
+            &json!({"kind":"sheet_metal","value":value}),
+            &feature_id(2),
+            plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+
+    let mut plate = sheet(
+        "attached_plate",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+            "thickness":{"kind":"literal","value":1.0},"side":"along","attachment":attachment}),
+    );
+    plate["native_options"]["inventor:attachment_edges"] = option.clone();
+    let (row, dependencies) = project_value(&plan, &plate).unwrap();
+    assert_eq!(row["kind"], "sheet_metal_attached_plate");
+    assert_eq!(row["value"]["attachment"]["value"]["edges"], json!(edges));
+    assert!(row["value"].get("unread_sheet_options").is_none());
+    assert_eq!(dependencies, vec![feature_id(1)]);
+
+    let mut bend = sheet(
+        "attached_bend",
+        json!({"plate":feature_id(1),"attachment":attachment,
+            "inside_radius":{"kind":"literal","value":2.0}}),
+    );
+    bend["native_options"]["inventor:attachment_edges"] = option;
+    bend["native_options"]["inventor:attachment"] = json!({"kind":"text",
+        "value":{"kind":"literal","value":"inventor:pmdc:feature-property#183"}});
+    let (row, _) = project_value(&plan, &bend).unwrap();
+    assert_eq!(row["value"]["attachment"]["value"]["edges"], json!(edges));
+
+    // A stated identity is not taken when the input state cannot check its witness.
+    let mut swapped = plate.clone();
+    swapped["native_options"] = json!({});
+    let attachment = &mut swapped["kind"]["value"]["attachment"];
+    attachment.as_object_mut().unwrap().remove("native");
+    attachment["picks"]["value"][0]["resolved"] = json!([{"kind":"edge","value":edges[0]}]);
+    attachment["picks"]["value"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    plan.input_topologies[0]["edge_geometry"] = json!([sample(edges[1], 3.0)]);
+    assert_eq!(
+        project_value(&plan, &swapped).unwrap_err(),
+        super::super::native_picks::DISAGREEMENT
+    );
 }

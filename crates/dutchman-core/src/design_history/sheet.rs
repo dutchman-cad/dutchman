@@ -13,8 +13,6 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
-    let checked_sheet = checked_attachment_options(sheet)?;
-    let sheet = &checked_sheet;
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !checked_construction(sheet) {
         return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
@@ -56,7 +54,7 @@ pub(super) fn project(
 // These codec options duplicate typed operands. Compare the complete representation,
 // including selection order, provenance and witnesses; resolving to the same geometry
 // is not evidence that a different recipe means the same thing.
-fn checked_attachment_options(sheet: &Value) -> Result<Value, String> {
+pub(super) fn checked_attachment_options(sheet: &Value) -> Result<Value, String> {
     let mut checked = sheet.clone();
     let operation = sheet.pointer("/kind/kind").and_then(Value::as_str);
     if !matches!(operation, Some("attached_plate" | "attached_bend")) {
@@ -623,7 +621,14 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             .get("target")
             .ok_or("its flange edge target is missing")?;
         let edge = if let Some(resolved) = pick.get("resolved") {
-            super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+            // A native target's name and witness are checked against the input state below.
+            let native = kind(target) == Some("native");
+            let known: &[&str] = if native {
+                super::pick::WITH_RESOLVED
+            } else {
+                &["target", "resolved"]
+            };
+            super::ops::refuse_stated(pick, known, &[])?;
             let [identity] = resolved
                 .as_array()
                 .map(Vec::as_slice)
@@ -631,7 +636,9 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             else {
                 return Err("its flange needs one identity per input edge".into());
             };
-            if !super::body::topology_target(target, "edge") || kind(identity) != Some("edge") {
+            if !(native || super::body::topology_target(target, "edge"))
+                || kind(identity) != Some("edge")
+            {
                 return Err("its flange does not select whole named input edges".into());
             }
             payload(identity)
@@ -670,6 +677,14 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         .all(|e| members.iter().any(|m| m.as_str() == Some(e)))
     {
         return Err("its selected flange edge does not belong to its input body".into());
+    }
+    for (pick, edge) in picks.iter().zip(&edges) {
+        if pick.get("target").and_then(kind) == Some("native")
+            && super::native_picks::resolve(pick, state, Some("edge"))
+                != Some(json!({"kind":"edge","value":edge}))
+        {
+            return Err(super::native_picks::DISAGREEMENT.into());
+        }
     }
     if state
         .get("edge_geometry")

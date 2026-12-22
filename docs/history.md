@@ -992,10 +992,12 @@ topology retains operation types and dimensions for the history mapper to report
 
 Inventor attached-plate and attached-bend native options are accepted only when
 they exactly repeat their typed operands. Attachment-edge comparisons include
-selection order, native provenance, and witnesses. The attachment label must
-match the single native attachment label; paired-plate, relief dimensions, and
-transition radius must match their corresponding typed fields. Missing typed
-counterparts and differing options stop history with the option's name. This
-check does not establish edge identity or bend equivalence: all existing input
-edge, construction, target-version, replay, and geometry checks still apply.
+selection order, native provenance, and witnesses, as the source states them. A
+bend's attachment label must match its single native attachment label; its
+paired-plate, relief dimensions, and transition radius must match their
+corresponding typed fields. Missing typed counterparts and differing options
+stop history with the option's name. This check does not establish edge identity
+or bend equivalence: all existing input edge, construction, target-version,
+replay, and geometry checks still apply. A native attachment pick is taken only
+when its identity and witness agree with one edge of the feature's input state.
 Native `inventor:SheetMetalCorner` operations remain unsupported.
