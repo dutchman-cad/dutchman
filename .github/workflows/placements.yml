@@ -150,6 +150,9 @@ jobs:
             file: RailCore II 300ZL - Nov 2019.f3z
             url: https://raw.githubusercontent.com/railcore/parts/81ef3be6c712e56782142dbce4b736994c4a1477/DXF/f3z/RailCore%20II%20300ZL%20-%20Nov%202019.f3z
             sha256: eb4afd93e0a5bba9159090909532a91862385f8fcf17ee74c4b687fa45b434fe
+            known: --known corpus/placements/railcore-known.json
+            # 0.6.2 wrote 219. The written number goes back up with #1950.
+            joints: --written 120 --accounted 210
           - name: robot-arm
             positions: last-shown
             file: Assem1.f3z
@@ -193,13 +196,17 @@ jobs:
             || { status=$?; [ "$status" -eq 3 ] && python3 scripts/unproven-placements.py --only-unplaced out/${{ matrix.name }}-report.json out/${{ matrix.name }}.sc; } \
             || { tail -n 20 out/convert.log; exit 1; }
           python3 scripts/placements.py out/${{ matrix.name }}.sc \
-            --out out/${{ matrix.name }}.json --check corpus/placements/${{ matrix.name }}.json
+            --out out/${{ matrix.name }}.json --check corpus/placements/${{ matrix.name }}.json ${{ matrix.known }}
+          if [ -n "${{ matrix.joints }}" ]; then
+            python3 scripts/joint-counts.py out/${{ matrix.name }}-report.json ${{ matrix.joints }}
+          fi
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: placements-${{ matrix.name }}
           path: |
             out/${{ matrix.name }}.json
+            out/${{ matrix.name }}-report.json
             out/convert.log
           if-no-files-found: ignore
           retention-days: 14
