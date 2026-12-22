@@ -4475,29 +4475,33 @@ fn slice(
             body_owners.entry(body).or_default().insert(id);
         }
     }
-    let adopted = |row: &Value| {
+    // Whether a component without bodies, at the same place as this part, owns the row.
+    let beside = |row: &Value| {
         definition.is_some()
             && feature_owner(row).is_some_and(|owner| {
                 Some(owner.as_str()) != definition
                     && bodiless.contains(owner.as_str())
-                    && row
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .and_then(|id| state_index?.feature_bodies.get(id))
-                        .is_some_and(|changed| {
-                            !changed.is_empty()
-                                && changed.iter().all(|id| {
-                                    bodies.contains(&id.as_str())
-                                        && body_owners.get(id.as_str()).is_some_and(|owners| {
-                                            owners.len() == 1
-                                                && definition.is_some_and(|id| owners.contains(id))
-                                        })
-                                })
-                        })
                     && here_world
                         .zip(world(&owner))
                         .is_some_and(|(here, there)| poses::close(&here, &there))
             })
+    };
+    let adopted = |row: &Value| {
+        beside(row)
+            && row
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| state_index?.feature_bodies.get(id))
+                .is_some_and(|changed| {
+                    !changed.is_empty()
+                        && changed.iter().all(|id| {
+                            bodies.contains(&id.as_str())
+                                && body_owners.get(id.as_str()).is_some_and(|owners| {
+                                    owners.len() == 1
+                                        && definition.is_some_and(|id| owners.contains(id))
+                                })
+                        })
+                })
     };
     // Explicit ownership takes precedence over output links from older files.
     let foreign = |row: &Value| {
@@ -4656,6 +4660,14 @@ fn slice(
         // Sketches this component's own features use (a profile, a path), not every sketch
         // its rows happen to reach.
         let mut used: BTreeSet<String> = BTreeSet::new();
+        // A step that isn't projected names its sketches only in the design.
+        let stated: BTreeMap<&str, &cadmpeg_ir::design::Feature> = model
+            .ir
+            .design
+            .features
+            .iter()
+            .map(|feature| (feature.id.as_str(), feature))
+            .collect();
         for id in keep.keys() {
             let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
                 continue;
@@ -4665,8 +4677,18 @@ fn slice(
             if !(owned(row) || adopted(row)) || sketched(row).is_some() {
                 continue;
             }
+            let native = row
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                == Some("native");
+            let design = stated
+                .get(id)
+                .filter(|_| native)
+                .and_then(|feature| serde_json::to_value(&feature.definition).ok())
+                .unwrap_or(Value::Null);
             let mut refs = Vec::new();
             strings(row.get("definition").unwrap_or(&Value::Null), &mut refs);
+            strings(&design, &mut refs);
             used.extend(
                 refs.into_iter()
                     .filter(|id| rows.get(*id).is_some_and(|entry| entry.arena == "sketches"))
@@ -4731,12 +4753,14 @@ fn slice(
             }
         }
     }
-    // The steps this part takes over become its own.
+    // The steps this part takes over, and the sketches they use, become its own.
     for id in keep.keys() {
         let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
             continue;
         };
-        if adopted(entry.row.value()?.as_ref()) {
+        let value = entry.row.value()?;
+        let row = value.as_ref();
+        if adopted(row) || (sketched(row).is_some() && beside(row)) {
             carried_features.insert((*id).to_owned());
         }
     }

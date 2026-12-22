@@ -2811,7 +2811,7 @@ mod feature_history_accounting_tests {
                 let mut row =
                     json!({"id":id(n + 1),"name":name,"definition":{"operation":operation}});
                 if *suppressed {
-                    row["suppressed"] = json!(true);
+                    row["suppressed"] = json!({"kind":"literal","value":true});
                 }
                 row
             })
