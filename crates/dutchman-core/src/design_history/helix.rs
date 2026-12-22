@@ -22,7 +22,7 @@ pub(super) fn project(
         .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
         .cloned()
         .collect();
-    let sketches = sketches_rows
+    let sketch_index = sketches_rows
         .iter()
         .filter_map(|r| Some((text(r, "id")?, r)))
         .collect();
@@ -66,7 +66,7 @@ pub(super) fn project(
     } else {
         None
     };
-    let row = normalize(operation, &sketches, &earlier, binder, resolved)?;
+    let row = normalize(operation, &sketch_index, &earlier, binder, resolved)?;
     if let Some(start) = operation.pointer("/helix/start") {
         let sketch = row
             .pointer("/construction/profile/value")
