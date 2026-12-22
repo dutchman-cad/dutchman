@@ -1979,7 +1979,10 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
         return;
     }
     mapping.references.features.clear();
+    let notes = std::mem::take(&mut mapping.references.frozen_notes);
     let Ok(history) = &mut mapping.result else {
+        // Without a history no sketch is written at all.
+        mapping.withdrawn.extend(notes.into_values());
         return;
     };
     let sketches: BTreeMap<u64, &Value> = history
@@ -2938,6 +2941,7 @@ fn map_into(
     }
     params::unsigned_dimensions(references, &ctx);
     references.next_id = ctx.next_id;
+    references.frozen_notes = ctx.frozen_notes.clone();
     // A sketch-only design has no source bodies to rebuild, even when native
     // timeline operations remain blocked. Other histories still need a body builder.
     let complete_sketches =
