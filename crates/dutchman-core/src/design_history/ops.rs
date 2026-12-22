@@ -4056,6 +4056,7 @@ mod native_sketch_profile_tests {
             .push(circle("unused-closed", 20.0));
         assert!(run(&d, &selection(None)).is_err());
     }
+}
 
 pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, String> {
     let Some(position) = plan.positions.get(feature) else {
