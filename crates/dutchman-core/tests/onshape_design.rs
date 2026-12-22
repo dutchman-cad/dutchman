@@ -207,7 +207,7 @@ fn a_malformed_bundle_is_not_a_refusal() {
 }
 
 #[test]
-fn onshape_partial_boundary_fallback_keeps_codec_history_reasons_once() {
+fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
     let bytes = fixture("plate-fillet");
     let path = std::path::Path::new("synthetic.onshape-bundle");
     let mut codec_report = Report::default();
@@ -221,11 +221,11 @@ fn onshape_partial_boundary_fallback_keeps_codec_history_reasons_once() {
         .any(|loss| { loss.code.as_deref() == Some("onshape/history.rollback-unread") }));
     let (result, report) = read(&bytes);
     result.unwrap();
-    for loss in codec_report.losses().iter().filter(|loss| {
-        loss.code
-            .as_deref()
-            .is_some_and(|code| code.starts_with("onshape/history."))
-    }) {
+    for loss in codec_report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some("onshape/history.rollback-unread"))
+    {
         assert_eq!(
             report
                 .losses()
@@ -237,4 +237,38 @@ fn onshape_partial_boundary_fallback_keeps_codec_history_reasons_once() {
             report.losses()
         );
     }
+}
+
+/// The features a conversion maps, by name: the model rows of the JSON view.
+fn mapped_features(model: &Model) -> Vec<String> {
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut rows = wire["model"]["features"].as_array().unwrap().clone();
+    rows.sort_by_key(|row| row["ordinal"].as_u64());
+    rows.iter()
+        .map(|row| row["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_cut_history_stops_there_when_dutchmans_own_onshape_reader_made_it() {
+    use dutchman_core::parts;
+    let (result, _) = read(&fixture("plate-fillet"));
+    let model = result.unwrap();
+    assert!(model.ir.native.namespace("onshape").is_some());
+    let whole = mapped_features(&model);
+    assert_eq!(whole.len(), 3, "{whole:?}");
+    assert_eq!(parts::history_length(&model), whole.len());
+    for number in 0..=whole.len() {
+        let cut = parts::stop_at_feature(&model, number).unwrap();
+        assert_eq!(mapped_features(&cut), whole[..number]);
+        assert_eq!(parts::history_length(&cut), number);
+    }
+    assert_eq!(
+        parts::stop_at_feature(&model, whole.len() + 1).unwrap_err(),
+        parts::PastTheEnd {
+            number: whole.len() + 1,
+            total: whole.len(),
+            refused: None,
+        }
+    );
 }

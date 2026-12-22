@@ -92,6 +92,7 @@ Stored base features name only regions that STEP can emit: a region with no shel
 contributes no shape and consumes no appearance target. Empty exterior or void regions
 therefore do not discard the editable history. Other shape-count mismatches leave the explicit appearance targets unbound while
 keeping the base geometry and history; colors must never shift onto different bodies.
+A color whose owner the file leaves unnamed is left out and reported; the design still converts.
 
 Offset datum planes retain their resolved reference frame and signed distance for later
 plane consumers. A missing support does not block history when every consumer is a sketch
@@ -429,3 +430,7 @@ the solid and its part, and the result is partial (exit code 3). If no solid rem
 part is refused as before. If we can't tell which features depend on the missing solid, the
 others are written without history and the report says so. Designs that already convert
 don't change.
+
+Extrudes that start at an offset measure it along the stated direction, also when the design
+reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
+direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
