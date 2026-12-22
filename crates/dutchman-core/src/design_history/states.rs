@@ -756,7 +756,7 @@ impl<'a> StateIndex<'a> {
         let (evaluation, held, records) = bodies(self, place.scope, &place.after)?;
         if held.is_empty()
             || held.len() > 10_000
-            || held.keys().any(|id| faces(&records, id).is_empty())
+            || held.keys().any(|id| records.faces(id).is_empty())
         {
             return None;
         }
