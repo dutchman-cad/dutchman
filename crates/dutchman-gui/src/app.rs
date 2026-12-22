@@ -2772,10 +2772,13 @@ impl App {
                     if let Some(path) = self.diagnostic_path.clone() {
                         let failed = self.row_logs.iter().any(|(index, log)| {
                             log == &path
-                                && self
-                                    .rows
-                                    .get(*index)
-                                    .is_some_and(|r| r.status != Status::Converted)
+                                && self.rows.get(*index).is_some_and(|r| {
+                                    r.status != Status::Converted
+                                        && !r
+                                            .report
+                                            .as_ref()
+                                            .is_some_and(dutchman::json::written_incomplete)
+                                })
                         });
                         let result = if self.diagnostic_stopped {
                             "stopped"
@@ -9409,6 +9412,38 @@ mod tests {
             legacy.effective_part_positions(),
             dutchman_core::PartPositions::FirstPlaced
         );
+    }
+
+    #[test]
+    fn a_run_with_an_incomplete_design_is_not_logged_as_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = dir
+            .path()
+            .join("2026-11-02_163710_dutchman-0.2.6_running.jsonl");
+        std::fs::write(&running, "").unwrap();
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| {
+            let mut app = App::new(cc);
+            app.diagnostic_path = Some(running.clone());
+            app.diagnostic_automatic = true;
+            app.row_logs.insert(0, running.clone());
+            app.rows = vec![Row {
+                input: PathBuf::from("synthetic.f3d"),
+                output: None,
+                status: Status::Failed,
+                report: Some(json!({"ok": false,
+                    "completeness": {"placed": 3, "placements": 5,
+                                     "unplaced": {"Gusset": 2}}})),
+                progress: None,
+                job: None,
+                size: None,
+            }];
+            app.sender.send(Message::Done).unwrap();
+            app
+        });
+        harness.run_steps(2);
+        let finished = harness.state().diagnostic_path.clone().unwrap();
+        assert!(finished.to_string_lossy().ends_with("_converted.jsonl"));
+        assert!(finished.is_file());
     }
 
     #[test]

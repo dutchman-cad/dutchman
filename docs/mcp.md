@@ -807,7 +807,8 @@ Both `convert` and `convert_all` accept optional `diagnostics` (an absolute file
 folder. They cannot be combined. Explicit files are appended without retention; the default
 folder keeps the newest 50 timestamp logs, including older time-only names. Automatic
 names include the Dutchman version and result: `running` changes to `converted`, `failed`
-or `stopped` after writers close; a crash or rename failure leaves `running`. Explicit
+or `stopped` after writers close (a design written without some parts or geometry counts as
+`converted`); a crash or rename failure leaves `running`. Explicit
 paths stay exactly as supplied. Reusing another version's log gives an advisory notice. [The guide](troubleshooting.md#diagnostic-logs-for-unfinished-runs)
 lists each OS folder and how to review and send a log.
 

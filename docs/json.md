@@ -1839,7 +1839,8 @@ and `convert_all`, and the desktop app. See [locations and sharing](troubleshoot
 `--diagnostics-default` creates a unique UTC timestamp file in the platform's diagnostic
 folder, retaining 50 logs, including legacy time-only names. Automatic names include the
 Dutchman version and `running`, then change to `converted`, `failed`, or `stopped` after all
-writers close. A crash or rename failure leaves `running`; a rename failure never changes
+writers close. A design written without some parts or geometry counts as `converted`. A crash
+or rename failure leaves `running`; a rename failure never changes
 the conversion result. `--diagnostics PATH` appends to an explicit file without retention
 or renaming. Reusing an older version's log gives an advisory version notice.
 MCP uses `diagnostics_default: true` or `diagnostics: "/absolute/path/run.jsonl"`.
@@ -1858,7 +1859,7 @@ conversion's start. A batch/watch log interleaves conversions; group by `file` a
 | `member` | `member` (salted id); `event`: `start`, `finish`, or `fail`; `ms` (0 at start, duration at finish/failure); `code` (fixed decoder error category on failure, else null). |
 | `member_classified` | `member` (the same salted id as member rows); `ms` (total preparation duration); `nested_scan_ms` (member expansion and nested scanning); `layers_ms` (layer classification and merging); `metadata_ms` (reference metadata extraction). All durations are milliseconds. |
 | `phase` | `phase` (fixed category); `event`: `start` or `finish`; `ms` (0 at start, elapsed duration at finish); `bytes` (source container length, not inflated bytes). |
-| `end` | `error` (anonymous failure facts, or null on success); `ok` (boolean); `stage` last reached; `losses` (code-to-count object); `repeated_losses` (total extra occurrences of identical losses); `member_decodes` (member-id-to-start-count object); `redecoded` (sum of starts after each member's first start). |
+| `end` | `error` (anonymous failure facts, or null when a design was written, whole or incomplete); `ok` (boolean, false for an incomplete design); `stage` last reached; `losses` (code-to-count object); `repeated_losses` (total extra occurrences of identical losses); `member_decodes` (member-id-to-start-count object); `redecoded` (sum of starts after each member's first start). |
 
 `end.error` contains `stage` (failure stage, or null if unavailable), `kind` (fixed error
 category, or `other`), `findings` (cadmpeg check-code counts), and `curve_kinds` (counts of
@@ -2019,7 +2020,7 @@ name, path, identity, or dimension, and is safe to share. The type is
 |---|---|
 | `schema` | `dutchman.signature/1`. |
 | `hash` | The SHA-256, in lowercase hex, of the signature's text form below. Two signatures with the same hash are the same signature. |
-| `error.outcome` | `failed`, `timed_out`, or `out_of_memory`. |
+| `error.outcome` | `failed`, `timed_out`, or `out_of_memory`; `doctor` findings can also be `degraded` or `incomplete`. |
 | `error.stage` | The stage it stopped at, or null. |
 | `error.kind` | The error's fixed category (`restate`, `encode`, `cadmpeg_checks`, `panic`, `crash`...), or null. |
 | `error.codes` | The check-finding codes, sorted, without counts. |
@@ -2086,8 +2087,8 @@ exact input byte lengths, or timings.
 | `versions` | `dutchman` release and pinned `cadmpeg` version plus commit. |
 | `input.format` | Stable Dutchman format id, or null. |
 | `input.size_class` | `under_1_mib`, `1_to_16_mib`, `16_to_256_mib`, `256_mib_or_more`, or null if unavailable. Boundaries are powers of two. |
-| `status` | `failure` or `no_failure_to_reproduce`. A recovered conversion is a success. |
-| `failure` | Null on success; otherwise fixed `stage`, `kind`, error `findings` by code and referenced `curve_kinds` by category, as in diagnostics. Counts describe the original failure. |
+| `status` | `failure` or `no_failure_to_reproduce`. A recovered conversion is a success, and a design written without some parts or geometry is not a failure. |
+| `failure` | Null when a design was written, whole or incomplete; otherwise fixed `stage`, `kind`, error `findings` by code and referenced `curve_kinds` by category, as in diagnostics. Counts describe the original failure. |
 | `narrowing.members` | Independent F3Z member trials with one-based `ordinal`, `total`, fixed `status` (`decoded` or `decode_failed`) and `trial_failure` (anonymous stage/category/check facts, or null). Includes tested members only. |
 | `narrowing.path` | Ordered steps with `unit` (`part`, `member`, `component`, `occurrence`, `body`, `feature`, `sketch`), one-based `ordinal` and `total`, and for a `feature` its `kind` (a fixed category). `part` is the first step when the kit followed a [`dutchman diagnose`](diagnose.md) report, and its ordinal is diagnose's part number. Each step is scoped to the previously retained unit. |
 | `narrowing.from_diagnose` | True when the kit went straight to the failing part of a diagnose report (found in `--out`, or given with `--from-diagnose`). |
@@ -2230,6 +2231,14 @@ reasons). Empty placements add a finding with outcome `degraded`, stage `map`, k
 finding with outcome `degraded`, stage `write`, kind `geometry`, and code
 `solid_reduced_to_sheet`. These findings count affected files; placement counts are
 in each file's `completeness`.
+
+A design that was written without some of its parts or geometry (`convert` would exit
+with code 3) is not a failed conversion. Its file has `converted: true`, and it adds a
+finding with outcome `incomplete`, kind `incomplete`, and code `unplaced_parts`,
+`missing_geometry`, or both; the stage is `project` when parts have no place, else `write`.
+Each file has a boolean `incomplete`, true when a design was written with parts or
+geometry of the source missing. `completeness` also has `unplaced`, the number of
+placements with no readable position, when there are any.
 
 Diagnose reports add nullable `target_part`, `placement_checks`, and `step_comparison`.
 Placement checks have `status`, `advisory`, `coincident_transform_tolerance` (1e-9),

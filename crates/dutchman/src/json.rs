@@ -1027,7 +1027,7 @@ pub fn incomplete_message(report: &Value) -> Option<String> {
 
 /// Whether a design was written without some of its parts or geometry: `ok` is false, so
 /// the command exits with code 3, but the conversion did not fail and there is no `error`.
-pub(crate) fn written_incomplete(report: &Value) -> bool {
+pub fn written_incomplete(report: &Value) -> bool {
     report.get("error").is_none() && incomplete_message(report).is_some()
 }
 

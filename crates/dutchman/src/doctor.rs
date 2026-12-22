@@ -167,7 +167,7 @@ pub fn run(
                             .pointer("/conversion/ok")
                             .and_then(Value::as_bool)
                             .is_some()
-                        && (value.pointer("/conversion/ok") != Some(&json!(true))
+                        && (!value.get("conversion").is_some_and(wrote_design)
                             || job.output.is_file())
                     {
                         return value;
@@ -189,7 +189,7 @@ pub fn run(
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .filter(|report| {
                     report.get("ok").and_then(Value::as_bool).is_some()
-                        && (report.get("ok") != Some(&json!(true)) || job.output.is_file())
+                        && (!wrote_design(report) || job.output.is_file())
                 });
             let conversion = cached.unwrap_or_else(|| {
                 batch::convert_isolated_job(
@@ -334,6 +334,11 @@ fn file_identity(path: &Path) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Whether a conversion report says a design was written, whole or incomplete.
+fn wrote_design(conversion: &Value) -> bool {
+    conversion.get("ok") == Some(&json!(true)) || crate::json::written_incomplete(conversion)
+}
+
 fn summarize(
     reports: &BTreeMap<usize, Value>,
     planning_failed: usize,
@@ -357,7 +362,25 @@ fn summarize(
             }
         };
         let conversion = result.get("conversion").unwrap_or(&Value::Null);
-        if conversion.get("ok") != Some(&json!(true)) {
+        if crate::json::written_incomplete(conversion) {
+            let unplaced = crate::json::unplaced_message(conversion).is_some();
+            let mut codes = Vec::new();
+            if unplaced {
+                codes.push("unplaced_parts".to_owned());
+            }
+            if crate::json::missing_geometry_message(conversion).is_some() {
+                codes.push("missing_geometry".to_owned());
+            }
+            add(
+                None,
+                ErrorCode {
+                    outcome: "incomplete".into(),
+                    stage: Some(if unplaced { "project" } else { "write" }.into()),
+                    kind: Some("incomplete".into()),
+                    codes,
+                },
+            );
+        } else if conversion.get("ok") != Some(&json!(true)) {
             let error = conversion.get("error").unwrap_or(&Value::Null);
             add(
                 None,
@@ -383,8 +406,20 @@ fn summarize(
                 .fold(0u64, |total, row| {
                     total.saturating_add(row.get("count").and_then(Value::as_u64).unwrap_or(0))
                 });
-            json!({"placed": n("placed"), "placed_empty": n("placed_empty"),
-                "placements": n("placements"), "left_out": left_out})
+            let unplaced = counts
+                .get("unplaced")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|parts| parts.values())
+                .filter_map(Value::as_u64)
+                .fold(0u64, u64::saturating_add);
+            let mut out = json!({"placed": n("placed"), "placed_empty": n("placed_empty"),
+                "placements": n("placements"), "left_out": left_out});
+            // Part names stay private; only how many had no place.
+            if let Some(fields) = out.as_object_mut().filter(|_| unplaced > 0) {
+                fields.insert("unplaced".to_owned(), json!(unplaced));
+            }
+            out
         });
         if completeness
             .as_ref()
@@ -517,7 +552,9 @@ fn summarize(
                 );
             }
         }
-        files.push(json!({"file": index+1, "converted": conversion.get("ok") == Some(&json!(true)),
+        let converted = wrote_design(conversion);
+        files.push(json!({"file": index+1, "converted": converted,
+            "incomplete": converted && crate::present::incomplete(conversion),
             "completeness": completeness,
             "check_status": result.get("check_error").cloned().unwrap_or_else(|| diagnose.get("status").cloned().unwrap_or(json!("unavailable"))),
             "step_comparison": diagnose.get("step_comparison"), "target_part": diagnose.get("target_part"),
@@ -602,6 +639,59 @@ mod tests {
             "degraded"
         );
         assert!(!report.to_string().contains("SyntheticPrivate"));
+    }
+
+    #[test]
+    fn a_written_but_incomplete_design_is_an_incomplete_finding() {
+        let unplaced = json!({"ok": false,
+            "completeness": {"placed": 3, "placed_empty": 0, "placements": 5,
+                             "unplaced": {"SyntheticPrivateName": 2}, "left_out": []}});
+        let report = summarize(
+            &BTreeMap::from([(0, json!({"ok": true, "conversion": unplaced}))]),
+            0,
+            1,
+            1 << 30,
+        );
+        assert_eq!(report["files"][0]["converted"], true);
+        assert_eq!(report["files"][0]["incomplete"], true);
+        assert_eq!(report["files"][0]["completeness"]["unplaced"], 2);
+        assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+        let error = &report["findings"][0]["signature"]["error"];
+        assert_eq!(error["outcome"], "incomplete");
+        assert_eq!(error["stage"], "project");
+        assert_eq!(error["codes"], json!(["unplaced_parts"]));
+        assert!(!report.to_string().contains("SyntheticPrivate"));
+
+        let geometry = json!({"ok": false,
+            "missing_geometry": {"message": "1 of 6 faces is missing", "parts": []}});
+        let report = summarize(
+            &BTreeMap::from([(0, json!({"ok": true, "conversion": geometry}))]),
+            0,
+            1,
+            1 << 30,
+        );
+        let error = &report["findings"][0]["signature"]["error"];
+        assert_eq!(error["outcome"], "incomplete");
+        assert_eq!(error["stage"], "write");
+        assert_eq!(error["codes"], json!(["missing_geometry"]));
+    }
+
+    #[test]
+    fn a_conversion_with_an_error_stays_failed() {
+        let conversion = json!({"ok": false, "error": {"kind": "io", "stage": "write"},
+            "completeness": {"placed": 0, "placements": 2, "unplaced": {"Gusset": 2}}});
+        let report = summarize(
+            &BTreeMap::from([(0, json!({"ok": true, "conversion": conversion}))]),
+            0,
+            1,
+            1 << 30,
+        );
+        assert_eq!(report["files"][0]["converted"], false);
+        assert_eq!(report["files"][0]["incomplete"], false);
+        assert_eq!(
+            report["findings"][0]["signature"]["error"]["outcome"],
+            "failed"
+        );
     }
 
     #[test]

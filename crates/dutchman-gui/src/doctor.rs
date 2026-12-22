@@ -346,7 +346,10 @@ impl Page {
                             };
                             let status = if file.get("converted") != Some(&Value::Bool(true)) {
                                 Text::DoctorStatusNeedsReview
-                            } else if n("placed_empty") > 0 || n("left_out") > 0 {
+                            } else if file.get("incomplete") == Some(&Value::Bool(true))
+                                || n("placed_empty") > 0
+                                || n("left_out") > 0
+                            {
                                 Text::DoctorStatusIncomplete
                             } else {
                                 Text::DoctorStatusConverted
@@ -580,6 +583,21 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("File 1: Incomplete");
         harness.get_by_label("67 of 88 placements placed; 13 placed empty; 8 left out");
+    }
+
+    #[test]
+    fn doctor_shows_a_written_but_incomplete_design_as_incomplete() {
+        let mut page = Page::new(None);
+        page.report = Some(serde_json::json!({"files": [{"file": 1, "converted": true,
+            "incomplete": true}]}));
+        let mut harness = egui_kittest::Harness::new_state(
+            |ctx, page: &mut Page| {
+                page.ui(ctx);
+            },
+            page,
+        );
+        harness.run_steps(2);
+        harness.get_by_label("File 1: Incomplete");
     }
 
     #[test]

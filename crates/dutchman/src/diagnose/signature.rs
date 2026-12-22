@@ -212,6 +212,7 @@ impl Signature {
         let mut text = match self.error.outcome.as_str() {
             "timed_out" => "ran past the time limit".to_owned(),
             "out_of_memory" => "ran past the memory limit".to_owned(),
+            "incomplete" => "wrote an incomplete design".to_owned(),
             _ => format!(
                 "failed with {}",
                 self.error.kind.as_deref().unwrap_or("an error")

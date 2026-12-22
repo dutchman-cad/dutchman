@@ -399,9 +399,38 @@ impl MemberObserver for Sink {
     }
 }
 
+/// Whether one file's report says a design was written, whole or incomplete.
+fn wrote_design(report: &Value) -> bool {
+    report.get("ok") == Some(&Value::Bool(true)) || crate::json::written_incomplete(report)
+}
+
+/// The word a finished default log is named with after one file's report.
+fn log_result(report: &Value) -> &'static str {
+    if wrote_design(report) {
+        "converted"
+    } else {
+        "failed"
+    }
+}
+
+/// The word a finished default log is named with after a `convert-all` report: `converted`
+/// when every file in it was written, whole or incomplete.
+pub(crate) fn batch_log_result(batch: &Value) -> &'static str {
+    let written = batch.get("ok") == Some(&Value::Bool(true))
+        || batch
+            .get("results")
+            .and_then(Value::as_array)
+            .is_some_and(|results| !results.is_empty() && results.iter().all(wrote_design));
+    if written {
+        "converted"
+    } else {
+        "failed"
+    }
+}
+
 /// Build from allowlisted categories even when the report came across a worker boundary.
 pub(crate) fn anonymous_failure(report: &Value) -> Value {
-    if report.get("ok") == Some(&Value::Bool(true)) {
+    if wrote_design(report) {
         return Value::Null;
     }
     let error = &report["error"];
@@ -581,14 +610,7 @@ pub(crate) fn run(
     drop(log); // Windows cannot rename an open log; observers have returned with work.
     if owns_log {
         if let Some(path) = &options.diagnostics {
-            finish_default_log(
-                path,
-                if report.get("ok") == Some(&Value::Bool(true)) {
-                    "converted"
-                } else {
-                    "failed"
-                },
-            );
+            finish_default_log(path, log_result(&report));
         }
     }
     report
@@ -878,6 +900,27 @@ mod tests {
                 &json!({"ok": false, "error": {"kind": "PrivateKind", "stage": "PrivateStage"}})
             )["kind"],
             "other"
+        );
+    }
+
+    #[test]
+    fn a_written_but_incomplete_design_is_not_logged_as_a_failure() {
+        let incomplete = json!({"ok": false,
+            "completeness": {"placed": 3, "placements": 5, "unplaced": {"Gusset": 2}}});
+        let failed = json!({"ok": false, "error": {"stage": "write", "kind": "io"},
+            "completeness": {"placed": 0, "placements": 2, "unplaced": {"Gusset": 2}}});
+        assert_eq!(anonymous_failure(&incomplete), Value::Null);
+        assert_eq!(anonymous_failure(&failed)["stage"], "write");
+        assert_eq!(log_result(&incomplete), "converted");
+        assert_eq!(log_result(&failed), "failed");
+        let batch = |results: Value| json!({"ok": false, "results": results});
+        assert_eq!(
+            batch_log_result(&batch(json!([{"ok": true}, incomplete.clone()]))),
+            "converted"
+        );
+        assert_eq!(
+            batch_log_result(&batch(json!([incomplete, failed]))),
+            "failed"
         );
     }
 

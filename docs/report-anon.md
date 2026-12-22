@@ -17,7 +17,8 @@ writes progress and resource heartbeats during the run, with no messages at all.
 both reports shares this report's salt and file ids. The desktop app always keeps diagnostics
 and shows or copies the exact run's log from each result card, after a stopped run or on its
 next launch. Automatic names include UTC date and time, Dutchman version, and result
-(`running`, `converted`, `failed`, or `stopped`); they never include design names. Explicit
+(`running`, `converted`, `failed`, or `stopped`); they never include design names. A design
+written without some of its parts or geometry counts as `converted`. Explicit
 `--diagnostics PATH` files keep their chosen path. Report review names the run's log, but
 uploads only the summary or bundle reviewed there. The Discord DM names that same log;
 you choose whether to attach it. The log has no names or contents from the design.

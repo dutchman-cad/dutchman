@@ -20,7 +20,8 @@ It writes four files under `reproduction/kit`:
 | `local-key.json` | **Do not share.** Look up anonymous ordinals here to find your own names in your CAD program. Missing names require manual lookup; CADIR order may differ from the program's order. |
 | `next-steps.md` | Follow the recipe to build a small candidate in a new design. It contains only anonymous ordinals and fixed instructions. |
 
-If conversion succeeds, the kit says `no_failure_to_reproduce`. A successful kit command
+If conversion succeeds, including a design written without some parts or geometry, the kit
+says `no_failure_to_reproduce`. A successful kit command
 exits 0 even when conversion failed; `--json` and MCP return the same summary, paths and
 anonymous content. Keep that response envelope local because it contains output paths.
 MCP returns key content only with explicit `include_local_key: true`, intended for a
