@@ -151,6 +151,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+The Python suite checks external links in `README.md` and `docs/**/*.md` offline.
+Use HTTPS, remove `utm_*` query parameters, and review new public hosts in
+`scripts/tests/test_external_doc_links.py`. Loopback service URLs and reserved
+`example.com`, `example.net`, and `example.org` domains are documentation examples.
+
 The offline documentation check verifies relative file links and GitHub heading anchors in
 `README.md`, `CONTRIBUTING.md`, `docs/`, and `release-notes/`. Run
 `python3 scripts/check-doc-anchors.py` after editing those documents.
@@ -398,6 +403,20 @@ number to set for unused allowances.
 4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`. Fragment names use lowercase letters and digits separated by single hyphens or dots (such as `solidcraft-0.64.md`), and no two fragments may repeat a bullet; `python3 scripts/changelog.py check` checks both.
    Run `python3 scripts/changelog.py check` and `python3 scripts/changelog.py preview`.
 5. Open the pull request against `main` and make sure CI passes.
+
+Allowed changelog fragment headings, in order:
+
+- `Formats`
+- `History`
+- `Assemblies`
+- `Desktop app`
+- `Command line and install`
+- `Reports`
+- `FreeCAD output (experimental)`
+- `cadmpeg`
+- `Docs`
+
+These match `HEADINGS` in [scripts/changelog.py](scripts/changelog.py).
 
 A few things reviewers ask about most:
 
@@ -670,3 +689,6 @@ Only options belonging to SolidCraft or the electronics module use the explicit
 `external:solidcraft-cli` or `external:electronics-module` scopes. The
 `skill_options_exist_on_their_commands` test checks all `skills/*/SKILL.md` files
 against the CLI command tree, including aliases and inherited global options.
+
+Tests under `scripts/tests` and `crates/*/tests` must use the system temporary
+directory instead of referencing `.lane`; the script test suite checks this recursively.

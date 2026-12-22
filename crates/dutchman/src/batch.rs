@@ -1743,8 +1743,10 @@ impl Journal {
             )
         };
         let mut known = BTreeMap::new();
+        let mut needs_newline = false;
         match std::fs::read_to_string(path) {
             Ok(text) => {
+                needs_newline = !text.is_empty() && !text.ends_with('\n');
                 for line in text.lines() {
                     // A line cut short by a stopped run is simply not recorded.
                     let Ok(entry) = serde_json::from_str::<Value>(line) else {
@@ -1772,11 +1774,15 @@ impl Journal {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(io)?;
         }
-        let file = std::fs::OpenOptions::new()
+        let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
             .map_err(io)?;
+        // Keep a stopped record separate from the next completed report.
+        if needs_newline {
+            writeln!(file).and_then(|()| file.flush()).map_err(io)?;
+        }
         Ok(Journal { file, known })
     }
 
@@ -3756,3 +3762,7 @@ mod hierarchy_progress_tests {
 #[cfg(all(test, unix))]
 #[path = "batch_interrupt_tests.rs"]
 mod interrupt_tests;
+
+#[cfg(all(test, unix))]
+#[path = "batch_interrupt_resume_tests.rs"]
+mod interrupt_resume_tests;

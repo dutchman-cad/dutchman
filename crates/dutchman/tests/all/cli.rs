@@ -7039,3 +7039,95 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
         }
     }
 }
+
+/// Exercise native argument passing and every local report writer with the same paths.
+/// The cube is the existing cadmpeg-generated fixture, copied without changing its bytes.
+#[test]
+fn convert_paths_preserve_spaces_unicode_emoji_and_long_folders() {
+    let root = tempfile::tempdir().unwrap();
+    let names = [
+        "space ä é 日本 🛠 folder".to_owned(),
+        "a".repeat(250),
+        "日本".repeat(40),
+    ];
+    for name in names {
+        let folder = root.path().join(&name);
+        let inputs = folder.join("input ä é 日本 🛠");
+        let outputs = folder.join("output ä é 日本 🛠");
+        let reports = folder.join("reports ä é 日本 🛠");
+        std::fs::create_dir_all(&inputs).unwrap();
+        std::fs::create_dir_all(&outputs).unwrap();
+        std::fs::create_dir_all(&reports).unwrap();
+        let input = inputs.join("cube ä é 日本 🛠.f3d");
+        std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+        for batch in [false, true] {
+            let label = if batch { "batch" } else { "single" };
+            let output = outputs.join(format!("{label} ä é 日本 🛠.sc"));
+            let log = reports.join(format!("{label} ä é 日本 🛠.log"));
+            let anon = reports.join(format!("{label} ä é 日本 🛠.json"));
+            let key = reports.join(format!("{label} key ä é 日本 🛠.json"));
+            let journal = reports.join("journal ä é 日本 🛠.jsonl");
+            let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+            command
+                .env("DUTCHMAN_NO_TRASH", "1")
+                .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+                .args([
+                    if batch { "convert-all" } else { "convert" },
+                    "--json",
+                    "--no-verify",
+                ])
+                .arg("--log")
+                .arg(&log)
+                .arg("--report-anon")
+                .arg(&anon)
+                .arg("--report-key")
+                .arg(&key);
+            let expected = if batch {
+                command
+                    .args(["--jobs", "1", "--out-dir"])
+                    .arg(&outputs)
+                    .arg("--journal")
+                    .arg(&journal)
+                    .arg(&inputs);
+                outputs.join("cube ä é 日本 🛠.sc")
+            } else {
+                command.arg(&input).arg(&output);
+                output
+            };
+            let run = command.test_output().unwrap();
+            assert!(run.status.success(), "{name}: {run:?}");
+            let report = json_of(&run);
+            let item = if batch {
+                &report["results"][0]
+            } else {
+                &report
+            };
+            assert_eq!(item["input"]["path"], input.to_str().unwrap());
+            assert_eq!(item["output"]["path"], expected.to_str().unwrap());
+            dutchman::saved_report::save(&expected, item).unwrap();
+            let saved = dutchman::saved_report::read(&expected).unwrap();
+            assert_eq!(saved["input"]["path"], input.to_str().unwrap());
+            assert_eq!(saved["output"]["path"], expected.to_str().unwrap());
+            assert!(dutchman::batch_report::report_paths(&outputs)
+                .unwrap()
+                .contains(&dutchman::saved_report::path(&expected, true)));
+            assert!(expected.is_file(), "{}", expected.display());
+            assert!(std::fs::metadata(&expected).unwrap().len() > 0);
+            assert!(std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("cube ä é 日本 🛠"));
+            for path in [&anon, &key] {
+                let value: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                assert!(value.is_object(), "{}", path.display());
+            }
+            if batch {
+                let text = std::fs::read_to_string(&journal).unwrap();
+                let entry: serde_json::Value =
+                    serde_json::from_str(text.lines().next().unwrap()).unwrap();
+                assert_eq!(entry["report"]["input"]["path"], input.to_str().unwrap());
+                assert_eq!(entry["report"]["output"]["path"], expected.to_str().unwrap());
+            }
+        }
+    }
+}

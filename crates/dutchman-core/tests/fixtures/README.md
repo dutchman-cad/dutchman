@@ -748,3 +748,7 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+The CLI path regression test copies `generated_unit_cube.f3d` unchanged into temporary
+folders with spaces, accented letters, Japanese characters, emoji, and components up to
+250 ASCII bytes. It generates no additional CAD geometry.

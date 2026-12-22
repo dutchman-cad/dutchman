@@ -895,6 +895,17 @@ paths, and a design already there is kept: the new one gets the next free name
 (`part (2).sc`) unless `--replace` is set; edited linked companions
 are kept and reported as a conflict. Single-file output paths are unchanged.
 
+If you stop `convert-all` with Ctrl-C or SIGTERM, completed designs stay in place;
+a pending design write does not appear under its final name. Rerun with the same
+arguments to continue. With `--journal FILE`, unchanged inputs whose completed
+reports were recorded are skipped (including recorded failures), provided successful
+outputs still exist and conversion choices and the Dutchman version still match.
+An interrupted journal line is ignored. A design completed just before its report
+was recorded may be converted again. Without a journal, all inputs are converted
+again: existing designs are kept and new designs receive numbered names, or are
+replaced when `--replace` is set. Remove a failed input's journal record or use a
+new journal to retry an unchanged recorded failure.
+
 For ordinary folder runs, both text and `--json` output use the same exit codes:
 
 | Outcome | Exit code |
@@ -1977,6 +1988,10 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+Loss notes have a stable order across runs: severity, source feature order when known,
+and message. Text views keep their existing component grouping and priority for missing
+or open bodies. JSON reports keep the same fields.
 
 When the disk fills while `convert` or `convert-all` writes a design, report, or
 log, the error names the output path and asks you to free space on that disk.

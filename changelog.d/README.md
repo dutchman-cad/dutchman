@@ -12,7 +12,19 @@ For example:
 - Sketch circles keep their dimensions when converted.
 ```
 
-The allowed headings and their order are defined by `HEADINGS` in
+Allowed changelog fragment headings, in order:
+
+- `Formats`
+- `History`
+- `Assemblies`
+- `Desktop app`
+- `Command line and install`
+- `Reports`
+- `FreeCAD output (experimental)`
+- `cadmpeg`
+- `Docs`
+
+These match `HEADINGS` in
 [`scripts/changelog.py`](../scripts/changelog.py). Use `Docs` for documentation and release
 workflow changes. Known issues belong in the dated release entry when preparing a release.
 `README.md` is documentation, not a fragment.

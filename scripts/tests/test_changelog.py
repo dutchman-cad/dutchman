@@ -15,6 +15,28 @@ CHANGELOG = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHANGELOG)
 
 
+class DocumentedHeadings(unittest.TestCase):
+    def test_documented_headings_match_validator_in_order(self):
+        root = Path(CHANGELOG.__file__).resolve().parent.parent
+        paths = [root / "CONTRIBUTING.md"]
+        readme = root / "changelog.d/README.md"
+        if readme.exists():
+            paths.append(readme)
+        for path in paths:
+            with self.subTest(document=path.relative_to(root)):
+                text = path.read_text(encoding="utf-8")
+                marker = "Allowed changelog fragment headings, in order:\n\n"
+                self.assertEqual(text.count(marker), 1,
+                                 "Document one ordered list of allowed headings")
+                block = text.split(marker, 1)[1].split("\n\n", 1)[0]
+                lines = block.splitlines()
+                for line in lines:
+                    self.assertTrue(line.startswith("- `") and line.endswith("`"),
+                                    f"Expected a heading bullet, got {line!r}")
+                self.assertEqual(tuple(line[3:-1] for line in lines),
+                                 CHANGELOG.HEADINGS)
+
+
 class Changelog(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
