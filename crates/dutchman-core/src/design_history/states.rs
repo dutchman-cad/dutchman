@@ -450,6 +450,7 @@ impl<'a> StateIndex<'a> {
                 } else {
                     self.resolver.borrow_mut().resolve(&item.id, &limits)
                 }
+                .map_err(|error| eprintln!("TRACE resolve {} : {error:?}", item.id.as_str()))
                 .ok()?;
                 Rc::new(StoredState {
                     sampled_input: OnceCell::new(),
@@ -1009,8 +1010,32 @@ fn input_topology_in(
     pinned: Option<&Position>,
 ) -> Option<Value> {
     let place = index.outputs.places.get(feature)?;
-    let evaluation = input_evaluation(index, feature, pinned)?;
-    let state = index.resolve(evaluation)?;
+    let rank = index.outputs.positions.get(&place.before).copied();
+    let near = rank.and_then(|rank| {
+        index
+            .input_evaluations
+            .range(..=rank)
+            .next_back()
+            .map(|(at, row)| (*at, row.map(|e| e.id.as_str().to_owned())))
+    });
+    let Some(evaluation) = input_evaluation(index, feature, pinned) else {
+        eprintln!(
+            "TRACE none {feature} pinned={} rank={rank:?} nearest={near:?} total={}",
+            pinned.is_some(),
+            index.input_evaluations.len()
+        );
+        return None;
+    };
+    let Some(state) = index.resolve(evaluation) else {
+        eprintln!("TRACE unresolved {feature} by {}", evaluation.id.as_str());
+        return None;
+    };
+    eprintln!(
+        "TRACE state {feature} rank={rank:?} nearest={near:?} bodies={} faces={} names={}",
+        state.state.records().bodies.len(),
+        state.state.records().faces.len(),
+        state.name_count
+    );
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a
     // whole assembly's geometry for each blend ran a large assembly out of memory.
@@ -1042,7 +1067,11 @@ fn input_topology_in(
     let mut state = state
         .sampled_input
         .get_or_init(|| sample_input(&state))
-        .clone()?;
+        .clone()
+        .or_else(|| {
+            eprintln!("TRACE unsampled {feature} by {}", evaluation.id.as_str());
+            None
+        })?;
     let fields = state.as_object_mut()?;
     fields.insert(
         "id".to_owned(),
