@@ -131,30 +131,59 @@ fn stored_edge(
     pinned: bool,
 ) -> Option<Value> {
     let sample = rows(state, "edge_geometry").find(|row| text(row, "edge") == Some(id))?;
-    let mut edge = json!({
-        "start": field3(sample, "start")?,
-        "end": field3(sample, "end")?,
-        "middle": field3(sample, "interior")?,
-        "direction": field3(sample, "tangent")?,
-    });
-    let fields = edge.as_object_mut()?;
-    match sample.get("carrier") {
+    let mut start = field3(sample, "start")?;
+    let mut end = field3(sample, "end")?;
+    let mut direction = field3(sample, "tangent")?;
+    let carrier = sample
+        .get("carrier")
+        .filter(|_| text(sample, "curve_kind") != Some("line"));
+    let (curve, from, to) = match carrier {
         Some(carrier) => {
-            fields.insert(
-                "curve".into(),
-                geometry::curve(carrier.get("curve").unwrap_or(&Value::Null)),
-            );
-            fields.insert("range".into(), carrier.get("range")?.clone());
+            let curve = geometry::curve(carrier.get("curve")?);
+            let [from, to] = carrier.get("range")?.as_array()?.as_slice() else {
+                return None;
+            };
+            let (from, to) = (from.as_f64()?, to.as_f64()?);
+            // The stored edge may run against its curve. Here an edge always starts at `from`.
+            if let (Some(first), Some(last)) = (
+                geometry::curve_point(&curve, from),
+                geometry::curve_point(&curve, to),
+            ) {
+                let apart = |a: P3, b: P3| {
+                    let between = geometry::along(a, b, -1.0);
+                    dot(between, between)
+                };
+                if apart(first, end) + apart(last, start) < apart(first, start) + apart(last, end) {
+                    std::mem::swap(&mut start, &mut end);
+                }
+            }
+            let middle = (from + to) / 2.0;
+            let step = (to - from) * 1e-3;
+            if let (Some(before), Some(after)) = (
+                geometry::curve_point(&curve, middle - step),
+                geometry::curve_point(&curve, middle + step),
+            ) {
+                if dot(geometry::along(after, before, -1.0), direction) < 0.0 {
+                    direction = geometry::along([0.0; 3], direction, -1.0);
+                }
+            }
+            (curve, from, to)
         }
-        // A straight edge without a stored range: its ends and direction are the whole curve.
+        // A straight edge is its two ends, as a line in a sketch is.
         None => {
-            fields.insert(
-                "curve".into(),
-                json!({"kind": "line", "through": field3(sample, "start")?,
-                    "direction": field3(sample, "tangent")?}),
-            );
+            if dot(geometry::along(end, start, -1.0), direction) < 0.0 {
+                direction = geometry::along([0.0; 3], direction, -1.0);
+            }
+            (
+                json!({"kind": "line", "start": start, "end": end}),
+                0.0,
+                1.0,
+            )
         }
-    }
+    };
+    let mut edge = json!({"start": start, "end": end, "middle": field3(sample, "interior")?,
+        "direction": direction, "curve": curve, "from": from, "to": to});
+    let fields = edge.as_object_mut()?;
     let beside: Vec<Value> = rows(sample, "faces")
         .filter_map(Value::as_str)
         .filter_map(|face| face_row(source, step, state, face, pinned))

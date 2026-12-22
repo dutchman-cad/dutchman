@@ -147,7 +147,7 @@ fn spline(curve: &Value, pole: fn(&Value) -> Option<Vec<f64>>) -> Option<Value> 
     Some(out)
 }
 
-/// The carrier curve of an edge.
+/// The curve an edge runs along. A straight one is unbounded here: its ends belong to the edge.
 pub(super) fn curve(row: &Value) -> Value {
     let native = kind(row).unwrap_or("unknown");
     let v = |key: &str| field3(row, key);
@@ -155,7 +155,7 @@ pub(super) fn curve(row: &Value) -> Value {
     let read = match native {
         "line" => v("origin")
             .zip(v("direction"))
-            .map(|(at, along)| json!({"kind": "line", "through": at, "direction": along})),
+            .map(|(at, along)| json!({"kind": "infinite_line", "through": at, "direction": along})),
         "circle" => (|| {
             Some(
                 json!({"kind": "circle", "center": v("center")?, "axis": v("axis")?,
@@ -302,11 +302,6 @@ pub(super) fn spline_range(spline: &Value) -> Option<(f64, f64)> {
 /// A point of an edge's carrier curve, as [`curve`] describes it.
 pub(super) fn curve_point(curve: &Value, t: f64) -> Option<P3> {
     match text(curve, "kind")? {
-        "line" => Some(along(
-            field3(curve, "through")?,
-            field3(curve, "direction")?,
-            t,
-        )),
         shape @ ("circle" | "ellipse") => {
             let x = field3(curve, "x_axis")?;
             let y = cross(field3(curve, "axis")?, x);

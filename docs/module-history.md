@@ -130,8 +130,10 @@ names a face it starts on, `start_faces` has it, and the depth counts from there
 | `described` | The file stores no such shape, or the edge isn't on it, but the pick says something about itself. | The `edge` fields the pick has, and a `reason`. |
 | `no` | We don't know which one it is. | A `reason`. |
 
-**An edge** has `start` and `end`, a `middle` point on the edge between them, the `direction` at
-that point, its `curve` with the `range` it covers, and the `faces` beside it.
+**An edge** has its `curve` with the range it covers (`from` and `to`), the `start` point at `from`
+and the `end` point at `to`, a `middle` point on the edge between them, the `direction` from start
+to end at that point, and the `faces` beside it. A `described` edge has only some of these. When
+all we know of it is the line it lies on, its curve is an `infinite_line`.
 
 **A face** has its `surface`, its `body`, and a `point` on it. `point_on` is `inside` when the point
 is inside the face, and `border` when it's on one of its edges. We find an inside point for flat
@@ -152,17 +154,16 @@ faces only.
 
 ### Where a piece of a curve begins and ends
 
-`from` and `to` measure along the curve:
+`from` and `to` measure along the curve, in sketches and on edges in the model alike:
 
 | Curve | What `from` and `to` are |
 |---|---|
 | Line | A fraction: 0 at `start`, 1 at `end`. |
-| Circle, arc | Radians, counterclockwise from the sketch's x axis. A full circle is 0 to 2π. `to` can be above 2π when the piece crosses the x axis. |
+| Circle, arc | Radians, counterclockwise from the sketch's x axis. In the model, from the curve's `x_axis`, right-handed around its `axis`. A full circle is 0 to 2π. `to` can be above 2π when the piece crosses the x axis. |
 | Ellipse | Radians, but it's the ellipse's own parameter: `center + major × cos(t) + minor × sin(t)`. That isn't the angle you'd measure from the center. |
 | Spline | The value in `knots`. |
 
-`from` is always below `to`. Edges in the model use the same rule, except that a line's range is in
-millimeters from its `through` point.
+`from` is always below `to`.
 
 ### Profiles
 
