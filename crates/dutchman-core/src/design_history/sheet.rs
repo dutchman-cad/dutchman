@@ -13,6 +13,8 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    let inherited = governing_sheet(sheet, feature, plan, binder)?;
+    let sheet = &inherited;
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !checked_construction(sheet) {
         return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
@@ -49,6 +51,110 @@ pub(super) fn project(
         dependencies.push(super::ops::carrier(sketch, feature, plan, sketches)?.to_owned());
     }
     Ok((row, dependencies))
+}
+
+// A rule applies only within its own ordered scope. Multiple preceding applications
+// cannot be assigned to a body without an explicit rule reference.
+fn governing_sheet(
+    sheet: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
+    let mut sheet = sheet.clone();
+    let is_flange = sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange");
+    if !matches!(
+        sheet.pointer("/kind/kind").and_then(Value::as_str),
+        Some("wall" | "flange" | "bend" | "attached_bend")
+    ) || sheet
+        .pointer("/kind/value/rule")
+        .is_some_and(|v| !v.is_null())
+    {
+        return Ok(sheet);
+    }
+    let scope = plan
+        .order
+        .scopes
+        .iter()
+        .find(|scope| scope.members.iter().any(|id| id == feature));
+    let mut candidates = Vec::new();
+    if let Some(scope) = scope {
+        for id in scope.members.iter().take_while(|id| id.as_str() != feature) {
+            let Some(record) = plan.features.get(id) else {
+                continue;
+            };
+            if super::suppressed(record)? == Some(true) {
+                continue;
+            }
+            let Some(operation) = record.pointer("/definition/operation") else {
+                continue;
+            };
+            if kind(operation) == Some("sheet_metal")
+                && payload(operation)
+                    .pointer("/kind/kind")
+                    .and_then(Value::as_str)
+                    == Some("apply_rule")
+            {
+                candidates.push(payload(operation));
+            }
+        }
+    }
+    if candidates.len() > 1 {
+        return Err(
+            "its governing sheet-metal rule is ambiguous; state one rule for this body".into(),
+        );
+    }
+    if let Some(candidate) = candidates.first() {
+        let operands = applied_rule(candidate, plan, binder)?;
+        if let Some(data) = sheet
+            .pointer_mut("/kind/value")
+            .and_then(Value::as_object_mut)
+        {
+            if is_flange {
+                data.entry("bend")
+                    .or_insert_with(|| json!({"radius_side":"inside"}));
+            }
+            data.insert(
+                "rule".into(),
+                json!({
+                    "thickness": {"kind":"literal","value":operands.get("thickness")},
+                    "bend_radius": {"kind":"literal","value":operands.get("bend_radius")},
+                    "k_factor": {"kind":"literal","value":operands.get("neutral_factor")}
+                }),
+            );
+            if matches!(data.get("inside_radius"), None | Some(Value::Null))
+                && data.contains_key("plate")
+            {
+                data.insert(
+                    "inside_radius".into(),
+                    json!({"kind":"literal","value":operands.get("bend_radius")}),
+                );
+            }
+        }
+    }
+    Ok(sheet)
+}
+
+fn applied_rule(sheet: &Value, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
+    let data = sheet
+        .pointer("/kind/value")
+        .ok_or("its sheet-metal rule operands are missing")?;
+    super::ops::refuse_stated(
+        data,
+        &["rule"],
+        &[("bodies", "sheet-metal rule body selection")],
+    )?;
+    if data.get("rule").is_none_or(Value::is_null) {
+        return Err("its sheet-metal rule is missing".into());
+    }
+    let mut operands = json!({});
+    rule(data, &mut operands, plan, binder)?;
+    for name in ["thickness", "bend_radius", "neutral_factor"] {
+        if operands.get(name).is_none() {
+            return Err(format!("its sheet-metal rule {name} is missing"));
+        }
+    }
+    Ok(operands)
 }
 
 // Only constructions whose rebuilt geometry can be checked may defer option maps.
@@ -222,6 +328,10 @@ fn operation(
     let operation = sheet.get("kind").ok_or("a sheet-metal kind is missing")?;
     let data = payload(operation);
     match kind(operation) {
+        Some("apply_rule") => {
+            let operands = applied_rule(sheet, plan, binder)?;
+            Ok(json!({"kind":"sheet_metal_rule", "value":operands}))
+        }
         Some("hem") => {
             let reason = if data.get("side").is_none() {
                 "a hem with unresolved fold direction is not supported yet"
@@ -385,6 +495,7 @@ fn operation(
                 data,
                 &[
                     "plate",
+                    "rule",
                     "attachment",
                     "inside_radius",
                     "relief",
@@ -394,6 +505,7 @@ fn operation(
                 ],
                 &[],
             )?;
+            rule(data, &mut json!({}), plan, binder)?;
             let plate =
                 text(data, "plate").ok_or("its attached bend plate reference is missing")?;
             let attachment = attachment(data, feature, plan, binder)?;

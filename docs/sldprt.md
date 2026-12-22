@@ -434,3 +434,5 @@ don't change.
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+Sheet-metal rule applications validate thickness, inside bend radius and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal.
