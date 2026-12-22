@@ -299,6 +299,7 @@ impl<'a> Sketches<'a> {
                     .ok_or("a boundary curve has no geometry")?,
             );
         }
+        fragments::meets_only_at_ends(&geometries)?;
         fragments::whole_ring(boundary, &geometries, false)
     }
 
