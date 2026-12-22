@@ -604,7 +604,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
             fields.remove("kind");
         }
     }
-    let selected = super::body::input_bodies(&selection, feature, plan)?;
+    let selected = super::body::input_body_list(&selection, feature, plan)?;
     let mut states = plan
         .input_topologies
         .iter()

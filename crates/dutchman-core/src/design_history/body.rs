@@ -3,6 +3,9 @@ use super::json::{kind, number, payload, text, vector, xyz};
 use super::{parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+
+mod entries;
+
 type Projection = Result<(Value, Vec<String>), String>;
 
 pub(super) fn project(
@@ -21,10 +24,18 @@ pub(super) fn project(
             let label = kind(&normalized).ok_or("its split kind is missing")?;
             let mut row = payload(&normalized).clone();
             if label == "combine" {
-                let (target, target_dependencies) =
-                    combine_selection(row.pointer("/operands/target"), feature, plan)?;
-                let (tools, tool_dependencies) =
-                    combine_selection(row.pointer("/operands/tools"), feature, plan)?;
+                let (target, target_dependencies) = combine_selection(
+                    row.pointer("/operands/target"),
+                    feature,
+                    plan,
+                    input_bodies,
+                )?;
+                let (tools, tool_dependencies) = combine_selection(
+                    row.pointer("/operands/tools"),
+                    feature,
+                    plan,
+                    input_body_list,
+                )?;
                 dependencies.extend(target_dependencies);
                 dependencies.extend(tool_dependencies);
                 if let Some(fields) = row.as_object_mut() {
@@ -411,10 +422,30 @@ fn feature_body<'a>(
 
 /// Resolve operands against the consumer's exact stored evaluation. Native text is
 /// provenance; only resolved topology or an edge/face witness can prove ownership.
+/// Each pick must lead to one body, in however many entries it resolves to.
 pub(super) fn input_bodies(
     value: &Value,
     feature: &str,
     plan: &Plan,
+) -> Result<Vec<String>, String> {
+    picked_bodies(value, feature, plan, false)
+}
+
+/// [`input_bodies`] for an operand that takes a list of bodies: one pick may name several.
+pub(super) fn input_body_list(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Vec<String>, String> {
+    picked_bodies(value, feature, plan, true)
+}
+
+/// The picked bodies in the order the selection states them.
+fn picked_bodies(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+    list: bool,
 ) -> Result<Vec<String>, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     let mut states = plan
@@ -446,20 +477,37 @@ pub(super) fn input_bodies(
         })
         .ok_or("its body picks are missing or exceed the limit")?;
     let refusal = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
-    let mut bodies = BTreeSet::new();
+    let mut bodies = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut add = |body: &str| {
+        if !seen.insert(body.to_owned()) {
+            return Err("its body selection repeats a body".to_owned());
+        }
+        bodies.push(body.to_owned());
+        Ok(())
+    };
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
         if let Some(producer) = named_feature(pick).filter(|_| pick.get("witness").is_none()) {
-            let body = feature_body(producer, feature, held, plan)?;
-            if !bodies.insert(body.to_owned()) {
-                return Err("its body selection repeats a body".into());
-            }
+            add(feature_body(producer, feature, held, plan)?)?;
             continue;
         }
         let resolved = pick.get("resolved").and_then(Value::as_array);
         let entity = match resolved.map(Vec::as_slice) {
             Some([entity]) => Some(entity),
-            Some(_) => return Err("its body pick must resolve to one identity".into()),
+            Some(several) => {
+                let found = entries::bodies(several, state, held)?;
+                if found.len() > 1 && !list {
+                    return Err(format!(
+                        "its body pick resolves to {} different bodies where one is expected; this is not supported yet",
+                        found.len()
+                    ));
+                }
+                for body in found {
+                    add(body)?;
+                }
+                continue;
+            }
             None => pick.get("target"),
         }
         .ok_or(refusal)?;
@@ -468,15 +516,7 @@ pub(super) fn input_bodies(
             .flatten()
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)));
         if body.is_none() && kind(entity) == Some("face") {
-            body = state
-                .get("face_owners")
-                .and_then(Value::as_array)
-                .and_then(|owners| {
-                    owners
-                        .iter()
-                        .find(|row| row.get("face") == Some(payload(entity)))
-                })
-                .and_then(|row| text(row, "body"));
+            body = entries::face_body(payload(entity), state);
         }
         if body.is_none() {
             let face_selection =
@@ -484,12 +524,9 @@ pub(super) fn input_bodies(
             if let Ok(faces) =
                 super::extent::input_faces(&face_selection, feature, &plan.input_topologies)
             {
-                let face = faces.pointer("/value/faces/0");
-                body = state
-                    .get("face_owners")
-                    .and_then(Value::as_array)
-                    .and_then(|owners| owners.iter().find(|row| row.get("face") == face))
-                    .and_then(|row| text(row, "body"));
+                body = faces
+                    .pointer("/value/faces/0")
+                    .and_then(|face| entries::face_body(face, state));
             }
         }
         if body.is_none() {
@@ -499,36 +536,15 @@ pub(super) fn input_bodies(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             if let Ok(edge) = super::ops::resolve_blend_edge(pick, state, edges) {
-                let faces = state
-                    .get("edge_geometry")
-                    .and_then(Value::as_array)
-                    .and_then(|rows| rows.iter().find(|r| text(r, "edge") == Some(edge)))
-                    .and_then(|r| r.get("faces"))
-                    .and_then(Value::as_array);
-                let owners: BTreeSet<_> = state
-                    .get("face_owners")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|row| {
-                        faces
-                            .is_some_and(|faces| row.get("face").is_some_and(|f| faces.contains(f)))
-                    })
-                    .filter_map(|row| text(row, "body"))
-                    .collect();
-                if owners.len() == 1 {
-                    body = owners.into_iter().next();
-                }
+                body = entries::edge_body(edge, state);
             }
         }
         let body = body
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
             .ok_or(refusal)?;
-        if !bodies.insert(body.to_owned()) {
-            return Err("its body selection repeats a body".into());
-        }
+        add(body)?;
     }
-    Ok(bodies.into_iter().collect())
+    Ok(bodies)
 }
 
 pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
@@ -928,11 +944,14 @@ mod topology_target_tests {
 mod tests;
 
 /// Bind combine operands to stored result identities, never to display names or
-/// a guessed single output. The downstream mapper proves the producer replayed.
+/// a guessed single output. The downstream mapper proves the producer replayed. `resolve`
+/// reads the operand from the input state: [`input_bodies`] for the one target,
+/// [`input_body_list`] for the tools.
 fn combine_selection(
     value: Option<&Value>,
     feature: &str,
     plan: &Plan,
+    resolve: fn(&Value, &str, &Plan) -> Result<Vec<String>, String>,
 ) -> Result<(Value, Vec<String>), String> {
     let refusal = "a named combine body has no unique earlier stored result";
     let value = value.ok_or(refusal)?;
@@ -948,7 +967,12 @@ fn combine_selection(
     }
     // Read the neutral resolved identities without replacing a native target with
     // a topology reference (topology references are not typed selection targets).
-    if let Ok(bodies) = input_bodies(value, feature, plan) {
+    let resolved = resolve(value, feature, plan);
+    if let (Err(reason), true) = (&resolved, entries::several(value)) {
+        // The fallback below reads one identity per pick, so this reason is the final one.
+        return Err(reason.clone());
+    }
+    if let Ok(bodies) = resolved {
         let state = plan
             .input_topologies
             .iter()

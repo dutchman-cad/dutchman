@@ -145,7 +145,13 @@ fn boolean_projection_keeps_both_produced_operands() {
         }
     }
     plan.positions.insert("tool-maker".into(), 3);
-    assert!(combine_selection(Some(&pick("test:model:body#tool")), "f", &plan).is_err());
+    assert!(combine_selection(
+        Some(&pick("test:model:body#tool")),
+        "f",
+        &plan,
+        input_body_list
+    )
+    .is_err());
 }
 
 #[test]
@@ -164,13 +170,14 @@ fn accepted_combine_operands_do_not_require_stored_result_resolution() {
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"feature_result","value":"test:design:feature#1"},
         "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}});
-    let (row, dependencies) = combine_selection(Some(&selection), "consumer", &plan).unwrap();
+    let (row, dependencies) =
+        combine_selection(Some(&selection), "consumer", &plan, input_bodies).unwrap();
     assert_eq!(row, json!({"kind":"bodies","value":["test:model:body#1"]}));
     assert!(dependencies.is_empty());
     let native = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"native","value":{}}}]}});
     assert_eq!(
-        combine_selection(Some(&native), "consumer", &plan).unwrap_err(),
+        combine_selection(Some(&native), "consumer", &plan, input_bodies).unwrap_err(),
         // The refusal now also says why no body could be bound.
         "a native body reference is not supported yet: no resolved body in an earlier evaluation"
     );
