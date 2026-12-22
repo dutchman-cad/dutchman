@@ -72,6 +72,16 @@ class ReleaseBuildCacheTests(unittest.TestCase):
         self.assertIn("--no-run", release["native-build"])
         self.assertNotIn("cargo test", release["build"])
 
+    def test_linux_programs_start_on_older_systems(self):
+        release = jobs(RELEASE)
+        check = release["older-linux"]
+        self.assertIn("scripts/check-older-linux.sh unpacked", check)
+        for target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+            self.assertIn(target, check)
+        # A program that doesn't start there must fail the whole build.
+        self.assertIn("older-linux", re.search(r"needs: \[(.*)\]", release["required"]).group(1))
+        self.assertIn("needs.older-linux.result == 'success'", release["required"])
+
     def test_target_reader_sees_every_matrix(self):
         self.assertEqual(json.dumps(targets(jobs(RELEASE)["build"]), sort_keys=True), json.dumps({
             "aarch64-unknown-linux-gnu": "2", "x86_64-pc-windows-msvc": "4",

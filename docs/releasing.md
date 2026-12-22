@@ -584,6 +584,9 @@ after filling the lock and before publishing the Arch package.
 The candidate smoke check converts the synthetic `electronics-smoke.kicad_pcb` fixture with
 the packaged Dutchman command and asserts a nonempty SolidCraft output. Intel macOS is
 cross-compiled; the universal app's command is checked on the Apple silicon runner.
+The `older-linux` job runs `scripts/check-older-linux.sh` on the finished Linux archives in
+Debian 12 and Ubuntu 22.04 containers. It fails the build when a program needs a newer glibc
+than those systems have.
 Release workflow changes need a green dry run from the branch before merge.
 
 ### Release build latency
