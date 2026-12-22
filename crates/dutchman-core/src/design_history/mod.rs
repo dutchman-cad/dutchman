@@ -808,7 +808,8 @@ impl Plan {
                 {
                     continue;
                 }
-                for pick in json::rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
+                let picks = json::rows(selection.get("picks").unwrap_or(&Value::Null), "value");
+                for (index, pick) in picks.enumerate() {
                     let target = pick.get("target").unwrap_or(&Value::Null);
                     let sketch = match kind(target) {
                         Some("sketch") => payload(target)
@@ -820,6 +821,12 @@ impl Plan {
                         Some("sketch_entity") => payload(target)
                             .as_str()
                             .and_then(|s| sketch_index.sketch_of(s)),
+                        // A first pick that states only its sketch.
+                        Some("native") if index == 0 && pick.get("resolved").is_none() => target
+                            .pointer("/value/within")
+                            .filter(|within| kind(within) == Some("sketch"))
+                            .and_then(|within| payload(within).as_str())
+                            .and_then(|s| sketch_index.resolve(s)),
                         _ => None,
                     };
                     let Some(sketch) = sketch else { continue };
@@ -1267,10 +1274,10 @@ fn sort_scopes(
             }
         }
     }
-    let mut needs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); order.scopes.len()];
-    // Exact sketch identities alone, for when the resolved spellings and curve
-    // references leave no order: the consumers they name are then refused singly.
-    let mut exact_needs = needs.clone();
+    // `named` holds the needs that a sketch id states as written, `needs` also those found
+    // through another spelling or a sketch entity.
+    let mut named: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); order.scopes.len()];
+    let mut needs = named.clone();
     for (index, scope) in order.scopes.iter().enumerate() {
         for id in &scope.members {
             let Some(feature) = features.get(id) else {
@@ -1278,7 +1285,7 @@ fn sort_scopes(
             };
             let mut refs = Vec::new();
             crate::assembly::strings(feature.get("definition").unwrap_or(&Value::Null), &mut refs);
-            if let Some(need) = exact_needs.get_mut(index) {
+            if let Some(need) = named.get_mut(index) {
                 need.extend(
                     refs.iter()
                         .filter_map(|id| builder.get(*id).copied())
@@ -1295,8 +1302,9 @@ fn sort_scopes(
             }
         }
     }
-    let sorted = scope_order(&needs)
-        .or_else(|| scope_order(&exact_needs))
+    // A wider reading must not decline a history that the stated sketch ids can order.
+    let sorted = dependency_order(&needs)
+        .or_else(|| dependency_order(&named))
         .ok_or("the components' histories use each other's sketches, so they have no order")?;
     let mut scopes: Vec<Option<timeline::ScopeOrder>> = std::mem::take(&mut order.scopes)
         .into_iter()
@@ -1314,9 +1322,9 @@ fn sort_scopes(
     Ok(())
 }
 
-/// The scopes in an order that puts each after those it needs, keeping their own order
-/// otherwise; `None` when they need each other.
-fn scope_order(needs: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
+/// The scopes in an order where each follows the ones it needs, else as given. `None` when
+/// they need each other.
+fn dependency_order(needs: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
     let mut done: BTreeSet<usize> = BTreeSet::new();
     let mut sorted = Vec::new();
     while sorted.len() < needs.len() {

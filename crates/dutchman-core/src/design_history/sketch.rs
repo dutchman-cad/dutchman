@@ -219,6 +219,7 @@ impl<'a> Sketches<'a> {
     pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
         let row = self.entity(entity)?;
         let sketch = text(row, "sketch")?;
+        // An entity can name a sketch the design states no row for; keep its own spelling.
         Some(self.resolve(sketch).unwrap_or(sketch))
     }
 
@@ -1616,7 +1617,7 @@ mod curve_tests {
     }
 
     #[test]
-    fn another_members_sketch_is_not_the_one_asked_for() {
+    fn a_reference_to_one_member_never_reads_another_members_sketch() {
         let design = json!({"sketches":[{"id":"f3d:a.f3d@model:sketch#1"}],
             "sketch_entities":[{"id":"e","sketch":"f3d:b.f3d@model:sketch#1"}]});
         let sketches = Sketches::new(&design);

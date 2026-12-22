@@ -33294,10 +33294,27 @@ fn native_sketch_loft_sections_match_stated_regions_and_verify() {
         &explicit,
         &SolidCraftWriter::new().verification(Verification::Off),
     );
-    let (actual, report) = convert(
+    let (mut actual, report) = convert(
         &native,
         &SolidCraftWriter::new().verification(Verification::Off),
     );
+    // A native pick's region keeps its curve intervals, so the writer names it by a point
+    // inside it; a stated loop region is named as a whole. Nothing else differs.
+    let loft_of = |document: &Value| {
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|f| f["type"] == "loft")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)))
+    };
+    let (stated, named) = (loft_of(&expected), loft_of(&actual));
+    for index in 0..2 {
+        let profiles = &mut actual["features"][named]["sections"][index]["profiles"];
+        assert_eq!(profiles["type"], "points", "{report:?}");
+        assert_eq!(profiles["points"].as_array().unwrap().len(), 1);
+        *profiles = expected["features"][stated]["sections"][index]["profiles"].clone();
+    }
     assert_eq!(actual, expected, "{report:?}");
     let Some(cli) = solidcraft() else { return };
     let (_, report) = convert(

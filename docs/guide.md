@@ -2180,7 +2180,8 @@ saved full text log. See [Desktop activity](desktop-app.md) for storage and priv
 ## Profile sketch references
 
 Profile sketch references prefer exact identities, then a unique match after decoding one
-percent-encoding layer, then a unique match where only one side states a member qualifier. A
-complete sketch outside the timeline that a sketch, region or curve pick names is carried once
-before its first consumer; forward timeline references remain unsupported. Unsupported profile
-targets name their target kind without exposing identities.
+percent-encoding layer or removing a member qualifier. Two different member qualifiers never
+match each other. A complete reference sketch outside the timeline is carried once, before the
+first feature that names it as its profile or loft section. Sweep sections, helix sections and
+sheet-metal profiles do not carry one yet. Forward timeline references remain unsupported.
+Unsupported profile targets name their target kind without exposing identities.

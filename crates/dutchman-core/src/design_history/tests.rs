@@ -4214,6 +4214,24 @@ fn encoded_cross_component_profiles_order_the_builder_before_the_consumer() {
     assert_eq!(owner(&projected["features"][2]), Some(SCOPE));
 }
 
+#[test]
+fn entity_references_both_ways_do_not_decline_components_with_no_stated_sketch_cycle() {
+    let ir = two_scopes(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Other", extrude(2, Some(blind(1.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        &[2],
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    for (position, other) in [(0, 2), (1, 1)] {
+        design["features"][position]["definition"]["operation"]["value"]["source_settings"] =
+            json!({"reference": format!("test:design:sketch-entity#{other}0")});
+    }
+    assert!(super::project_design(&ir, &design, &mut Report::default()).is_some());
+}
+
 fn native_region_selection(sketch: u32) -> Value {
     let outer: Vec<Value> = (0..4)
         .map(|k| {
