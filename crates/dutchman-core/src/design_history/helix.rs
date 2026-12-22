@@ -84,6 +84,14 @@ fn normalize(
     binder: &Binder<'_>,
     resolved: Option<&str>,
 ) -> Result<Value, String> {
+    // A spiral is always refused, including one whose remaining fields are unread.
+    if operation
+        .pointer("/helix/shape/kind")
+        .and_then(Value::as_str)
+        == Some("spiral")
+    {
+        return Err("spiral helical sweeps are not supported yet: SolidCraft's sketch-profile coil has no radial growth".into());
+    }
     readable(operation)?;
     if let Some(options) = operation.get("native_options").and_then(Value::as_object) {
         for (key, option) in options {
