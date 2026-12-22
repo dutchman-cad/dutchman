@@ -521,13 +521,24 @@ pub(crate) fn map(
     let body_names = body_names(feature, ctx, operation);
     if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
-            ("new_body", Some(end)) if ctx.sole_builder => {
-                match super::cap::check(reference, ctx, &end) {
-                    Ok(proven) => proven,
-                    Err(reason) => {
-                        ctx.profile_mismatch = true;
-                        return Err(reason);
+            ("new_body", Some(end)) => {
+                // A point selector can name one side of a divided loop; its emitted
+                // boundary is established by replay rather than the carrier outline.
+                ctx.profile_exact = matches!(
+                    profiles.get("type").and_then(Value::as_str),
+                    Some("all" | "curves")
+                ) && super::cap::feature_exact(feature, reference, ctx, &end)
+                    .unwrap_or(false);
+                if ctx.sole_builder {
+                    match super::cap::check(reference, ctx, &end) {
+                        Ok(proven) => proven || ctx.profile_exact,
+                        Err(reason) => {
+                            ctx.profile_mismatch = true;
+                            return Err(reason);
+                        }
                     }
+                } else {
+                    ctx.profile_exact
                 }
             }
             _ => false,
