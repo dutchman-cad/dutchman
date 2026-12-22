@@ -992,7 +992,7 @@ pub(super) fn swept_profile(
         ));
     }
     if let Some(selection) = selection.filter(|selection| witnessed_faces(selection)) {
-        let faces = extent::input_faces(selection, feature, &plan.input_topologies)
+        let faces = extent::plan_input_faces(selection, feature, plan)
             .map_err(|reason| profile_target_reason(selection, reason))?;
         return Ok((faces, Vec::new()));
     }
@@ -3454,6 +3454,7 @@ mod feature_profile_tests {
             "test:design:feature#consumer",
             &plan,
             &Sketches::new(&design),
+            false,
         )
         .unwrap();
         assert_eq!(
