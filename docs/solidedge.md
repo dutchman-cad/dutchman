@@ -73,6 +73,10 @@ placement also prevents replay. Native profile picks and other evaluation states
 remain unsupported, with a reason in the history report. This shared mapping does
 not enable native Solid Edge decoding before the codec dependency lands.
 
+A sketch with an arc is not rebuilt yet, except when the arc is a full turn. The reader
+does not say which way a Solid Edge arc runs, and the wrong way gives another shape. The
+step stops with "the direction of its arc isn't read yet", and the original geometry stays.
+
 ## Resolved hole history
 
 When cadmpeg supplies holes in shared model history, Dutchman uses the same hole
@@ -134,6 +138,9 @@ and patterns or mirrors of joins and cuts preserve it. Suppressed steps have no
 effect; unknown operations or unknown suppression end the proof. A new-body boss
 (including merge-result-off) adds a body, making later unread targets ambiguous.
 A stored input state decides instead of the timeline where the source has one.
+The proof needs a design in which only one component builds bodies. In a design where
+several do, and in a part split out of a design, the target stays unread: the component
+that owns a step doesn't say whose body the step changes.
 A join, cut, hole, pattern, or mirror can leave a body in separate pieces, so after such
 a step the target stays unread unless the source saves one solid body, or no more
 bodies than its complete timeline states. Inferred targets receive the Info code

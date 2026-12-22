@@ -332,6 +332,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
+    plan.split_out = ir.fragment;
     if plan.order.scopes.len() == 1 && ops::one_component_builds(&plan) {
         plan.final_body_count = Some(
             ir.geometry
@@ -692,6 +693,8 @@ struct Plan {
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     final_body_count: Option<usize>,
+    /// The design is a part cut out of a larger one, whose other components it does not hold.
+    split_out: bool,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -799,6 +802,7 @@ impl Plan {
             unevaluated_blends: BTreeSet::new(),
             references: BTreeMap::new(),
             final_body_count: None,
+            split_out: false,
             result_topologies: Vec::new(),
             positions,
             order,

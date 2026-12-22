@@ -646,6 +646,9 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
 /// Count only operations whose body-count effect is known. Unknown operations
 /// cannot establish a single-body proof, even when they failed projection.
 pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, String> {
+    if other_components_may_build(plan) {
+        return Ok(false);
+    }
     let Some(position) = plan.positions.get(feature) else {
         return Ok(false);
     };
@@ -772,6 +775,12 @@ pub(super) fn one_component_builds(plan: &Plan) -> bool {
     builders.all(|(_, owner)| Some(owner) == first)
 }
 
+/// Whether a body of another component can exist beside the feature's own. The component that
+/// owns a step does not say whose body the step changes, so such a body can be its target.
+fn other_components_may_build(plan: &Plan) -> bool {
+    plan.split_out || !one_component_builds(plan)
+}
+
 /// Whether an active step before the feature could leave its body in separate pieces
 /// that the saved bodies do not rule out.
 fn split_not_ruled_out(feature: &str, plan: &Plan) -> bool {
@@ -858,6 +867,9 @@ fn unidentified_target_is_sole_body(
     if plan.final_body_count == Some(1) && timeline_body_without_state(feature, plan) {
         return Ok(true);
     }
+    if other_components_may_build(plan) {
+        return Err(OTHER_COMPONENTS.into());
+    }
     Err("its target body could not be identified, and the earlier steps do not prove that only one body exists".into())
 }
 
@@ -913,6 +925,13 @@ fn additive_seeds(operation: &Value, feature: &str, plan: &Plan) -> bool {
         })
 }
 
+/// Why a target stays unread in a design that can hold bodies of other components.
+const OTHER_COMPONENTS: &str =
+    "its target body isn't stated in the file, and a body of another component could be the target";
+
+/// An unread join is unambiguous only before any possible body-producing feature.
+/// Unknown earlier operations count as possible bodies; never infer emptiness from
+/// a failed projection or from missing topology caches.
 pub(super) fn extrude_op(
     output: &Value,
     feature: &str,
@@ -977,6 +996,9 @@ pub(super) fn extrude_op(
                         });
                     }
                 }
+                if op != "join" && other_components_may_build(plan) {
+                    return Err(OTHER_COMPONENTS.into());
+                }
             }
         }
     }
@@ -992,7 +1014,11 @@ pub(super) fn extrude_op(
     if reads_join_proof(output) && plan.proven_joins.contains_key(feature) {
         return Ok("join");
     }
-    let refusal = "unread join targets are not supported yet when an earlier body may exist";
+    let refusal = if other_components_may_build(plan) {
+        OTHER_COMPONENTS
+    } else {
+        "unread join targets are not supported yet when an earlier body may exist"
+    };
     let position = plan.positions.get(feature).ok_or(refusal)?;
     let earlier_body = plan.positions.iter().any(|(id, earlier)| {
         earlier < position
