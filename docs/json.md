@@ -3285,3 +3285,8 @@ the output design.
 `losses[]` holds an `Info` note with code `design-history/target-body-inferred` when a step's target
 body can't be identified or isn't stated, and Dutchman tried the only body there is. `subject` is the
 step's name. The step's own status says whether the finished shape confirmed it.
+
+Assembly feature totals retain projected source steps that no part reports. Each has a
+`reason` and no output ids. A shape step has `status: "blocked"`, and its presence prevents
+a complete-history verdict. A sketch or datum that no rebuilt step uses has `"not_needed"`,
+and a step suppressed in the source has `"left_out"`; neither changes the verdict.
