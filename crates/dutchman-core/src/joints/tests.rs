@@ -556,7 +556,14 @@ fn a_joint_that_cannot_be_read_leaves_the_others_in_place_and_says_why() {
 
 #[test]
 fn a_step_that_holds_no_parts_does_not_drop_the_joints() {
-    for kind in ["patch", "knit", "thicken", "rib", "component_pattern"] {
+    for kind in [
+        "patch",
+        "knit",
+        "thicken",
+        "rib",
+        "component_pattern",
+        "place_set",
+    ] {
         let mut step = feature("step", joint(json!({"kind":"rigid"})));
         step["definition"]["operation"] = json!({"kind":kind,"value":{}});
         let wire = document(vec![step, feature("joint", joint(json!({"kind":"rigid"})))]);
@@ -633,4 +640,52 @@ fn a_root_with_an_empty_path_keeps_its_stated_frame() {
         assert_eq!(connectors[0]["operand"]["container"]["occurrence"], "host");
         assert_eq!(connectors[0]["frame"][0][3], 7.0);
     }
+}
+
+#[test]
+fn a_joint_the_decoder_could_not_build_is_reported() {
+    for (family, reported) in [("joint", 1), ("rigid_group", 1), ("extrude", 0)] {
+        let mut step = feature("step", joint(json!({"kind":"rigid"})));
+        step["definition"]["operation"] = json!({"kind":"unresolved","value":{"family":family}});
+        let wire = document(vec![step, feature("joint", joint(json!({"kind":"rigid"})))]);
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(reasons(&result.rows).len(), reported, "{family}");
+        assert_eq!(result.rows.len(), reported + 1, "{family}");
+        assert_eq!(result.rows.last(), Some(&expected("joint", "fixed")));
+    }
+}
+
+#[test]
+fn an_unresolved_member_is_counted_once_with_or_without_its_locator() {
+    for (number, reported) in [("2", 0), ("3", 1)] {
+        let mut wire = anchored_group("host/00000000-0000-0000-0000-000000000000");
+        wire["design"]["features"][0]["definition"]["operation"]["value"]["native_options"]
+            [format!("f3d:unresolved_member.{number}")] =
+            json!({"kind":"text","value":{"kind":"literal","value":"unknown"}});
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(reasons(&result.rows).len(), reported, "{number}");
+        assert_eq!(result.rows.len(), reported + 3, "{number}");
+    }
+}
+
+#[test]
+fn a_root_named_by_two_locators_is_held_once() {
+    let mut wire = anchored_group("");
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["native_options"]
+        ["f3d:locator.3"] = located("host/00000000-0000-0000-0000-000000000000", 7.);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+    assert!(reasons(&result.rows).is_empty());
+}
+
+#[test]
+fn a_grounded_part_of_a_design_that_cannot_be_read_is_reported() {
+    let mut wire = document(vec![feature("joint", joint(json!({"kind":"rigid"})))]);
+    wire["design"]["scopes"][0]["occurrences"] =
+        json!({"a":{"grounded":true},"b":{"grounded":false}});
+    let rows = unread(&wire, "assembly", "a reason");
+    assert_eq!(
+        reasons(&rows),
+        ["a part held in place: a reason", "a reason"]
+    );
 }

@@ -157,10 +157,13 @@ fn design_joints(document: &Value) -> Vec<Value> {
     if scopes.is_empty() {
         return Vec::new();
     }
+    // Each definition is read once: a reading already covers all of its scopes.
+    let mut read_already = std::collections::BTreeSet::new();
     use crate::ir_read::Fallback;
     let view = crate::ir_read::ReadView::from_document(document.clone());
     scopes
         .iter()
+        .filter(|definition| read_already.insert(definition.as_str()))
         .flat_map(|definition| {
             let read = crate::joints::read_for_export(&view, definition);
             let reason = match read.fallback {

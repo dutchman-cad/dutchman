@@ -143,12 +143,12 @@ fn feature_rows(
     let operation_kind = text(operation, "kind")?;
     // Export reads mixed part and assembly timelines. Only these steps can hold parts
     // together; the history projection reads the others and reports their gaps.
-    if export
-        && !matches!(
-            operation_kind,
-            "joint" | "place" | "place_set" | "rigid_group"
-        )
-    {
+    if export && !matches!(operation_kind, "joint" | "place" | "rigid_group") {
+        out.extend(unread_feature(
+            id,
+            feature,
+            "what it holds together can't be read yet",
+        ));
         return Ok(());
     }
     if export && operation_kind == "rigid_group" {
@@ -242,7 +242,14 @@ fn unread_feature(id: &str, feature: &Value, reason: &str) -> Vec<Value> {
         .and_then(|operation| operation.get("kind"))
         .and_then(Value::as_str)
     {
-        Some("joint" | "place_set") => 1,
+        Some("joint") => 1,
+        // A joint the decoder found and could not build.
+        Some("unresolved") => {
+            let family = operation
+                .and_then(|operation| operation.pointer("/value/family"))
+                .and_then(Value::as_str);
+            usize::from(matches!(family, Some("joint" | "rigid_group")))
+        }
         Some("rigid_group") => {
             count("/value/members").map_or(1, |members| members.saturating_sub(1).max(1))
         }
@@ -285,7 +292,17 @@ pub(crate) fn unread(document: &Value, definition: &str, reason: &str) -> Vec<Va
         .filter_map(Value::as_str)
         .collect();
     let mut seen = BTreeSet::new();
-    let mut rows = Vec::new();
+    // Parts the design holds in place are lost with its joints.
+    let grounded = format!("a part held in place: {reason}");
+    let mut rows: Vec<Value> = arena("scopes")
+        .iter()
+        .filter(|scope| scope.get("definition").and_then(Value::as_str) == Some(definition))
+        .filter_map(|scope| scope.get("occurrences").and_then(Value::as_object))
+        .flatten()
+        .filter(|(_, state)| state.get("grounded").and_then(Value::as_bool) == Some(true))
+        .take(MAX_ROWS)
+        .map(|(id, _)| left_out(&format!("{id}:ground"), None, &grounded))
+        .collect();
     while let Some(id) = open.pop() {
         if !seen.insert(id) || seen.len() > MAX_ROWS {
             continue;
@@ -446,11 +463,18 @@ fn rigid_members_in_locator_order<'a>(
             .ok_or("a rigid group locator frame is not stated")?;
         locators.insert(number, (path, numbers));
     }
+    // A member that was not resolved and has no locator either is named nowhere else.
+    let mut unplaced = options
+        .keys()
+        .filter_map(|key| key.strip_prefix("f3d:unresolved_member."))
+        .filter(|number| {
+            number
+                .parse::<usize>()
+                .ok()
+                .is_none_or(|number| !locators.contains_key(&number))
+        })
+        .count();
     if locators.is_empty() {
-        let unplaced = options
-            .keys()
-            .filter(|key| key.starts_with("f3d:unresolved_member."))
-            .count();
         return Ok((unordered(), unplaced));
     }
     // The root is an empty path, or named alone, or below the occurrence that places this definition.
@@ -487,14 +511,17 @@ fn rigid_members_in_locator_order<'a>(
         .map(|(path, member)| (path.as_str(), *member))
         .collect();
     let mut ordered = Vec::new();
-    let mut unplaced = 0_usize;
+    let mut root_held = false;
     for (path, numbers) in locators.into_values() {
-        if let Some(member) = waiting.remove(path) {
-            ordered.push(RigidMember::Placed(member));
-        } else if names_root(path) {
-            // The same root may also be stated as a member with an empty path.
+        if names_root(path) {
+            // The same root may be stated by several locators, and as a member with an empty path.
             waiting.remove("");
-            ordered.push(RigidMember::Root(locator_frame(numbers)?));
+            if !root_held {
+                ordered.push(RigidMember::Root(locator_frame(numbers)?));
+                root_held = true;
+            }
+        } else if let Some(member) = waiting.remove(path) {
+            ordered.push(RigidMember::Placed(member));
         } else {
             unplaced = unplaced.saturating_add(1);
         }
