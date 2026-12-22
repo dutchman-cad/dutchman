@@ -29,7 +29,7 @@ const KEPT: usize = 4096;
 
 thread_local! {
     static TRANSLATED: RefCell<HashMap<(&'static str, u8, String), String>> =
-        const { RefCell::new(HashMap::new()) };
+        RefCell::new(HashMap::new());
 }
 
 /// The translation of `source`, made by `make` the first time it is asked for.
