@@ -682,6 +682,8 @@ struct Plan {
     proven_joins: BTreeMap<String, String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
+    /// What each of those features can have made when its own result does not tell.
+    target_windows: BTreeMap<String, states::BodyWindow>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
@@ -733,6 +735,7 @@ impl Plan {
             .flatten()
             .filter_map(body::named_feature)
             .collect();
+        self.target_windows = index.body_windows(&named);
         self.target_producers = named
             .into_iter()
             .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
@@ -810,6 +813,7 @@ impl Plan {
             input_topologies: Vec::new(),
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
+            target_windows: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             references: BTreeMap::new(),
