@@ -303,7 +303,9 @@ fn only_surface(witness: &Value) -> Option<&Value> {
 /// One plane can state any of its points as its origin, and either side as its normal.
 /// Other surfaces compare only when both sides state the same fields.
 fn face_agrees(witness: &Value, surface: &Value) -> Option<bool> {
-    let stated = only_surface(witness)?;
+    let Some(stated) = only_surface(witness) else {
+        return placed_on(witness, surface);
+    };
     if stated == surface {
         return Some(true);
     }
@@ -315,17 +317,56 @@ fn face_agrees(witness: &Value, surface: &Value) -> Option<bool> {
     Some(dot(n, m).abs() >= 1.0 - 1e-9 && dot(between, m).abs() <= 1e-7)
 }
 
+/// `Some(true)` when a witness of one point and one direction, and nothing else, is a point of
+/// the plane with its normal, or a point of the cylinder's axis with the axis direction. The
+/// contract does not say what the direction of a face is, so a mismatch is no contradiction.
+fn placed_on(witness: &Value, surface: &Value) -> Option<bool> {
+    let empty = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
+    if !witness
+        .as_object()?
+        .iter()
+        .all(|(key, value)| matches!(key.as_str(), "point" | "direction") || empty(value))
+    {
+        return None;
+    }
+    let point = vector(witness, "point")?;
+    let direction = unit(vector(witness, "direction")?)?;
+    let (origin, axis) = match kind(surface)? {
+        "plane" => plane(surface)?,
+        "cylinder" => {
+            let fields = surface.get("value").unwrap_or(surface);
+            (vector(fields, "origin")?, unit(vector(fields, "axis")?)?)
+        }
+        _ => return None,
+    };
+    let from = [
+        point[0] - origin[0],
+        point[1] - origin[1],
+        point[2] - origin[2],
+    ];
+    let along = dot(from, axis);
+    let off = if kind(surface) == Some("plane") {
+        along.abs()
+    } else {
+        (dot(from, from) - along * along).max(0.0).sqrt()
+    };
+    (off <= 1e-7 && dot(direction, axis).abs() >= 1.0 - 1e-9).then_some(true)
+}
+
 fn plane(surface: &Value) -> Option<([f64; 3], [f64; 3])> {
     let fields = surface.get("value").unwrap_or(surface);
-    let vector = |key: &str| {
-        let row = fields.get(key)?;
-        let at = |axis: &str| row.get(axis)?.as_f64().filter(|v| v.is_finite());
-        Some([at("x")?, at("y")?, at("z")?])
-    };
-    let normal = vector("normal")?;
-    let length = dot(normal, normal).sqrt();
-    (length > 1e-9).then_some(())?;
-    Some((vector("origin")?, normal.map(|c| c / length)))
+    Some((vector(fields, "origin")?, unit(vector(fields, "normal")?)?))
+}
+
+fn vector(fields: &Value, key: &str) -> Option<[f64; 3]> {
+    let row = fields.get(key)?;
+    let at = |axis: &str| row.get(axis)?.as_f64().filter(|v| v.is_finite());
+    Some([at("x")?, at("y")?, at("z")?])
+}
+
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = dot(v, v).sqrt();
+    (length > 1e-9).then(|| v.map(|c| c / length))
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -849,6 +890,46 @@ mod comparison_tests {
                 Some(&json!({"kind":"unresolved","reason":"conflicting_identities"}))
             );
         }
+    }
+
+    #[test]
+    fn a_point_and_a_direction_confirm_the_face_the_source_names() {
+        let plane = plane_at(at(5.0, 5.0, 10.0), at(0.0, 0.0, 1.0));
+        let cylinder = json!({"kind":"cylinder","origin":at(3.0, 0.0, 0.0),
+            "axis":at(0.0, 0.0, 1.0),"radius":2.0});
+        let state = json!({"input_of":"hole","faces":["a","c"],"face_geometry":[
+            {"face":"a","surface":plane},{"face":"c","surface":cylinder}]});
+        let pick = |face: &str, point: Value, direction: Value| {
+            json!({"target":{"kind":"native","value":{}},"resolved":[{"kind":"face","value":face}],
+                "witness":{"point":point,"direction":direction,"curves":[]}})
+        };
+        for (face, point, direction) in [
+            ("a", at(-2.0, 7.0, 10.0), at(0.0, 0.0, -1.0)),
+            ("c", at(3.0, 0.0, 40.0), at(0.0, 0.0, 1.0)),
+        ] {
+            assert_eq!(
+                resolve(&pick(face, point, direction), &state, Some("face")),
+                Some(json!({"kind":"face","value":face}))
+            );
+        }
+        for (face, point, direction) in [
+            ("a", at(0.0, 0.0, 10.1), at(0.0, 0.0, 1.0)),
+            ("a", at(0.0, 0.0, 10.0), at(1.0, 0.0, 0.0)),
+            ("c", at(4.0, 0.0, 0.0), at(0.0, 0.0, 1.0)),
+            ("c", at(3.0, 0.0, 0.0), at(1.0, 0.0, 0.0)),
+        ] {
+            let pick = pick(face, point, direction);
+            assert!(resolve(&pick, &state, Some("face")).is_none());
+            let operation = operation(&pick);
+            assert_eq!(
+                normalize(&operation, "hole", std::slice::from_ref(&state)),
+                operation
+            );
+        }
+        // Without a stated face, a point and a direction choose none.
+        let mut unnamed = pick("a", at(0.0, 0.0, 10.0), at(0.0, 0.0, 1.0));
+        unnamed["resolved"] = Value::Null;
+        assert!(resolve(&unnamed, &state, Some("face")).is_none());
     }
 
     #[test]

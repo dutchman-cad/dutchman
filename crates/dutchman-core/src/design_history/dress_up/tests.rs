@@ -213,3 +213,49 @@ fn offset_missing_input_topology_keeps_distance_and_operand() {
     assert_eq!(row["value"]["faces"]["kind"], "unresolved");
     assert_eq!(row["value"]["faces"]["value"]["source"], pick());
 }
+
+/// A shell whose removed face keeps its source name, its resolved identity and a witness.
+fn native_shell(witness: Value) -> Result<(Value, Vec<String>), String> {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let mut state = state();
+    state["face_geometry"][0]["surface"]["origin"] = json!({"x":0.0,"y":0.0,"z":2.0});
+    let mut op = operands("shell");
+    op["removed"]["picks"]["value"] = json!([{
+        "target":{"kind":"native","value":{"within":{"kind":"feature","value":"earlier"}}},
+        "native":{"codec":"onshape","value":{"kind":"text","value":"opening"}},
+        "resolved":[{"kind":"face","value":"face"}],
+        "witness":witness
+    }]);
+    project("shell", &op, "f", &[state], &binder)
+}
+
+#[test]
+fn shell_takes_a_native_face_whose_witness_point_and_normal_lie_on_it() {
+    for (x, normal) in [(0.0, 1.0), (7.0, 1.0), (0.0, -1.0)] {
+        let (row, _) = native_shell(json!({
+            "curves":[],
+            "point":{"x":x,"y":0.0,"z":2.0},
+            "direction":{"x":0.0,"y":0.0,"z":normal}
+        }))
+        .unwrap();
+        assert_eq!(
+            row["value"]["removed_faces"]["value"]["faces"],
+            json!(["face"])
+        );
+    }
+}
+
+#[test]
+fn shell_refuses_a_native_face_whose_witness_describes_another_plane() {
+    for (point, direction) in [
+        ([0.0, 0.0, 3.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.0, 2.0], [1.0, 0.0, 0.0]),
+    ] {
+        let vector = |v: [f64; 3]| json!({"x":v[0],"y":v[1],"z":v[2]});
+        assert!(native_shell(json!({
+            "curves":[],"point":vector(point),"direction":vector(direction)
+        }))
+        .is_err());
+    }
+}
