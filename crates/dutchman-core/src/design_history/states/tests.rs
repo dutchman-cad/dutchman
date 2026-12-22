@@ -1330,3 +1330,14 @@ fn name_entries_are_read_once_for_every_feature_and_scope() {
     assert!(index.named_outputs(&feature_id(3)).is_empty());
     assert!(index.named_outputs(&feature_id(4)).is_empty());
 }
+
+#[test]
+fn the_history_readers_get_no_stored_records_of_an_evaluation() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let read = crate::design_history::history_design(&ir).unwrap();
+    let mut stated = serde_json::to_value(&ir.design).unwrap();
+    for evaluation in stated["evaluations"].as_array_mut().unwrap() {
+        *evaluation = json!({"of": evaluation["of"]});
+    }
+    assert_eq!(read, stated);
+}
