@@ -33289,7 +33289,7 @@ fn reversed_offset_then_unread() -> Model {
 }
 
 #[test]
-fn a_kept_step_that_nothing_compared_with_the_source_says_so() {
+fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
     let _integration_test = crate::parallel_test();
     let model = reversed_offset_then_unread();
     let writer = match solidcraft() {
@@ -33311,8 +33311,8 @@ fn a_kept_step_that_nothing_compared_with_the_source_says_so() {
     assert_eq!(unchecked, ["Offset box"]);
     assert!(
         history_line(&report).ends_with(
-            "1 rebuilt feature wasn't compared with the original, so its shape may be in the \
-             wrong place"
+            "the position and shape of 1 rebuilt feature could not be confirmed against the \
+             original"
         ),
         "{}",
         history_line(&report)

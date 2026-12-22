@@ -922,19 +922,19 @@ fn final_body_note(report: &Value) -> Option<String> {
     }
 }
 
-/// The rebuilt features of a partial history that nothing compared with the source: their
-/// shapes may be in the wrong place, so the card counts them apart from the compared ones.
+/// The rebuilt features of a partial history whose bodies nothing confirmed against the
+/// source's: they may be in the wrong place, so the card counts them apart from the others.
 fn unchecked_note(report: &Value) -> Option<String> {
     match report.pointer("/history/unchecked")?.as_u64()? {
         0 => None,
         1 => Some(
-            "1 rebuilt feature wasn't compared with the original; its shape may be in the wrong \
-             place."
+            "The position and shape of 1 rebuilt feature couldn't be confirmed against the \
+             original."
                 .to_owned(),
         ),
         n => Some(format!(
-            "{n} rebuilt features weren't compared with the original; their shapes may be in the \
-             wrong place."
+            "The position and shape of {n} rebuilt features couldn't be confirmed against the \
+             original."
         )),
     }
 }
@@ -1330,15 +1330,15 @@ mod tests {
     }
 
     #[test]
-    fn the_card_counts_rebuilt_features_that_were_not_compared_with_the_original() {
+    fn the_card_counts_rebuilt_features_not_confirmed_against_the_original() {
         let card = |unchecked: u64| {
             outcome(&json!({"ok": true, "mode": "partial_history",
                 "verification": {"status": "partial", "reason": "x"},
                 "history": {"rebuilt": 3, "needing": 4, "unchecked": unchecked}}))
         };
-        assert!(!card(0).contains("compared"), "{}", card(0));
-        assert!(card(1).ends_with("1 rebuilt feature wasn't compared with the original; its shape may be in the wrong place."), "{}", card(1));
-        assert!(card(2).ends_with("2 rebuilt features weren't compared with the original; their shapes may be in the wrong place."), "{}", card(2));
+        assert!(!card(0).contains("confirmed"), "{}", card(0));
+        assert!(card(1).ends_with("The position and shape of 1 rebuilt feature couldn't be confirmed against the original."), "{}", card(1));
+        assert!(card(2).ends_with("The position and shape of 2 rebuilt features couldn't be confirmed against the original."), "{}", card(2));
     }
 
     #[test]

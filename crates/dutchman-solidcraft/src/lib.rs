@@ -1218,12 +1218,12 @@ impl SolidCraftWriter {
         Ok(Check::Partial(match unchecked {
             0 => message,
             1 => format!(
-                "{message}; 1 rebuilt feature wasn't compared with the original, so its shape \
-                 may be in the wrong place"
+                "{message}; the position and shape of 1 rebuilt feature could not be confirmed \
+                 against the original"
             ),
             n => format!(
-                "{message}; {n} rebuilt features weren't compared with the original, so their \
-                 shapes may be in the wrong place"
+                "{message}; the position and shape of {n} rebuilt features could not be \
+                 confirmed against the original"
             ),
         }))
     }

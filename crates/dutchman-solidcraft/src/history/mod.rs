@@ -3660,7 +3660,7 @@ fn collect_strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Marks each kept source row that builds or edits a body as not compared with the source,
+/// Marks each kept source row that builds or edits a body as not confirmed against the source,
 /// and counts them. Sketches make no body, and an import is the source's own geometry.
 pub(crate) fn mark_unchecked(mapping: &mut Mapping) -> usize {
     let Ok(history) = &mapping.result else {

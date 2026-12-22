@@ -393,9 +393,9 @@ there. An extrude whose region cannot be checked this way stays kept and is mark
 `profile_unverified` in the JSON report (see [json.md](json.md)).
 
 When a history stops early, Dutchman compares the kept features with the bodies the source stores
-at that point. Many files store only the final shape, so there is nothing to compare with. The
-report then says how many rebuilt features weren't compared: they replay, but a shape could be in
-the wrong place. The imported final shape is not affected.
+at that point. Many files store only the final shape, so the kept features can't be confirmed. The
+report then says for how many rebuilt features that holds: they replay, but could be in the wrong
+place or have the wrong shape. The imported final shape is not affected.
 
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
