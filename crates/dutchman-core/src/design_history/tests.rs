@@ -4249,7 +4249,8 @@ fn open_cut_sides_reach_the_projected_row() {
         let (sketch, mut entities) = square_sketch(1, 1);
         entities.truncate(2);
         let mut cut_op = extrude(1, Some(blind(3.0)), cut());
-        cut_op["value"]["native_options"]["solidedge:open-profile-side"] = json!(side);
+        cut_op["value"]["native_options"]["solidedge:open-profile-side"] =
+            json!({"kind":"text","value":{"kind":"literal","value":side}});
         let mut ir = design_only(
             vec![feature(1, "Cut", cut_op)],
             vec![(sketch, entities)],
