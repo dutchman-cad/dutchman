@@ -2002,7 +2002,7 @@ pub(super) fn resolve_blend_edge<'a>(
                 .filter_map(Value::as_str)
                 .find(|member| member == id)
             {
-                return Ok(member);
+                return super::carrier::check_identity(pick, state, member);
             }
         } else if !ids.is_empty() {
             return Err("its whole-edge pick resolves to multiple edges".into());
@@ -2030,7 +2030,7 @@ pub(super) fn resolve_blend_edge<'a>(
             })
             .collect();
         match exact.as_slice() {
-            [id] => return Ok(*id),
+            [id] => return super::carrier::check_identity(pick, state, id),
             [] => {}
             _ => return Err("its historical input topology is ambiguous".into()),
         }
@@ -2052,7 +2052,7 @@ pub(super) fn resolve_blend_edge<'a>(
                 })
                 .collect();
             match matches.as_slice() {
-                [id] => return Ok(*id),
+                [id] => return super::carrier::check_identity(pick, state, id),
                 [] => {}
                 _ => return Err("its historical input topology is ambiguous".into()),
             }
@@ -2137,6 +2137,19 @@ pub(super) fn resolve_blend_edge<'a>(
             candidates.push(id);
         }
     }
+    if candidates.is_empty() {
+        // Reuse the unevaluated blend carrier projection, then prove membership in
+        // this consumer's stored input rather than searching the final body.
+        if pick.get("witness").is_some_and(super::carrier::only) {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+            if let Some(carried) = carrier_edges(&selection) {
+                let carried = carried?;
+                if let Some(curve) = carried.pointer("/value/edges/0/curve") {
+                    return super::carrier::resolve(curve, state, members);
+                }
+            }
+        }
+    }
     if candidates.is_empty()
         && kind(target) == Some("native")
         && pick.get("witness").is_none_or(Value::is_null)
@@ -2144,7 +2157,7 @@ pub(super) fn resolve_blend_edge<'a>(
         return Err("its native or generated edge identity has no resolved source geometry, which is not supported yet; its edge pick has no resolved input edge or witness".into());
     }
     match candidates.as_slice() {
-        [id] => Ok(*id),
+        [id] => super::carrier::check_identity(pick, state, id),
         [] if kind(target) == Some("native") => Err("its witness differs from the input edge endpoints, point, direction, or curve kind (or that geometry is missing)".into()),
         [] => Err("its selected edges are not in its historical input topology".into()),
         _ => Err("its historical input topology is ambiguous".into()),
@@ -2278,6 +2291,50 @@ pub(super) fn without_no_effect_options(operation: &Value) -> (Value, Vec<&'stat
 #[cfg(test)]
 mod blend_tests {
     use super::*;
+
+    #[test]
+    fn generated_edge_identity_precedes_carrier_fallback() {
+        let line = json!({"kind":"line","origin":{"x":0.,"y":0.,"z":0.},"direction":{"x":1.,"y":0.,"z":0.}});
+        let name =
+            json!({"kind":"generated","value":{"kind":"edge","feature":"test:design:feature#1"}});
+        let mut pick = json!({"target":{"kind":"entity","value":name},"witness":{"curves":[line]}});
+        let mut state = json!({"entity_names":[{"entity":{"kind":"edge","value":"a"},"name":name}],
+            "edge_geometry":[{"edge":"a","carrier":{"curve":line}},{"edge":"b","carrier":{"curve":line}}]});
+        let members = [json!("a"), json!("b")];
+        assert_eq!(resolve_blend_edge(&pick, &state, &members).unwrap(), "a");
+        pick["witness"]["curves"] = json!([line, line]);
+        assert_eq!(resolve_blend_edge(&pick, &state, &members).unwrap(), "a");
+        pick["witness"]["curves"] = json!([line]);
+        state["edge_geometry"][0]["carrier"]["curve"]["origin"]["y"] = json!(3.);
+        assert!(resolve_blend_edge(&pick, &state, &members)
+            .unwrap_err()
+            .contains("identity and stored input carrier disagree"));
+        state["entity_names"] = json!([]);
+        state["edge_geometry"][0]["carrier"]["curve"] = line;
+        assert!(resolve_blend_edge(&pick, &state, &members)
+            .unwrap_err()
+            .contains("more than one edge"));
+        pick["resolved"] = json!([{"kind":"edge","value":"a"}]);
+        assert_eq!(resolve_blend_edge(&pick, &state, &members).unwrap(), "a");
+        state["edge_geometry"][0]["carrier"]["curve"]["origin"]["y"] = json!(3.);
+        assert!(resolve_blend_edge(&pick, &state, &members)
+            .unwrap_err()
+            .contains("identity and stored input carrier disagree"));
+    }
+
+    #[test]
+    fn generated_creo_edge_uses_carrier_witness() {
+        let curve = json!({"kind":"line","origin":{"x":-10.,"y":0.,"z":15.},"direction":{"x":1.,"y":0.,"z":0.}});
+        let pick = json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":"creo:model:feature#40"}}},"native":{"codec":"creo","value":{"kind":"integers","value":[45]}},"witness":{"curves":[curve]}});
+        let state = json!({"edge_geometry":[{"edge":"box-edge","carrier":{"curve":curve}}]});
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, &[json!("box-edge")]).unwrap(),
+            "box-edge"
+        );
+        assert!(resolve_blend_edge(&pick, &state, &[json!("final-edge")])
+            .unwrap_err()
+            .contains("matches no edge"));
+    }
 
     #[test]
     fn unknown_or_bound_tangent_propagation_is_not_a_complete_list() {

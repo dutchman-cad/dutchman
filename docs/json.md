@@ -3256,3 +3256,14 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+Carrier-only Creo blend witnesses can resolve against the consuming feature's
+stored input edges through the existing `carrier_edge` projection when identity
+resolution finds no candidate. Exactly one input member must lie on the carrier.
+A unique stored name or resolved identity takes precedence over carrier ambiguity
+and unsupported or multiple witness curves. If that member's own readable stored
+carrier disagrees with a readable single witness carrier, the pick is refused.
+Stored samples retain their existing `carrier.curve` geometry in model coordinates;
+no final-body search is used. Point, endpoint, and direction witnesses retain their
+existing proof requirements. Shell native-pick normalization is separate from this
+edge-only proof.
