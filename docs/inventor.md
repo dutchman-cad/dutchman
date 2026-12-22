@@ -360,3 +360,9 @@ policy. The neutral plane and travel span must remain supported. A resolved
 Inventor face-surface end plane keeps its construction method when the input face
 is proven and the method has no additional options. Other construction methods
 remain unsupported. Replay and geometry verification still apply.
+
+Hole location sketches stay before the holes that use them, including in a partial
+history. A fixed constraint on a 3D sketch with stored solved geometry is reported
+as not supported yet and left out; its solved curve is retained. A fixed operand
+without stored solved geometry still stops that sketch. Replay and geometry
+verification continue to apply.
