@@ -31,6 +31,7 @@ mod loft;
 mod modify;
 mod move_body;
 mod move_face;
+mod open_region;
 pub(crate) mod params;
 mod pattern;
 mod primitive;
@@ -2580,6 +2581,13 @@ fn map_into(
                                 .and_then(Value::as_str)
                                 .unwrap_or("(unnamed)")
                         ),
+                    );
+                }
+                if operation(feature).get("open_side").is_some() {
+                    report.push(
+                        Severity::Info,
+                        describe(feature),
+                        "Open profile cut extension and boundary lines are helper lines.",
                     );
                 }
                 history.features.push(mapped);
