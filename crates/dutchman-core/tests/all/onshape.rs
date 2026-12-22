@@ -2110,3 +2110,149 @@ fn incomplete_bundles_name_missing_data_and_keep_present_parts() {
         );
     }
 }
+
+// Synthetic REST mutations only; the plate fixture is generated in-tree.
+#[test]
+fn blind_start_offsets_follow_the_sketch_normal_in_all_four_directions() {
+    // Sketch at z=0, depth=5 mm, offset=2 mm. CADIR origin follows
+    // travel (cadmpeg Onshape codec); model origin follows the sketch normal
+    // (092ee08de). Hand computed occupied z intervals:
+    for (reverse, offset_reverse, z_min, z_max) in [
+        (false, false, 2.0_f64, 7.0_f64),
+        (false, true, -2.0, 3.0),
+        (true, false, -7.0, -2.0),
+        (true, true, -3.0, 2.0),
+    ] {
+        for tail in ["alone", "fillet", "unknown", "rollback"] {
+            let bytes = changed(&fixture("plate-fillet"), |path, response| {
+                if !path.ends_with("features.json") {
+                    return;
+                }
+                let features = response["features"].as_array_mut().unwrap();
+                let params = features[1]["parameters"].as_array_mut().unwrap();
+                params.retain(|p| {
+                    !matches!(
+                        p["parameterId"].as_str(),
+                        Some("depth" | "oppositeDirection")
+                    )
+                });
+                params.extend([
+                    json!({"parameterId":"depth","value":5.0,"units":"millimeter"}),
+                    json!({"parameterId":"oppositeDirection","value":reverse}),
+                    json!({"parameterId":"startOffset","value":true}),
+                    json!({"parameterId":"startOffsetBound","value":"BLIND"}),
+                    json!({"parameterId":"startOffsetDistance","value":2.0,"units":"millimeter"}),
+                    json!({"parameterId":"startOffsetOppositeDirection","value":offset_reverse}),
+                ]);
+                if tail == "alone" {
+                    features.truncate(2);
+                }
+                if tail == "unknown" {
+                    features[2]["featureType"] = json!("syntheticUnknown");
+                }
+                response["rollbackIndex"] = json!(if matches!(tail, "rollback" | "alone") {
+                    2
+                } else {
+                    3
+                });
+            });
+            let (model, report) = read(&bytes).unwrap();
+            if tail == "unknown" {
+                let mut public_report = Report::default();
+                let public_model = read_bytes(
+                    Format::OnshapeBundle,
+                    Path::new("synthetic.onshape-bundle"),
+                    &bytes,
+                    &mut public_report,
+                )
+                .unwrap();
+                assert!(
+                    public_report
+                        .losses()
+                        .iter()
+                        .any(|loss| loss.code.as_deref() == Some("onshape/in-tree-reader")),
+                    "{:?}",
+                    public_report.losses()
+                );
+                assert_eq!(
+                    timeline(&public_model)["model"]["features"][1]["definition"],
+                    timeline(&model)["model"]["features"][1]["definition"]
+                );
+            }
+            let wire = timeline(&model);
+            let operation = &wire["model"]["features"][1]["definition"]["value"]["value"];
+            let start = operation["start"]["offset"]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{tail}: {:?}", report.losses()));
+            assert_eq!(operation["start"]["kind"], "offset_profile_plane");
+            let end = start + if reverse { -5.0 } else { 5.0 };
+            assert_eq!((start.min(end), start.max(end)), (z_min, z_max));
+            if tail == "fillet" {
+                assert_eq!(kinds(&model), ["sketch", "extrude", "fillet"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn fallback_refuses_unknown_enabled_options_and_nonblind_starts_by_name() {
+    for (key, value) in [
+        ("futureShapeOption", json!(true)),
+        ("startOffsetBound", json!("ENTITY")),
+    ] {
+        let bytes = changed(&fixture("plate-fillet"), |path, response| {
+            if path.ends_with("features.json") {
+                response["features"][1]["parameters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend([
+                        json!({"parameterId":"startOffset","value":true}),
+                        json!({"parameterId":key,"value":value}),
+                    ]);
+            }
+        });
+        let (model, report) = read(&bytes).unwrap();
+        assert!(!kinds(&model).contains(&"extrude".into()));
+        assert!(
+            report.losses().iter().any(|loss| loss.detail.contains(key)),
+            "{:?}",
+            report.losses()
+        );
+    }
+}
+
+#[test]
+fn variable_start_offset_keeps_its_owned_editable_distance() {
+    let bytes = changed(&fixture("plate-fillet"), |path, response| {
+        if !path.ends_with("features.json") {
+            return;
+        }
+        let features = response["features"].as_array_mut().unwrap();
+        features.truncate(2);
+        features[1]["parameters"].as_array_mut().unwrap().extend([
+            json!({"parameterId":"startOffset","value":true}),
+            json!({"parameterId":"startOffsetBound","value":"BLIND"}),
+            json!({"parameterId":"startOffsetDistance","expression":"#lift"}),
+        ]);
+        features.insert(
+            0,
+            json!({"featureId":"lift","featureType":"assignVariable","parameters":[
+            {"parameterId":"name","value":"lift"}, {"parameterId":"variableType","value":"LENGTH"},
+            {"parameterId":"lengthValue","expression":"2 mm"}]}),
+        );
+        response["rollbackIndex"] = json!(3);
+    });
+    let (model, report) = read(&bytes).unwrap();
+    assert_eq!(
+        kinds(&model),
+        ["tree_node", "sketch", "extrude"],
+        "{:?}",
+        report.losses()
+    );
+    let parameters = arena(&model, "parameters");
+    assert!(parameters
+        .iter()
+        .any(|p| p["properties"]["source_kind"] == "StartOffset"
+            && p["value"]["value"] == 2.0
+            && p["owner"].is_string()));
+}
