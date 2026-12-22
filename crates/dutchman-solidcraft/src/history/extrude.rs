@@ -41,6 +41,27 @@ pub(crate) fn map(
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Result<Value, String> {
+    let Some(all) = super::next_end::as_through_all(feature, definition, ctx)? else {
+        return map_ends(feature, definition, ctx, preceding);
+    };
+    let mut out = map_ends(feature, &all, ctx, preceding)?;
+    // A thin extrusion states its own span, so its ends were not changed.
+    if let Some(fields) = out
+        .as_object_mut()
+        .filter(|fields| !fields.contains_key("thin"))
+    {
+        fields.insert(super::next_end::NEXT_RESULT.to_owned(), Value::Bool(true));
+    }
+    Ok(out)
+}
+
+/// Maps an extrude feature with the ends `definition` states.
+fn map_ends(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Value, String> {
     let surface = definition.get("solid").and_then(Value::as_bool) == Some(false);
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -257,7 +278,7 @@ pub(crate) fn map(
             // The first face is proven only over the drawn profile. The region of such a cut
             // reaches past it, where another face can come first.
             if cuts_a_region(definition) {
-                return Err("a cut outside a profile or beside an open profile that ends at the next face is not supported yet: the first face is not proven for the whole cut region".to_owned());
+                return Err("a cut outside a profile or beside an open profile that ends at the next face or at the first of several faces is not supported yet: that face is not proven for the whole cut region".to_owned());
             }
             if face_profile
                 || number(definition.pointer("/extent/side/draft"))
@@ -685,7 +706,7 @@ fn split_extent(definition: &Value, forward: bool) -> bool {
 }
 
 /// Whether the extrude cuts a region closed by a helper boundary around the body.
-fn cuts_a_region(definition: &Value) -> bool {
+pub(super) fn cuts_a_region(definition: &Value) -> bool {
     definition.get("open_side").is_some()
         || definition.get("outside").is_some_and(|value| {
             !value.is_null()
@@ -2489,12 +2510,41 @@ mod open_cut_tests {
     }
 
     #[test]
-    fn an_open_cut_to_the_next_face_is_refused_beyond_its_drawn_profile() {
+    fn an_open_cut_to_the_next_face_needs_the_result_beyond_its_drawn_profile() {
         let model = open_cut_model();
         let mut ctx = Context::testing(&model);
         let extent = json!({"kind":"one_sided","side":{"termination":{"kind":"through_next"}}});
-        let why = mapped_open_cut(&mut ctx, &model, extent).unwrap_err();
+        let cut = mapped_open_cut(&mut ctx, &model, extent).unwrap();
+        // The stored input proves the first face over the drawn profile only, so it is not used.
+        assert_eq!(cut["extent"]["through_all"], true);
+        assert_eq!(cut[super::super::next_end::NEXT_RESULT], true);
+        let faces = json!({"kind":"one_sided","side":{"termination":{"kind":"to_shape","target":{
+            "kind":"historical","value":{"state":"input","faces":["near","far"]}}}}});
+        let mut ctx = Context::testing(&model);
+        let why = mapped_open_cut(&mut ctx, &model, faces).unwrap_err();
         assert!(why.contains("whole cut region"), "{why}");
+    }
+
+    #[test]
+    fn an_open_cut_to_the_next_face_on_both_sides_is_proven_once() {
+        let mut model = open_cut_model();
+        model["feature_input_topologies"] = json!([]);
+        let mut ctx = Context::testing(&model);
+        let next = json!({"termination":{"kind":"through_next"}});
+        let extent = json!({"kind":"two_sided","first":next,"second":next});
+        let second = mapped_open_cut(&mut ctx, &model, extent).unwrap();
+        let first = ctx.extra.last().unwrap();
+        for half in [first, &second] {
+            assert_eq!(half["extent"]["through_all"], true);
+        }
+        assert_ne!(
+            first["extent"]["direction"], second["extent"]["direction"],
+            "each half runs its own way"
+        );
+        // The comparison runs after both halves.
+        let mark = super::super::next_end::NEXT_RESULT;
+        assert!(first.get(mark).is_none());
+        assert_eq!(second[mark], true);
     }
 
     #[test]
@@ -2543,10 +2593,10 @@ mod open_cut_tests {
             &mut mapping,
             |_, _, _| Err("no replay is needed".to_owned()),
             |_, _| super::super::infer::Fit::Unknown,
-            |history, id, last, outside| {
+            |history, id, last, check| {
                 let row = history.features.iter().find(|row| row["id"] == id).unwrap();
                 assert!(row.get(OUTSIDE_BOUNDS).is_some());
-                checked.push((json!(id), last, outside));
+                checked.push((json!(id), last, check));
                 Ok(super::super::infer::Fit::Matches(
                     super::super::infer::Measure {
                         against: dutchman_core::InferredAgainst::StoredBodies,
@@ -2558,8 +2608,16 @@ mod open_cut_tests {
         assert_eq!(
             checked,
             vec![
-                (first["id"].clone(), false, true),
-                (second["id"].clone(), true, true)
+                (
+                    first["id"].clone(),
+                    false,
+                    super::super::ResultCheck::Outside
+                ),
+                (
+                    second["id"].clone(),
+                    true,
+                    super::super::ResultCheck::Outside
+                )
             ]
         );
         for row in &mapping.result.unwrap().features {

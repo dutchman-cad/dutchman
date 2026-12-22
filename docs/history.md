@@ -1008,6 +1008,20 @@ plane's stored position. The report then carries the Info code
 A plane whose position depends on the configuration still stops the history, and so does a
 plane with no stored position.
 
+### Cuts to the next face
+
+A cut to the next face often has no stored body before it, so nothing states which face comes
+first. Dutchman then writes the cut as through all on that side and keeps it only when the
+result matches the bodies the source stores after the step, or the finished body once every
+later step is rebuilt. The two cuts are the same when the sweep leaves the material once and
+meets nothing behind it. The Info code `history/next-end-as-all` says that the link to the next
+face is not kept: material added behind the cut later is cut too. The history stops at the cut,
+with the reason, when the comparison fails because other material lies behind the first face,
+when nothing can be compared, or when a later step stops the history and no measured body is
+stored after the cut. A join to the next face without a stored body before it is never written
+as through all, because it would add material past that face. Targets older than
+SolidCraft 0.60 keep the original geometry at such a cut.
+
 ### Profiles from several whole sketches
 
 An extrude or a revolve can take two or more whole sketches as its profile. Dutchman writes
@@ -1045,7 +1059,9 @@ Points in the profile sketch, such as hole centers, are ignored.
 The helper region is rebuilt when the input body grows, with the same containment
 check as an outside cut. A cut that runs to both sides checks each half on its own region
 and its own input body. An open profile cut, or a cut outside a profile, that ends at the next
-face is not rebuilt: the first face is proven only over the drawn profile. Where the file stores no result for the step, a cut that names no
+face is always written as through all and needs the comparison in
+[Cuts to the next face](#cuts-to-the-next-face): a stored body before the
+cut proves the first face only over the drawn profile. Where the file stores no result for the step, a cut that names no
 target body is refused when several bodies exist before it. Ambiguous chains retain the
 original geometry with a reason.
 

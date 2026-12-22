@@ -1,16 +1,17 @@
 //! One source sweep over several whole sketches, written as one sweep for each sketch.
 use serde_json::{json, Value};
 
-use super::{extrude, name, operation, operation_enum, operation_kind, revolve, Context};
+use super::{extrude, name, next_end, operation, operation_enum, operation_kind, revolve, Context};
 
 const MAX_SWEEPS: usize = 256;
 
 /// Internal keys of a feature whose result needs a proof of its own. Those proofs run on the
 /// last written feature of a source step only.
-const PROOFS: [&str; 3] = [
+const PROOFS: [&str; 4] = [
     extrude::OUTSIDE_RESULT,
     extrude::SHAPE_RESULT,
     extrude::BASE_FACE_RESULT,
+    next_end::NEXT_RESULT,
 ];
 
 /// Maps the row and each of its `additional_sweeps`. The last sweep is returned and keeps the

@@ -1421,6 +1421,7 @@ fn strip_outside_marks(features: &mut [Value]) {
     for fields in features.iter_mut().filter_map(Value::as_object_mut) {
         fields.remove(crate::history::OUTSIDE_BOUNDS);
         fields.remove(crate::history::OUTSIDE_TARGETS);
+        fields.remove(crate::history::NEXT_RESULT);
     }
 }
 
@@ -1429,7 +1430,7 @@ mod outside_mark_tests {
     #[test]
     fn designs_carry_no_outside_marks_and_keep_linked_data() {
         let mut features = vec![serde_json::json!({"_outside_bounds": {},
-            "_outside_targets": [], "_linked_design": {"hex": "00"}, "id": 1})];
+            "_outside_targets": [], "_next_result": true, "_linked_design": {"hex": "00"}, "id": 1})];
         super::strip_outside_marks(&mut features);
         assert_eq!(
             features,
