@@ -989,3 +989,13 @@ differ. If the input state lacks the geometry to compare them, or the pick names
 something else, such as a sketch point, it stays as it was for its reader. Unresolved resolutions, qualified
 picks, missing members, and ambiguous matches retain their refusal. Missing input
 topology retains operation types and dimensions for the history mapper to report.
+
+
+Inventor splits by one earlier coincident datum plane retain stated kept pieces.
+All keeps both pieces; a literal side flag keeps the normal side when false and
+its opposite when true (CADIR's oriented-side convention). The known Inventor
+Boolean must complement a stated side; either Boolean is accepted for all pieces.
+Contradicting controls, unread tools and unproven body targets stop history.
+Replay and geometry verification still decide whether the rebuilt history stays.
+A stated all-pieces form must request separate bodies; grouped regions and face
+forms remain not supported yet.

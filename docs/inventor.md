@@ -341,3 +341,10 @@ mapping for extrusion and base-flange edges. The generating sketch entity and
 edge role must resolve, and exactly one edge must pass the existing proof on the
 replayed input body. Opaque names, unsupported roles, and qualified picks remain
 unsupported; geometry verification still applies.
+
+
+A split by an earlier coincident work plane can retain all pieces or one stated
+side. The known Inventor side Boolean must agree with the typed kept choice;
+other options stay unsupported. An unread body target requires a one-body timeline
+proof; a resolved producer target must identify an earlier body. One-side retention
+requires SolidCraft 0.40 or newer. Replay and geometry verification remain enabled.
