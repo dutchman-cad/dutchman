@@ -1847,6 +1847,28 @@ pub fn board_model_text(report: &Value) -> Option<String> {
     board_model_text_with(report, &str::to_owned)
 }
 
+/// Replaces each `{name}` in `template` once: a part named `{link}` keeps its name.
+fn fill_once(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once('{') {
+        out.push_str(before);
+        let value = after.split_once('}').and_then(|(name, tail)| {
+            let (_, value) = values.iter().find(|(key, _)| *key == name)?;
+            Some((value, tail))
+        });
+        if let Some((value, tail)) = value {
+            out.push_str(value);
+            rest = tail;
+        } else {
+            out.push('{');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Format the board card using translated message templates.
 pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Option<String> {
     let sources = report.get("board_model_sources")?.as_object()?;
@@ -1875,16 +1897,16 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
         // The punctuation is a template too: not every language writes it as English does.
         let list = groups
             .into_iter()
-            .reduce(|all, next| {
-                tr("{all}, {next}")
-                    .replace("{all}", &all)
-                    .replace("{next}", &next)
-            })
+            .reduce(|all, next| fill_once(&tr("{all}, {next}"), &[("all", &all), ("next", &next)]))
             .unwrap_or_default();
-        tr("{count} {subject}: {list}.")
-            .replace("{count}", &total.to_string())
-            .replace("{subject}", &tr(subject))
-            .replace("{list}", &list)
+        fill_once(
+            &tr("{count} {subject}: {list}."),
+            &[
+                ("count", &total.to_string()),
+                ("subject", &tr(subject)),
+                ("list", &list),
+            ],
+        )
     } else {
         String::new()
     };
@@ -1923,13 +1945,15 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
             for row in matching.clone().take(5) {
                 let field = |key| row.get(key).and_then(Value::as_str).unwrap_or("");
                 text.push_str("\n    ");
-                text.push_str(
-                    &tr("{part} ({footprint}): {detail} {link}")
-                        .replace("{detail}", &tr(detail))
-                        .replace("{part}", field("designator"))
-                        .replace("{footprint}", field("footprint"))
-                        .replace("{link}", field("link")),
-                );
+                text.push_str(&fill_once(
+                    &tr("{part} ({footprint}): {detail} {link}"),
+                    &[
+                        ("detail", &tr(detail)),
+                        ("part", field("designator")),
+                        ("footprint", field("footprint")),
+                        ("link", field("link")),
+                    ],
+                ));
             }
             let remaining = matching.count().saturating_sub(5);
             if remaining > 0 {
@@ -1975,6 +1999,18 @@ pub fn board_models_need_folder(report: &Value) -> bool {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod board_models_tests {
     use super::*;
+    #[test]
+    fn a_part_named_like_a_placeholder_keeps_its_name() {
+        let report = serde_json::json!({
+            "board_model_sources": { "missing": 1 },
+            "board_missing_models": [{ "designator": "{link}", "footprint": "R_0603", "link": "url" }]
+        });
+        let text = board_model_text(&report).unwrap();
+        assert!(
+            text.contains("{link} (R_0603): KiCad model not found at url"),
+            "{text}"
+        );
+    }
     #[test]
     fn model_source_summary_has_a_subject_for_every_mix() {
         for (sources, expected) in [

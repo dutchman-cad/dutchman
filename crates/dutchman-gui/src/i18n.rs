@@ -1407,9 +1407,6 @@ texts! {
     ProgressStillBuildingHere => "progress.still_building_here" [time],
     ProgressWriting => "progress.writing" [name, time],
     ProgressStillWriting => "progress.still_writing" [name, time],
-    ProgressTheFile => "progress.the_file",
-    ProgressTheOutput => "progress.the_output",
-    ProgressTheDesign => "progress.the_design",
     ProgressOverLimit => "progress.over_limit" [name, limit, consequence],
     ProgressStageReading => "progress.stage_reading",
     ProgressStageBuilding => "progress.stage_building",
@@ -1450,6 +1447,22 @@ texts! {
     ResultBoardConverted => "result.board_converted",
     ResultRetriedMemory => "result.retried_memory",
     NoChineseFont => "language.no_chinese_font",
+    CheckRunningUnnamed => "check.running_unnamed" [detail, elapsed],
+    CheckStillUnnamed => "check.still_unnamed" [detail, elapsed],
+    CheckLimitUnnamed => "check.limit_unnamed" [limit, outcome],
+    ProgressChecking => "progress.checking" [name, time],
+    ProgressStillChecking => "progress.still_checking" [name, time],
+    ProgressReadingFile => "progress.reading_file" [time],
+    ProgressStillReadingFile => "progress.still_reading_file" [time],
+    ProgressReadingDesign => "progress.reading_design" [time],
+    ProgressStillReadingDesign => "progress.still_reading_design" [time],
+    ProgressWritingOutput => "progress.writing_output" [time],
+    ProgressStillWritingOutput => "progress.still_writing_output" [time],
+    ProgressCheckingDesign => "progress.checking_design" [time],
+    ProgressStillCheckingDesign => "progress.still_checking_design" [time],
+    ProgressOverLimitFile => "progress.over_limit_file" [limit, consequence],
+    ProgressOverLimitOutput => "progress.over_limit_output" [limit, consequence],
+    ProgressOverLimitDesign => "progress.over_limit_design" [limit, consequence],
 }
 
 /// A language the app has a catalog for.
@@ -1876,6 +1889,11 @@ fn check_text_in(locale: Locale, source: &str) -> String {
         Text::CheckUnknown,
         Text::CheckIncluded,
         Text::CheckFile,
+        // The sentences that name no design come first: the others would read the core's
+        // "the design" as a name.
+        Text::CheckRunningUnnamed,
+        Text::CheckStillUnnamed,
+        Text::CheckLimitUnnamed,
         Text::CheckRunning,
         Text::CheckStill,
         Text::CheckHistory,
@@ -1892,10 +1910,15 @@ fn check_text_in(locale: Locale, source: &str) -> String {
         Text::CheckKeptGeometry,
         Text::CheckKeptMacro,
         Text::CheckNoOutput,
-        Text::ProgressTheDesign,
     ] {
         // The core keeps CLI guidance; the app renders its own catalog wording.
         let template = match id {
+            Text::CheckRunningUnnamed if locale != Locale::En => {
+                "Checking the design{detail} in SolidCraft: {elapsed} (--no-verify skips this step)"
+            }
+            Text::CheckStillUnnamed if locale != Locale::En => {
+                "Still checking the design{detail} in SolidCraft: {elapsed} (--no-verify skips this step)"
+            }
             Text::CheckRunning => {
                 "Checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)"
             }
@@ -1961,6 +1984,14 @@ fn check_text_in(locale: Locale, source: &str) -> String {
                 quantity(locale, value)
             } else if matches!(key, "target" | "outcome") {
                 check_text_in(locale, value)
+            } else if key == "detail" {
+                // Nothing, or the step's parenthesis: anything else is the rest of a name.
+                let detail = check_text_in(locale, value);
+                if !value.is_empty() && (!value.starts_with(" (") || detail == value) {
+                    matched = false;
+                    break;
+                }
+                detail
             } else {
                 value.to_owned()
             };
@@ -2356,7 +2387,15 @@ fn outcome_in(locale: Locale, source: &str) -> Option<String> {
         return None;
     }
     let retried = text(Locale::En, Text::ResultRetriedMemory);
-    let source = source.replace(retried, text(locale, Text::ResultRetriedMemory));
+    let translated = text(locale, Text::ResultRetriedMemory);
+    // The presenter puts a space before each note; Chinese takes none between its sentences.
+    let gap = if locale == Locale::ZhCn { "" } else { " " };
+    let source = source
+        .replace(
+            &std::format!(" {retried}"),
+            &std::format!("{gap}{translated}"),
+        )
+        .replace(retried, translated);
     for id in [Text::ResultNoHistory, Text::ResultBoardConverted] {
         if let Some(rest) = source.strip_prefix(text(Locale::En, id)) {
             return Some(std::format!("{}{rest}", text(locale, id)));
@@ -2374,6 +2413,18 @@ fn outcome_in(locale: Locale, source: &str) -> Option<String> {
     };
     if let Some(translated) = why(Text::ResultNoHistoryHead, &source) {
         return Some(translated);
+    }
+    // The same outcome when the history check itself says why.
+    if let Some((reason, after)) = source
+        .strip_prefix(text(Locale::En, Text::ResultNoHistoryHead))
+        .and_then(|rest| rest.strip_prefix(" (flattened: "))
+        .and_then(|rest| rest.split_once(")."))
+    {
+        return Some(std::format!(
+            "{}{}{reason}.{after}",
+            text(locale, Text::ResultNoHistoryHead),
+            colon(locale)
+        ));
     }
     let (head, rest) = source.split_once("; ")?;
     let history = [
@@ -2754,7 +2805,7 @@ mod tests {
         let source = "Checking Still checking (rebuilt history) in SolidCraft: 1 min (--no-verify skips this step)";
         let translated = super::check_text_in(super::Locale::De, source);
         assert!(translated.contains("Still checking (rekonstruierter Verlauf)"));
-        assert_eq!(translated, "Prüfung von Still checking (rekonstruierter Verlauf) in SolidCraft: 1 min. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen.");
+        assert_eq!(translated, "SolidCraft prüft Still checking (rekonstruierter Verlauf): 1 min. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen.");
         assert_eq!(super::check_text_in(super::Locale::En, source), "Checking Still checking (rebuilt history) in SolidCraft: 1 min. Turn off \"Check feature history in SolidCraft\" to skip this step.");
         let file = "Bracket.ipt needs 0.5 to 2 GB of memory; converting takes under a minute. The SolidCraft check runs afterward; its elapsed time appears while it runs.";
         let translated = super::check_text_in(super::Locale::De, file);
@@ -3605,28 +3656,49 @@ mod solidcraft_notice_tests {
 
     #[test]
     fn every_notice_of_the_report_is_translated() {
-        let english = "Found SolidCraft 0.90.0, newer than the supported range 0.60.0 through \
-                       0.80.x. Designs are written for 0.80 and open fine in 0.90.0. If a check \
-                       fails, install a newer Dutchman. You can also choose a solidcraft-cli in \
-                       that range.";
-        assert_eq!(solidcraft_notice_in(Locale::En, english), english);
-        assert!(solidcraft_notice_in(Locale::De, english)
-            .starts_with("SolidCraft 0.90.0 gefunden, neuer als der unterstützte Bereich"));
-        for target in [
-            Default::default(),
-            dutchman_solidcraft::SolidCraftVersion::from_minor(0, 65),
+        let found = |status: &str, found: &str, target: &str| {
+            serde_json::json!({
+                "solidcraft": { "status": status, "found": found, "target": target }
+            })
+        };
+        for report in [
+            serde_json::json!({
+                "solidcraft": { "target": "0.58", "target_reason": "cli_unreadable" }
+            }),
+            found("newer", "0.90.0", "0.80"),
+            found("too_old", "0.1.0", "0.60"),
+            found("older_than_target", "solidcraft 0.58.0", "0.60"),
+            found("older_than_target", "solidcraft 0.58.0", "0.65"),
+            found("older_loses_history", "0.58.0", "0.58"),
         ] {
-            let notice = dutchman_solidcraft::target_version_notice(target, "solidcraft 0.58.0");
-            let notice = notice.unwrap_or_default();
+            let english = dutchman::json::solidcraft_notice(&report).unwrap_or_default();
+            assert!(!english.is_empty(), "no notice for {report}");
+            assert_eq!(solidcraft_notice_in(Locale::En, &english), english);
             assert_ne!(
-                solidcraft_notice_in(Locale::De, &notice),
-                notice,
-                "{notice}"
+                solidcraft_notice_in(Locale::De, &english),
+                english,
+                "the report words this notice differently now; copy its sentence into the \
+                 solidcraft_notice.* English in en.json and translate it again"
             );
         }
         assert_eq!(
             solidcraft_notice_in(Locale::De, text(Locale::En, Text::CheckKept)),
             text(Locale::En, Text::CheckKept)
+        );
+    }
+
+    #[test]
+    fn the_fixed_report_notice_is_translated() {
+        let id = "R-1".to_owned();
+        let fixes = [dutchman::report_send::hash(id.as_bytes())];
+        let english = dutchman::report_send::fixed_notice(std::slice::from_ref(&id), &fixes)
+            .unwrap_or_default();
+        assert!(!english.is_empty());
+        assert_ne!(
+            super::whole_sentence(Locale::De, &[Text::UpdateFixedNotice], &english),
+            english,
+            "report_send::fixed_notice is worded differently now; update \
+             update_window.fixes_your_report in en.json and translate it again"
         );
     }
 }
@@ -3669,6 +3741,94 @@ mod outcome_tests {
         ] {
             assert_eq!(result_text_in(Locale::De, english), german);
             assert_eq!(result_text_in(Locale::En, english), english);
+        }
+    }
+
+    #[test]
+    fn every_wording_of_the_board_card_is_translated() {
+        let report = serde_json::json!({
+            "board_model_sources": {
+                "kicad": 1, "project": 1, "file": 1, "user": 1, "board": 1,
+                "standard": 6, "missing": 1
+            },
+            "board_missing_models": [
+                { "designator": "R1", "fallback": "standard" },
+                { "designator": "R2", "fallback": "standard" },
+                { "designator": "R3", "fallback": "standard" },
+                { "designator": "R4", "fallback": "standard" },
+                { "designator": "R5", "fallback": "standard" },
+                { "designator": "R6", "fallback": "standard" },
+                { "designator": "U1" }
+            ]
+        });
+        let asked = std::cell::RefCell::new(Vec::new());
+        dutchman::present::board_model_text_with(&report, &|english| {
+            asked.borrow_mut().push(english.to_owned());
+            english.to_owned()
+        });
+        // These templates are only punctuation, which German writes as English does.
+        let punctuation = [
+            "{all}, {next}",
+            "{count} {subject}: {list}.",
+            "{part} ({footprint}): {detail} {link}",
+        ];
+        for english in asked.into_inner() {
+            assert!(
+                punctuation.contains(&english.as_str())
+                    || super::board_text_in(Locale::De, &english) != english,
+                "{english}: the board card is worded differently now; give the new wording an \
+                 entry in en.json and add it to board_text_in"
+            );
+        }
+    }
+
+    #[test]
+    fn every_outcome_the_presenter_words_is_translated() {
+        let history = |status: &str, reason: Option<&str>, format: &str| {
+            serde_json::json!({
+                "mode": "history",
+                "history": { "rebuilt": 3, "needing": 5 },
+                "verification": { "status": status, "reason": reason },
+                "output": { "format": format }
+            })
+        };
+        for report in [
+            history("verified", None, "solidcraft"),
+            history("verified", None, "freecad-fcstd"),
+            history("differs", Some("volume"), "solidcraft"),
+            history("skipped", Some("no CLI"), "solidcraft"),
+            history("skipped", None, "solidcraft"),
+            serde_json::json!({ "mode": "history" }),
+            serde_json::json!({
+                "mode": "history",
+                "history": { "rebuilt": 3, "needing": 5, "reapplied": 1 }
+            }),
+            serde_json::json!({ "mode": "partial_history" }),
+            serde_json::json!({
+                "mode": "partial_history",
+                "history": { "rebuilt": 3, "needing": 5 }
+            }),
+            serde_json::json!({
+                "mode": "partial_history",
+                "history": { "rebuilt": 3, "needing": 5, "reapplied": 1 }
+            }),
+            serde_json::json!({ "mode": "geometry" }),
+            serde_json::json!({
+                "mode": "geometry",
+                "verification": { "status": "flattened", "reason": "1.5 mm gap" }
+            }),
+            serde_json::json!({ "input": { "format": "module_board" } }),
+        ] {
+            let english = dutchman::present::outcome(&report);
+            let german = result_text_in(Locale::De, &english);
+            for words in ["history", "rebuilt", "verified", "Geometry", "converted."] {
+                assert!(
+                    !german.contains(words),
+                    "{german}: present::outcome is worded differently now; update the \
+                     result.* English in en.json, and outcome_in if its shape changed"
+                );
+            }
+            assert_ne!(german, english);
         }
     }
 }

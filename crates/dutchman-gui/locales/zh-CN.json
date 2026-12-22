@@ -4694,5 +4694,269 @@
   "update_window.source_build": {
     "source": "source build",
     "text": "源代码构建"
+  },
+  "progress.counts": {
+    "source": "{read} of {total} designs read",
+    "text": "已读取设计：{read}/{total}"
+  },
+  "progress.counts_open": {
+    "source": "{read} designs read",
+    "text": "已读取设计：{read}"
+  },
+  "progress.elapsed": {
+    "source": "{time} elapsed",
+    "text": "已用时间：{time}"
+  },
+  "progress.reading": {
+    "source": "Reading {name}: {time}",
+    "text": "正在读取 {name}：{time}"
+  },
+  "progress.still_reading": {
+    "source": "Still reading {name}: {time}",
+    "text": "仍在读取 {name}：{time}"
+  },
+  "progress.building": {
+    "source": "Building history for {name}: {time}",
+    "text": "正在为 {name} 构建历史：{time}"
+  },
+  "progress.still_building": {
+    "source": "Still building history for {name}: {time}",
+    "text": "仍在为 {name} 构建历史：{time}"
+  },
+  "progress.building_here": {
+    "source": "Building history: {time}",
+    "text": "正在构建历史：{time}"
+  },
+  "progress.still_building_here": {
+    "source": "Still building history: {time}",
+    "text": "仍在构建历史：{time}"
+  },
+  "progress.writing": {
+    "source": "Writing {name}: {time}",
+    "text": "正在写入 {name}：{time}"
+  },
+  "progress.still_writing": {
+    "source": "Still writing {name}: {time}",
+    "text": "仍在写入 {name}：{time}"
+  },
+  "progress.over_limit": {
+    "source": "{name} took longer than its {limit} limit: {consequence}.",
+    "text": "{name} 超过了 {limit} 的时限：{consequence}。"
+  },
+  "progress.stage_reading": {
+    "source": "reading",
+    "text": "正在读取"
+  },
+  "progress.stage_building": {
+    "source": "building history",
+    "text": "正在构建历史"
+  },
+  "progress.stage_checking": {
+    "source": "checking",
+    "text": "正在检查"
+  },
+  "progress.stage_writing": {
+    "source": "writing",
+    "text": "正在写入"
+  },
+  "progress.other_file": {
+    "source": "{line} (1 other file running)",
+    "text": "{line}（另有 1 个文件正在处理）"
+  },
+  "progress.other_files": {
+    "source": "{line} ({count} other files running)",
+    "text": "{line}（另有 {count} 个文件正在处理）"
+  },
+  "progress.feature": {
+    "source": "Feature {index} of {total} · {name}",
+    "text": "特征 {index}/{total} · {name}"
+  },
+  "progress.feature_unnamed": {
+    "source": "Feature {index} of {total}",
+    "text": "特征 {index}/{total}"
+  },
+  "progress.measured": {
+    "source": "Checking this feature by measurement in SolidCraft. Features checked by measurement take longer.",
+    "text": "正在 SolidCraft 中通过测量检查此特征。通过测量检查的特征耗时更长。"
+  },
+  "progress.part": {
+    "source": "Part",
+    "text": "零件"
+  },
+  "options.keep_hint": {
+    "source": "Choose Standard or Full to keep history, sketches, or joints.",
+    "text": "请选择“标准”或“完整”，以保留历史、草图或联接。"
+  },
+  "check.original_geometry": {
+    "source": "{name} (original geometry)",
+    "text": "{name}（原始几何体）"
+  },
+  "check.blend_proof": {
+    "source": "{name} (blend proof)",
+    "text": "{name}（圆角验证）"
+  },
+  "check.retained_history": {
+    "source": "{name} (retained history)",
+    "text": "{name}（保留的历史）"
+  },
+  "check.converted_geometry": {
+    "source": "{name} (converted geometry)",
+    "text": "{name}（转换后的几何体）"
+  },
+  "check.kept_hidden": {
+    "source": "the history is kept, unverified and hidden, beside the imported geometry",
+    "text": "历史予以保留（未经验证并隐藏），位于导入几何体旁"
+  },
+  "check.kept_with_history": {
+    "source": "the imported geometry is kept with any retained history",
+    "text": "导入的几何体连同保留下来的历史一并保留"
+  },
+  "check.kept_prefix": {
+    "source": "the retained history is kept unverified while the imported geometry stays visible",
+    "text": "保留的历史未经验证，导入的几何体仍然可见"
+  },
+  "check.kept_blend": {
+    "source": "the unproven feature was left out of the editable history while the imported geometry is kept",
+    "text": "未能验证的特征未纳入可编辑历史，导入的几何体予以保留"
+  },
+  "check.kept_geometry": {
+    "source": "the converted geometry is kept unchecked",
+    "text": "转换后的几何体予以保留，但未经检查"
+  },
+  "check.kept_macro": {
+    "source": "the macro is kept unverified",
+    "text": "宏予以保留，但未经验证"
+  },
+  "check.no_output": {
+    "source": "conversion stopped, and no output document was written",
+    "text": "转换已停止，未写入任何输出文档"
+  },
+  "board_models.summary": {
+    "source": "{count} {subject}: {list}.",
+    "text": "{count} {subject}：{list}。"
+  },
+  "board_models.list": {
+    "source": "{all}, {next}",
+    "text": "{all}、{next}"
+  },
+  "board_models.part_line": {
+    "source": "{part} ({footprint}): {detail} {link}",
+    "text": "{part}（{footprint}）：{detail} {link}"
+  },
+  "result.history_head": {
+    "source": "Editable history, {rebuilt} of {total} features rebuilt",
+    "text": "可编辑历史：共 {total} 个特征，已重建 {rebuilt} 个"
+  },
+  "result.history_head_reapplied": {
+    "source": "Editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body",
+    "text": "可编辑历史：共 {total} 个特征，已重建 {rebuilt} 个，保留并重新应用到最终实体的有 {count} 个"
+  },
+  "result.history_head_bare": {
+    "source": "Editable history",
+    "text": "可编辑历史"
+  },
+  "result.history_join": {
+    "source": "{history}; {check}",
+    "text": "{history}；{check}"
+  },
+  "result.checked_solidcraft": {
+    "source": "verified in SolidCraft.",
+    "text": "已在 SolidCraft 中验证。"
+  },
+  "result.checked_freecad": {
+    "source": "verified in FreeCAD.",
+    "text": "已在 FreeCAD 中验证。"
+  },
+  "result.unverified": {
+    "source": "unverified.",
+    "text": "未验证。"
+  },
+  "result.unverified_why": {
+    "source": "unverified",
+    "text": "未验证"
+  },
+  "result.rebuild_differs": {
+    "source": "rebuild differs",
+    "text": "重建结果有差异"
+  },
+  "result.no_history": {
+    "source": "Geometry without history.",
+    "text": "无历史的几何体。"
+  },
+  "result.no_history_head": {
+    "source": "Geometry without history",
+    "text": "无历史的几何体"
+  },
+  "result.board_converted": {
+    "source": "Circuit board converted.",
+    "text": "电路板已转换。"
+  },
+  "result.retried_memory": {
+    "source": "Converted on its own after running out of memory alongside other files.",
+    "text": "与其他文件同时处理时内存不足，已单独完成转换。"
+  },
+  "check.running_unnamed": {
+    "source": "Checking the design{detail} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "正在 SolidCraft 中检查{detail}：{elapsed}。关闭“在 SolidCraft 中检查特征历史”可跳过此步骤。"
+  },
+  "check.still_unnamed": {
+    "source": "Still checking the design{detail} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "仍在 SolidCraft 中检查{detail}：{elapsed}。关闭“在 SolidCraft 中检查特征历史”可跳过此步骤。"
+  },
+  "check.limit_unnamed": {
+    "source": "The design: SolidCraft's check passed its {limit} limit and stopped; {outcome}.",
+    "text": "SolidCraft 检查超过了 {limit} 的时限并已停止；{outcome}。"
+  },
+  "progress.checking": {
+    "source": "Checking {name}: {time}",
+    "text": "正在检查 {name}：{time}"
+  },
+  "progress.still_checking": {
+    "source": "Still checking {name}: {time}",
+    "text": "仍在检查 {name}：{time}"
+  },
+  "progress.reading_file": {
+    "source": "Reading the file: {time}",
+    "text": "正在读取文件：{time}"
+  },
+  "progress.still_reading_file": {
+    "source": "Still reading the file: {time}",
+    "text": "仍在读取文件：{time}"
+  },
+  "progress.reading_design": {
+    "source": "Reading the design: {time}",
+    "text": "正在读取设计：{time}"
+  },
+  "progress.still_reading_design": {
+    "source": "Still reading the design: {time}",
+    "text": "仍在读取设计：{time}"
+  },
+  "progress.writing_output": {
+    "source": "Writing the output: {time}",
+    "text": "正在写入结果：{time}"
+  },
+  "progress.still_writing_output": {
+    "source": "Still writing the output: {time}",
+    "text": "仍在写入结果：{time}"
+  },
+  "progress.checking_design": {
+    "source": "Checking the design: {time}",
+    "text": "正在检查设计：{time}"
+  },
+  "progress.still_checking_design": {
+    "source": "Still checking the design: {time}",
+    "text": "仍在检查设计：{time}"
+  },
+  "progress.over_limit_file": {
+    "source": "The file took longer than its {limit} limit: {consequence}.",
+    "text": "文件超过了 {limit} 的时限：{consequence}。"
+  },
+  "progress.over_limit_output": {
+    "source": "The output took longer than its {limit} limit: {consequence}.",
+    "text": "结果超过了 {limit} 的时限：{consequence}。"
+  },
+  "progress.over_limit_design": {
+    "source": "The design took longer than its {limit} limit: {consequence}.",
+    "text": "设计超过了 {limit} 的时限：{consequence}。"
   }
 }

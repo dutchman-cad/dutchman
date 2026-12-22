@@ -4694,5 +4694,269 @@
   "update_window.source_build": {
     "source": "source build",
     "text": "compilação do código-fonte"
+  },
+  "progress.counts": {
+    "source": "{read} of {total} designs read",
+    "text": "Designs lidos: {read} de {total}"
+  },
+  "progress.counts_open": {
+    "source": "{read} designs read",
+    "text": "Designs lidos: {read}"
+  },
+  "progress.elapsed": {
+    "source": "{time} elapsed",
+    "text": "Tempo decorrido: {time}"
+  },
+  "progress.reading": {
+    "source": "Reading {name}: {time}",
+    "text": "Lendo {name}: {time}"
+  },
+  "progress.still_reading": {
+    "source": "Still reading {name}: {time}",
+    "text": "Ainda lendo {name}: {time}"
+  },
+  "progress.building": {
+    "source": "Building history for {name}: {time}",
+    "text": "Criando o histórico de {name}: {time}"
+  },
+  "progress.still_building": {
+    "source": "Still building history for {name}: {time}",
+    "text": "Ainda criando o histórico de {name}: {time}"
+  },
+  "progress.building_here": {
+    "source": "Building history: {time}",
+    "text": "Criando o histórico: {time}"
+  },
+  "progress.still_building_here": {
+    "source": "Still building history: {time}",
+    "text": "Ainda criando o histórico: {time}"
+  },
+  "progress.writing": {
+    "source": "Writing {name}: {time}",
+    "text": "Gravando {name}: {time}"
+  },
+  "progress.still_writing": {
+    "source": "Still writing {name}: {time}",
+    "text": "Ainda gravando {name}: {time}"
+  },
+  "progress.over_limit": {
+    "source": "{name} took longer than its {limit} limit: {consequence}.",
+    "text": "{name} ultrapassou o limite de {limit}: {consequence}."
+  },
+  "progress.stage_reading": {
+    "source": "reading",
+    "text": "lendo"
+  },
+  "progress.stage_building": {
+    "source": "building history",
+    "text": "criando o histórico"
+  },
+  "progress.stage_checking": {
+    "source": "checking",
+    "text": "verificando"
+  },
+  "progress.stage_writing": {
+    "source": "writing",
+    "text": "gravando"
+  },
+  "progress.other_file": {
+    "source": "{line} (1 other file running)",
+    "text": "{line} (outro arquivo em andamento: 1)"
+  },
+  "progress.other_files": {
+    "source": "{line} ({count} other files running)",
+    "text": "{line} (outros arquivos em andamento: {count})"
+  },
+  "progress.feature": {
+    "source": "Feature {index} of {total} · {name}",
+    "text": "Recurso {index} de {total} · {name}"
+  },
+  "progress.feature_unnamed": {
+    "source": "Feature {index} of {total}",
+    "text": "Recurso {index} de {total}"
+  },
+  "progress.measured": {
+    "source": "Checking this feature by measurement in SolidCraft. Features checked by measurement take longer.",
+    "text": "Verificando este recurso por medição no SolidCraft. Recursos verificados por medição demoram mais."
+  },
+  "progress.part": {
+    "source": "Part",
+    "text": "Peça"
+  },
+  "options.keep_hint": {
+    "source": "Choose Standard or Full to keep history, sketches, or joints.",
+    "text": "Escolha Padrão ou Completo para manter o histórico, os esboços ou as juntas."
+  },
+  "check.original_geometry": {
+    "source": "{name} (original geometry)",
+    "text": "{name} (geometria original)"
+  },
+  "check.blend_proof": {
+    "source": "{name} (blend proof)",
+    "text": "{name} (prova dos arredondamentos)"
+  },
+  "check.retained_history": {
+    "source": "{name} (retained history)",
+    "text": "{name} (histórico mantido)"
+  },
+  "check.converted_geometry": {
+    "source": "{name} (converted geometry)",
+    "text": "{name} (geometria convertida)"
+  },
+  "check.kept_hidden": {
+    "source": "the history is kept, unverified and hidden, beside the imported geometry",
+    "text": "o histórico é mantido, sem verificação e oculto, ao lado da geometria importada"
+  },
+  "check.kept_with_history": {
+    "source": "the imported geometry is kept with any retained history",
+    "text": "a geometria importada é mantida com o histórico que tiver sido preservado"
+  },
+  "check.kept_prefix": {
+    "source": "the retained history is kept unverified while the imported geometry stays visible",
+    "text": "o histórico mantido fica sem verificação e a geometria importada continua visível"
+  },
+  "check.kept_blend": {
+    "source": "the unproven feature was left out of the editable history while the imported geometry is kept",
+    "text": "o recurso não comprovado foi deixado de fora do histórico editável e a geometria importada é mantida"
+  },
+  "check.kept_geometry": {
+    "source": "the converted geometry is kept unchecked",
+    "text": "a geometria convertida é mantida sem verificação"
+  },
+  "check.kept_macro": {
+    "source": "the macro is kept unverified",
+    "text": "a macro é mantida sem verificação"
+  },
+  "check.no_output": {
+    "source": "conversion stopped, and no output document was written",
+    "text": "a conversão parou e nenhum documento de saída foi gravado"
+  },
+  "board_models.summary": {
+    "source": "{count} {subject}: {list}.",
+    "text": "{count} {subject}: {list}."
+  },
+  "board_models.list": {
+    "source": "{all}, {next}",
+    "text": "{all}, {next}"
+  },
+  "board_models.part_line": {
+    "source": "{part} ({footprint}): {detail} {link}",
+    "text": "{part} ({footprint}): {detail} {link}"
+  },
+  "result.history_head": {
+    "source": "Editable history, {rebuilt} of {total} features rebuilt",
+    "text": "Histórico editável, recursos reconstruídos: {rebuilt} de {total}"
+  },
+  "result.history_head_reapplied": {
+    "source": "Editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body",
+    "text": "Histórico editável, recursos reconstruídos: {rebuilt} de {total}, mantidos e reaplicados ao corpo final: {count}"
+  },
+  "result.history_head_bare": {
+    "source": "Editable history",
+    "text": "Histórico editável"
+  },
+  "result.history_join": {
+    "source": "{history}; {check}",
+    "text": "{history}; {check}"
+  },
+  "result.checked_solidcraft": {
+    "source": "verified in SolidCraft.",
+    "text": "verificado no SolidCraft."
+  },
+  "result.checked_freecad": {
+    "source": "verified in FreeCAD.",
+    "text": "verificado no FreeCAD."
+  },
+  "result.unverified": {
+    "source": "unverified.",
+    "text": "não verificado."
+  },
+  "result.unverified_why": {
+    "source": "unverified",
+    "text": "não verificado"
+  },
+  "result.rebuild_differs": {
+    "source": "rebuild differs",
+    "text": "a reconstrução difere"
+  },
+  "result.no_history": {
+    "source": "Geometry without history.",
+    "text": "Geometria sem histórico."
+  },
+  "result.no_history_head": {
+    "source": "Geometry without history",
+    "text": "Geometria sem histórico"
+  },
+  "result.board_converted": {
+    "source": "Circuit board converted.",
+    "text": "Placa de circuito convertida."
+  },
+  "result.retried_memory": {
+    "source": "Converted on its own after running out of memory alongside other files.",
+    "text": "Convertido separadamente após faltar memória junto com outros arquivos."
+  },
+  "check.running_unnamed": {
+    "source": "Checking the design{detail} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "Verificando no SolidCraft{detail}: {elapsed}. Desative “Verificar o histórico de recursos no SolidCraft” para pular esta etapa."
+  },
+  "check.still_unnamed": {
+    "source": "Still checking the design{detail} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "Ainda verificando no SolidCraft{detail}: {elapsed}. Desative “Verificar o histórico de recursos no SolidCraft” para pular esta etapa."
+  },
+  "check.limit_unnamed": {
+    "source": "The design: SolidCraft's check passed its {limit} limit and stopped; {outcome}.",
+    "text": "A verificação do SolidCraft ultrapassou o limite de {limit} e parou; {outcome}."
+  },
+  "progress.checking": {
+    "source": "Checking {name}: {time}",
+    "text": "Verificando {name}: {time}"
+  },
+  "progress.still_checking": {
+    "source": "Still checking {name}: {time}",
+    "text": "Ainda verificando {name}: {time}"
+  },
+  "progress.reading_file": {
+    "source": "Reading the file: {time}",
+    "text": "Lendo o arquivo: {time}"
+  },
+  "progress.still_reading_file": {
+    "source": "Still reading the file: {time}",
+    "text": "Ainda lendo o arquivo: {time}"
+  },
+  "progress.reading_design": {
+    "source": "Reading the design: {time}",
+    "text": "Lendo o design: {time}"
+  },
+  "progress.still_reading_design": {
+    "source": "Still reading the design: {time}",
+    "text": "Ainda lendo o design: {time}"
+  },
+  "progress.writing_output": {
+    "source": "Writing the output: {time}",
+    "text": "Gravando o resultado: {time}"
+  },
+  "progress.still_writing_output": {
+    "source": "Still writing the output: {time}",
+    "text": "Ainda gravando o resultado: {time}"
+  },
+  "progress.checking_design": {
+    "source": "Checking the design: {time}",
+    "text": "Verificando o design: {time}"
+  },
+  "progress.still_checking_design": {
+    "source": "Still checking the design: {time}",
+    "text": "Ainda verificando o design: {time}"
+  },
+  "progress.over_limit_file": {
+    "source": "The file took longer than its {limit} limit: {consequence}.",
+    "text": "O arquivo ultrapassou o limite de {limit}: {consequence}."
+  },
+  "progress.over_limit_output": {
+    "source": "The output took longer than its {limit} limit: {consequence}.",
+    "text": "O resultado ultrapassou o limite de {limit}: {consequence}."
+  },
+  "progress.over_limit_design": {
+    "source": "The design took longer than its {limit} limit: {consequence}.",
+    "text": "O design ultrapassou o limite de {limit}: {consequence}."
   }
 }

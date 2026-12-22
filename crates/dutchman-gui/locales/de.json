@@ -3921,11 +3921,11 @@
   },
   "check.running": {
     "source": "Checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
-    "text": "Prüfung von {target} in SolidCraft: {elapsed}. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
+    "text": "SolidCraft prüft {target}: {elapsed}. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
   },
   "check.still": {
     "source": "Still checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
-    "text": "Prüfung läuft weiterhin für {target} in SolidCraft: {elapsed}. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
+    "text": "SolidCraft prüft {target} noch: {elapsed}. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
   },
   "check.history": {
     "source": "{name} (rebuilt history)",
@@ -4701,7 +4701,7 @@
   },
   "progress.counts_open": {
     "source": "{read} designs read",
-    "text": "{read} Konstruktionen gelesen"
+    "text": "Gelesene Konstruktionen: {read}"
   },
   "progress.elapsed": {
     "source": "{time} elapsed",
@@ -4738,18 +4738,6 @@
   "progress.still_writing": {
     "source": "Still writing {name}: {time}",
     "text": "{name} wird noch geschrieben: {time}"
-  },
-  "progress.the_file": {
-    "source": "the file",
-    "text": "die Datei"
-  },
-  "progress.the_output": {
-    "source": "the output",
-    "text": "die Ausgabe"
-  },
-  "progress.the_design": {
-    "source": "the design",
-    "text": "die Konstruktion"
   },
   "progress.over_limit": {
     "source": "{name} took longer than its {limit} limit: {consequence}.",
@@ -4861,7 +4849,7 @@
   },
   "result.history_head_reapplied": {
     "source": "Editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body",
-    "text": "Bearbeitbarer Verlauf, {rebuilt} von {total} Features neu aufgebaut, {count} beibehalten und erneut auf den fertigen Körper angewendet"
+    "text": "Bearbeitbarer Verlauf, {rebuilt} von {total} Features neu aufgebaut, {count} beibehalten und erneut auf den endgültigen Körper angewendet"
   },
   "result.history_head_bare": {
     "source": "Editable history",
@@ -4906,5 +4894,69 @@
   "result.retried_memory": {
     "source": "Converted on its own after running out of memory alongside other files.",
     "text": "Allein konvertiert, nachdem der Arbeitsspeicher neben anderen Dateien nicht ausgereicht hatte."
+  },
+  "check.running_unnamed": {
+    "source": "Checking the design{detail} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "SolidCraft-Prüfung läuft{detail}: {elapsed}. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
+  },
+  "check.still_unnamed": {
+    "source": "Still checking the design{detail} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "SolidCraft-Prüfung läuft noch{detail}: {elapsed}. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
+  },
+  "check.limit_unnamed": {
+    "source": "The design: SolidCraft's check passed its {limit} limit and stopped; {outcome}.",
+    "text": "Die SolidCraft-Prüfung hat ihr Zeitlimit von {limit} überschritten und wurde beendet; {outcome}."
+  },
+  "progress.checking": {
+    "source": "Checking {name}: {time}",
+    "text": "{name} wird geprüft: {time}"
+  },
+  "progress.still_checking": {
+    "source": "Still checking {name}: {time}",
+    "text": "{name} wird noch geprüft: {time}"
+  },
+  "progress.reading_file": {
+    "source": "Reading the file: {time}",
+    "text": "Die Datei wird gelesen: {time}"
+  },
+  "progress.still_reading_file": {
+    "source": "Still reading the file: {time}",
+    "text": "Die Datei wird noch gelesen: {time}"
+  },
+  "progress.reading_design": {
+    "source": "Reading the design: {time}",
+    "text": "Die Konstruktion wird gelesen: {time}"
+  },
+  "progress.still_reading_design": {
+    "source": "Still reading the design: {time}",
+    "text": "Die Konstruktion wird noch gelesen: {time}"
+  },
+  "progress.writing_output": {
+    "source": "Writing the output: {time}",
+    "text": "Die Ausgabe wird geschrieben: {time}"
+  },
+  "progress.still_writing_output": {
+    "source": "Still writing the output: {time}",
+    "text": "Die Ausgabe wird noch geschrieben: {time}"
+  },
+  "progress.checking_design": {
+    "source": "Checking the design: {time}",
+    "text": "Die Konstruktion wird geprüft: {time}"
+  },
+  "progress.still_checking_design": {
+    "source": "Still checking the design: {time}",
+    "text": "Die Konstruktion wird noch geprüft: {time}"
+  },
+  "progress.over_limit_file": {
+    "source": "The file took longer than its {limit} limit: {consequence}.",
+    "text": "Die Datei hat das Zeitlimit von {limit} überschritten: {consequence}."
+  },
+  "progress.over_limit_output": {
+    "source": "The output took longer than its {limit} limit: {consequence}.",
+    "text": "Die Ausgabe hat das Zeitlimit von {limit} überschritten: {consequence}."
+  },
+  "progress.over_limit_design": {
+    "source": "The design took longer than its {limit} limit: {consequence}.",
+    "text": "Die Konstruktion hat das Zeitlimit von {limit} überschritten: {consequence}."
   }
 }

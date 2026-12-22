@@ -5899,7 +5899,7 @@ fn check_estimate_bilingual_screenshots() {
             });
         h.run_steps(8);
         let expected = if language == "de" {
-            "Prüfung läuft weiterhin für Bracket (rekonstruierter Verlauf) in SolidCraft: 1 min 1 s. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
+            "SolidCraft prüft Bracket (rekonstruierter Verlauf) noch: 1 min 1 s. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
         } else {
             "Still checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step."
         };

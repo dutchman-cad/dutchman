@@ -4701,19 +4701,19 @@
   },
   "progress.counts_open": {
     "source": "{read} designs read",
-    "text": "{read} conceptions lues"
+    "text": "Conceptions lues : {read}"
   },
   "progress.elapsed": {
     "source": "{time} elapsed",
-    "text": "{time} écoulées"
+    "text": "Temps écoulé : {time}"
   },
   "progress.reading": {
     "source": "Reading {name}: {time}",
-    "text": "Lecture de {name} : {time}"
+    "text": "{name} : lecture en cours, {time}"
   },
   "progress.still_reading": {
     "source": "Still reading {name}: {time}",
-    "text": "Toujours en lecture de {name} : {time}"
+    "text": "{name} : lecture toujours en cours, {time}"
   },
   "progress.building": {
     "source": "Building history for {name}: {time}",
@@ -4733,23 +4733,11 @@
   },
   "progress.writing": {
     "source": "Writing {name}: {time}",
-    "text": "Écriture de {name} : {time}"
+    "text": "{name} : écriture en cours, {time}"
   },
   "progress.still_writing": {
     "source": "Still writing {name}: {time}",
-    "text": "Toujours en écriture de {name} : {time}"
-  },
-  "progress.the_file": {
-    "source": "the file",
-    "text": "le fichier"
-  },
-  "progress.the_output": {
-    "source": "the output",
-    "text": "le résultat"
-  },
-  "progress.the_design": {
-    "source": "the design",
-    "text": "la conception"
+    "text": "{name} : écriture toujours en cours, {time}"
   },
   "progress.over_limit": {
     "source": "{name} took longer than its {limit} limit: {consequence}.",
@@ -4906,5 +4894,69 @@
   "result.retried_memory": {
     "source": "Converted on its own after running out of memory alongside other files.",
     "text": "Converti seul après avoir manqué de mémoire avec d’autres fichiers."
+  },
+  "check.running_unnamed": {
+    "source": "Checking the design{detail} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "Vérification en cours dans SolidCraft{detail} : {elapsed}. Désactivez « Vérifier l'historique dans SolidCraft » pour sauter cette étape."
+  },
+  "check.still_unnamed": {
+    "source": "Still checking the design{detail} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "Vérification toujours en cours dans SolidCraft{detail} : {elapsed}. Désactivez « Vérifier l'historique dans SolidCraft » pour sauter cette étape."
+  },
+  "check.limit_unnamed": {
+    "source": "The design: SolidCraft's check passed its {limit} limit and stopped; {outcome}.",
+    "text": "La vérification SolidCraft a dépassé sa limite de {limit} et s'est arrêtée ; {outcome}."
+  },
+  "progress.checking": {
+    "source": "Checking {name}: {time}",
+    "text": "{name} : vérification en cours, {time}"
+  },
+  "progress.still_checking": {
+    "source": "Still checking {name}: {time}",
+    "text": "{name} : vérification toujours en cours, {time}"
+  },
+  "progress.reading_file": {
+    "source": "Reading the file: {time}",
+    "text": "Lecture du fichier : {time}"
+  },
+  "progress.still_reading_file": {
+    "source": "Still reading the file: {time}",
+    "text": "Lecture du fichier toujours en cours : {time}"
+  },
+  "progress.reading_design": {
+    "source": "Reading the design: {time}",
+    "text": "Lecture de la conception : {time}"
+  },
+  "progress.still_reading_design": {
+    "source": "Still reading the design: {time}",
+    "text": "Lecture de la conception toujours en cours : {time}"
+  },
+  "progress.writing_output": {
+    "source": "Writing the output: {time}",
+    "text": "Écriture du résultat : {time}"
+  },
+  "progress.still_writing_output": {
+    "source": "Still writing the output: {time}",
+    "text": "Écriture du résultat toujours en cours : {time}"
+  },
+  "progress.checking_design": {
+    "source": "Checking the design: {time}",
+    "text": "Vérification de la conception : {time}"
+  },
+  "progress.still_checking_design": {
+    "source": "Still checking the design: {time}",
+    "text": "Vérification de la conception toujours en cours : {time}"
+  },
+  "progress.over_limit_file": {
+    "source": "The file took longer than its {limit} limit: {consequence}.",
+    "text": "Le fichier a dépassé sa limite de {limit} : {consequence}."
+  },
+  "progress.over_limit_output": {
+    "source": "The output took longer than its {limit} limit: {consequence}.",
+    "text": "Le résultat a dépassé sa limite de {limit} : {consequence}."
+  },
+  "progress.over_limit_design": {
+    "source": "The design took longer than its {limit} limit: {consequence}.",
+    "text": "La conception a dépassé sa limite de {limit} : {consequence}."
   }
 }
