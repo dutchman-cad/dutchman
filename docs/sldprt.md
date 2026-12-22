@@ -430,3 +430,14 @@ the solid and its part, and the result is partial (exit code 3). If no solid rem
 part is refused as before. If we can't tell which features depend on the missing solid, the
 others are written without history and the report says so. Designs that already convert
 don't change.
+
+### Helix paths and Wrap
+
+A sweep can use an earlier helix curve with a resolved start plane, radius (or
+diameter), start angle and constant pitch law. A single circular section must
+match that start point and lie in an axial plane or normal to the start tangent.
+Unconsumed helix curves remain reference helpers; they do not create solids.
+Twist, guide curves, tapered paths and unresolved operands keep named refusals.
+A radius mismatch still refuses: the exact radius must come from the helix's
+defining sketch circle, pending cadmpeg's defining-sketch support and its pin.
+Wrap remains unsupported because the writer has no surface-wrap command.
