@@ -125,7 +125,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Fetch your own Onshape document with local API keys or an OAuth bearer token into a private offline bundle. Uses Onshape's API and your call allowance. Never sends data to Dutchman. Returns dutchman.onshape-fetch/1.",
+      "description": "Fetch your own Onshape document with saved browser sign-in, local API keys, or an external bearer token into an offline bundle. Uses Onshape's API. Document data goes directly from Onshape to this computer; browser sign-in exchanges codes and tokens through Dutchman's relay. Returns dutchman.onshape-fetch/1.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

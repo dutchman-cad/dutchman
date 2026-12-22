@@ -1039,6 +1039,34 @@
     "source": "Disconnect",
     "text": "Trennen"
   },
+  "onshape.sign_in": {
+    "source": "Sign in with Onshape (recommended)",
+    "text": "Bei Onshape anmelden (empfohlen)"
+  },
+  "onshape.sign_in_note": {
+    "source": "Opens your browser; no keys to create.",
+    "text": "Öffnet deinen Browser. Du brauchst keine Schlüssel anzulegen."
+  },
+  "onshape.sign_in_soon": {
+    "source": "Sign-in with Onshape is coming soon. Use API keys for now.",
+    "text": "Die Anmeldung bei Onshape kommt bald. Verwende bis dahin API-Schlüssel."
+  },
+  "onshape.sign_in_open": {
+    "source": "Open Onshape sign-in",
+    "text": "Onshape-Anmeldung öffnen"
+  },
+  "onshape.sign_in_waiting": {
+    "source": "Finish the sign-in in your browser…",
+    "text": "Schließe die Anmeldung im Browser ab…"
+  },
+  "onshape.sign_in_code": {
+    "source": "Paste the authorization code from Onshape:",
+    "text": "Füge den Autorisierungscode von Onshape ein:"
+  },
+  "onshape.sign_in_finish": {
+    "source": "Finish signing in",
+    "text": "Anmeldung abschließen"
+  },
   "onshape.keys_host": {
     "source": "Onshape host for saved API keys",
     "text": "Onshape-Host der gespeicherten API-Schlüssel"

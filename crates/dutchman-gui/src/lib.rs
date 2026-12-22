@@ -243,6 +243,8 @@ mod telemetry_send;
 mod file_filters;
 #[doc(hidden)]
 pub mod updates;
+#[cfg(feature = "test-support")]
+pub use onshape::SignInPreview;
 
 /// Program entry point.
 pub mod gui_entry;

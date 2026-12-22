@@ -429,7 +429,7 @@ impl Auth<'_> {
     pub fn denied_message(self) -> &'static str {
         match self {
             Self::ApiKeys(_) => "Onshape denied access; check that your API keys can read your own document.",
-            Self::Managed(_) => "Onshape sign-in expired. Use API keys with `dutchman onshape login` and retry.",
+            Self::Managed(_) => "Onshape sign-in expired. Reconnect using Connect Onshape or `dutchman onshape login`.",
             Self::Bearer(_) => "The Onshape bearer token is wrong, expired, or lacks access to this document. Obtain a fresh token with read access, replace the token file or DUTCHMAN_ONSHAPE_BEARER_TOKEN, and retry.",
         }
     }
@@ -584,8 +584,8 @@ mod managed_defaults_tests {
     use super::*;
 
     #[test]
-    fn constructors_leave_managed_discovery_off() {
-        assert!(!super::super::Store::system().oauth);
+    fn system_enables_managed_discovery_and_injected_stores_leave_it_off() {
+        assert!(super::super::Store::system().oauth);
         let store = super::super::Store::new(|_| None, None, None);
         assert!(!store.oauth);
         assert!(FetchAuth::find(&store, None).unwrap().is_none());

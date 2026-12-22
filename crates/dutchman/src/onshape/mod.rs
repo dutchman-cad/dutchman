@@ -1056,6 +1056,50 @@ pub enum Connection {
 
 /// Looks for saved keys and, when there are some, asks Onshape who they belong to.
 pub fn status<C: HttpClient>(store: &Store, client: &mut C) -> Result<Connection> {
+    if let Some(credential) = if store.oauth
+        && (store.env)("ONSHAPE_ACCESS_KEY").is_none()
+        && (store.env)("ONSHAPE_SECRET_KEY").is_none()
+    {
+        oauth::TokenStore::system().load()?
+    } else {
+        None
+    } {
+        let mut session = Session {
+            assembly_step: false,
+            origin: format!("https://{DEFAULT_HOST}"),
+            client,
+            credentials: Auth::Managed(&credential),
+            calls: 0,
+            max_calls: 2,
+            auto: false,
+            progress: None,
+            needed: None,
+        };
+        let response = session.request("GET", &format!("{API}/users/sessioninfo"), "", b"")?;
+        if !(200..300).contains(&response.status) {
+            return Err(response_error(
+                Call::Sessioninfo,
+                Problem::Status(response.status, Body::of(&response)),
+            ));
+        }
+        let value: Value = serde_json::from_slice(&response.body).map_err(|_| {
+            response_error(Call::Sessioninfo, Problem::NotJson(Body::of(&response)))
+        })?;
+        Auth::Managed(&credential).check_json(&value)?;
+        let user = value
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("connected")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(100)
+            .collect();
+        return Ok(Connection::Connected {
+            user,
+            source: credential.source,
+            host: DEFAULT_HOST.into(),
+        });
+    }
     let Some((credentials, source)) = store.find()? else {
         return Ok(Connection::NotConnected);
     };
@@ -1085,6 +1129,9 @@ pub fn login<C: HttpClient>(
     let credentials = Credentials::new(access, secret)?.with_host(host)?;
     let user = session_user(client, &credentials)?;
     let source = store.save(&credentials)?;
+    if store.oauth {
+        oauth::TokenStore::system().forget()?;
+    }
     Ok((user, source))
 }
 

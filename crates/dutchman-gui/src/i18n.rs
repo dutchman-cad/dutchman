@@ -519,6 +519,13 @@ texts! {
     /// The SolidCraft window's note that the chosen CLI runs from a Flatpak; `{id}` is its app ID.
     OnshapeChangeKeys => "onshape.change_keys",
     OnshapeDisconnect => "onshape.disconnect",
+    OnshapeSignIn => "onshape.sign_in",
+    OnshapeSignInNote => "onshape.sign_in_note",
+    OnshapeSignInSoon => "onshape.sign_in_soon",
+    OnshapeSignInOpen => "onshape.sign_in_open",
+    OnshapeSignInWaiting => "onshape.sign_in_waiting",
+    OnshapeSignInCode => "onshape.sign_in_code",
+    OnshapeSignInFinish => "onshape.sign_in_finish",
     OnshapeKeysHost => "onshape.keys_host",
     /// The API route's button that fetches the pasted link.
     OnshapeOpenLink => "onshape.open_link",
