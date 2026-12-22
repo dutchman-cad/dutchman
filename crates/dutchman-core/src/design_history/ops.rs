@@ -1013,6 +1013,14 @@ fn restated_profile(
     if !resolves_to_a_sketch {
         return Ok(None);
     }
+    if super::json::rows(selection.get("picks").unwrap_or(&Value::Null), "value")
+        .any(|pick| resolves_outside_its_sketch(pick, sketches))
+    {
+        return Err(
+            "its resolved profile is not in the sketch its pick names; this is not supported yet"
+                .into(),
+        );
+    }
     let Some(super::profile_reference::Resolved::Sketch(mut restated)) =
         super::profile_reference::resolve(selection)?
     else {
@@ -1033,6 +1041,30 @@ fn restated_profile(
         }
     }
     Ok(Some(restated))
+}
+
+/// Whether a pick names one sketch and its stated resolution lies in another.
+fn resolves_outside_its_sketch(pick: &Value, sketches: &Sketches<'_>) -> bool {
+    let Some(within) = pick
+        .pointer("/target/value/within")
+        .filter(|w| kind(w) == Some("sketch"))
+    else {
+        return false;
+    };
+    let Some(named) = payload(within).as_str().and_then(|id| sketches.resolve(id)) else {
+        return false;
+    };
+    super::json::rows(pick, "resolved").any(|row| {
+        let sketch = match kind(row) {
+            Some("sketch") => payload(row).as_str().and_then(|id| sketches.resolve(id)),
+            Some("sketch_region") => {
+                text(payload(row), "sketch").and_then(|id| sketches.resolve(id))
+            }
+            Some("sketch_entity") => payload(row).as_str().and_then(|id| sketches.sketch_of(id)),
+            _ => None,
+        };
+        sketch.is_some_and(|sketch| sketch != named)
+    })
 }
 
 pub(super) fn swept_profile(
@@ -4001,6 +4033,37 @@ mod native_sketch_profile_tests {
         let mut s = selection(None);
         s["picks"]["value"][0]["resolved"] = json!([{"kind":"sketch","value":sketch_id(1)}]);
         assert_eq!(run(&design(), &s).unwrap().1, vec![feature_id(1)]);
+    }
+
+    #[test]
+    fn a_resolution_in_a_sketch_the_pick_does_not_name_is_refused() {
+        let mut d = design();
+        let (other, entities) = square_sketch(2, 3);
+        d["sketches"].as_array_mut().unwrap().push(other);
+        d["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .extend(entities.clone());
+        d["features"].as_array_mut().unwrap().push(
+            json!({"id":feature_id(3),"definition":{"operation":{"kind":"sketch","value":sketch_id(2)}}}),
+        );
+        d["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, json!({"kind":"feature","value":feature_id(3)}));
+        let outer: Vec<Value> = entities.iter().map(|e| json!({"entity":e["id"]})).collect();
+        for resolved in [
+            json!({"kind":"sketch","value":sketch_id(2)}),
+            json!({"kind":"sketch_region","value":{"sketch":sketch_id(2),
+                "region":{"outer":outer,"holes":[]}}}),
+            json!({"kind":"sketch_entity","value":entities[0]["id"]}),
+        ] {
+            let mut s = selection(None);
+            s["picks"]["value"][0]["resolved"] = json!([resolved]);
+            assert!(run(&d, &s)
+                .unwrap_err()
+                .contains("not in the sketch its pick names"));
+        }
     }
 
     #[test]
