@@ -3264,3 +3264,8 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+Assembly feature totals retain projected source steps that no part reports. Each has a
+`reason` and no output ids. A shape step has `status: "blocked"`, and its presence prevents
+a complete-history verdict. A sketch or datum that no rebuilt step uses has `"not_needed"`,
+and a step suppressed in the source has `"left_out"`; neither changes the verdict.
