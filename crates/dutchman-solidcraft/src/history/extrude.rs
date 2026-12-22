@@ -241,7 +241,7 @@ pub(crate) fn map(
                 );
             }
             let samples = if through_next {
-                super::profile::sweep_enclosure(reference, ctx).ok_or("through-next extrude is not supported yet without a finite enclosure of its stored primitive sketch curves")?
+                super::profile::through_next_enclosure(reference, ctx)?
             } else {
                 super::profile::sweep_samples(reference, ctx)
                     .ok_or("a to-shape sweep needs resolved profile boundary samples")?
