@@ -1,5 +1,5 @@
 //! Base features and stored geometry: bodies a timeline holds without the steps that made
-//! them (modelled directly, or imported), as SolidCraft Import features at their place in the
+//! them (modeled directly, or imported), as SolidCraft Import features at their place in the
 //! timeline, so the features after them keep their history.
 //!
 //! When the source keeps a base feature's own body (a history body, which cadmpeg gives when a
@@ -311,8 +311,19 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     if ctx.named_bodies.iter().any(|(id, _)| id.as_str() == *body) {
         return Err("its output already has body history".to_owned());
     }
+    let later = later_changes(feature, &ids, ctx);
+    let later_reason = later.iter().find(|row| !reapplies(row)).or(later.first()).map(|change| {
+        format!(
+            "the body it makes is changed by the later feature \"{}\", and the source stores that body only as the design ends, so neither a stored result nor a profile read from its faces can be proven",
+            name(change).unwrap_or("?")
+        )
+    });
     if let Some(nest) = history_body(feature, &ids, ctx) {
-        return import_history_body(feature, body, &nest, ctx);
+        return import_history_body(feature, body, &nest, ctx).map_err(|reason| {
+            later_reason
+                .as_ref()
+                .map_or_else(|| reason.clone(), |later| format!("{reason}; {later}"))
+        });
     }
     // Ambiguous history bodies cannot establish which result belongs here.
     if feature.get("id").and_then(Value::as_str).is_some_and(|id| {
@@ -324,12 +335,8 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     }
     // The source stores the body only as the design ends, so a later feature that changes it
     // leaves no state of its own to import, and no face of it to read a profile from.
-    let later = later_changes(feature, &ids, ctx);
-    if let Some(change) = later.iter().find(|row| !reapplies(row)).or(later.first()) {
-        return Err(format!(
-            "the body it makes is changed by the later feature \"{}\", and the source stores that body only as the design ends, so neither a stored result nor a profile read from its faces can be proven",
-            name(change).unwrap_or("?")
-        ));
+    if let Some(reason) = later_reason {
+        return Err(reason);
     }
     import(feature, &ids, ctx)
 }
@@ -349,11 +356,14 @@ fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBo
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
     let id = feature.get("id").and_then(Value::as_str)?;
-    let mut nests = ctx.states()?.made_by(id).into_iter();
-    match (nests.next(), nests.next()) {
+    let states = ctx.states()?;
+    let unique = |mut nests: std::vec::IntoIter<StoredBody>| match (nests.next(), nests.next()) {
         (Some(nest), None) => Some(nest),
         _ => None,
-    }
+    };
+    // A later feature's sampled input can state the body as it stood too. The producer's own
+    // captured result is the one complete body the source keeps for it.
+    unique(states.made_by_tool(id).into_iter()).or_else(|| unique(states.made_by(id).into_iter()))
 }
 
 /// Imports a base feature's own body, `nest`, in place of the design's final body `body`.
@@ -631,7 +641,7 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Base Feature{id}"));
     // Validate the emitted sequence before committing body names to later selections
-    // or colours. A colour correspondence gap must not discard usable history.
+    // or colors. A color correspondence gap must not discard usable history.
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = dutchman_core::with_bodies(model, ids, name.clone())
         .map_err(|why| format!("base feature \"{name}\": {why}"))?;

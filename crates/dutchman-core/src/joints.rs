@@ -34,6 +34,9 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
     view.read_design_first(definition, |scope, record| {
         let order = crate::design_history::timeline::scoped::read(view, definition);
         if order.source != Source::Design && order.fallback != Some(Fallback::EmptyDesign) {
+            if export {
+                return Err("the order of the design's steps can't be read yet".to_owned());
+            }
             return Err(format!(
                 "joint timeline is incomplete: {:?}",
                 order.fallback
@@ -65,118 +68,22 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 if out.len() >= MAX_ROWS {
                     return Err("too many joint rows".to_owned());
                 }
-                let feature = features
-                    .get(id.as_str())
-                    .ok_or("a joint feature is absent")?;
-                let definition = field(feature, "definition")?;
-                let operation = field(definition, "operation")?;
-                let operation_kind = text(operation, "kind")?;
-                // Export reads mixed part/assembly timelines. Body operations have no
-                // joints; their envelopes are checked by the history projection instead.
-                if export
-                    && matches!(
-                        operation_kind,
-                        "sketch"
-                            | "spatial_sketch"
-                            | "stored"
-                            | "native"
-                            | "unresolved"
-                            | "extrude"
-                            | "revolve"
-                            | "sweep"
-                            | "loft"
-                            | "helical_sweep"
-                            | "hole"
-                            | "thread"
-                            | "fillet"
-                            | "chamfer"
-                            | "shell"
-                            | "draft"
-                            | "offset"
-                            | "datum"
-                            | "primitive"
-                            | "split"
-                            | "combine"
-                            | "pattern"
-                            | "mirror"
-                            | "sheet_metal"
-                            | "move_faces"
-                            | "delete_faces"
-                            | "replace_faces"
-                            | "transform_bodies"
-                            | "delete_bodies"
-                            | "organize"
-                    )
-                {
-                    continue;
-                }
-                if export && operation_kind == "rigid_group" {
-                    let owner = feature.get("component").and_then(Value::as_str);
-                    rigid_group(
-                        &id,
-                        feature,
-                        owner.unwrap_or(definition_id),
-                        &occurrences,
-                        &mut out,
-                    )?;
-                    continue;
-                }
-
-                for name in ["unstated", "bindings"] {
-                    if definition.get(name).is_some_and(nonempty) {
-                        return Err(format!("joint feature {id} has unread {name}"));
+                let before = out.len();
+                let feature = features.get(id.as_str()).copied();
+                let read = feature
+                    .ok_or_else(|| "a joint feature is absent".to_owned())
+                    .and_then(|feature| {
+                        feature_rows(&id, feature, definition_id, &occurrences, export, &mut out)
+                    });
+                if let Err(reason) = read {
+                    if !export {
+                        return Err(reason);
                     }
-                }
-                let suppressed = match feature.get("suppressed") {
-                    Some(value) if value.get("kind").and_then(Value::as_str) == Some("literal") => {
-                        field(value, "value")?
-                            .as_bool()
-                            .ok_or("joint suppression is not a boolean")?
-                    }
-                    // An omitted suppression is the export default, as on native timeline placements.
-                    None if export => false,
-                    _ => return Err(format!("joint feature {id} suppression is not stated")),
-                };
-                let operation = field(definition, "operation")?;
-                match text(operation, "kind")? {
-                    "joint" => out.push(project_or_leave_out(
-                        &id,
-                        feature.get("name"),
-                        suppressed,
-                        field(operation, "value")?,
-                        &occurrences,
-                        export,
-                    )?),
-                    "place" => {
-                        let place = field(operation, "value")?;
-                        let occurrence = text(place, "occurrence")?;
-                        if !occurrences.contains_key(occurrence) {
-                            return Err("a placed occurrence is absent".to_owned());
-                        }
-                        // Export uses the neutral occurrence placement, already selected by poses.
-                        if !export
-                            && (place.get("placement").is_some() || place.get("base").is_some())
-                        {
-                            return Err(
-                                "bound occurrence placement is not supported yet".to_owned()
-                            );
-                        }
-                        for (number, joint) in list(place, "constraints")?.iter().enumerate() {
-                            out.push(project_or_leave_out(
-                                &format!("{id}:constraint:{number}"),
-                                feature.get("name"),
-                                suppressed,
-                                joint,
-                                &occurrences,
-                                export,
-                            )?);
-                        }
-                    }
-                    // Other features may contain assembly semantics: never assume silence.
-                    other => {
-                        return Err(format!(
-                            "joint scope operation {other} is not supported yet"
-                        ))
+                    // One joint that can't be read must not take the others with it, and it is
+                    // never dropped without a word: the row says why it is left out.
+                    out.truncate(before);
+                    if let Some(feature) = feature {
+                        out.extend(unread_feature(&id, feature, &reason));
                     }
                 }
                 if out.len() > MAX_ROWS {
@@ -199,7 +106,8 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                     "flexible",
                     "placement",
                 ] {
-                    if state.get(name).is_some_and(nonempty) {
+                    // The poses already account for these in export. They say nothing about a joint.
+                    if !export && state.get(name).is_some_and(nonempty) {
                         return Err(format!("occurrence {name} resolution is not supported yet"));
                     }
                 }
@@ -221,8 +129,207 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
     })
 }
 
-/// A rigid group states its members and no frames: each member is held where its occurrence
-/// places it. So the group is written as fixed joints from its first member to each other one,
+/// The joint rows of one feature. An error says why that feature could not be read.
+fn feature_rows(
+    id: &str,
+    feature: &Value,
+    definition_id: &str,
+    occurrences: &BTreeMap<&str, &Value>,
+    export: bool,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let definition = field(feature, "definition")?;
+    let operation = field(definition, "operation")?;
+    let operation_kind = text(operation, "kind")?;
+    // Export reads mixed part and assembly timelines. Only these steps can hold parts
+    // together; the history projection reads the others and reports their gaps.
+    if export && !matches!(operation_kind, "joint" | "place" | "rigid_group") {
+        out.extend(unread_feature(
+            id,
+            feature,
+            "what it holds together can't be read yet",
+        ));
+        return Ok(());
+    }
+    if export && operation_kind == "rigid_group" {
+        let owner = feature.get("component").and_then(Value::as_str);
+        rigid_group(
+            id,
+            feature,
+            owner.unwrap_or(definition_id),
+            occurrences,
+            out,
+        )?;
+        return Ok(());
+    }
+
+    for name in ["unstated", "bindings"] {
+        if definition.get(name).is_some_and(nonempty) {
+            return Err(if export {
+                "part of what it states can't be read yet".to_owned()
+            } else {
+                format!("joint feature {id} has unread {name}")
+            });
+        }
+    }
+    let suppressed = match feature.get("suppressed") {
+        Some(value) if value.get("kind").and_then(Value::as_str) == Some("literal") => {
+            field(value, "value")?
+                .as_bool()
+                .ok_or("joint suppression is not a boolean")?
+        }
+        // An omitted suppression is the export default, as on native timeline placements.
+        None if export => false,
+        _ => return Err(format!("joint feature {id} suppression is not stated")),
+    };
+    let operation = field(definition, "operation")?;
+    match text(operation, "kind")? {
+        "joint" => out.push(project_or_leave_out(
+            id,
+            feature.get("name"),
+            suppressed,
+            field(operation, "value")?,
+            occurrences,
+            export,
+        )?),
+        "place" => {
+            let place = field(operation, "value")?;
+            let occurrence = text(place, "occurrence")?;
+            if !occurrences.contains_key(occurrence) {
+                return Err("a placed occurrence is absent".to_owned());
+            }
+            // Export uses the neutral occurrence placement, already selected by poses.
+            if !export && (place.get("placement").is_some() || place.get("base").is_some()) {
+                return Err("bound occurrence placement is not supported yet".to_owned());
+            }
+            for (number, joint) in list(place, "constraints")?.iter().enumerate() {
+                out.push(project_or_leave_out(
+                    &format!("{id}:constraint:{number}"),
+                    feature.get("name"),
+                    suppressed,
+                    joint,
+                    occurrences,
+                    export,
+                )?);
+            }
+        }
+        // Other features may contain assembly semantics: never assume silence.
+        other => {
+            return Err(format!(
+                "joint scope operation {other} is not supported yet"
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// A joint the source states and the assembly can't hold, with the reason it reports.
+fn left_out(id: &str, name: Option<&Value>, reason: &str) -> Value {
+    json!({"id":id,"name":name,"frame_projection_error":reason})
+}
+
+/// One left-out row for each joint a feature that can't be read states. A step that holds no
+/// parts together has none.
+fn unread_feature(id: &str, feature: &Value, reason: &str) -> Vec<Value> {
+    let operation = feature.pointer("/definition/operation");
+    let count = |pointer: &str| {
+        operation
+            .and_then(|operation| operation.pointer(pointer))
+            .and_then(Value::as_array)
+            .map(Vec::len)
+    };
+    let holds = match operation
+        .and_then(|operation| operation.get("kind"))
+        .and_then(Value::as_str)
+    {
+        Some("joint") => 1,
+        // A joint the decoder found and could not build.
+        Some("unresolved") => {
+            let family = operation
+                .and_then(|operation| operation.pointer("/value/family"))
+                .and_then(Value::as_str);
+            usize::from(matches!(family, Some("joint" | "rigid_group")))
+        }
+        Some("rigid_group") => {
+            count("/value/members").map_or(1, |members| members.saturating_sub(1).max(1))
+        }
+        Some("place") => count("/value/constraints").unwrap_or(0),
+        _ => 0,
+    };
+    (0..holds.min(MAX_ROWS))
+        .map(|number| {
+            left_out(
+                &format!("{id}:unread:{number}"),
+                feature.get("name"),
+                reason,
+            )
+        })
+        .collect()
+}
+
+/// One left-out row for each joint of a definition whose joints could not be read at all.
+pub(crate) fn unread(document: &Value, definition: &str, reason: &str) -> Vec<Value> {
+    let arena = |name: &str| {
+        document
+            .get("design")
+            .and_then(|design| design.get(name))
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let containers: BTreeMap<&str, &Value> = arena("containers")
+        .iter()
+        .filter_map(|row| Some((row.pointer("/value/id")?.as_str()?, row)))
+        .collect();
+    let features: BTreeMap<&str, &Value> = arena("features")
+        .iter()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
+    let mut open: Vec<&str> = arena("scopes")
+        .iter()
+        .filter(|scope| scope.get("definition").and_then(Value::as_str) == Some(definition))
+        .filter_map(|scope| scope.get("roots").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut seen = BTreeSet::new();
+    // Parts the design holds in place are lost with its joints.
+    let grounded = format!("a part held in place: {reason}");
+    let mut rows: Vec<Value> = arena("scopes")
+        .iter()
+        .filter(|scope| scope.get("definition").and_then(Value::as_str) == Some(definition))
+        .filter_map(|scope| scope.get("occurrences").and_then(Value::as_object))
+        .flatten()
+        .filter(|(_, state)| state.get("grounded").and_then(Value::as_bool) == Some(true))
+        .take(MAX_ROWS)
+        .map(|(id, _)| left_out(&format!("{id}:ground"), None, &grounded))
+        .collect();
+    while let Some(id) = open.pop() {
+        if !seen.insert(id) || seen.len() > MAX_ROWS {
+            continue;
+        }
+        if let Some(feature) = features.get(id) {
+            rows.extend(unread_feature(id, feature, reason));
+            if rows.len() > MAX_ROWS {
+                rows.truncate(MAX_ROWS);
+                return rows;
+            }
+        }
+        open.extend(
+            containers
+                .get(id)
+                .and_then(|container| container.pointer("/value/members"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|member| member.get("value").and_then(Value::as_str)),
+        );
+    }
+    rows
+}
+
+/// Native locators order as-built connectors; the member set may be sorted independently.
+/// Without locators, each member is held where its occurrence places it.
+/// The group is written as fixed joints from its first connector to each other one,
 /// whose two frames are the definition's own frame as each member sees it where it is stored.
 /// Such a joint closes only while both members keep their places relative to each other.
 fn rigid_group(
@@ -249,9 +356,29 @@ fn rigid_group(
     };
     let mut connectors = Vec::new();
     let mut unread = definition.get("unstated").is_some_and(nonempty);
-    for member in members {
+    let (ordered, unplaced) =
+        rigid_members_in_locator_order(members, definition, owner, occurrences)?;
+    for member in ordered {
+        let member = match member {
+            RigidMember::Placed(member) => member,
+            RigidMember::Root(frame) => {
+                match origin.as_ref() {
+                    Some(origin) => connectors.push(json!({"frame":frame,
+                        "operand":{"container":origin,"subelements":[]}})),
+                    None => unread = true,
+                }
+                continue;
+            }
+        };
         match member_connector(member, origin.as_ref(), occurrences) {
-            Some(connector) => connectors.push(connector),
+            Some(mut connector) => {
+                if let Some(frame) = rigid_member_frame(member, definition)? {
+                    if let Some(fields) = connector.as_object_mut() {
+                        fields.insert("frame".to_owned(), json!(frame));
+                    }
+                }
+                connectors.push(connector);
+            }
             None => unread = true,
         }
     }
@@ -259,21 +386,205 @@ fn rigid_group(
         out.push(json!({"id":id,"name":feature.get("name"),
             "frame_projection_error":"a rigid group member is not placed by the design"}));
     }
+    if out.len().saturating_add(unplaced) > MAX_ROWS {
+        return Err("too many joint rows".to_owned());
+    }
+    out.extend((0..unplaced).map(|number| {
+        left_out(
+            &format!("{id}:unplaced:{number}"),
+            feature.get("name"),
+            "the design does not say which part this member of the rigid group is",
+        )
+    }));
     let Some((first, rest)) = connectors.split_first() else {
         return Ok(());
     };
     if out.len().saturating_add(rest.len()) > MAX_ROWS {
         return Err("too many joint rows".to_owned());
     }
+    // Locator-backed groups assign frames to parts already built in place.
+    let as_built_group = definition
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object)
+        .is_some_and(|options| options.keys().any(|key| key.starts_with("f3d:locator.")));
     for (number, member) in rest.iter().enumerate() {
         out.push(
             json!({"id":format!("{id}:member:{number}"),"name":feature.get("name"),
-            "suppressed":suppressed,"operands":{"kind":"pair","value":{
+            "suppressed":suppressed,"as_built_group":as_built_group,"operands":{"kind":"pair","value":{
                 "kind":{"kind":"fixed","angle":0.0,"translation_offset":[0.0,0.0,0.0]},
                 "frame_sense":"aligned","connectors":[first, member]}}}),
         );
     }
     Ok(())
+}
+
+/// One member of a rigid group, in the group's own order.
+enum RigidMember<'a> {
+    Placed(&'a Value),
+    /// The root of the definition that owns the group, with the group's frame in it.
+    Root([[f64; 4]; 3]),
+}
+
+/// How a locator names the root component of a design, rather than a part placed in it.
+const ROOT_COMPONENT: &str = "00000000-0000-0000-0000-000000000000";
+
+/// Match native locator paths to typed members without treating the sorted set as order.
+/// Also returns how many locators name neither a member nor the owning definition's root.
+fn rigid_members_in_locator_order<'a>(
+    members: &'a [Value],
+    definition: &Value,
+    owner: &str,
+    occurrences: &BTreeMap<&str, &Value>,
+) -> Result<(Vec<RigidMember<'a>>, usize), String> {
+    let unordered = || members.iter().map(RigidMember::Placed).collect();
+    let Some(options) = definition
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object)
+    else {
+        return Ok((unordered(), 0));
+    };
+    if options.len() > MAX_ROWS {
+        return Err("too many rigid group options".into());
+    }
+    let mut locators = BTreeMap::new();
+    for (key, option) in options {
+        let Some(number) = key.strip_prefix("f3d:locator.") else {
+            continue;
+        };
+        let number = number
+            .parse::<usize>()
+            .map_err(|_| "a rigid group locator number is not supported yet")?;
+        let text = option
+            .pointer("/value/value")
+            .and_then(Value::as_str)
+            .ok_or("a rigid group locator is not text")?;
+        let (path, numbers) = text
+            .rsplit_once(": ")
+            .ok_or("a rigid group locator frame is not stated")?;
+        locators.insert(number, (path, numbers));
+    }
+    // A member that was not resolved and has no locator either is named nowhere else.
+    let mut unplaced = options
+        .keys()
+        .filter_map(|key| key.strip_prefix("f3d:unresolved_member."))
+        .filter(|number| {
+            number
+                .parse::<usize>()
+                .ok()
+                .is_none_or(|number| !locators.contains_key(&number))
+        })
+        .count();
+    if locators.is_empty() {
+        return Ok((unordered(), unplaced));
+    }
+    // The root is an empty path, or named alone, or below the occurrence that places this definition.
+    let names_root = |path: &str| {
+        let mut steps = path.rsplit('/');
+        let last = steps.next();
+        path.is_empty()
+            || last == Some(ROOT_COMPONENT)
+                && match (steps.next(), steps.next()) {
+                    (None, _) => true,
+                    (Some(holder), None) => occurrences
+                        .get(holder)
+                        .and_then(|row| row.get("prototype"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|prototype| prototype == owner),
+                    _ => false,
+                }
+    };
+    let mut by_path = Vec::new();
+    for member in members {
+        let path = member
+            .as_array()
+            .filter(|path| path.len() <= MAX_PATH)
+            .ok_or("a rigid group member path is not supported yet")?;
+        let ids = path
+            .iter()
+            .map(|step| step.pointer("/occurrence/value").and_then(Value::as_str))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("a rigid group occurrence is not stated")?;
+        by_path.push((ids.join("/"), member));
+    }
+    let mut waiting: BTreeMap<&str, &Value> = by_path
+        .iter()
+        .map(|(path, member)| (path.as_str(), *member))
+        .collect();
+    let mut ordered = Vec::new();
+    let mut root_held = false;
+    for (path, numbers) in locators.into_values() {
+        if names_root(path) {
+            // The same root may be stated by several locators, and as a member with an empty path.
+            waiting.remove("");
+            if !root_held {
+                ordered.push(RigidMember::Root(locator_frame(numbers)?));
+                root_held = true;
+            }
+        } else if let Some(member) = waiting.remove(path) {
+            ordered.push(RigidMember::Placed(member));
+        } else {
+            unplaced = unplaced.saturating_add(1);
+        }
+    }
+    // A member without a locator is still held where its occurrence places it.
+    ordered.extend(waiting.into_values().map(RigidMember::Placed));
+    Ok((ordered, unplaced))
+}
+
+/// The connector frame a native locator states, row by row.
+fn locator_frame(numbers: &str) -> Result<[[f64; 4]; 3], String> {
+    let mut numbers = numbers.split_whitespace();
+    let mut frame = IDENTITY;
+    for cell in frame.iter_mut().flatten() {
+        *cell = numbers
+            .next()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+            .ok_or("a rigid group connector frame is not finite")?;
+    }
+    if numbers.next().is_some() {
+        return Err("a rigid group connector frame has too many coordinates".into());
+    }
+    Ok(frame)
+}
+
+/// Prefer the explicit as-built connector over a frame inferred from today's pose.
+/// These are design operation options supplied by cadmpeg, not native file bytes.
+fn rigid_member_frame(member: &Value, definition: &Value) -> Result<Option<[[f64; 4]; 3]>, String> {
+    let Some(path) = member.as_array() else {
+        return Ok(None);
+    };
+    let ids: Option<Vec<_>> = path
+        .iter()
+        .map(|step| step.pointer("/occurrence/value").and_then(Value::as_str))
+        .collect();
+    let Some(ids) = ids else { return Ok(None) };
+    let path = ids.join("/");
+    let Some(options) = definition
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object)
+    else {
+        return Ok(None);
+    };
+    if options.len() > MAX_ROWS {
+        return Err("too many rigid group options".into());
+    }
+    for (key, option) in options {
+        if !key.starts_with("f3d:locator.") {
+            continue;
+        }
+        let Some(text) = option.pointer("/value/value").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((named, numbers)) = text.rsplit_once(": ") else {
+            continue;
+        };
+        if named != path {
+            continue;
+        }
+        return locator_frame(numbers).map(Some);
+    }
+    Ok(None)
 }
 
 /// One member's side of its group's joints, or `None` when the design does not say where the
@@ -300,8 +611,8 @@ fn member_connector(
         return Some(json!({"frame":IDENTITY,
             "operand":{"container":origin?,"subelements":[]}}));
     };
-    // Read in the outermost occurrence the path names: the definition's frame as the member's
-    // stored placement sees it.
+    // The definition frame as seen from the member at its stored placement.
+    // Assembly normalization rebases nested frames into the outer container.
     let frame = crate::placement::inverse(&placed);
     Some(
         json!({"frame":frame,"operand":{"container":{"kind":"occurrence",

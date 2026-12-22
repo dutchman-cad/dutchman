@@ -7,7 +7,7 @@ Format-specific guides: [Onshape](docs/agents/onshape.md), [Solid Edge](docs/age
 
 ## Build and test
 
-Rust 1.88 or newer.
+Rust 1.89 or newer.
 
 ```sh
 cargo build --release
@@ -28,7 +28,7 @@ cargo test --workspace --locked
 The whole workspace build is large. On a small machine, test only the crates you changed
 (`cargo test -p <crate>`) and let CI run the rest. SolidCraft round trips need a SolidCraft
 release's `solidcraft-cli`:
-`SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly`.
+`SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test all`.
 
 ## Code rules
 

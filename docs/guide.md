@@ -2,6 +2,7 @@
 
 Use `dutchman --help` to list commands and `dutchman <command> --help`
 to read the command’s arguments and options.
+CLI help wraps descriptions within 100 columns, including when `COLUMNS` is unset.
 
 Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
 `product-<n>` ids in file order), keeping product names unchanged. Partial history
@@ -83,6 +84,9 @@ programs on a second line. The board list comes from the installed Electronics m
 so new readers appear automatically after a module update and app restart. If the module
 cannot answer, Dutchman shows the bundled list; without a module, it omits the board line.
 
+A dropped file that is not a supported design, or a folder with no designs in it, is named
+in a line under the list and left out; the other dropped files are still added.
+
 **Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
@@ -99,7 +103,8 @@ See [the port audit](cadir-v11.md) for the pinned reader contract.
 
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
 `dutchman convert bracket.onshape-bundle bracket.sc`. The reader works offline on
-one Part Studio, including sketch-only bundles without STEP. Supported history includes
+a root Part Studio plus its captured Derived studios, including sketch-only bundles
+without STEP. Onshape assemblies are not supported yet. Supported history includes
 built-in-plane sketches, tangent chains, construction-line revolve axes,
 counterbore/countersink holes, midpoint relations, assigned variables, and symmetric
 blind extrudes. Variables become SolidCraft parameters that keep sketch dimensions,
@@ -225,6 +230,10 @@ and excluded from job, failure, and skipped-file counts.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
+Project ZIPs normalize backslashes to folder separators, then refuse parent paths (`..`),
+absolute paths, and drive letters before extracting any entries. Names that differ only
+in case are preserved when the filesystem supports them. If an entry's output file already
+exists, extraction stops without overwriting it. Refusal messages name the entry.
 
 When an installed electronics module recognizes a ZIP as a Gerber fabrication set,
 we send it directly to that module in the desktop app and CLI. We keep the project
@@ -232,6 +241,9 @@ archive route for every other ZIP, including when the module is missing, does no
 support ZIP detection yet, or cannot answer within its query limit.
 
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
+When `convert` receives a folder, it identifies it as a folder and suggests
+`convert-all` with the same input and options. Use `--out-dir` in place of
+`-o`, `--output`, or a positional output folder with `convert-all`.
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
 selects top-level Inventor and SolidWorks assemblies by their references, converts them
 with parts resolved inside the project, then converts parts no assembly uses. Same-name adjacent STEP exports are fallbacks
@@ -241,7 +253,7 @@ Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tan
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
 [docs list](../README.md#docs) has everything else.
 
-The current release is v0.6.0. See the [v0.6.0 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.0) and the
+The current release is v0.6.2. See the [v0.6.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.2) and the
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
@@ -259,9 +271,9 @@ If one part alone is too large, simplify it in the source application and conver
 - **Windows:** the [per-user installer](install.md#windows-the-installer) adds the app to Start
   and the commands to your user PATH without administrator rights, and updates itself. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
   then `scoop install dutchman-cad/dutchman`.
-- **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.0), with [install instructions](install.md#linux-the-appimage).
-- **Arch Linux (x86_64):** Download the [v0.6.0 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.0/dutchman-bin-0.6.0-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.6.0-x86_64.pkg.tar.zst`.
-- **SolidCraft plugin:** Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). The current plugin requires SolidCraft 0.52 or newer; see [the plugin guide](solidcraft-plugin.md).
+- **Linux:** [x86_64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-x86_64.AppImage) or [ARM64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-aarch64.AppImage), with [install instructions](install.md#linux-the-appimage).
+- **Arch Linux (x86_64):** Download the [v0.6.2 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-bin-0.6.2-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.6.2-x86_64.pkg.tar.zst`.
+- **SolidCraft plugin:** Install from the SolidCraft Workshop, which picks a compatible build. For SolidCraft 0.55 or newer, download [dutchman-plugin-0.6.2.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2.zip) (also named `dutchman-plugin.zip`) and use **Install plugin...** in SolidCraft. For SolidCraft 0.52 to 0.54, use [dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip) and update it by hand; see [the plugin guide](solidcraft-plugin.md).
 - **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
@@ -293,6 +305,9 @@ curl -fLO "$fixtures/synthetic_cube.ipt"
 dutchman convert solidworks_cube.sldprt cube.sc
 ```
 
+`convert` needs file paths: `-` for stdin or stdout is not supported yet.
+Save the input with its original extension and choose an output file such as `cube.sc`.
+
 ```text
 SolidWorks .sldprt: reads geometry
 converted  solidworks_cube.sldprt -> cube.sc (geometry without history)
@@ -315,8 +330,16 @@ or `editable history, unverified`). After progress updates, the lines on stderr 
 [below](#reading-the-loss-report). Long notes are cut to their first sentence, marked `…`;
 `--verbose` prints them whole. An existing file at the output is never
 replaced: the design is written to the next free name (`part (2).sc`), and its reports
-beside it carry the same number. `--replace` replaces it. Nothing is written when the
+beside it carry the same number. `--replace` replaces it. If writing fails because the output is read-only, the error names the file
+and suggests making it writable or choosing another output. On Linux and macOS,
+`--replace` can still replace a read-only file when the folder permits it. Nothing is written when the
 conversion fails.
+
+Use `--quiet` or `-q` before or after any subcommand to hide progress lines.
+This includes `convert`, `convert-all`, and `diagnose`, and suppresses progress even
+with `--verbose` or `--json`. Conversion results and loss reports remain visible;
+the volunteer invitation is hidden. Errors still go to stderr in text mode
+(JSON mode keeps errors in the JSON report), and exit codes stay the same.
 
 Replacing a design is atomic: a failed conversion keeps the old design.
 
@@ -355,7 +378,10 @@ An Info note counts bodies left out from other configurations and names the save
 
 SolidWorks assemblies (`.sldasm`) convert with their external part files. Keep parts beside
 the assembly or give `--project DIR` and `--search DIR`. Missing or unreadable occurrences
-are reported and left out; unavailable referenced configurations use the saved active
+are reported and left out. Each missing reference names the part, the searched locations,
+and how to recover: copy the parts beside the assembly with their referenced names, or zip
+the project with its parts and convert the ZIP. Parts that are present still convert.
+Unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
 If no referenced part can be read, the stop message names up to three distinct part files to find.
 
@@ -444,6 +470,10 @@ designs remain empty occurrences with a loss explaining how to include them. Des
 already contain geometry keep their existing placements and report unavailable links.
 Each empty leaf adds a Degraded line naming its anonymous part number, as used by
 `diagnose` and `--part`. An assembly holder of children is not an empty leaf.
+If an Inventor `.ipt` file is truncated or its compound-file header cannot be read,
+Dutchman says the file looks incomplete. Open the original in Inventor, save it again,
+and retry. The message also keeps cadmpeg's original diagnostic for troubleshooting.
+
 An Inventor, SolidWorks, or Solid Edge assembly that ends with no placed component, no body and no
 feature, after the decoder reported a record it could not read (`decode/record.undecoded`), is
 refused with that reason rather than written as an empty design; the conversion fails like any
@@ -481,6 +511,13 @@ losses: 182 in 14 components
 `--verbose` prints every line, and `--log FILE` writes them all to a file. In the desktop app,
 each part's losses fold away under its own heading, and **Save the full log…** writes them
 out.
+
+CLI text logs are separate reports for each run; they are never appended. If a log already
+exists, Dutchman keeps it and writes to the next free numbered name: for example,
+`--log convert.log` writes `convert (2).log`, then `convert (3).log`. The batch log
+(`dutchman.log` in the output folder by default) follows the same rule, including when
+`--log` chooses a different path. With `--replace`, the new log replaces the file at
+the requested path instead. Copy or rename a log first if you want to keep it there.
 
 Each loss line reads `LEVEL: SUBJECT: MESSAGE`:
 
@@ -650,6 +687,12 @@ The desktop app uses one combined update check and prompt for Dutchman, the Elec
 module and the CAD Lifeboat app. Electronics updates are checked automatically under the same
 automatic-update switch. See [Desktop updates](desktop.md#updates).
 
+**Settings > Export from inside Fusion and Inventor** installs the export add-ins that run inside
+those programs: each row says whether the program and its add-in were found, and **Install Fusion
+add-in** or **Install Inventor add-in** downloads the newest release, checks it, and installs it.
+See [Export from inside Fusion](fusion.md#export-from-inside-fusion) and
+[Export from inside Inventor](inventor.md#export-from-inside-inventor).
+
 **Settings > Privacy** has the one switch for the optional daily conversion counts, which are
 off unless you say yes when the app first asks. Turning it off stops sending at once and deletes
 the counts not sent yet; **Show the pending report** shows exactly what would be sent. See
@@ -667,18 +710,19 @@ what can be read; **Converts** describes what the output can keep.
 | Fusion multi-document archive | `.f3z` | Reads geometry | L5 | As a Fusion archive, with referenced designs merged in by cadmpeg |
 | Inventor part | `.ipt` | Reads geometry | L3 | Geometry; feature history when every feature maps |
 | Inventor assembly | `.iam` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
-| SolidWorks part | `.sldprt` | Reads geometry | L3 | Geometry; feature history editable up to the first feature that doesn't map yet |
-| SolidWorks assembly | `.sldasm` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
+| SolidWorks part | `.sldprt` | Reads geometry | L4 | Geometry; feature history editable up to the first feature that doesn't map yet |
+| SolidWorks assembly | `.sldasm` | Reads geometry | L4 | Placed parts and sub-assemblies, read from their files in the project |
 | FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
 | CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
-| NX part | `.prt` | Reads geometry | L1 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| NX part | `.prt` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Rhino | `.3dm` | Reads geometry | L2 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Alibre Design assembly | `.AD_ASM` | Reads geometry | L4 | Placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet |
+| Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Onshape bundle | `.onshape-bundle` | Reads geometry | – | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
+| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
 | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
@@ -705,9 +749,11 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 - [The desktop app](desktop.md): presets, estimates, the SolidCraft version, and updates.
 - [The command line](command-line.md): options, `inspect`, `contents`, whole folders, watching a folder.
 - [Choosing what to keep](presets.md): Fast, Standard, Full, and the memory and time estimate.
-- [Formats](formats.md): what converts from each program. The included electronics module reads
-  Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 `.kicad_pcb` boards (file version
-  20241229 or later). Open older KiCad boards in KiCad 9 or 10 and save first.
+- [Formats](formats.md): what converts from each program. Convert v0.6.2 bundles Electronics v0.3.0, which reads
+  Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 files; open older boards in KiCad 9
+  and save. For KiCad 6–10, install the separate [Electronics v0.4.0 update](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0)
+  in **Settings > Updates** or standalone. It also reads Eagle/Fusion Electronics XML `.brd`, IPC-2581 revision C `.xml`,
+  millimeter ODB++ jobs, and Gerber/ODB++ tar or gzip archives.
 - [Feature history](history.md): what maps onto SolidCraft, and what stops a history.
 - [Troubleshooting](troubleshooting.md): common problems and diagnostic logs.
 
@@ -755,6 +801,9 @@ This page used to hold everything. Each part now has its own page:
 
 [Dutchman Web, in a browser](install.md#dutchman-web-in-a-browser)
 
+If an upload exceeds the server’s limit, the message names the limit and gives a local
+conversion command. See [upload limits](web.md#uploads).
+
 ### SolidCraft (optional, recommended)
 
 [SolidCraft (optional, recommended)](install.md#solidcraft-optional-recommended)
@@ -794,12 +843,39 @@ and the current part's feature timeline. The job label separates input files fro
 planned designs: "Job: file 1 of 1 · design 2 of 5", including the file count for a
 single input. Under the Part bar, the step reads "Building history: 0 s" without
 repeating the part name. Single-part cards retain their existing step wording.
+CLI `convert-all` progress includes skipped files and planning failures as completed
+inputs, so its final file count matches the converted, failed, and skipped summary.
 The job bar weights source features when
 available, with one unit for a design without a feature count.
 
 [Progress during conversion](command-line.md#progress-during-conversion)
 
+Conversion refuses an output path that is the input file, including symlink and case aliases
+on case-insensitive disks, even with `--replace` or `--force`.
+Choose a different output path. For `convert-all`, choose a different output folder
+when the output extension matches the input extension; the run stops before writing
+any designs, diagnostics, or journal entries.
+
 ### Convert a whole folder: convert-all
+
+Read-only output folders or volumes are refused by `convert` and `convert-all` before
+conversion starts (exit code `1`). Choose a writable output folder or enable write access
+to the folder or volume named in the message.
+
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
+Files beyond the 10,000-file cap receive failure reports. Split larger batches into
+separate folders of at most 10,000 files and run each folder separately.
+On Windows, batch output names use a stable safe spelling: replace `: * ? " < > |`
+and control characters with `_`. Remove trailing dots and spaces from the stem
+and insert `_` after a reserved device name (`CON.sc` becomes `CON_.sc`, including
+names such as `NUL`, `COM1`, and `LPT1`). An empty stem becomes `_`. Safe names keep their
+spelling. Trailing dots, spaces, and reserved device names are escaped on every platform.
+Collisions use the existing numbered-name policy. Each affected batch
+conversion report records the original path in `output.requested_path` and explains
+the change in `output.note`, alongside the actual `output.path`.
 
 Folder runs in the desktop app and CLI keep paths relative to the input folder:
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`. Designs with the same name in
@@ -815,7 +891,80 @@ paths, and a design already there is kept: the new one gets the next free name
 (`part (2).sc`) unless `--replace` is set; edited linked companions
 are kept and reported as a conflict. Single-file output paths are unchanged.
 
+For ordinary folder runs, both text and `--json` output use the same exit codes:
+
+| Outcome | Exit code |
+| --- | --- |
+| All designs converted | `0` |
+| Some designs failed | `1` |
+| All designs failed | `1` |
+| Nothing to convert (empty folder or only skipped files) | `0` |
+
+Skipped files do not count as failures. A memory-budget refusal uses exit code `2`.
+When explicitly named files share an output name, the first keeps that name and
+later inputs get `-2`, `-3`, and so on before the extension. For example,
+`first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
+folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
+Each JSON `results` entry maps `input.path` to the actual `output.path`.
+Existing files can require an additional free-name suffix.
+If no designs are found (the folder is empty or contains only unsupported files),
+Dutchman says so and points to `dutchman formats` for supported extensions. The exit
+code is 0 when no attempted conversions failed.
+
+#### Select files by extension, glob, or hidden name
+
+`convert-all` has no include/exclude extension, glob, or hidden-file flags.
+Pass selected files explicitly, or let your shell expand a glob before Dutchman
+runs. Dutchman does not expand quoted glob patterns itself.
+
+For example, suppose `designs/` contains `plate.step`, `bracket.STEP`,
+`spare.step`, `notes.txt`, `.hidden.step`, `sub/nested.step`, and
+`.cache/cached.step`:
+
+- **Extensions:** in Bash with its default glob settings,
+  `dutchman convert-all designs/*.step --out-dir converted` selects exactly
+  `plate.step` and `spare.step`. The shell pattern is case-sensitive and
+  does not recurse; add `designs/*.STEP` to also select `bracket.STEP`.
+- **Include/exclude names:** `dutchman convert-all designs/plate*.step --out-dir converted`
+  selects exactly `plate.step`. To exclude `spare.step` from the visible
+  top-level STEP files, name the remaining files:
+  `dutchman convert-all designs/plate.step designs/bracket.STEP --out-dir converted`.
+  This selects exactly those two files.
+- **Hidden files:** `dutchman convert-all designs --out-dir converted` selects
+  all six STEP files above, including `.hidden.step` and
+  `.cache/cached.step`; `notes.txt` is skipped. Dot-prefixed files and folders
+  are searched by default. To select just the hidden top-level file, use
+  `dutchman convert-all designs/.hidden.step --out-dir converted`.
+  To omit hidden paths, pass the visible files you want instead of the folder.
+
+These examples describe Bash's default dotfile and glob settings; other shells
+or changed settings may select different files. Use patterns that match at least
+one file. A quoted pattern such as `'designs/*.step'` is treated as a literal
+input path.
+
+Ctrl+C keeps finished outputs and removes pending output writes. With `--journal FILE`,
+run the same command again with the same journal path to resume. Without a journal,
+repeating the command converts finished files again.
+
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
+
+`convert` and `convert-all` follow symbolic links passed as file or folder inputs.
+Reports keep the supplied path and the link name determines the output name. A dangling
+link names its missing target; restore it or choose another input. Link loops fail
+without continuing the search. Folder searches skip nested symbolic links to avoid
+cycles and duplicate conversions.
+
+Batch workers remove their temporary folders after success, failure, or a forced stop.
+
+### Long Windows paths
+
+`convert` and `convert-all` accept input and output paths longer than 260
+characters on Windows, including deep folders and long file names. Use ordinary
+absolute or relative paths; you do not need to add a `\\?\` prefix. Quote paths
+that contain spaces. Each folder or file name must still fit the filesystem's
+component limit (usually 255 characters). If Windows rejects a name or path as
+too long, shorten the file name or move the input and output folders closer to
+the drive root, for example `C:\CAD` and `C:\out`.
 
 ### Watch a folder
 
@@ -1102,7 +1251,11 @@ geometry. Review them locally; they are excluded from anonymous tool results.
 
 Memory supervision includes kernel subprocesses on Linux, macOS, and Windows; a stopped
 worker stops its process group/tree too. These are sampled resident-memory limits,
-not an operating-system reservation. The folder planner runs before worker supervision.
+not an operating-system reservation. If a worker crashes or the operating system kills it
+before writing a complete report, the batch records that file as failed, continues with the next file, and exits with code 1.
+For an unexplained crash or kill, the message suggests `--max-memory` or reporting the failure; setting a per-file memory
+limit can help stop a worker before the operating system runs out of memory.
+The folder planner runs before worker supervision.
 Resume fingerprints include resolved external assembly references (up to 10,000 files);
 an incomplete dependency inventory is checked afresh.
 
@@ -1487,6 +1640,15 @@ outcome (Full history, Partial N of M, Geometry only, or Failed), and first reas
 rebuilt features and features needing rebuilding, with older mapped/total counts
 as a fallback. These local summaries include names and paths.
 
+The CSV is UTF-8 without a byte order mark (BOM), uses comma delimiters and
+CRLF line endings, and begins with a build identity line before the column header.
+In Excel on Windows, use **Data > From Text/CSV** instead of double-clicking the
+file. Select **65001: Unicode (UTF-8)** as the file origin and **Comma** as the
+delimiter so names such as `café` and `支架` display correctly. Choose
+**Transform Data**, remove the first row (the build identity), and use the next
+row as headers before loading the table. If Excel automatically promoted the
+identity line to a header, first use **Use Headers as First Row** to restore it.
+
 The [public fixture score workflow](fixture-score.md) checks public fixture
 history on GitHub runners each week or on demand. It records conversion and
 SolidCraft reopen evidence for the fixture scoreboard.
@@ -1526,6 +1688,10 @@ See [Keep designs up to date](keep-up-to-date.md) for the commands and shared se
 Link records normally name the source relative to the output folder. When the paths
 have no common parent beyond the root, including different Windows drives, they
 keep an absolute source path; moving the folders does not retarget that path.
+
+When both the source and destination design change, Sync names the design and confirms
+that neither copy was overwritten. Its message explains how to keep the destination or
+replace it from the source; see [Keep designs up to date](keep-up-to-date.md).
 
 Dutchman Sync keeps failure reports in `sync-reports` beside its shared
 `sync-state.json` in Dutchman's per-user settings folder. The Sync window's **Why?**
@@ -1613,6 +1779,11 @@ Dutchman writes no design for it and reports "This part is empty: it holds no bo
 features or sketches." In a folder run it counts as converted, and the desktop app shows the
 note without an error or a report button. Today this applies to Solid Edge parts (`.par`,
 `.psm`).
+
+If a Solid Edge part (`.par`) cannot be read because its container is truncated or
+its compound-file header is damaged, Dutchman says the file looks incomplete.
+Save it again in Solid Edge and try converting the new copy. The message keeps
+cadmpeg's diagnostic details after the recovery advice.
 
 Empty sketch placeholders carry an explanation in the history report and history
 notes. When cadmpeg supplies no drawable geometry or cause, Dutchman says so;
@@ -1765,7 +1936,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.66. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.66 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.69. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.67**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
@@ -1777,6 +1948,8 @@ text reports and CLI summaries show one count line. Expand the group for the ind
 notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
 
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
+
+In German mode, the desktop also translates plain-language result notes, report actions, help cards, input source headings, completion counts, checker hints, and the footer. Saved reports and logs keep their original wording.
 
 ### Review a completed batch
 
@@ -1801,6 +1974,43 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
+When the disk fills while `convert` or `convert-all` writes a design, report, or
+log, the error names the output path and asks you to free space on that disk.
+A design write failure returns exit code 1. A log write failure prints a warning
+on stderr and keeps the conversion's exit code: a successful conversion still
+returns 0. A failed write leaves no partial file under the final name and preserves
+any existing file there. Free space and run the command again.
+
+If `convert` or `convert-all` cannot write a design because the output folder is full
+or not writable, the error names that folder. Free up space, check the folder's
+permissions, or choose another output folder and retry. A failed write removes its temporary output file and preserves an existing design.
+
+For MCP clients, optionally set `DUTCHMAN_MCP_ROOT` in the server environment to
+an existing folder. Supplied input, output, and auxiliary paths must resolve inside
+that folder; refusals name the root. Without the setting, path behavior is unchanged.
+See [MCP documentation](mcp.md) for scope and limitations.
+
+When a STEP file ends before reading finishes, Dutchman says the file looks
+incomplete and asks you to export it again from the source application. The
+message keeps cadmpeg's explanation, including the line where reading stopped
+when cadmpeg supplies one.
+
+STEP files containing only points, curves, or empty assembly records cannot produce a design.
+Conversion leaves the final output unwritten and asks for usable geometry; exports with no
+shapes retain the existing empty-export explanation.
+Export solid bodies or surfaces from the source CAD program, then convert the new STEP file.
+
+For a Rhino `.3dm` that looks incomplete, open the original in Rhino and save it again,
+then convert the new copy. See [Troubleshooting](troubleshooting.md) for recovery messages.
+
+Zero-byte inputs are reported as empty files. Unreadable headers or truncated files
+may be reported as incomplete. Re-export the design from the original CAD program
+or re-copy the file, then try again. Both `convert` and `convert-all` return exit
+code 1 when conversion fails; no converted design is written for that input.
+
+For unreadable nonempty inputs, `Details:` preserves the underlying failure reason
+after the recovery advice. Zero-byte inputs need no additional decoder details.
+
 Historical sketch profile recovery examines at most seven retained loop subsets. Each
 candidate receives the same counted proof allowance; earlier candidates do not consume
 the work available to later candidates. A unique complete shape match is required.
@@ -1819,6 +2029,16 @@ refused or dropped because checking stopped. The report names the limit and chec
 Actual decoding or construction failures still stop conversion if no completed archive
 can be produced. Failed CLI version probes are retried on the
 next request, and memory pressure in an earlier conversion does not disable later checks.
+
+When checking a conversion or running `doctor`, a SolidCraft CLI below 0.18.2 or
+above the newest supported minor produces an advisory with the full discovered
+version, supported range, and recovery steps. Install a supported SolidCraft for
+an older CLI. Designs still open in a newer SolidCraft; if a check fails there, update
+Dutchman or choose a supported CLI.
+The advisory does not change the selected output target or block a newer CLI.
+In the desktop app, the SolidCraft version window also says which copy it is using and where
+it came from (`Using: <path> (from PATH)`), and when the version is outside the supported
+range it lists the places searched, marking the one that held the copy as `found <version>`.
 
 ### Saved desktop settings
 
@@ -1866,6 +2086,27 @@ Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
 
+Numeric resource options reject nonnumbers, negative values, and values outside their
+supported range before conversion starts. The error names the option and its range.
+Worker counts (`--jobs`, web `--uploads`, and web `--runs`) are capped at 65,536;
+`--threads` accepts any count and uses at most what the computer has. Integer time limits and scan intervals allow 1–31,536,000 seconds; duration
+options also accept positive fractional seconds and `s`, `m`, or `h` suffixes, up to
+the same limit. Memory and storage limits allow up to 1,073,741,824 MiB;
+`diagnose --memory-limit` allows 0.000001–1,048,576 GB. Onshape `--max-calls`
+allows 0–4,294,967,295 (0 reads only the cache), `--min-interval` allows 0–31,536,000
+seconds, and web `--keep` allows 1–525,600 minutes. Existing defaults stay the same. Zero still means automatic
+for `--threads`, unlimited for `--max-memory`, and no added delay for
+`--min-interval`; `--settle` and web `--min-free` also continue to accept zero.
+Part numbers and feature indices keep their existing meaning, including zero.
+
+Assembly summaries include every omitted placement in the left-out total, including
+unreadable positions, with counts for each reason below it. Missing linked designs
+are listed once each, with copy counts; at most ten design names are shown.
+
+If a CATPart file looks incomplete, open it in CATIA and save it again, then retry
+conversion. Dutchman gives this advice when cadmpeg reports an unreadable CATPart
+container; unsupported capabilities still retain cadmpeg's explanation.
+
 When cadmpeg's model checks identify failing bodies, we leave out those bodies
 and convert the rest only if the retained design passes the checks again. Each omitted
 body is named in a loss with the failed check. Failures without a body attribution, or
@@ -1910,3 +2151,28 @@ we couldn't read. Faces that SolidCraft merges are not missing.
 
 A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
 code. The result line then starts with "incomplete" and names the part.
+
+### SolidCraft discovery on Linux
+
+An explicit desktop `solidcraft_cli` setting, `--solidcraft`, or `SOLIDCRAFT_CLI`
+takes precedence. Otherwise Dutchman chooses the newest CLI from PATH and install
+folders, then falls back to Flatpak. It probes `io.tangencylabs.solidcraft` before
+`ai.storyteller.solidcraft`, with a three-second deadline per probe. When both are
+installed it chooses the newest CLI version, preferring the newer app ID on a tie.
+Doctor names the Flatpak and its app ID, and the desktop version window says
+`Using: flatpak run <id> (from Flatpak)`.
+
+Verification and replay run through `flatpak run --command=solidcraft-cli <id>`.
+Dutchman stages scratch files in the app’s private cache and checks filesystem
+permissions for other files. If access is unavailable, the message names the path
+and suggests `flatpak override --user --filesystem='<dir>' <id>`; run it yourself
+only for folders you want to share, then retry. Dutchman does not change overrides.
+
+## Activity log
+
+Use `dutchman convert part.step out.sc --activity-log activity.log` to choose where
+Dutchman appends its timestamped process, file, and network activity. Command-line
+recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folder runs
+use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
+The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
+saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
