@@ -133,5 +133,6 @@ fn write_json(path: &Path, value: &Value) -> Result<(), String> {
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|err| format!("{}: {err}", path.display()))
+    dutchman_core::safe_output::write(path, bytes, false)
+        .map_err(|err| format!("{}: {err}", path.display()))
 }
