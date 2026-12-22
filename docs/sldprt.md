@@ -473,3 +473,5 @@ imports require the complete new-body inventory: a mixed result containing a
 historical body and an unchanged final body is not supported yet, rather than
 silently importing only one of them. Missing or ambiguous evidence keeps the
 original geometry and a named reason.
+
+Sheet-metal rule applications validate thickness, inside bend radius and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal.
