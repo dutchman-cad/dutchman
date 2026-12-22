@@ -483,6 +483,10 @@
     "source": "Partial editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body; the rest is one imported body.",
     "text": "Teilweise bearbeitbarer Verlauf: {rebuilt} von {total} Features neu aufgebaut, {count} beibehalten und erneut auf den endgültigen Körper angewendet; der Rest ist ein importierter Körper."
   },
+  "result.history_partial_frozen": {
+    "source": "Partial editable history, {rebuilt} of {total} features rebuilt; one step is a frozen shape.",
+    "text": "Teilweise bearbeitbarer Verlauf: {rebuilt} von {total} Features neu aufgebaut; ein Schritt ist eine eingefrorene Form."
+  },
   "result.history_partial_bare": {
     "source": "Partial editable history; the rest is one imported body.",
     "text": "Teilweise bearbeitbarer Verlauf; der Rest ist ein importierter Körper."

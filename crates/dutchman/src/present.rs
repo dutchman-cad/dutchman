@@ -1092,6 +1092,16 @@ fn identity_note(report: &Value) -> Option<String> {
     }
 }
 
+fn has_frozen_step(report: &Value) -> bool {
+    report
+        .pointer("/history/features")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.get("status").and_then(Value::as_str) == Some("frozen"))
+        })
+}
+
 /// Where the editable features of a partial history end and the imported body begins, from the
 /// report's feature rows.
 fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
@@ -1103,6 +1113,7 @@ fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
             "not_needed" => FeatureStatus::NotNeeded,
             "left_out" => FeatureStatus::LeftOut,
             "blocked" => FeatureStatus::Blocked,
+            "frozen" => FeatureStatus::Frozen,
             _ => return None,
         };
         Some((
@@ -1148,6 +1159,10 @@ fn outcome_without_memory_note(report: &Value) -> String {
     );
     match field("/mode") {
         Some("partial_history") => match (rest_imported(report), counts) {
+            (None, (Some(m), Some(t))) if has_frozen_step(report) => format!(
+                "Partial editable history, {}; one step is a frozen shape.",
+                history(m, t)
+            ),
             (Some(rest), _) => rest.sentence(),
             (None, (Some(m), Some(t))) => format!(
                 "Partial editable history, {}; the rest is one imported body.",

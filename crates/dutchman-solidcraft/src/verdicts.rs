@@ -261,7 +261,7 @@ impl SolidCraftWriter {
                     {
                         Verdict::AfterBlocker
                     }
-                    FeatureStatus::Blocked => Verdict::NotSupported,
+                    FeatureStatus::Blocked | FeatureStatus::Frozen => Verdict::NotSupported,
                 };
                 FeatureVerdict { outcome, verdict }
             })

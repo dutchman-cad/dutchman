@@ -2328,6 +2328,7 @@ fn inspect(
                 FeatureStatus::NotNeeded => "not needed",
                 FeatureStatus::LeftOut => "left out",
                 FeatureStatus::Blocked => "blocked",
+                FeatureStatus::Frozen => "frozen",
             };
             let name = feature.name.as_deref().unwrap_or("(unnamed)");
             match &feature.reason {

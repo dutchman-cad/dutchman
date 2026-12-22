@@ -799,6 +799,7 @@
   "result.history_partial": "Partial editable history, {rebuilt} of {total} features rebuilt; the rest is one imported body.",
   "result.history_partial_reapplied": "Partial editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body; the rest is one imported body.",
   "result.history_partial_bare": "Partial editable history; the rest is one imported body.",
+  "result.history_partial_frozen": "Partial editable history, {rebuilt} of {total} features rebuilt; one step is a frozen shape.",
   "result.converted_intro": "If the converted result has lost features, wrong placement, or missing colors, help us fix it:",
   "result.status_failed": "Failed",
   "result.status_not_supported": "Not supported yet",

@@ -87,6 +87,7 @@ texts! {
     ResultHistoryPartial => "result.history_partial" [rebuilt, total],
     ResultHistoryPartialReapplied => "result.history_partial_reapplied" [rebuilt, total, count],
     ResultHistoryPartialBare => "result.history_partial_bare",
+    ResultHistoryPartialFrozen => "result.history_partial_frozen" [rebuilt, total],
     ResultConvertedIntro => "result.converted_intro",
     ResultStatusFailed => "result.status_failed",
     ResultStatusNotSupported => "result.status_not_supported",
@@ -1847,9 +1848,21 @@ fn history_summary_in(locale: Locale, source: &str) -> Option<String> {
     if source == text(Locale::En, Text::ResultHistoryPartialBare) {
         return Some(text(locale, Text::ResultHistoryPartialBare).to_owned());
     }
-    let counts = source
-        .strip_prefix("Partial editable history, ")?
-        .strip_suffix("; the rest is one imported body.")?;
+    let counts = source.strip_prefix("Partial editable history, ")?;
+    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    if let Some(counts) = counts.strip_suffix("; one step is a frozen shape.") {
+        let (rebuilt, total) = counts
+            .strip_suffix(" features rebuilt")?
+            .split_once(" of ")?;
+        return (numeric(rebuilt) && numeric(total)).then(|| {
+            format(
+                locale,
+                Text::ResultHistoryPartialFrozen,
+                &[("rebuilt", rebuilt), ("total", total)],
+            )
+        });
+    }
+    let counts = counts.strip_suffix("; the rest is one imported body.")?;
     let (counts, reapplied) = match counts.split_once(", ") {
         Some((counts, tail)) => (
             counts,
@@ -1860,7 +1873,6 @@ fn history_summary_in(locale: Locale, source: &str) -> Option<String> {
     let (rebuilt, total) = counts
         .strip_suffix(" features rebuilt")?
         .split_once(" of ")?;
-    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
     if !numeric(rebuilt) || !numeric(total) {
         return None;
     }
@@ -2033,6 +2045,7 @@ mod tests {
             "Partial editable history, 2 of 3 features rebuilt; the rest is one imported body.",
             "Partial editable history, 43 of 235 features rebuilt, 76 kept and re-applied to the final body; the rest is one imported body.",
             "Partial editable history; the rest is one imported body.",
+            "Partial editable history, 2 of 3 features rebuilt; one step is a frozen shape.",
             dutchman::present::SEND_CONVERTED_INTRO,
         ] {
             assert_eq!(result_text_in(Locale::En, source), source);

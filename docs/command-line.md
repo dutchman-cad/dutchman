@@ -236,8 +236,8 @@ dutchman: Degraded: f3d/sketch.dimension-native: 1 sketch dimension retains nati
 The first line counts the bodies and faces read. The second says whether the design would keep
 its feature history or be written as geometry, and why, or, as here, that converting it would
 fail and why. Then comes each feature of the history
-with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reason for a
-blocked one), and the loss report. `inspect --json` prints the same as a
+with its status (`mapped`, `not_needed`, `left_out`, `blocked`, or `frozen`, with the reason
+for a blocked or frozen one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
 
 If the format is recognized but cannot be read yet, plain-text `inspect` says
