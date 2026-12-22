@@ -134,8 +134,9 @@ and patterns or mirrors of joins and cuts preserve it. Suppressed steps have no
 effect; unknown operations or unknown suppression end the proof. A new-body boss
 (including merge-result-off) adds a body, making later unread targets ambiguous.
 A stored input state decides instead of the timeline where the source has one.
-Saved body counts veto a contradictory complete timeline; final geometry never
-establishes an earlier input count. Inferred targets receive the Info code
+A join, cut, hole, pattern, or mirror can leave a body in separate pieces, so after such
+a step the target stays unread unless the source saves one solid body, or no more
+bodies than its complete timeline states. Inferred targets receive the Info code
 `design-history/target-body-inferred`. Replay verification still applies.
 
 Extrudes that start at an offset measure it along the stated direction, also when the design
