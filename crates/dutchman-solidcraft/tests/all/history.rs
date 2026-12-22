@@ -13367,8 +13367,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for StartSectionEvaluator {
 }
 
 #[test]
-fn face_started_draft_translates_the_untapered_profile_without_moving_its_curves(
-) {
+fn face_started_draft_translates_the_untapered_profile_without_moving_its_curves() {
     // Existing synthetic cube fixture only; these dimensions are unrelated to
     // native examples. The top face is displaced from the profile's sketch.
     for draft in [-0.2_f64.atan(), 0.2_f64.atan()] {
@@ -13448,8 +13447,7 @@ fn face_started_draft_translates_the_untapered_profile_without_moving_its_curves
 }
 
 #[test]
-fn face_started_inward_draft_replays_the_projected_start_and_tapered_far_section(
-) {
+fn face_started_inward_draft_replays_the_projected_start_and_tapered_far_section() {
     use dutchman_solidcraft::{CliEvaluator, SolidCraftEvaluator};
     let Some(cli) = solidcraft() else {
         return;
