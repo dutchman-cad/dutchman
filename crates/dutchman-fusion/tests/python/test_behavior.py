@@ -261,6 +261,94 @@ class Checks(Run):
         self.assertIn('face count is 3', ' '.join(result['notes']))
 
 
+class WrongShape(Run):
+    """A step without measures of its own can build the wrong shape and not stop."""
+
+    ROWS = [circle_sketch(), extrude()]
+
+    def wrong(self, step='STEP', **more):
+        # The rebuilt body measures 30 mm3 instead of 20; the imported one is right.
+        volumes = iter([0.03])
+        first = {}
+
+        def volume(body):
+            if body.entityToken not in first:
+                first[body.entityToken] = next(volumes, 0.02)
+            return first[body.entityToken]
+
+        self.world.measures['volume'] = volume
+        return self.run_rows(self.ROWS, step=step, expected=measures(steps=[]), **more)
+
+    def hidden(self):
+        return [not b.isLightBulbOn for b in self.design.rootComponent.bRepBodies]
+
+    def said(self, result):
+        return self.core['message'](result)
+
+    def test_the_finished_shape_takes_its_place(self):
+        result = self.wrong()
+        self.assertIsNone(result['stopped'])
+        self.assertEqual((result['finished_shape'], result['ok']), (True, False))
+        self.assertEqual(result['differs'], ['volume'])
+        self.assertEqual(result['volume_mm3'], 20.0)
+        self.assertEqual(self.hidden(), [True, False])
+        text = self.said(result)
+        self.assertIn('rebuilt part DIFFERS from the original in: volume.', text)
+        self.assertIn('imported in its place', text)
+        self.assertNotIn('match', text)
+        self.assertNotIn('Do not use', text)
+
+    def test_without_a_finished_shape_the_part_is_not_to_be_used(self):
+        result = self.wrong(step=None)
+        self.assertEqual((result['finished_shape'], result['ok']), (False, False))
+        self.assertIn('Do not use it as is', self.said(result))
+        self.assertIn('There is no finished shape', self.said(result))
+
+    def test_the_steps_without_a_check_are_named(self):
+        result = self.wrong()
+        self.assertIn('2 steps were not checked one by one: "Profile", "Solid"',
+                      result['notes'])
+
+    def test_only_the_first_few_names_are_listed(self):
+        rows = [{'id': i, 'name': 'S%d' % i} for i in range(300)]
+        note = self.core['unchecked_note']({'rows': rows}, [None] * 300, {0: {}})
+        self.assertEqual(note, '299 steps were not checked one by one: "S1", "S2", "S3", "S4", '
+                               '"S5", and 294 more')
+
+    def test_an_import_that_fails_is_said_and_is_no_success(self):
+        for failure in ('empty_import', 'refuse'):
+            with self.subTest(failure):
+                self.world, self.core = load()
+                if failure == 'refuse':
+                    self.world.refuse.add('importToTarget')
+                else:
+                    self.world.empty_import = True
+                result = self.wrong()
+                self.assertEqual((result['finished_shape'], result['ok']), (False, False))
+                self.assertEqual(result['differs'], ['volume'])
+                self.assertTrue(result['import_failed'])
+                self.assertEqual(self.hidden(), [False])
+                text = self.said(result)
+                self.assertIn('could not be brought in', text)
+                self.assertIn('Do not use it as is', text)
+
+    def test_measures_taken_from_the_shape_itself_count_too(self):
+        # With no stated measures, the imported finished shape is what to compare with.
+        volumes = iter([0.03])
+        first = {}
+
+        def volume(body):
+            if body.entityToken not in first:
+                first[body.entityToken] = next(volumes, 0.02)
+            return first[body.entityToken]
+
+        self.world.measures['volume'] = volume
+        result = self.run_rows(self.ROWS, step='STEP')
+        self.assertEqual((result['finished_shape'], result['differs']), (True, ['volume']))
+        self.assertEqual(self.hidden(), [True, False])
+        self.assertEqual(len(self.world.named('importToTarget')), 2)
+
+
 class OtherAxes(Run):
     """Nothing may rest on which way the axes of a sketch on an origin plane point."""
 

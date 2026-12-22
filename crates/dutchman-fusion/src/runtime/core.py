@@ -2450,60 +2450,110 @@ def report(data, built, stopped, finished_shape, measured):
     return result
 
 
+def bring_in(ctx, step):
+    """Import the finished shape in place of what was built. Returns its bodies and None, or
+    None and why it could not be imported."""
+    rebuilt = all_bodies(ctx.root)
+    count = ctx.design.timeline.count
+    try:
+        imported = import_step(ctx, step)
+    except Exception as error:
+        ctx.notes.append('the finished shape was not imported: %s' % error)
+        if not remove_after(ctx.design, count):
+            ctx.notes.append('parts of the failed import could not be removed')
+        return None, str(error)
+    # The rebuilt history stays, hidden, so the person can look for the step that went wrong.
+    for body in rebuilt:
+        body.isLightBulbOn = False
+    return imported, None
+
+
+def unchecked_note(data, built, checks):
+    """Which rebuilt steps had no measures of their own, or None."""
+    rows = [row for row in data['rows'] if not row.get('suppressed')][:len(built)]
+    names = [step_name(row) for row in rows if row.get('id') not in checks]
+    if not names:
+        return None
+    listed = ', '.join('"%s"' % name for name in names[:5])
+    if len(names) > 5:
+        listed += ', and %d more' % (len(names) - 5)
+    return '%d %s not checked one by one: %s' % (
+        len(names), 'step was' if len(names) == 1 else 'steps were', listed)
+
+
 def finish_run(ctx, data, step, expected):
     checks = {entry['id']: entry for entry in (expected or {}).get('steps') or []}
-    if not checks:
-        ctx.notes.append('the steps were not checked one by one: there are no measures for them')
     built, stopped = rebuild(ctx, data, checks)
-    imported = None
-    if stopped and step is not None:
-        rebuilt = all_bodies(ctx.root)
-        try:
-            imported = import_step(ctx, step)
-        except (RuntimeError, OSError) as error:
-            ctx.notes.append('the finished shape was not imported: %s' % error)
-        if imported is not None:
-            for body in rebuilt:
-                body.isLightBulbOn = False
+    note = unchecked_note(data, built, checks)
+    if note:
+        ctx.notes.insert(0, note)
+    imported, import_failed, differs = None, None, None
     leftovers = bool(stopped and stopped.get('leftovers'))
-    if imported is not None:
-        measured = measure(ctx.adsk, imported)
+    if stopped:
+        if step is not None:
+            imported, import_failed = bring_in(ctx, step)
+        measured = measure(ctx.adsk, imported if imported is not None else all_bodies(ctx.root))
+        if expected is not None and imported is not None:
+            differs = differences(measured, expected)
     else:
         measured = measure(ctx.adsk, all_bodies(ctx.root))
-        if expected is None and step is not None and not stopped:
+        if expected is None and step is not None:
+            # Without stated measures, the finished shape itself says what to expect.
             count = ctx.design.timeline.count
             try:
                 expected = measure(ctx.adsk, import_step(ctx, step))
-            except (RuntimeError, OSError) as error:
+            except Exception as error:
+                import_failed = str(error)
                 ctx.notes.append('the finished shape was not imported: %s' % error)
             if not remove_after(ctx.design, count):
                 leftovers = True
                 ctx.notes.append('the finished shape imported to compare could not be removed')
-    differs = None
-    if expected is not None and not (stopped and imported is None):
-        differs = differences(measured, expected)
-        faces = (measured or NOTHING)['faces']
-        if expected.get('faces') is not None and faces != expected['faces']:
-            ctx.notes.append('the face count is %d, and the original has %d'
-                             % (faces, expected['faces']))
+        if expected is not None:
+            differs = differences(measured, expected)
+        # A step without measures of its own can build the wrong shape and not stop.
+        if differs and step is not None:
+            imported, import_failed = bring_in(ctx, step)
+    faces = (measured or NOTHING)['faces']
+    if differs is not None and expected.get('faces') is not None and faces != expected['faces']:
+        ctx.notes.append('the face count is %d, and the original has %d'
+                         % (faces, expected['faces']))
+    shape_differs = []
+    if imported is not None and not stopped:
+        measured = measure(ctx.adsk, imported)
+        shape_differs = differences(measured, expected)
     if stopped:
         ctx.notes.insert(0, 'stopped at "%s": %s' % (stopped['step'], stopped['why']))
+    elif differs:
+        ctx.notes.insert(0, 'the rebuilt part differed from the original in: %s'
+                         % ', '.join(differs))
     result = report(data, built, stopped, imported is not None, measured)
     result.update({
         'built': built, 'stopped': stopped, 'leftovers': leftovers,
         'dropped_constraints': ctx.dropped, 'kept_as_numbers': ctx.kept,
-        'notes': ctx.notes[:200], 'differs': differs,
+        'notes': ctx.notes[:200], 'differs': differs, 'shape_differs': shape_differs,
+        'import_failed': import_failed,
         'ok': differs == [] and not stopped and not leftovers})
     return result
 
 
 def message(result):
     lines = ['%s: %d steps rebuilt.' % (result['design'], len(result['built']))]
-    stopped = result['stopped']
+    stopped, differs = result['stopped'], result['differs']
+    replaced = result['finished_shape']
     if stopped:
         lines.append('Stopped at "%s": %s.' % (stopped['step'], stopped['why']))
-        lines.append('The finished shape was imported in its place; the rebuilt bodies are hidden.'
-                     if result['finished_shape'] else 'The finished shape could not be brought in.')
+    elif differs:
+        lines.append('The rebuilt part DIFFERS from the original in: %s.' % ', '.join(differs))
+    if replaced:
+        lines.append('The finished shape was imported in its place; the rebuilt bodies are hidden.')
+    elif stopped or differs:
+        if result['import_failed']:
+            lines.append('The finished shape could not be brought in: %s.' % result['import_failed'])
+        else:
+            lines.append('There is no finished shape to bring in.')
+        lines.append('The part differs from the original. Do not use it as is.')
+    elif result['import_failed']:
+        lines.append('The finished shape could not be brought in: %s.' % result['import_failed'])
     if result['leftovers']:
         lines.append('Some parts that should have been removed are still in the design.')
     if result['kept_as_numbers']:
@@ -2516,11 +2566,14 @@ def message(result):
                      % (result['volume_mm3'], result['area_mm2'], result['bodies']))
         lines.append('Box %s mm.' % ' to '.join(
             '(%s)' % ', '.join('%.6g' % v for v in corner) for corner in result['bbox_mm']))
-    if result['differs'] is None:
+    # Which measures the shape now in the design misses, when it is the imported one.
+    missed = result['shape_differs'] or (differs if stopped and replaced else [])
+    if missed:
+        lines.append('The imported shape also DIFFERS from the original in: %s. Do not use it '
+                     'as is.' % ', '.join(missed))
+    elif differs is None:
         lines.append('There is nothing to compare the measures with.')
-    elif result['differs']:
-        lines.append('DIFFERS from the original in: %s.' % ', '.join(result['differs']))
-    else:
+    elif not differs:
         lines.append('Volume, area, box, center of mass, and body count match.')
     return '\n'.join(lines)
 
