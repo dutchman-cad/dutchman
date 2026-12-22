@@ -252,8 +252,12 @@ pub(crate) fn map(
         }
     }
     if fixed_first {
-        report.push(Severity::Info, describe(feature),
-            "The hole uses the depth proven by its stored cylindrical wall; the link to the terminating face is not kept");
+        let mut note = "The hole uses the depth proven by its stored cylindrical wall; the link to the terminating face is not kept".to_owned();
+        if shape_changes_after(feature, ctx) {
+            // The stored wall is the finished one.
+            note.push_str(". This assumes that no later feature shortened that wall: if one did, the hole was deeper in the source");
+        }
+        report.push(Severity::Info, describe(feature), note);
     }
     if through_all && out.pointer("/points/flip").and_then(Value::as_bool) == Some(true) {
         report.push(
@@ -2412,6 +2416,21 @@ mod tests {
     }
 }
 
+/// Whether an active feature after `feature` can change the body.
+fn shape_changes_after(feature: &Value, ctx: &Context) -> bool {
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let Some(at) = ordinal(feature) else {
+        return true;
+    };
+    ctx.arena("features").iter().any(|row| {
+        ordinal(row).is_some_and(|n| n > at)
+            && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && !super::operation_kind(row).is_some_and(|kind| {
+                matches!(kind, "sketch" | "spatial_sketch") || kind.starts_with("datum")
+            })
+    })
+}
+
 /// A finished cylindrical bore proves a fixed distance, never a face association.
 /// Accept only two whole circular rims: partial and intersected walls need more proof.
 fn stored_first_depth(geometry: &Value, entry: V3, direction: V3, radius: f64) -> Option<f64> {
@@ -2558,6 +2577,29 @@ mod stored_first_tests {
             stored_first_depth(&geometry(), [0.0; 3], [0.0, 0.0, 1.0], 2.0),
             Some(7.0)
         );
+    }
+
+    #[test]
+    fn the_depth_note_names_its_assumption_only_when_later_steps_can_change_the_wall() {
+        let later = |kind: &str| json!({"id":"later","ordinal":2,"definition":{"kind":"operation","value":{"kind":kind,"value":{}}}});
+        for (kind, assumed) in [("extrude", true), ("sketch", false), ("datum_plane", false)] {
+            let mut model = geometry();
+            model["features"] = json!([later(kind)]);
+            let mut ctx = Context::testing(&model);
+            let mut report = Report::default();
+            let definition = json!({
+                "placements":[{"kind":"directed","position":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}}],
+                "shape":{"diameter":4.0,"construction":{"kind":"form","value":{"kind":{"kind":"simple"}}}},
+                "extent":{"kind":"to_first"}
+            });
+            let feature = json!({"name":"Bore","ordinal":1});
+            map(&feature, &definition, &mut ctx, &mut report).unwrap();
+            let noted = report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("no later feature shortened that wall"));
+            assert_eq!(noted, assumed, "{kind}");
+        }
     }
 
     #[test]

@@ -1275,7 +1275,16 @@ impl SolidCraftWriter {
         let shorter_prefixes = work::Budget::new(16, "shorter prefixes after a final difference");
         while let Ok(history) = &mapping.result {
             let summary = partial_summary(history);
+            // The whole replay is known to differ and no checkpoint passed these edits, so
+            // they stay only after a check. Without one, keep the imports and the sketches.
+            let unproven = final_difference
+                .clone()
+                .filter(|_| !checkpoint_verified && has_body_edit(history));
             if let Some(why) = self.memory_refusal() {
+                if let Some(difference) = unproven {
+                    Self::stop_geometry_difference(mapping, difference);
+                    continue;
+                }
                 return Ok(Check::Partial(format!(
                     "{summary}; prefix unverified: {why}"
                 )));
@@ -1297,6 +1306,10 @@ impl SolidCraftWriter {
             let remaining = self.timeout;
             let design = self.history_design(model, history, step, Live::History, false)?;
             if let Some(why) = self.memory_refusal() {
+                if let Some(difference) = unproven {
+                    Self::stop_geometry_difference(mapping, difference);
+                    continue;
+                }
                 return Ok(Check::Partial(format!("{summary}; {why}")));
             }
             let counted = evaluator::Counted {
@@ -1337,7 +1350,12 @@ impl SolidCraftWriter {
                     // source at this endpoint. Without it, keep the imports and the sketches.
                     if let Some(why) = final_difference.as_ref().filter(|_| has_body_edit(history))
                     {
-                        if !verify::bodies_match(stored, bodies.as_deref()) || conflict.is_some() {
+                        // A step no checkpoint passed also needs the recorded size and faces:
+                        // a wrong symmetric step keeps every center.
+                        let matches = verify::bodies_match(stored, bodies.as_deref())
+                            && (checkpoint_verified
+                                || verify::recorded_shape_matches(stored, bodies.as_deref()));
+                        if !matches || conflict.is_some() {
                             if shorter_prefixes.charge().is_ok() {
                                 Self::omit_last_edit(
                                     mapping,
@@ -1427,9 +1445,13 @@ impl SolidCraftWriter {
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
+                    if let Some(difference) = unproven {
+                        Self::stop_geometry_difference(mapping, difference);
+                        continue;
+                    }
                     return Ok(Check::Partial(format!(
                         "{summary}; prefix unverified: {why}"
-                    )))
+                    )));
                 }
                 verify::Outcome::Differs(why) => {
                     if !self.stop_replay(mapping, &why, report) {

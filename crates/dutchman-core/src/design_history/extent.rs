@@ -74,6 +74,11 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
         (End::Next, End::AtOrigin) => one(json!({"termination":{"kind":"through_next"}}), true),
         (End::AtOrigin, End::ThroughAll) => one(through_all(), false),
         (End::ThroughAll, End::AtOrigin) => one(through_all(), true),
+        // A negative amount starts past the profile plane, so the ends are not two sides of it.
+        (End::Next, End::Amount(n)) | (End::Amount(n), End::Next) if n < 0.0 => Err(
+            "an extrude between an offset on one side and the next face on the same side is not supported yet"
+                .to_owned(),
+        ),
         (End::Next, End::Next | End::ThroughAll | End::Amount(_))
         | (End::ThroughAll | End::Amount(_), End::Next) => {
             let side = |end| match end {
@@ -1037,6 +1042,19 @@ mod vertex_tests {
                 assert!(changed);
                 assert_eq!(mapped[key]["value"]["value"], 6.0);
             }
+        }
+    }
+
+    #[test]
+    fn a_next_face_end_never_pairs_with_an_offset_on_its_own_side() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let offset = json!({"kind":"amount","value":{"kind":"literal","value":-3.0}});
+        let next = json!({"kind":"next"});
+        for (start, end) in [(&offset, &next), (&next, &offset)] {
+            let span = json!({"kind":"between","start":start,"end":end});
+            let why = extrude(&span, &binder).unwrap_err();
+            assert!(why.contains("on the same side"), "{why}");
         }
     }
 

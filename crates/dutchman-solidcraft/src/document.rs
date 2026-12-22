@@ -1052,6 +1052,33 @@ mod history_tests {
     }
 
     #[test]
+    fn a_hole_sketch_that_is_also_an_open_cut_profile_stays_before_the_hole() {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        // The open cut builds from its own region sketch, not from the shared one.
+        stopped.features = vec![
+            json!({"id": 1, "type": "sketch", "name": "Shared"}),
+            json!({"id": 2, "type": "sketch", "name": "Outside cut region"}),
+            json!({"id": 3, "type": "extrude", "sketch": 2}),
+            json!({"id": 4, "type": "hole", "points": {"sketch": 1, "ids": ["p1"]}}),
+        ];
+        stopped.next_id = 5;
+        assert!(stopped.folded_sketches().is_empty());
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_60_0,
+            false,
+        );
+        let features = doc["features"].as_array().unwrap();
+        for (at, id) in [1, 2, 3, 4].into_iter().enumerate() {
+            assert_eq!(features[at]["id"], id);
+        }
+    }
+
+    #[test]
     fn a_sketch_a_pattern_follows_stays_before_the_pattern() {
         keeps_its_sketch_before_it(json!({"id": 5, "type": "pattern",
             "pattern": {"type": "path", "path_sketch": 3, "path": ["c1"]}}));
