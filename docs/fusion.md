@@ -1333,3 +1333,33 @@ use the translated plane. These constructions require one stored source result
 checkpoint, and every stored edge sample must lie on the rebuilt result within
 the existing position tolerance. Missing or differing checks keep the original
 geometry; no alternative taper reference or sign is tried.
+
+
+An extrude starting on a historical planar input face with a nonzero offset uses a
+start offset measured along the profile normal: the signed distance to the input
+plane plus the stated offset in the extrusion's travel direction. Opposite face
+normals do not change that sign. Curved input faces and planes not parallel to the
+profile keep the original geometry with a named reason.
+
+Assembly part extraction retains stated sketches of retained features, their stored
+evaluations and base evaluations, and referenced geometry within the selected bodies.
+An omitted cylinder or cone sweep means a full turn; explicit partial sweeps remain
+partial and out-of-range sweeps keep the original geometry with a named reason.
+
+
+Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft
+0.58.0 and newer when every section has one material region and the same hole count.
+Inner loops correspond in boundary order. Different hole counts stop the history with
+a named reason; ambiguous selections of several whole-sketch loops remain unsupported.
+
+Fusion feature patterns using Adjust compute retain their stored result when identical
+copies cannot be proven. The import replaces the resolved input bodies at that point in
+the timeline, and later history continues on the retained bodies. This requires SolidCraft
+0.58 or newer and complete stored input and output states. A rectangular pattern with
+only its original slot keeps the native pattern because it makes no adjusted copies.
+Patterns using identical compute keep their existing output.
+
+Displaced extrusion starts can use sampled edges from the stored state immediately after
+the extrusion, including a checkpoint separated from it by sketches or datums. A state
+after another body-changing feature cannot prove the extrusion result; missing or stale
+checkpoints keep the original geometry with a named reason.
