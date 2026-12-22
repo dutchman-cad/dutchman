@@ -420,3 +420,71 @@ fn a_design_without_cam_data_and_another_format_say_why_nothing_was_written() {
         assert!(!out_file.exists());
     }
 }
+
+#[test]
+fn a_design_refuses_a_part_and_another_extension() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("part.f3d");
+    cube_with_cam(&input, CAM);
+    for (args, why) in [
+        (
+            vec!["-o", "tools.camtools", "--part", "1"],
+            "--part does not apply",
+        ),
+        (
+            vec!["--to", "camtools", "-o", "tools.json"],
+            "ending in .camtools",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .current_dir(dir.path())
+            .args(["convert", "part.f3d"])
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(why), "{stderr}");
+    }
+    assert!(!dir.path().join("tools.camtools").exists());
+    assert!(!dir.path().join("tools.json").exists());
+}
+
+#[test]
+fn convert_all_skips_what_has_no_tools() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("in");
+    std::fs::create_dir(&inputs).unwrap();
+    cube_with_cam(&inputs.join("part.f3d"), CAM);
+    std::fs::write(
+        inputs.join("plain.f3d"),
+        include_bytes!("../../../dutchman-core/tests/fixtures/generated_unit_cube.f3d"),
+    )
+    .unwrap();
+    std::fs::write(inputs.join("other.step"), "ISO-10303-21;").unwrap();
+    let out_dir = dir.path().join("out");
+    let out = dutchman(&[
+        "convert-all",
+        path(&inputs),
+        "--out-dir",
+        path(&out_dir),
+        "--to",
+        "camtools",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["converted"], 1);
+    assert_eq!(report["failed"], 0);
+    assert_eq!(report["skipped"], 2);
+    assert_eq!(
+        report["skipped_without_tools"].as_array().map(Vec::len),
+        Some(2)
+    );
+}

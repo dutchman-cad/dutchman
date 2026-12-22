@@ -267,6 +267,7 @@ pub fn options_from_record(record: &Value, folder: &Path) -> Result<ConvertOptio
             Some("freecad") => OutputFormat::Freecad,
             Some("fcstd") => OutputFormat::Fcstd,
             Some("solidworks") => OutputFormat::Solidworks,
+            Some("camtools") => OutputFormat::Camtools,
             Some("dxf") => return Err("DXF pages cannot be kept up to date".to_owned()),
             Some(other) => return Err(format!("unknown output format {other:?} in the record")),
         },
@@ -498,5 +499,18 @@ mod layer_tests {
         let restored =
             super::options_from_record(&serde_json::json!({"options": value}), folder).unwrap();
         assert_eq!(restored.layers, options.layers);
+    }
+
+    #[test]
+    fn a_camtools_record_converts_to_camtools_again() {
+        let folder = std::path::Path::new(".");
+        let options = crate::ConvertOptions {
+            to: crate::OutputFormat::Camtools,
+            ..Default::default()
+        };
+        let value = super::options_json(&options, &serde_json::json!({}), folder).unwrap();
+        let restored =
+            super::options_from_record(&serde_json::json!({"options": value}), folder).unwrap();
+        assert_eq!(restored.to, crate::OutputFormat::Camtools);
     }
 }

@@ -107,6 +107,9 @@ pub fn outcome(report: &Value) -> String {
     )
 }
 
+/// Set on the report of a design that has no CAM data, which `convert-all` counts as skipped.
+pub(crate) const NO_TOOLS: &str = "no_tools_to_convert";
+
 /// What Dutchman does with a tool library, in the words the reports use.
 pub const WORDS: &str = "converts the tool library to CamCraft's .camtools";
 
@@ -168,7 +171,13 @@ pub fn convert_design(input_path: &Path, output: &Path, replace: bool) -> Value 
     match camtools::convert_design_path(input_path) {
         Ok(design) => {
             let nothing = design.nothing.unwrap_or_default();
-            finish(input, design.converted, nothing, output, replace)
+            let mut report = finish(input, design.converted, nothing, output, replace);
+            if design.no_cam_data {
+                if let Some(report) = report.as_object_mut() {
+                    report.insert(NO_TOOLS.to_owned(), json!(true));
+                }
+            }
+            report
         }
         Err(message) => fail(&message),
     }

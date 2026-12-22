@@ -1405,6 +1405,11 @@ part in that folder is converted. `skipped_revisions` lists each older save as
 These skips count in `skipped`, separately from `skipped_by_extension`. Explicit file
 arguments are converted as named. A numbered save strips exactly one revision suffix
 before deriving its base output name (`bracket.sc`); existing outputs are kept.
+With `--to camtools`, inputs that are not Fusion designs or tool libraries, and designs with
+no CAM data, are skipped, not failed. `skipped_without_tools` lists each as
+`{"path": ..., "reason": ...}` and they count in `skipped`; the field is absent when there
+are none.
+
 These report additions retain `dutchman.convert-all/1`; existing fields keep their types.
 
 
@@ -2866,8 +2871,11 @@ A design converted to `.camtools` has the Fusion design as its `input`, an `outp
 `camcraft-tools`, and the `tools: {read, written, not_written}` object of a tool library
 conversion. `read` counts tools after identical copies are merged. A run that wrote nothing has
 `ok` false and `error.message` saying whether the design has no CAM data, no readable tool, or no
-tool CamCraft can hold. It may also carry the reader's `f3d/cam.document-unreadable`,
-`f3d/cam.tool-unreadable`, and `f3d/cam.parameter-unit-unread` losses.
+tool CamCraft can hold. A design with no CAM data also has `no_tools_to_convert: true`. The
+report may carry the reader's `f3d/cam.document-unreadable`, `f3d/cam.tool-unreadable`,
+`f3d/cam.operation-unreadable`, `f3d/cam.record-form-unread`, `f3d/cam.parameter-unit-unread`,
+`f3d/cam.tool-unit-assumed`, `f3d/cam.tool-unit-unread`,
+`f3d/cam.tool-number-reference-assumed`, and `f3d/cam.tool-reference-last-assumed` losses.
 
 Independent source sketch features retained outside a part’s body timeline contribute to assembly history counts. Their output links identify the emitted sketch features; suppressed or unwritten sketches do not gain mapped counts.
 
@@ -3217,11 +3225,16 @@ A loss may have a null code when only a human-readable explanation is available.
 
 | Code | Meaning |
 | --- | --- |
+| `camtools/design.ambiguous-operations` | A tool reference names more than one tool, so some tools' operations are not used for speed and feed. |
 | `camtools/design.cutting-data-from-operations` | Spindle speed and feed of some design tools come from the operations that use them. |
-| `camtools/design.duplicate-tools` | The design stores a tool more than once with the same data; it is written once. |
+| `camtools/design.cutting-data-incomplete` | Speed and feed of some design tools are incomplete or have no usable unit; placeholders are written. |
+| `camtools/design.duplicate-tools` | The design stores a tool more than once with the same sizes; it is written once. |
 | `camtools/design.not-read` | Some design tools are named from type and size; a description, material, or holder shape may not have been readable. |
+| `camtools/design.operations-differ` | A tool runs at different speeds or feeds; the message names the values written and their source. |
+| `camtools/design.too-many-operations` | The design holds more operations than are read from one design. |
 | `camtools/design.too-many-tools` | The design holds more tools than are read from one design. |
-| `camtools/design.unit-assumed` | A design tool, or a value of an inch tool, states no unit and is read as millimeters. |
+| `camtools/design.tool-not-written` | A design tool needs a value whose unit or name is not confirmed, and is omitted. |
+| `camtools/design.unit-assumed` | A design tool states no unit: sizes stored on the tool are not read, and named sizes are millimeters. |
 | `camtools/tool.approximated` | A tool uses an approximate CamCraft representation; the message lists the differences. |
 | `camtools/tool.field-not-carried` | Source tool fields have no CamCraft equivalent and are omitted. |
 | `camtools/tool.holders-not-converted` | Standalone holder entries are not converted into tools. |

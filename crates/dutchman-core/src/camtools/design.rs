@@ -4,11 +4,12 @@
 //! records of `native.f3d`: each tool is a list of named values. This module restates those
 //! values as the entries of a Fusion tool library, which [`super::map`] then maps; it reads no
 //! file bytes and has no mapping of its own. Two spellings of a value occur: the attributes of a
-//! tool's `nc` and `body` elements (`body.flute-length`, in the tool's unit) and named
-//! parameters (`tool_fluteLength`, in millimeters).
+//! tool's `body` element (`body.flute-length`, in the tool's unit) and named parameters
+//! (`tool_fluteLength`, in millimeters).
 //!
-//! What the records do not give cannot be carried: a description, material, or holder shape
-//! kept in an element of its own. The report says so.
+//! These numbers drive machines, so only a value whose name and unit are confirmed is used (the
+//! [`CONFIRMED`] table, and the three cutting values in [`cutting`]). Every other value is
+//! reported as not carried, and a tool that needs one is not written.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -24,12 +25,24 @@ use crate::Format;
 /// The most tools read from one design.
 const MAX_TOOLS: usize = 5000;
 
-/// The cadmpeg losses that say a tool, or a value of one, may be missing.
-const READER_LOSSES: [&str; 3] = [
+/// The most operations read from one design.
+const MAX_OPERATIONS: usize = 50_000;
+
+/// The cadmpeg losses that say a tool, or a value of one, may be missing or wrong.
+const READER_LOSSES: [&str; 9] = [
     "f3d/cam.document-unreadable",
     "f3d/cam.tool-unreadable",
+    "f3d/cam.operation-unreadable",
+    "f3d/cam.record-form-unread",
     "f3d/cam.parameter-unit-unread",
+    "f3d/cam.tool-unit-assumed",
+    "f3d/cam.tool-unit-unread",
+    "f3d/cam.tool-number-reference-assumed",
+    AMBIGUOUS_REFERENCE,
 ];
+
+/// cadmpeg's loss for a tool reference that names more than one tool.
+const AMBIGUOUS_REFERENCE: &str = "f3d/cam.tool-reference-last-assumed";
 
 /// What to do when a design gives no tools.
 const EXPORT_ADVICE: &str =
@@ -42,6 +55,8 @@ pub struct Design {
     pub converted: Converted,
     /// Why nothing was written, when `converted.text` is `None`.
     pub nothing: Option<String>,
+    /// Nothing was written because the design has no CAM data at all.
+    pub no_cam_data: bool,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +94,9 @@ struct Parameter {
     value: String,
     #[serde(default)]
     unit: Option<String>,
+    /// The XML the value was read from, which tells a holder's parameter from the cutter's.
+    #[serde(default)]
+    native_xml: String,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +150,7 @@ fn convert_design(ir: &CadIr, decode: &Report) -> Result<Design, String> {
     Ok(build(tools, operations, setups, documents, decode))
 }
 
+#[allow(clippy::too_many_lines)]
 fn build(
     mut tools: Vec<Tool>,
     mut operations: Vec<Operation>,
@@ -142,8 +161,32 @@ fn build(
     let at = |s: &Source| (s.member.clone(), s.start);
     tools.sort_by_cached_key(|t| at(&t.source));
     operations.sort_by_cached_key(|o| at(&o.source));
-    let found = tools.len();
+    let (found, found_operations) = (tools.len(), operations.len());
     tools.truncate(MAX_TOOLS);
+    operations.truncate(MAX_OPERATIONS);
+
+    // A tool id stated twice in one document leaves it open which tool an operation ran. (One
+    // record listed twice, as for a design placed twice, is one tool.)
+    let mut ids: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+    for tool in &tools {
+        if let Some(id) = first(&tool.parameters, "tool.id") {
+            ids.entry((tool.source.member.as_str(), id.value.as_str()))
+                .or_default()
+                .insert(tool.id.as_str());
+        }
+    }
+    let repeated = |tool: &Tool| {
+        first(&tool.parameters, "tool.id").is_some_and(|id| {
+            ids.get(&(tool.source.member.as_str(), id.value.as_str()))
+                .is_some_and(|records| records.len() > 1)
+        })
+    };
+    // cadmpeg says a reference was ambiguous and no record shows which: trust no operation.
+    let distrust_all = decode
+        .losses()
+        .iter()
+        .any(|l| l.code.as_deref() == Some(AMBIGUOUS_REFERENCE))
+        && !tools.iter().any(&repeated);
 
     let mut by_tool: BTreeMap<&str, Vec<&Operation>> = BTreeMap::new();
     for operation in &operations {
@@ -152,52 +195,78 @@ fn build(
         }
     }
 
-    let mut entries: Vec<Map<String, Value>> = Vec::new();
-    let mut presets: Vec<Vec<Value>> = Vec::new();
+    // The same tool stored twice (another setup document, a linked design) is one tool, and
+    // every copy's operations count towards its cutting data.
+    let mut groups: Vec<Group<'_>> = Vec::new();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut counts = Counts::default();
     for tool in &tools {
+        let entry = entry(tool);
+        let key = Value::Object(entry.fields.clone()).to_string();
+        let at = *seen.entry(key).or_insert_with(|| {
+            groups.push(Group {
+                entry,
+                copies: Vec::new(),
+                operations: Vec::new(),
+                ambiguous: false,
+            });
+            groups.len() - 1
+        });
+        let Some(group) = groups.get_mut(at) else {
+            continue;
+        };
+        group.copies.push(tool);
         let runs = by_tool
             .get(tool.id.as_str())
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let entry = entry(tool, runs);
-        // The same tool stored twice (another setup document, a linked design) is one tool.
-        let key = Value::Object(entry.fields.clone()).to_string();
-        if let Some(&at) = seen.get(&key) {
-            counts.duplicates += 1;
-            if let Some(own) = presets.get_mut(at) {
-                for preset in entry.presets {
-                    if !own.contains(&preset) {
-                        own.push(preset);
-                    }
-                }
-            }
+        if distrust_all || repeated(tool) {
+            group.ambiguous |= !runs.is_empty();
+        } else {
+            group.operations.extend_from_slice(runs);
+        }
+    }
+
+    let mut entries: Vec<Value> = Vec::new();
+    let mut refused = 0;
+    let mut notes = Report::default();
+    for group in groups {
+        counts.duplicates += usize::from(group.copies.len() > 1);
+        counts.ambiguous += usize::from(group.ambiguous);
+        let subject = group.entry.subject();
+        if let Some(why) = group.entry.missing() {
+            refused += 1;
+            notes.push_coded(
+                Severity::Dropped,
+                subject,
+                "camtools/design.tool-not-written",
+                format!("Not written to the .camtools: {why}. {EXPORT_ADVICE}"),
+            );
             continue;
         }
-        counts.unit_unstated += usize::from(entry.unit_unstated);
-        counts.millimeters_assumed += usize::from(entry.millimeters_assumed);
-        counts.from_operations += usize::from(entry.from_operations);
-        counts.unnamed += usize::from(!entry.fields.contains_key("description"));
-        seen.insert(key, entries.len());
-        entries.push(entry.fields);
-        presets.push(entry.presets);
+        counts.unit_unstated += usize::from(group.entry.unit_unstated);
+        counts.unnamed += usize::from(!group.entry.fields.contains_key("description"));
+        entries.push(with_cutting(group, &subject, &mut counts, &mut notes));
     }
 
     let contents = Contents {
         tools: entries
             .into_iter()
-            .zip(presets)
-            .map(|(mut fields, presets)| {
-                if !presets.is_empty() {
-                    fields.insert("start-values".into(), json!({"presets": presets}));
-                }
-                (String::new(), Value::Object(fields))
-            })
+            .map(|fields| (String::new(), fields))
             .collect(),
         holders: 0,
     };
     let mut converted = convert_entries(&contents, "design tool");
+    converted.tools_read += refused;
+    for loss in notes.losses() {
+        converted.report.push_coded_at(
+            loss.stage,
+            loss.severity,
+            loss.subject.clone(),
+            loss.code.as_deref().unwrap_or("camtools/design.not-read"),
+            loss.detail.clone(),
+        );
+    }
     counts.report(&mut converted.report);
     if found > MAX_TOOLS {
         converted.report.push_coded(
@@ -205,6 +274,14 @@ fn build(
             "tools",
             "camtools/design.too-many-tools",
             format!("The design holds {found} tools; only the first {MAX_TOOLS} were read."),
+        );
+    }
+    if found_operations > MAX_OPERATIONS {
+        converted.report.push_coded(
+            Severity::Degraded,
+            "operations",
+            "camtools/design.too-many-operations",
+            format!("The design holds {found_operations} operations; only the first {MAX_OPERATIONS} were read for cutting data."),
         );
     }
     let mut unreadable_document = false;
@@ -224,6 +301,11 @@ fn build(
         }
     }
 
+    let no_cam_data = converted.tools_read == 0
+        && setups == 0
+        && found_operations == 0
+        && documents == 0
+        && !unreadable_document;
     let nothing = if converted.text.is_some() {
         None
     } else if converted.tools_read > 0 {
@@ -231,89 +313,216 @@ fn build(
             "none of the {} tools in the design can be written to a .camtools (CamCraft refuses an empty library); the losses say why",
             converted.tools_read
         ))
-    } else if setups == 0 && operations.is_empty() && documents == 0 && !unreadable_document {
+    } else if no_cam_data {
         Some("this design has no CAM data (nothing from the Manufacture workspace), so it has no tools to convert".to_owned())
     } else {
         Some(format!(
-            "this design has CAM data (setups: {setups}; operations: {}), but no tool in it could be read. {EXPORT_ADVICE}",
-            operations.len()
+            "this design has CAM data (setups: {setups}; operations: {found_operations}), but no tool in it could be read. {EXPORT_ADVICE}"
         ))
     };
-    Design { converted, nothing }
+    Design {
+        converted,
+        nothing,
+        no_cam_data,
+    }
 }
 
-/// What the design's records left to assume, counted across its tools.
+/// The copies of one tool, and the operations that run any of them.
+struct Group<'a> {
+    entry: Entry,
+    copies: Vec<&'a Tool>,
+    operations: Vec<&'a Operation>,
+    ambiguous: bool,
+}
+
+/// What the design's records left unsaid, counted across its tools.
 #[derive(Default)]
 struct Counts {
     duplicates: usize,
     unit_unstated: usize,
-    millimeters_assumed: usize,
     from_operations: usize,
+    incomplete: usize,
+    ambiguous: usize,
     unnamed: usize,
 }
 
 impl Counts {
     fn report(&self, report: &mut Report) {
         let tools = |n: usize| format!("{n} {}", if n == 1 { "tool" } else { "tools" });
-        if self.unit_unstated > 0 {
-            report.push_coded(
-                Severity::Degraded,
-                "tools",
-                "camtools/design.unit-assumed",
-                format!("The design states no unit for {}: read as millimeters. Check the sizes in CamCraft.", tools(self.unit_unstated)),
-            );
-        }
-        if self.millimeters_assumed > 0 {
-            report.push_coded(
-                Severity::Degraded,
-                "tools",
-                "camtools/design.unit-assumed",
-                format!("Some sizes or feeds of {} in inches state no unit of their own: read as millimeters. Check them in CamCraft.", tools(self.millimeters_assumed)),
-            );
-        }
-        if self.from_operations > 0 {
-            report.push_coded(
-                Severity::Info,
-                "tools",
-                "camtools/design.cutting-data-from-operations",
-                format!("Spindle speed and feed of {} come from the machining operations that use them; the first operation gives the values written.", tools(self.from_operations)),
-            );
-        }
-        if self.duplicates > 0 {
-            report.push_coded(
-                Severity::Info,
-                "tools",
-                "camtools/design.duplicate-tools",
-                format!(
-                    "The design stores {} more than once with the same data; each is written once.",
-                    if self.duplicates == 1 {
-                        "a tool"
-                    } else {
-                        "some tools"
-                    }
-                ),
-            );
-        }
-        if self.unnamed > 0 {
-            report.push_coded(
-                Severity::Info,
-                "tools",
-                "camtools/design.not-read",
-                format!("{} named from type and size: a design's description, tool material, and holder shape are not all readable yet. To carry them, export the tool library from Fusion (.tools) and convert that.", tools(self.unnamed)),
-            );
-        }
+        let mut note = |n: usize, severity: Severity, code: &str, detail: String| {
+            if n > 0 {
+                report.push_coded(severity, "tools", code, detail);
+            }
+        };
+        note(
+            self.unit_unstated,
+            Severity::Degraded,
+            "camtools/design.unit-assumed",
+            format!("The design states no unit for {}: sizes stored on the tool itself are not read, and sizes from named values are millimeters. Check them in CamCraft.", tools(self.unit_unstated)),
+        );
+        note(
+            self.from_operations,
+            Severity::Info,
+            "camtools/design.cutting-data-from-operations",
+            format!("Spindle speed and feed of {} come from the machining operations that use them: the first one, in the order stored, that states all the tool needs.", tools(self.from_operations)),
+        );
+        note(
+            self.incomplete,
+            Severity::Degraded,
+            "camtools/design.cutting-data-incomplete",
+            format!("The speed and feed of {} are incomplete or state no usable unit, so none of them are used: placeholders are written. Set real values in CamCraft.", tools(self.incomplete)),
+        );
+        note(
+            self.ambiguous,
+            Severity::Degraded,
+            "camtools/design.ambiguous-operations",
+            format!("A tool reference in the design names more than one tool, so the operations of {} are not used for speed and feed.", tools(self.ambiguous)),
+        );
+        note(
+            self.duplicates,
+            Severity::Info,
+            "camtools/design.duplicate-tools",
+            format!("The design stores {} more than once with the same sizes; each is written once, with its speed and feed chosen across the copies.", tools(self.duplicates)),
+        );
+        note(
+            self.unnamed,
+            Severity::Info,
+            "camtools/design.not-read",
+            format!("{} named from type and size: a design's description, tool material, and holder shape are not all readable yet. To carry them, export the tool library from Fusion (.tools) and convert that.", tools(self.unnamed)),
+        );
     }
 }
 
-/// One design tool restated as a library entry.
+/// One design tool restated as a library entry, without its cutting data.
 struct Entry {
-    /// Everything but the cutting data.
     fields: Map<String, Value>,
-    presets: Vec<Value>,
+    /// The tool's type word, lowercase.
+    kind: String,
+    number: Option<String>,
+    /// Millimeters in one of the tool's units.
+    per_mm: f64,
     unit_unstated: bool,
-    millimeters_assumed: bool,
-    from_operations: bool,
+    /// Whether a feed with no unit of its own is per minute, as the tool states.
+    per_minute: bool,
 }
+
+impl Entry {
+    /// What a report calls this tool.
+    fn subject(&self) -> String {
+        if let Some(name) = self.fields.get("description").and_then(Value::as_str) {
+            return format!("tool \"{name}\"");
+        }
+        match &self.number {
+            Some(number) => format!("design tool number {number} ({})", self.kind),
+            None => format!("design tool ({})", self.kind),
+        }
+    }
+
+    /// Why the mapping would have to guess a size this tool needs, if it would.
+    fn missing(&self) -> Option<String> {
+        const NO_ANGLE: &str =
+            "is not read, because the convention the design stores it in is not confirmed";
+        let what =
+            match self.kind.as_str() {
+                "drill" | "center drill" | "spot drill" => "its point angle",
+                "chamfer mill" | "tapered mill" => "its taper angle",
+                "counter sink" => "its countersink angle",
+                "dovetail mill" => "its flank angle",
+                "thread mill" | "turning threading" => "its thread profile angle",
+                "turning grooving" | "turning form" => return Some(
+                    "its blade width is not read, because its name in a design is not confirmed"
+                        .to_owned(),
+                ),
+                "tap right hand" | "tap left hand"
+                    if self
+                        .fields
+                        .get("geometry")
+                        .and_then(|g| g.get("TP"))
+                        .and_then(Value::as_f64)
+                        .is_none_or(|p| p <= 0.0) =>
+                {
+                    return Some("it states no thread pitch with a confirmed unit".to_owned())
+                }
+                _ => return None,
+            };
+        Some(format!("{what} {NO_ANGLE}"))
+    }
+}
+
+/// What a value measures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quantity {
+    Length,
+    Count,
+}
+
+/// The sizes confirmed by name and unit, from what cadmpeg reads or from a real design: named
+/// parameter (millimeters), `body` attribute (the tool's unit), library field.
+const CONFIRMED: [(&str, Option<&str>, &str, Quantity); 10] = [
+    (
+        "tool_diameter",
+        Some("body.diameter"),
+        "DC",
+        Quantity::Length,
+    ),
+    (
+        "tool_fluteLength",
+        Some("body.flute-length"),
+        "LCF",
+        Quantity::Length,
+    ),
+    (
+        "tool_bodyLength",
+        Some("body.body-length"),
+        "LB",
+        Quantity::Length,
+    ),
+    (
+        "tool_overallLength",
+        Some("body.overall-length"),
+        "OAL",
+        Quantity::Length,
+    ),
+    (
+        "tool_shaftDiameter",
+        Some("body.shaft-diameter"),
+        "SFDM",
+        Quantity::Length,
+    ),
+    (
+        "tool_cornerRadius",
+        Some("body.corner-radius"),
+        "RE",
+        Quantity::Length,
+    ),
+    (
+        "tool_shoulderLength",
+        Some("body.shoulder-length"),
+        "shoulder-length",
+        Quantity::Length,
+    ),
+    ("tool_tipDiameter", None, "tip-diameter", Quantity::Length),
+    ("tool_threadPitch", None, "TP", Quantity::Length),
+    (
+        "tool_numberOfFlutes",
+        Some("body.number-of-flutes"),
+        "NOF",
+        Quantity::Count,
+    ),
+];
+
+/// Cutting values with no place in the file, named in the report when an operation sets them.
+const NOT_CARRIED: [&str; 9] = [
+    "tool_feedRamp",
+    "tool_feedEntry",
+    "tool_feedExit",
+    "tool_feedRetract",
+    "tool_feedPerRevolution",
+    "tool_feedPerTooth",
+    "tool_rampSpindleSpeed",
+    "tool_surfaceSpeed",
+    "tool_coolant",
+];
 
 /// A value as a library states it: a number, a flag, or text.
 fn scalar(text: &str) -> Value {
@@ -333,126 +542,257 @@ fn is_holder(name: &str) -> bool {
     name.starts_with("holder.") || name.starts_with("holder_")
 }
 
-/// The named parameters that are library geometry: parameter, geometry field, whether a length.
-const GEOMETRY: [(&str, &str, bool); 14] = [
-    ("tool_diameter", "DC", true),
-    ("tool_fluteLength", "LCF", true),
-    ("tool_bodyLength", "LB", true),
-    ("tool_overallLength", "OAL", true),
-    ("tool_shaftDiameter", "SFDM", true),
-    ("tool_cornerRadius", "RE", true),
-    ("tool_taperAngle", "TA", false),
-    ("tool_tipAngle", "SIG", false),
-    ("tool_threadPitch", "TP", true),
-    ("tool_threadProfileAngle", "thread-profile-angle", false),
-    ("tool_numberOfFlutes", "NOF", false),
-    ("tool_shoulderDiameter", "shoulder-diameter", true),
-    ("tool_shoulderLength", "shoulder-length", true),
-    ("tool_tipDiameter", "tip-diameter", true),
-];
+/// The first value of a name.
+fn first<'a>(parameters: &'a [Parameter], name: &str) -> Option<&'a Parameter> {
+    parameters.iter().find(|p| p.name == name)
+}
 
-/// A speed or feed in `parameters`: `(rpm, cutting feed, plunge feed)` in mm/min.
-fn cutting(parameters: &[Parameter]) -> (Option<f64>, Option<f64>, Option<f64>) {
-    let read = |name: &str, unit: &str| {
-        parameters
-            .iter()
-            .find(|p| p.name == name)
-            .filter(|p| p.unit.as_deref().is_none_or(|u| u == unit))
+/// The tool's parameters without its holder's: cadmpeg lists a holder's values under the tool
+/// too, so one occurrence is taken out for each.
+fn cutter(tool: &Tool) -> Vec<&Parameter> {
+    let mut holder: Vec<&Parameter> = tool.holder.iter().filter(|p| !is_holder(&p.name)).collect();
+    // From the end: the holder's element follows the cutter's own values.
+    let mut own: Vec<&Parameter> = tool
+        .parameters
+        .iter()
+        .rev()
+        .filter(|p| {
+            let held = holder.iter().position(|h| {
+                h.name == p.name && h.value == p.value && h.native_xml == p.native_xml
+            });
+            if let Some(at) = held {
+                holder.swap_remove(at);
+            }
+            held.is_none() && !is_holder(&p.name)
+        })
+        .collect();
+    own.reverse();
+    own
+}
+
+/// The speed and feeds one operation, or the tool itself, states, in mm/min.
+#[derive(Clone, Copy, PartialEq)]
+struct Cutting {
+    rpm: Option<f64>,
+    feed: Option<f64>,
+    plunge: Option<f64>,
+}
+
+/// Reads a speed and feeds. A feed counts when it states mm/min, or states no unit and the tool
+/// says its feeds are per minute.
+fn cutting(parameters: &[Parameter], per_minute: bool) -> Cutting {
+    let read = |name: &str, unit: &str, unstated: bool| {
+        first(parameters, name)
+            .filter(|p| p.unit.as_deref().map_or(unstated, |u| u == unit))
             .and_then(|p| p.value.trim().parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
     };
-    (
-        read("tool_spindleSpeed", "rpm"),
-        read("tool_feedCutting", "mm/min"),
-        read("tool_feedPlunge", "mm/min"),
-    )
+    Cutting {
+        rpm: read("tool_spindleSpeed", "rpm", true),
+        feed: read("tool_feedCutting", "mm/min", per_minute),
+        plunge: read("tool_feedPlunge", "mm/min", per_minute),
+    }
 }
 
-/// A library preset from a speed and feeds, the feeds in the tool's unit (`per_mm` millimeters
-/// each); `None` when there is neither.
-fn preset(name: &str, parameters: &[Parameter], per_mm: f64) -> Option<Value> {
-    let (rpm, feed, plunge) = cutting(parameters);
-    if rpm.is_none() && feed.is_none() && plunge.is_none() {
-        return None;
+impl Cutting {
+    /// Whether this is all a tool of this type needs. A plunge feed never stands in for a
+    /// cutting feed; a tap's feed follows from its pitch.
+    fn complete(self, kind: &str) -> bool {
+        match kind {
+            "plasma cutter" | "water jet cutter" => self.feed.is_some(),
+            "tap right hand" | "tap left hand" => self.rpm.is_some(),
+            _ => self.rpm.is_some() && self.feed.is_some(),
+        }
     }
-    let mut preset = Map::new();
-    preset.insert("name".into(), json!(name));
-    if let Some(rpm) = rpm {
-        preset.insert("n".into(), json!(rpm));
+
+    /// A library preset, its feeds in the tool's unit (`per_mm` millimeters each).
+    fn preset(self, name: &str, kind: &str, per_mm: f64) -> Value {
+        let mut preset = Map::new();
+        preset.insert("name".into(), json!(name));
+        if let Some(rpm) = self.rpm {
+            preset.insert("n".into(), json!(rpm));
+        }
+        if !kind.starts_with("tap ") {
+            if let Some(feed) = self.feed {
+                preset.insert("v_f".into(), json!(feed / per_mm));
+            }
+            if let Some(plunge) = self.plunge {
+                preset.insert("v_f_plunge".into(), json!(plunge / per_mm));
+            }
+        }
+        Value::Object(preset)
     }
-    if let Some(feed) = feed {
-        preset.insert("v_f".into(), json!(feed / per_mm));
+
+    fn words(self) -> String {
+        let mut parts = Vec::new();
+        if let Some(rpm) = self.rpm {
+            parts.push(format!("spindle {rpm} rpm"));
+        }
+        if let Some(feed) = self.feed {
+            parts.push(format!("feed {feed} mm/min"));
+        }
+        parts.join(", ")
     }
-    if let Some(plunge) = plunge {
-        preset.insert("v_f_plunge".into(), json!(plunge / per_mm));
+}
+
+/// The entry with its one preset: the tool's own cutting data when complete, else that of the
+/// first operation whose data is.
+fn with_cutting(group: Group<'_>, subject: &str, counts: &mut Counts, notes: &mut Report) -> Value {
+    let Group {
+        mut entry,
+        copies,
+        operations,
+        ..
+    } = group;
+    let runs = copies
+        .iter()
+        .map(|t| (None, t.parameters.as_slice()))
+        .chain(operations.iter().map(|o| {
+            let name = o.name.as_deref().unwrap_or("operation");
+            (Some(name), o.parameters.as_slice())
+        }));
+    let runs: Vec<(Option<&str>, &[Parameter], Cutting)> = runs
+        .map(|(name, p)| (name, p, cutting(p, entry.per_minute)))
+        .collect();
+    let written = runs.iter().find(|(_, _, c)| c.complete(&entry.kind));
+
+    // Values the file does not take, from whatever gave the written ones; without any, from
+    // everything that states some.
+    let sources: Vec<&[Parameter]> = match written {
+        Some(&(_, parameters, _)) => vec![parameters],
+        None => runs.iter().map(|&(_, p, _)| p).collect(),
+    };
+    let unused: &[&str] = if written.is_some() {
+        &[]
+    } else {
+        &["tool_spindleSpeed", "tool_feedCutting", "tool_feedPlunge"]
+    };
+    for parameters in sources {
+        for name in NOT_CARRIED.iter().chain(unused) {
+            if let Some(p) = first(parameters, name) {
+                entry
+                    .fields
+                    .entry(format!("cutting.{name}"))
+                    .or_insert_with(|| scalar(&p.value));
+            }
+        }
     }
-    Some(Value::Object(preset))
+
+    let stated = |name: &str| {
+        runs.iter()
+            .any(|(_, p, _)| first(p, name).is_some_and(|v| scalar(&v.value) != json!(0.0)))
+    };
+    let Some(&(from, _, values)) = written else {
+        counts.incomplete += usize::from(
+            ["tool_spindleSpeed", "tool_feedCutting", "tool_feedPlunge"]
+                .into_iter()
+                .any(stated),
+        );
+        return Value::Object(entry.fields);
+    };
+    counts.from_operations += usize::from(from.is_some());
+    let others = runs
+        .iter()
+        .filter(|(_, _, c)| c.complete(&entry.kind) && *c != values)
+        .count();
+    if others > 0 {
+        let source = from.map_or_else(
+            || "the tool itself".to_owned(),
+            |name| format!("operation \"{name}\""),
+        );
+        notes.push_coded(
+            Severity::Degraded,
+            subject.to_owned(),
+            "camtools/design.operations-differ",
+            format!(
+                "This tool runs at different speeds or feeds in the design. Written: {}, from {source}; the other settings ({others}) are not carried.",
+                values.words()
+            ),
+        );
+    }
+    let preset = values.preset(from.unwrap_or("tool"), &entry.kind, entry.per_mm);
+    entry
+        .fields
+        .insert("start-values".into(), json!({"presets": [preset]}));
+    Value::Object(entry.fields)
 }
 
 #[allow(clippy::too_many_lines)]
-fn entry(tool: &Tool, operations: &[&Operation]) -> Entry {
-    let stated = tool
-        .parameters
-        .iter()
-        .find(|p| p.name == "tool.unit" || p.name == "tool_unit")
-        .map(|p| p.value.trim().to_ascii_lowercase())
+fn entry(tool: &Tool) -> Entry {
+    let own = cutter(tool);
+    let value = |name: &str| own.iter().find(|p| p.name == name).map(|p| p.value.trim());
+    let stated = value("tool.unit")
+        .or_else(|| value("tool_unit"))
+        .map(str::to_ascii_lowercase)
         .filter(|u| !u.is_empty());
     let unit_unstated = stated.is_none();
     let unit = stated.unwrap_or_else(|| "millimeters".to_owned());
-    // Millimeters in one of the tool's units; the mapping refuses a unit that is neither.
+    // The mapping refuses a unit that is neither.
     let per_mm = if matches!(unit.as_str(), "inches" | "inch" | "in") {
         25.4
     } else {
         1.0
     };
+    let per_minute = value("motion.feed-mode") == Some("per-minute");
+    let kind = tool
+        .tool_type
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
 
     let mut fields = Map::new();
     let (mut geometry, mut post, mut holder) = (Map::new(), Map::new(), Map::new());
-    let mut millimeters_assumed = false;
     fields.insert("unit".into(), json!(unit));
     if let Some(kind) = &tool.tool_type {
         fields.insert("type".into(), json!(kind));
     }
 
-    // The attribute spelling first, so a named parameter for the same value replaces it.
+    // Only the first value of a name counts.
     let mut taken: BTreeSet<&str> = BTreeSet::new();
-    for p in &tool.parameters {
-        if !taken.insert(p.name.as_str()) {
+    // The attribute spelling first, so a named parameter for the same size replaces it.
+    let (attributes, named): (Vec<&Parameter>, Vec<&Parameter>) =
+        own.iter().copied().partition(|p| p.name.contains('.'));
+    for p in attributes {
+        let name = p.name.as_str();
+        if !taken.insert(name) {
             continue;
         }
-        if let Some(key) = p.name.strip_prefix("body.") {
-            geometry.insert(key.into(), scalar(&p.value));
-        } else if let Some(key) = p.name.strip_prefix("nc.") {
+        let confirmed = CONFIRMED.iter().find(|(_, a, _, _)| *a == Some(name));
+        if let Some(&(_, _, key, quantity)) = confirmed {
+            // Without the tool's unit, an attribute's length is a bare number.
+            if quantity == Quantity::Count || !unit_unstated {
+                geometry.insert(key.into(), scalar(&p.value));
+                continue;
+            }
+        }
+        if let Some(key) = name.strip_prefix("nc.") {
             let key = if key == "live-tool" { "live" } else { key };
             post.insert(key.into(), scalar(&p.value));
+        } else if name.starts_with("body.") {
+            fields.insert(name.into(), scalar(&p.value));
         }
     }
-    for p in tool
-        .parameters
-        .iter()
-        .filter(|p| is_holder(&p.name))
-        .chain(&tool.holder)
-    {
-        let key = p
-            .name
-            .strip_prefix("holder.")
-            .or_else(|| p.name.strip_prefix("holder_"))
-            .unwrap_or(&p.name);
-        holder
-            .entry(key.to_owned())
-            .or_insert_with(|| scalar(&p.value));
-    }
-    for p in &tool.parameters {
+    for p in named {
         let name = p.name.as_str();
-        if let Some(&(_, key, length)) = GEOMETRY.iter().find(|(n, _, _)| *n == name) {
-            let mut value = scalar(&p.value);
-            if length && per_mm != 1.0 {
-                if let Some(mm) = value.as_f64() {
-                    millimeters_assumed |= p.unit.is_none() && mm != 0.0;
-                    value = json!(mm / per_mm);
+        if !taken.insert(name) {
+            continue;
+        }
+        if let Some(&(_, _, key, quantity)) = CONFIRMED.iter().find(|(n, _, _, _)| *n == name) {
+            let number = scalar(&p.value).as_f64();
+            let value = match (quantity, p.unit.as_deref()) {
+                (Quantity::Count, None) => number,
+                (Quantity::Length, None | Some("mm")) => number.map(|mm| mm / per_mm),
+                _ => None,
+            };
+            match value {
+                Some(value) => {
+                    geometry.insert(key.into(), json!(value));
+                }
+                None => {
+                    fields.insert(name.into(), scalar(&p.value));
                 }
             }
-            geometry.insert(key.into(), value);
             continue;
         }
         match name {
@@ -472,14 +812,28 @@ fn entry(tool: &Tool, operations: &[&Operation]) -> Entry {
             }
             // Read above, from the record's own fields, or as cutting data.
             "tool_type" | "tool_unit" | "tool_number" | "tool_vendor" | "tool_productId"
-            | "tool_spindleSpeed" | "tool_feedCutting" | "tool_feedPlunge" | "tool.unit"
-            | "tool.type" | "tool.guid" | "tool.id" | "tool.version" | "tool.number" => {}
-            _ if name.starts_with("body.") || name.starts_with("nc.") || is_holder(name) => {}
+            | "tool_spindleSpeed" | "tool_feedCutting" | "tool_feedPlunge" => {}
+            _ if NOT_CARRIED.contains(&name) => {}
             // Kept under its own name so the mapping reports it as not carried.
             _ => {
-                fields.entry(name).or_insert_with(|| scalar(&p.value));
+                fields.insert(name.into(), scalar(&p.value));
             }
         }
+    }
+    for p in tool
+        .parameters
+        .iter()
+        .filter(|p| is_holder(&p.name))
+        .chain(&tool.holder)
+    {
+        let key = p
+            .name
+            .strip_prefix("holder.")
+            .or_else(|| p.name.strip_prefix("holder_"))
+            .unwrap_or(&p.name);
+        holder
+            .entry(key.to_owned())
+            .or_insert_with(|| scalar(&p.value));
     }
     if let Some(number) = &tool.number {
         post.insert("number".into(), scalar(number));
@@ -500,42 +854,13 @@ fn entry(tool: &Tool, operations: &[&Operation]) -> Entry {
         }
     }
 
-    // The tool's own cutting data; without any, what its operations run it at.
-    let mut presets: Vec<Value> = preset("tool", &tool.parameters, per_mm)
-        .into_iter()
-        .collect();
-    let mut from_operations = false;
-    let mut used: &[Parameter] = &[];
-    if presets.is_empty() {
-        let mut runs: Vec<(Option<f64>, Option<f64>, Option<f64>)> = Vec::new();
-        for operation in operations {
-            let run = cutting(&operation.parameters);
-            if runs.contains(&run) {
-                continue;
-            }
-            let name = operation.name.as_deref().unwrap_or("operation");
-            if let Some(found) = preset(name, &operation.parameters, per_mm) {
-                runs.push(run);
-                presets.push(found);
-                used = &operation.parameters;
-            }
-        }
-        from_operations = !presets.is_empty();
-    } else {
-        used = &tool.parameters;
-    }
-    if per_mm != 1.0 {
-        millimeters_assumed |= used.iter().any(|p| {
-            matches!(p.name.as_str(), "tool_feedCutting" | "tool_feedPlunge") && p.unit.is_none()
-        });
-    }
-
     Entry {
         fields,
-        presets,
+        kind,
+        number: tool.number.clone(),
+        per_mm,
         unit_unstated,
-        millimeters_assumed: millimeters_assumed && !unit_unstated,
-        from_operations,
+        per_minute,
     }
 }
 

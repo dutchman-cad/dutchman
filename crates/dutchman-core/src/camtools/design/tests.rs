@@ -16,6 +16,7 @@ fn parameters(named: &[Named<'_>]) -> Vec<Parameter> {
             name: name.to_owned(),
             value: value.to_owned(),
             unit: unit.map(str::to_owned),
+            native_xml: String::new(),
         })
         .collect()
 }
@@ -41,15 +42,43 @@ fn design_tool(id: &str, start: u64, kind: &str, named: &[Named<'_>]) -> Tool {
 }
 
 fn operation(tool: &str, start: u64, rpm: &str, feed: &str) -> Operation {
-    Operation {
-        tool: Some(tool.to_owned()),
-        name: Some("Face".to_owned()),
-        parameters: parameters(&[
+    with_parameters(
+        tool,
+        start,
+        &[
             ("tool_spindleSpeed", rpm, Some("rpm")),
             ("tool_feedCutting", feed, Some("mm/min")),
-        ]),
+        ],
+    )
+}
+
+fn with_parameters(tool: &str, start: u64, named: &[Named<'_>]) -> Operation {
+    Operation {
+        tool: Some(tool.to_owned()),
+        name: Some(format!("Face{start}")),
+        parameters: parameters(named),
         source: source(start),
     }
+}
+
+/// [`METRIC`] without the names given.
+fn without(names: &[&str]) -> Vec<Named<'static>> {
+    METRIC
+        .iter()
+        .copied()
+        .filter(|(name, _, _)| !names.contains(name))
+        .collect()
+}
+
+fn detail<'a>(design: &'a Design, code: &str) -> &'a str {
+    design
+        .converted
+        .report
+        .losses()
+        .iter()
+        .find(|l| l.code.as_deref() == Some(code))
+        .map(|l| l.detail.as_str())
+        .unwrap()
 }
 
 const METRIC: &[Named<'static>] = &[
@@ -168,13 +197,9 @@ fn the_same_tool_stored_twice_is_written_once() {
 
 #[test]
 fn a_tool_without_cutting_data_takes_its_first_operations() {
-    let without: Vec<_> = METRIC
-        .iter()
-        .copied()
-        .filter(|(name, _, _)| !matches!(*name, "tool_spindleSpeed" | "tool_feedCutting"))
-        .collect();
+    let bare = without(&["tool_spindleSpeed", "tool_feedCutting"]);
     let design = built(
-        vec![design_tool("a", 1, "flat end mill", &without)],
+        vec![design_tool("a", 1, "flat end mill", &bare)],
         vec![
             operation("a", 20, "8000", "600"),
             operation("a", 10, "9000", "700"),
@@ -184,6 +209,152 @@ fn a_tool_without_cutting_data_takes_its_first_operations() {
     assert_eq!(definition["rpm"], 9000.0);
     assert_eq!(definition["feed"], 700.0);
     assert!(codes(&design).contains(&"camtools/design.cutting-data-from-operations"));
+    let differ = detail(&design, "camtools/design.operations-differ");
+    assert!(differ.contains("9000 rpm, feed 700 mm/min"), "{differ}");
+    assert!(differ.contains("Face10"), "{differ}");
+}
+
+#[test]
+fn partial_cutting_data_neither_blocks_nor_becomes_a_cutting_feed() {
+    let mut own = without(&["tool_feedCutting"]);
+    own.push(("tool_feedPlunge", "200", Some("mm/min")));
+    let tools = || vec![design_tool("a", 1, "flat end mill", &own)];
+
+    let design = built(tools(), vec![operation("a", 10, "9000", "700")]);
+    let definition = &text(&design)["tools"][0]["definition"];
+    assert_eq!(definition["rpm"], 9000.0);
+    assert_eq!(definition["feed"], 700.0);
+
+    let design = built(tools(), vec![]);
+    let definition = &text(&design)["tools"][0]["definition"];
+    assert_eq!(definition["feed"], 100.0);
+    assert!(codes(&design).contains(&"camtools/design.cutting-data-incomplete"));
+}
+
+#[test]
+fn a_feed_without_a_unit_needs_a_tool_fed_per_minute() {
+    let bare = without(&["tool_spindleSpeed", "tool_feedCutting"]);
+    let unstated = [
+        ("tool_spindleSpeed", "9000", None),
+        ("tool_feedCutting", "700", None),
+        ("tool_feedRamp", "300", None),
+    ];
+    let design = built(
+        vec![design_tool("a", 1, "flat end mill", &bare)],
+        vec![with_parameters("a", 10, &unstated)],
+    );
+    assert_eq!(text(&design)["tools"][0]["definition"]["feed"], 100.0);
+    assert!(codes(&design).contains(&"camtools/design.cutting-data-incomplete"));
+
+    let mut stated = bare;
+    stated.push(("motion.feed-mode", "per-minute", None));
+    let design = built(
+        vec![design_tool("a", 1, "flat end mill", &stated)],
+        vec![with_parameters("a", 10, &unstated)],
+    );
+    assert_eq!(text(&design)["tools"][0]["definition"]["feed"], 700.0);
+    assert!(detail(&design, "camtools/tool.field-not-carried").contains("cutting.tool_feedRamp"));
+}
+
+#[test]
+fn an_inch_tools_feed_is_converted_once() {
+    let design = built(
+        vec![design_tool(
+            "a",
+            1,
+            "flat end mill",
+            &[
+                ("tool.unit", "inches", None),
+                ("body.diameter", "0.25", None),
+                ("body.flute-length", "0.75", None),
+                ("motion.feed-mode", "per-minute", None),
+            ],
+        )],
+        vec![with_parameters(
+            "a",
+            10,
+            &[
+                ("tool_spindleSpeed", "10000", None),
+                ("tool_feedCutting", "1016", None),
+            ],
+        )],
+    );
+    let definition = &text(&design)["tools"][0]["definition"];
+    assert_eq!(definition["diameter"], 6.35);
+    assert_eq!(definition["feed"], 1016.0);
+}
+
+#[test]
+fn a_tool_that_needs_an_unconfirmed_size_is_not_written() {
+    for (kind, word) in [
+        ("chamfer mill", "taper angle"),
+        ("drill", "point angle"),
+        ("thread mill", "thread profile angle"),
+        ("turning grooving", "blade width"),
+        ("tap right hand", "thread pitch"),
+    ] {
+        let mut named = METRIC.to_vec();
+        named.push(("tool_taperAngle", "45", None));
+        named.push(("tool_tipAngle", "118", None));
+        named.push(("tool_grooveWidth", "2", Some("mm")));
+        named.push(("body.thread-pitch", "1", None));
+        let design = built(vec![design_tool("a", 1, kind, &named)], vec![]);
+        assert!(design.converted.text.is_none(), "{kind}");
+        assert_eq!(design.converted.tools_read, 1);
+        let why = detail(&design, "camtools/design.tool-not-written");
+        assert!(why.contains(word), "{why}");
+    }
+}
+
+#[test]
+fn a_tap_with_a_stated_pitch_feeds_by_it() {
+    let mut named = without(&["tool_feedCutting"]);
+    named.push(("tool_threadPitch", "1", Some("mm")));
+    let design = built(vec![design_tool("a", 1, "tap right hand", &named)], vec![]);
+    assert_eq!(text(&design)["tools"][0]["definition"]["feed"], 12000.0);
+}
+
+#[test]
+fn a_holders_value_does_not_replace_the_cutters() {
+    let mut tool = design_tool("a", 1, "flat end mill", METRIC);
+    tool.parameters
+        .extend(parameters(&[("tool_shaftDiameter", "40", Some("mm"))]));
+    tool.holder = parameters(&[("tool_shaftDiameter", "40", Some("mm"))]);
+    let design = built(vec![tool], vec![]);
+    assert_eq!(text(&design)["tools"][0]["definition"]["shank_d"], 6.0);
+}
+
+#[test]
+fn operations_of_a_second_copy_count() {
+    let bare = without(&["tool_spindleSpeed", "tool_feedCutting"]);
+    let design = built(
+        vec![
+            design_tool("a", 1, "flat end mill", &bare),
+            design_tool("b", 2, "flat end mill", &bare),
+        ],
+        vec![operation("b", 10, "9000", "700")],
+    );
+    assert_eq!(text(&design)["tools"][0]["definition"]["feed"], 700.0);
+    assert!(codes(&design).contains(&"camtools/design.cutting-data-from-operations"));
+    assert!(codes(&design).contains(&"camtools/design.duplicate-tools"));
+}
+
+#[test]
+fn a_repeated_tool_id_leaves_its_operations_unused() {
+    let mut named = without(&["tool_spindleSpeed", "tool_feedCutting"]);
+    named.push(("tool.id", "t", None));
+    let mut other = without(&["tool_spindleSpeed", "tool_feedCutting", "tool_description"]);
+    other.push(("tool.id", "t", None));
+    other.push(("tool_description", "Another", None));
+    let design = built(
+        vec![
+            design_tool("a", 1, "flat end mill", &named),
+            design_tool("b", 2, "flat end mill", &other),
+        ],
+        vec![operation("b", 10, "9000", "700")],
+    );
+    assert_eq!(text(&design)["tools"][1]["definition"]["feed"], 100.0);
+    assert!(codes(&design).contains(&"camtools/design.ambiguous-operations"));
 }
 
 #[test]
@@ -246,7 +417,7 @@ fn the_tools_of_a_decoded_design_are_converted() {
     let folder = tempfile::tempdir().unwrap();
     let path = cube_with_cam(
         folder.path(),
-        r#"<document><model><tool id="t1" type="flat end mill" unit="millimeters"><nc number="7"/><body diameter="8" number-of-flutes="4" flute-length="18" body-length="32"/></tool><object id="s" displayName="Setup1" strategy="setup"/><object id="o" parent="s" strategy="face" toolId="t1"><Parameters><Parameter name="tool_spindleSpeed" value="9000" expression="9000rpm"/><Parameter name="tool_feedCutting" value="800" expression="800mmpm"/></Parameters></object></model></document>"#,
+        r#"<document><model><tool id="t1" type="flat end mill" unit="millimeters"><nc number="7"/><body diameter="8" number-of-flutes="4" flute-length="18" body-length="32"/><motion feed-mode="per-minute"/></tool><object id="s" displayName="Setup1" strategy="setup"/><object id="o" parent="s" strategy="face" toolId="t1"><Parameters><Parameter name="tool_spindleSpeed" value="9000" expression="9000rpm"/><Parameter name="tool_feedCutting" value="800" expression="800mmpm"/></Parameters></object></model></document>"#,
     );
     let design = convert_design_path(&path).unwrap();
     assert!(design.nothing.is_none(), "{:?}", design.nothing);
@@ -271,4 +442,43 @@ fn a_decoded_design_without_cam_data_says_so() {
     .unwrap();
     let design = convert_design_path(&path).unwrap();
     assert!(design.nothing.as_deref().unwrap().contains("no CAM data"));
+}
+
+/// The unit cube placing `leaf`, as cadmpeg's public F3Z test recipe writes an archive (also
+/// used by `tests/all/archive_parallel.rs`).
+fn placing(folder: &Path, leaf: &[u8]) -> std::path::PathBuf {
+    let cube = include_bytes!("../../../tests/fixtures/generated_unit_cube.f3d");
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut root = zip::ZipWriter::new_append(Cursor::new(cube.to_vec())).unwrap();
+    root.start_file("RedirectionsStream.dat", stored).unwrap();
+    root.write_all(br#"{"name":"RedirectionsStream","schema-version":0,"designs":[{"file-version":1,"targetFileName":"Root.f3d","displayName":"root","lineageUrn":"urn:x:lineage:Root","versionUrn":"urn:x:file:Root?version=1"},{"file-version":1,"targetFileName":"Leaf.f3d","displayName":"c0","lineageUrn":"urn:x:lineage:K0","versionUrn":"urn:x:file:K0?version=1"}],"references":[{"from":"Root.f3d","relativePath":"Leaf.f3d","type":"XREF","properties":[{"neutronRole":{"value":"aaaabbbb-cccc-dddd-eeee-000000000000","dataType":"STRING"}},{"neutronData":{"value":"aaaabbbb-cccc-dddd-eeee-000000000000","dataType":"STRING"}}]}]}"#)
+        .unwrap();
+    let root = root.finish().unwrap().into_inner();
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in [
+        ("Root.f3d", root.as_slice()),
+        ("Leaf.f3d", leaf),
+        ("Manifest.json", br#"{"root":"Root.f3d"}"#.as_slice()),
+        ("DesignDescription.json", b"{}".as_slice()),
+    ] {
+        archive.start_file(name, stored).unwrap();
+        archive.write_all(bytes).unwrap();
+    }
+    let path = folder.join("placed.f3z");
+    std::fs::write(&path, archive.finish().unwrap().into_inner()).unwrap();
+    path
+}
+
+#[test]
+fn the_tools_of_a_placed_design_in_an_f3z_are_converted() {
+    let folder = tempfile::tempdir().unwrap();
+    let leaf = cube_with_cam(
+        folder.path(),
+        r#"<document><model><tool id="t1" type="flat end mill" unit="millimeters"><nc number="7"/><body diameter="8" flute-length="18"/></tool></model></document>"#,
+    );
+    let archive = placing(folder.path(), &std::fs::read(leaf).unwrap());
+    let design = convert_design_path(&archive).unwrap();
+    assert!(design.nothing.is_none(), "{:?}", design.nothing);
+    assert_eq!(text(&design)["tools"][0]["definition"]["diameter"], 8.0);
 }

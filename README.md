@@ -150,7 +150,7 @@ Early development: **Reads** says whether a format's geometry can be read, and e
 
 FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
 
-Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. The CAM tools in a Fusion design convert the same way (`dutchman design.f3d -o tools.camtools`). See docs/camcraft-tools.md.
+Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. The CAM tools in a Fusion design go through the same mapping (`dutchman design.f3d -o tools.camtools`), limited to values whose unit is confirmed; this is tested on synthetic designs only, not yet on a design saved by Fusion. See docs/camcraft-tools.md.
 
 Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
 <!-- /formats -->

@@ -180,6 +180,27 @@ pub fn prepare(jobs: &mut [Job], options: &ConvertOptions) {
     assign_free_names(jobs, &[]);
 }
 
+/// Takes out the jobs `--to camtools` has nothing to read in: everything but Fusion designs and
+/// tool libraries. Returns each one's path and why.
+fn skip_without_tools(jobs: &mut Vec<Job>) -> Vec<Value> {
+    let mut skipped = Vec::new();
+    jobs.retain(|job| {
+        let takes = crate::tool_library::is_library(&job.input)
+            || matches!(
+                Format::from_path(&job.input),
+                Some(Format::FusionArchive | Format::FusionMultiDocument)
+            );
+        if !takes {
+            skipped.push(json!({
+                "path": job.input.display().to_string(),
+                "reason": "not a Fusion design or tool library",
+            }));
+        }
+        takes
+    });
+    skipped
+}
+
 /// [`prepare`], leaving each job's output name as planned.
 pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
     let extension = options.output_extension();
@@ -383,11 +404,17 @@ fn convert_all_prepared(
     let Plan {
         jobs: mut work,
         problems,
-        skipped,
+        mut skipped,
         skipped_by_extension,
         skipped_revisions,
         description: project_plan,
     } = plan(inputs, out_dir);
+    let mut without_tools = if options.to == crate::OutputFormat::Camtools {
+        skip_without_tools(&mut work)
+    } else {
+        Vec::new()
+    };
+    skipped = skipped.saturating_add(without_tools.len());
     prepare_options(&mut work, options);
     // Refuse before numbering outputs, opening the journal, or starting any job.
     for job in &work {
@@ -505,6 +532,15 @@ fn convert_all_prepared(
         })
         .collect();
 
+    let (empty, results): (Vec<Value>, Vec<Value>) = results
+        .into_iter()
+        .partition(|r| r.get(crate::tool_library::NO_TOOLS) == Some(&json!(true)));
+    skipped = skipped.saturating_add(empty.len());
+    without_tools.extend(
+        empty.iter().map(
+            |r| json!({"path": r.pointer("/input/path"), "reason": r.pointer("/error/message")}),
+        ),
+    );
     let failed = results
         .iter()
         .filter(|r| r.get("ok") != Some(&json!(true)))
@@ -525,6 +561,11 @@ fn convert_all_prepared(
         "resumed": resumed,
         "results": all,
     });
+    if !without_tools.is_empty() {
+        if let Some(report) = report.as_object_mut() {
+            report.insert("skipped_without_tools".to_owned(), json!(without_tools));
+        }
+    }
     crate::identity::add(&mut report);
     Ok(report)
 }
@@ -612,6 +653,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
         .get("results")
         .and_then(Value::as_array)
         .is_some_and(Vec::is_empty)
+        && report.get("skipped_without_tools").is_none()
     {
         out.push_str(
             "No designs were found. Run `dutchman formats` to see the supported file extensions.\n",
@@ -619,17 +661,24 @@ pub fn text(report: &Value, verbose: bool) -> String {
     }
     let revisions = report.get("skipped_revisions").and_then(Value::as_array);
     let older = revisions.map_or(0, Vec::len) as u64;
+    let without = report
+        .get("skipped_without_tools")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len) as u64;
     out.push_str(&revision_skip_text(report));
     out.push_str(&format!(
         "{} converted, {} failed",
         count("converted"),
         count("failed")
     ));
-    if count("skipped") > older {
+    let unknown = count("skipped").saturating_sub(older.saturating_add(without));
+    if unknown > 0 {
         out.push_str(&format!(
-            ", {} skipped (not in a format Dutchman knows)",
-            count("skipped").saturating_sub(older)
+            ", {unknown} skipped (not in a format Dutchman knows)"
         ));
+    }
+    if without > 0 {
+        out.push_str(&format!(", {without} skipped (no CAM tools to convert)"));
     }
     if older > 0 {
         out.push_str(&format!(", {older} skipped (older revisions)"));
@@ -656,6 +705,19 @@ fn revision_skip_text(report: &Value) -> String {
             out.push_str(&format!(
                 "skipped    {path}: older revision; using {newer}\n"
             ));
+        }
+    }
+    for skip in report
+        .get("skipped_without_tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(path), Some(reason)) = (
+            skip.get("path").and_then(Value::as_str),
+            skip.get("reason").and_then(Value::as_str),
+        ) {
+            out.push_str(&format!("skipped    {path}: {reason}\n"));
         }
     }
     out

@@ -49,24 +49,38 @@ In the desktop app, choose **CamCraft tools (Fusion designs)** as the output for
 conversion to `.sc` is unchanged.
 
 The design is read by cadmpeg, which gives each tool as named values; Dutchman restates them as
-library fields. What that means:
+library fields. These numbers drive machines, so a value is used only when its name and unit are
+confirmed. Everything else is reported as not carried, and a tool that needs it is not written.
 
-- A tool stored more than once with the same data is written once.
-- A tool with no cutting data of its own takes spindle speed and feed from the machining
-  operations that use it. The first operation gives the values written.
-- A size stated as a named value is in millimeters; a `body` attribute is in the tool's unit.
-  Where the design states no unit, millimeters are assumed and the report says so.
+| Used | From |
+|---|---|
+| Diameter, flute length, body length, overall length, shaft diameter, corner radius, shoulder length | the tool's `body` element (in the tool's unit) or the `tool_` value (millimeters) |
+| Flute count | `body` element or `tool_numberOfFlutes` |
+| Thread pitch, tip diameter | the `tool_` value only |
+| Spindle speed | `tool_spindleSpeed` |
+| Cutting and plunge feed | `tool_feedCutting`, `tool_feedPlunge`, when the value states mm/min, or states no unit and the tool states its feeds are per minute |
+
+**Not written from a design**, because the angle convention or width name is not confirmed:
+drills (including center and spot drills), chamfer mills, countersinks, tapered mills, dovetail
+mills, thread mills, form mills, and threading, grooving, and form turning tools. Taps are written only
+when the design states their pitch as a `tool_` value. For all of these, export the tool library
+from Fusion (`.tools`).
+
+- A tool's speed and feed come from the tool itself when complete, else from the first operation
+  using it that states both. A plunge feed never stands in for a cutting feed. Where operations
+  differ, the report names the values written and the operation they came from.
+- Speed and feed that are incomplete or have no usable unit are not used; the tool gets the
+  placeholders 1000 rpm and 100 mm/min, reported as degraded.
+- Ramp, lead-in, lead-out, and retract feeds, surface speed, the feeds given per revolution and per tooth, and
+  coolant are listed as not carried.
+- A tool stored more than once with the same sizes is written once.
 - A description, tool material, or holder shape the design keeps outside its named values is not
   readable yet. Such a tool is named from its type and size, such as
-  `flat end mill 6 mm (design tool 1)`, and written without a holder. Export the tool library
-  from Fusion (`.tools`) when you need those.
-- A tool's `motion` attributes are not mapped yet; they are listed as not carried.
-- Form mills need a drawn profile, which is not readable from a design, so they are listed as not
-  written.
+  `flat end mill 6 mm (design tool 1)`, and written without a holder.
 
-This has been tested on synthetic designs built to cadmpeg's description of the Manufacture
-documents, not yet on a design saved by Fusion. Check sizes and speeds in CamCraft before
-cutting.
+The names and units above come from cadmpeg and from the Manufacture data of a public design. The
+conversion itself has been tested only on synthetic designs, not yet on a design saved by Fusion.
+Check sizes and speeds in CamCraft before cutting.
 
 Nothing is written, and the command fails with the reason, when:
 
@@ -75,7 +89,8 @@ Nothing is written, and the command fails with the reason, when:
 - it has tools, but CamCraft can hold none of them (each is listed with its reason).
 
 A file that is neither a Fusion design nor a Fusion tool library cannot be written as
-`.camtools`. `--part` does not apply.
+`.camtools`. `--part` does not apply. `convert-all --to camtools` counts such files, and designs
+with no CAM data, as skipped and names each.
 
 ## What the report says
 
