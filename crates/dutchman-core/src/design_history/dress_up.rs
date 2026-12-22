@@ -10,6 +10,7 @@ pub(super) fn project(
     op: &Value,
     feature: &str,
     topologies: &[Value],
+    sole_extrude: Option<&str>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
     let faces = match family {
@@ -29,21 +30,27 @@ pub(super) fn project(
     let mut states = topologies
         .iter()
         .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
-    let state = states.next().ok_or_else(|| match family {
-        "draft" => "a draft requires faces from its own input topology".to_owned(),
-        "shell" => "shell requires faces from its own input topology".to_owned(),
-        _ => "its dress-up input state is missing".to_owned(),
-    })?;
+    let state = states.next();
+    // A shell without a stored input state can still name its faces by their producer.
+    let producer = sole_extrude.filter(|_| family == "shell" && state.is_none());
+    if state.is_none() && producer.is_none() {
+        return Err(match family {
+            "draft" => "a draft requires faces from its own input topology",
+            "shell" => "shell requires faces from its own input topology",
+            _ => "its dress-up input state is missing",
+        }
+        .into());
+    }
     if states.next().is_some() {
         return Err("its historical input topology is ambiguous".into());
     }
     let select = |selection: Option<&Value>| {
-        selection_ids(
-            selection.ok_or("its input faces are not given")?,
-            "face",
-            state,
-            feature,
-        )
+        let selection = selection.ok_or("its input faces are not given")?;
+        match (state, producer) {
+            (Some(state), _) => selection_ids(selection, "face", state, feature),
+            (None, Some(producer)) => produced_faces(selection, producer),
+            (None, None) => Err("its dress-up input state is missing".into()),
+        }
     };
     let row = match family {
         "shell" => {
@@ -98,6 +105,7 @@ pub(super) fn project(
                     .insert("join".into(), json!("intersection"));
             }
             if let Some(bodies) = op.get("bodies") {
+                let state = state.ok_or("its shell target body is not in a stored input state")?;
                 row.as_object_mut().ok_or("its shell is malformed")?.insert(
                     "bodies".into(),
                     selection_ids(bodies, "body", state, feature)?,
@@ -172,6 +180,7 @@ pub(super) fn project(
                     "a neutral plane named by more than one face is not supported yet".into(),
                 );
             };
+            let state = state.ok_or("a draft requires faces from its own input topology")?;
             let geometry = state
                 .get("face_geometry")
                 .and_then(Value::as_array)
@@ -256,8 +265,56 @@ pub(super) fn project(
     };
     Ok((
         json!({"kind": if family == "offset" { "move_face" } else { family }, "value": row}),
-        Vec::new(),
+        producer.map(str::to_owned).into_iter().collect(),
     ))
+}
+
+/// Faces that the source names only by the extrude that made them. The name states no cap or
+/// side, so each pick carries the surface the source states for it. The writer matches that
+/// surface against the faces of the rebuilt extrude.
+fn produced_faces(selection: &Value, producer: &str) -> Result<Value, String> {
+    const UNNAMED: &str = "shell requires faces from its own input topology";
+    super::ops::refuse_stated(selection, &["at", "picks", "native"], &[])?;
+    let picks = selection
+        .get("picks")
+        .filter(|picks| {
+            selection.get("at").is_some_and(|at| at_input(at, None)) && kind(picks) == Some("named")
+        })
+        .and_then(|picks| payload(picks).as_array())
+        .filter(|picks| !picks.is_empty() && picks.len() <= 16)
+        .ok_or(UNNAMED)?;
+    let mut surfaces = Vec::new();
+    for pick in picks {
+        super::ops::refuse_stated(pick, &["target", "native", "witness"], &[])?;
+        let name = pick
+            .get("target")
+            .filter(|target| kind(target) == Some("entity"))
+            .map(payload)
+            .filter(|name| kind(name) == Some("generated"))
+            .map(payload)
+            .ok_or(UNNAMED)?;
+        // A role or an index would pick one face in a way this does not read.
+        if name.as_object().is_none_or(|fields| {
+            fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), "kind" | "feature"))
+        }) || kind(name) != Some("face")
+        {
+            return Err(UNNAMED.into());
+        }
+        if name.get("feature").and_then(Value::as_str) != Some(producer) {
+            return Err("its removed face was not made by the extrude before it".into());
+        }
+        let surface = pick
+            .pointer("/witness/surface")
+            .filter(|surface| matches!(kind(surface), Some("plane" | "cylinder")))
+            .ok_or(
+                "its removed face has no stated plane or cylinder to tell it from the other faces \
+                 of its extrude",
+            )?;
+        surfaces.push(surface.clone());
+    }
+    Ok(json!({"kind":"produced","value":{"feature":producer,"surfaces":surfaces}}))
 }
 fn single_set(op: &Value) -> Result<&Value, String> {
     match op.get("sets").and_then(Value::as_array).map(Vec::as_slice) {

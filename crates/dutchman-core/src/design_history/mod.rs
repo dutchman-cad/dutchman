@@ -177,6 +177,8 @@ const SUBJECT: &str = "design history";
 
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
+/// A removed face of a shell that no input state holds, found by its producer and surface.
+pub const CODE_PRODUCED_FACE: &str = "design-history/face-from-producer";
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
@@ -1114,6 +1116,18 @@ impl Plan {
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let bound = binder.take();
+        if built.as_ref().is_ok_and(|(row, _)| {
+            row.pointer("/value/removed_faces/kind")
+                .and_then(Value::as_str)
+                == Some("produced")
+        }) {
+            report.push_coded(
+                Severity::Info,
+                &header.name,
+                CODE_PRODUCED_FACE,
+                "the file stores no model before this step; Dutchman finds its removed face on the earlier extrude by the surface the file states for it",
+            );
+        }
         if built.is_ok() {
             header.bound = bound;
             for option in ignored {

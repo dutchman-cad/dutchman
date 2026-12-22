@@ -14,6 +14,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             selection.get("value").unwrap_or(&Value::Null), ctx)?,
         found @ Some("native" | "unresolved") => return Err(super::unsupported_selection("face", found)),
         Some("historical_partial") => return Err("some shell input faces are not resolved yet".to_owned()),
+        Some("produced") => super::produced::points(selection.get("value").unwrap_or(&Value::Null), ctx)?,
         _ => return Err("shell requires faces from its own input topology; final-body faces are not supported yet".to_owned()),
     };
     let thickness = number(definition.get("thickness"))

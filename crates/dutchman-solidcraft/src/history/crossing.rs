@@ -1358,7 +1358,7 @@ fn on_boundary(p: P2, polygon: &[P2], tolerance: f64) -> bool {
 }
 
 /// Whether `p` is inside the polygon, by the even-odd rule.
-fn inside(p: P2, polygon: &[P2]) -> bool {
+pub(super) fn inside(p: P2, polygon: &[P2]) -> bool {
     edges(polygon)
         .filter(|(a, b)| {
             (a[1] > p[1]) != (b[1] > p[1])

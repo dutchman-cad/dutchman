@@ -1123,6 +1123,14 @@ thickness and inward or outward direction, and one earlier named body. A shell i
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling.
 
+Some files (Creo parts) store no model before a shell and name the removed face only by the
+feature that made it. Dutchman rebuilds such a shell when the only step before it that builds
+geometry is a blind extrude of a sketch, one-sided or symmetric, making a new body, and the surface the file
+states for the face fits exactly one of that extrude's faces: its end cap, its start cap, or
+the side made from one line, arc, or circle. The report says the face was found this way. A
+later step other than a hole, fillet, or chamfer, or a surface that fits no face or two
+faces, leaves the shell unrebuilt.
+
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later
 features can still target it. An extrude stored as a join before any feature has built a
