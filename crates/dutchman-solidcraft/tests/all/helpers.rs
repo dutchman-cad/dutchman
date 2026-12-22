@@ -217,7 +217,7 @@ fn used_subshape_binder_reports_missing_source_geometry() {
         .reason
         .as_deref()
         .unwrap()
-        .contains("a binder used by a later feature is not mapped yet"));
+        .contains("A binder used by a later feature is not mapped yet"));
 }
 
 /// The CC0 two-body recipe, with its sub-shape binder read as a plain shape binder.

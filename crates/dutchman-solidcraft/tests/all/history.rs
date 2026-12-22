@@ -20529,7 +20529,7 @@ fn partial_helices_keep_the_target_in_parts_and_assemblies() {
                 assert!(report.outcome().unwrap().features.iter().any(|f| f
                     .reason
                     .as_deref()
-                    .is_some_and(|why| why.contains("needs SolidCraft 0.25 patch 1"))));
+                    .is_some_and(|why| why.contains("Needs SolidCraft 0.25 patch 1"))));
             } else {
                 assert_eq!(coils.len(), 1);
                 assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
@@ -24670,7 +24670,7 @@ fn a_projected_sketch_goes_through_the_same_region_check_as_model_rows() {
             .reason
             .as_deref()
             .unwrap()
-            .contains("replay differs"),
+            .contains("Replay differs"),
         "{:?}",
         extrude.reason
     );
@@ -25009,7 +25009,7 @@ fn spatial_044_extrudes_use_host_measurements_without_profile_inference() {
         if different_history {
             assert_eq!(extrude.status, dutchman_core::FeatureStatus::Blocked);
             assert!(extrude.reason.as_deref().unwrap().contains(
-                "its planar 3D sketch profile has not been confirmed against the source body"
+                "Its planar 3D sketch profile has not been confirmed against the source body"
             ));
         } else {
             assert_eq!(extrude.status, dutchman_core::FeatureStatus::Mapped);
@@ -29618,7 +29618,7 @@ fn inventor_native_record_classes_explain_the_stop_without_guessing_sheet_metal(
             .find(|f| f.name.as_deref() == Some(name))
             .unwrap();
         assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked);
-        assert_eq!(row.reason.as_deref(), Some("InventorClass:abcd1234 is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID."));
+        assert_eq!(row.reason.as_deref(), Some("InventorClass:abcd1234 is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"));
         assert_eq!(
             outcome
                 .features
@@ -31541,7 +31541,13 @@ fn unicode_feature_names_survive_the_sc_container() {
     for name in ["押し出し", "Выдавливание", "بثق", "🛠️👩‍🔧", "e\u{301}"] {
         let mut model = cube_with_history(10.0, first_profile(), None);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["features"][1]["name"] = json!(name);
+        let extrude = wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["name"] == "Block")
+            .unwrap();
+        extrude["name"] = json!(name);
         model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let (document, report) = convert(
             &model,

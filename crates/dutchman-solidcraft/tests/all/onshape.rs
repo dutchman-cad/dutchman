@@ -373,7 +373,7 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
         .reason
         .as_deref()
         .unwrap()
-        .contains("after the first blocking feature"));
+        .contains("After the first blocking feature"));
     assert_ne!(outcome.check, Check::Verified);
     let doc = document(&output);
     assert!(doc["features"]
@@ -1285,7 +1285,7 @@ fn thin_outputs_refuse_unsupported_typed_pieces_and_preserve_older_targets() {
     assert!(report.outcome().unwrap().features.iter().any(|f| f
         .reason
         .as_deref()
-        .is_some_and(|r| r.contains("thin extrudes need SolidCraft"))));
+        .is_some_and(|r| r.contains("Thin extrudes need SolidCraft"))));
 }
 
 #[test]
