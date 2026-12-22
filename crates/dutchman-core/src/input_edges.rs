@@ -72,7 +72,15 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
                 ],
             );
         }
-        let [a, b] = edge.param_range()?.get();
+        // A closed curve's edge with neither vertices nor an interval is the whole curve.
+        let whole = edge.ends.is_none()
+            && edge.param_range().is_none()
+            && matches!(kind, "circle" | "ellipse");
+        let [a, b] = if whole {
+            [0.0, std::f64::consts::TAU]
+        } else {
+            edge.param_range()?.get()
+        };
         if matches!(kind, "circle" | "ellipse") && b - a > std::f64::consts::TAU {
             return None;
         }
@@ -93,8 +101,16 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
                 .find(|p| p.id == vertex.point)
                 .map(|p| p.position())
         };
-        let start = placed(position(edge.start()?)?)?;
-        let end = placed(position(edge.end()?)?)?;
+        let (start, end) = if whole {
+            let seam =
+                placed(cadmpeg_ir::eval::decode::curve_point(&ctx, &curve.geometry, a).ok()?)?;
+            (seam, seam)
+        } else {
+            (
+                placed(position(edge.start()?)?)?,
+                placed(position(edge.end()?)?)?,
+            )
+        };
         if curved {
             if a >= b {
                 return None;
@@ -593,6 +609,35 @@ mod curved_tests {
         let sample = sampled(&ir).unwrap();
         assert_eq!(sample["carrier"]["curve"], circle);
         assert_eq!(sample["carrier"]["range"], range);
+    }
+
+    #[test]
+    fn a_closed_edge_without_vertices_is_the_whole_curve() {
+        let circle = json!({"kind":"circle","center":point(0.,0.),
+            "axis":{"x":0.,"y":0.,"z":1.},"ref_direction":point(1.,0.),"radius":4.});
+        for (curve, far) in [(circle, 4.), (ellipse(), 4.)] {
+            let mut ir = model(curve.clone(), Value::Null, [point(4., 0.), point(4., 0.)]);
+            assert!(sampled(&ir).is_none(), "two vertices need an interval");
+            ir.geometry.edges[0].ends = None;
+            let sample = sampled(&ir).unwrap();
+            assert_eq!(sample["carrier"]["curve"], curve);
+            assert_eq!(
+                sample["carrier"]["range"],
+                json!([0., std::f64::consts::TAU])
+            );
+            assert_eq!(sample["start"], sample["end"]);
+            for (key, x) in [("start", far), ("interior", -far)] {
+                assert!((sample[key]["x"].as_f64().unwrap() - x).abs() < 1e-9);
+                assert!(sample[key]["y"].as_f64().unwrap().abs() < 1e-9);
+            }
+        }
+        let mut ir = model(
+            spline(false, true),
+            Value::Null,
+            [point(0., 0.), point(0., 0.)],
+        );
+        ir.geometry.edges[0].ends = None;
+        assert!(sampled(&ir).is_none(), "a spline's interval is not assumed");
     }
 
     #[test]

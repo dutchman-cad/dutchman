@@ -169,6 +169,25 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
 }
 
 #[test]
+fn a_partly_stated_face_keeps_the_input_topology_and_is_named() {
+    let mut face = String::new();
+    let ir = history(|earlier, nothing| {
+        let mut earlier = earlier.clone();
+        let row = &mut earlier["faces"][0];
+        face = row["id"].as_str().unwrap().to_owned();
+        let ring = match row["loops"].get("outer") {
+            Some(outer) => outer.clone(),
+            None => row["loops"]["loops"][0].clone(),
+        };
+        row["loops"] = json!({"kind": "partial_classified", "outer": ring, "inner": []});
+        vec![state(1, 1, &earlier), state(2, 2, nothing)]
+    });
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    assert_eq!(input["partial_faces"], json!([face]));
+    assert_eq!(input["edge_geometry"].as_array().unwrap().len(), 12);
+}
+
+#[test]
 fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
     let mut ir = history(|_, _| Vec::new());
     let geometry = serde_json::to_value(&ir.geometry).unwrap();

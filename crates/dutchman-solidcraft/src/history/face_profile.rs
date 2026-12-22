@@ -1441,6 +1441,15 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
         if edges.is_empty() {
             return Err(NO_EDGE_GEOMETRY.to_owned());
         }
+        if state
+            .get("partial_faces")
+            .and_then(Value::as_array)
+            .is_some_and(|faces| faces.contains(id))
+        {
+            return Err(
+                "its input topology states only part of the selected face's boundary".to_owned(),
+            );
+        }
         total = total.saturating_add(edges.len());
         if total > EDGES {
             return Err("its faces have more boundary edges than the face limit".to_owned());
@@ -2614,6 +2623,26 @@ mod tests {
         let at = std::f64::consts::PI / 64.0;
         assert!(!face.contains([3.999 * at.cos(), 3.999 * at.sin(), 0.0]));
         assert!(!face.contains([4.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_partly_stated_face_boundary_is_refused_with_its_reason() {
+        let mut rim = row((10.0, 0.0), (-10.0, 0.0), (10.0, 0.0), (0.0, 1.0));
+        rim["edge"] = json!("rim");
+        rim["faces"] = json!(["face"]);
+        let mut model = json!({"feature_input_topologies": [{"id": "state", "input_of": "hole",
+            "faces": ["face"], "edge_geometry": [rim], "partial_faces": []}]});
+        let read = |model: &Value| {
+            boundaries(
+                &json!({"id": "hole"}),
+                &json!({"state": "state", "faces": ["face"]}),
+                &Context::testing(model),
+            )
+            .map(|faces| faces.len())
+        };
+        assert_eq!(read(&model), Ok(1));
+        model["feature_input_topologies"][0]["partial_faces"] = json!(["face"]);
+        assert!(read(&model).unwrap_err().contains("only part of"));
     }
 
     #[test]

@@ -1121,9 +1121,18 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
     // The faces each edge borders.
     let mut edge_faces: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    let partial: Vec<&str> = faces
+        .iter()
+        .filter(|(_, row)| {
+            row.pointer("/loops/kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.starts_with("partial"))
+        })
+        .map(|(&face, _)| face)
+        .collect();
     for (&face, row) in &faces {
         let loop_ids: Vec<&Value> = match row.get("loops") {
-            Some(set) if set.get("kind").and_then(Value::as_str) == Some("classified") => {
+            Some(set) if set.get("outer").is_some() => {
                 let mut ids = vec![set.get("outer")?];
                 ids.extend(set.get("inner")?.as_array()?);
                 ids
@@ -1225,7 +1234,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     Some(json!({
         "bodies": bodies.keys().collect::<Vec<_>>(),
         "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
-        "face_geometry": face_geometry, "face_owners": owners,
+        "face_geometry": face_geometry, "face_owners": owners, "partial_faces": partial,
         "body_writers": [], "vertices": [],
     }))
 }
