@@ -300,3 +300,18 @@ fn split_face_normalization_preserves_sketch_tools() {
         }
     }
 }
+
+#[test]
+fn delete_face_missing_input_topology_keeps_heal_and_native_operand() {
+    let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let plan = Plan::new(&d).unwrap();
+    let sketches = Sketches::new(&d);
+    let binder = Binder::new(&d);
+    let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
+    let operation = json!({"kind":"delete_faces","value":{"faces":faces,"heal":{"kind":"extend"}}});
+    let (row, _) = project(&operation, "f", &plan, &sketches, &binder).unwrap();
+    assert_eq!(row["kind"], "delete_face");
+    assert_eq!(row["value"]["heal"], true);
+    assert_eq!(row["value"]["faces"]["kind"], "unresolved");
+    assert_eq!(row["value"]["faces"]["value"]["source"], faces);
+}
