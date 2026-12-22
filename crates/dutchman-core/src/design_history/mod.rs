@@ -689,7 +689,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     }
     // The last read of the stored states: free them before the rows are assembled.
     drop(outputs_index);
-    out.finish(report, &plan)
+    out.finish(report, plan)
 }
 
 /// The history the design states, ahead of any row.
@@ -1639,7 +1639,8 @@ impl Rows {
         self.features.push(row);
     }
 
-    fn finish(self, report: &mut Report, plan: &Plan<'_>) -> Option<(Value, Projected)> {
+    /// Assembles the rows. They are moved: `json!` would copy every one of them.
+    fn finish(self, report: &mut Report, plan: Plan<'_>) -> Option<(Value, Projected)> {
         if self.features.is_empty() {
             return None;
         }
@@ -1649,17 +1650,32 @@ impl Rows {
             unprojected: self.unprojected,
         };
         let constraints = sketch::constraints(plan.design, &self.sketches);
-        let rows = json!({
-            "sketch_constraints": constraints,
-            "feature_input_topologies": plan.input_topologies,
-            "feature_result_topologies": plan.result_topologies,
-            "features": self.features,
-            "sketches": self.sketches,
-            "sketch_entities": self.entities,
-            "spatial_sketches": self.spatial_sketches,
-            "spatial_sketch_entities": self.spatial_entities,
-            "spatial_sketch_constraints": self.spatial_constraints,
-        });
+        let rows: serde_json::Map<String, Value> = [
+            ("sketch_constraints", Value::from(constraints)),
+            (
+                "feature_input_topologies",
+                Value::from(plan.input_topologies),
+            ),
+            (
+                "feature_result_topologies",
+                Value::from(plan.result_topologies),
+            ),
+            ("features", Value::from(self.features)),
+            ("sketches", Value::from(self.sketches)),
+            ("sketch_entities", Value::from(self.entities)),
+            ("spatial_sketches", Value::from(self.spatial_sketches)),
+            (
+                "spatial_sketch_entities",
+                Value::from(self.spatial_entities),
+            ),
+            (
+                "spatial_sketch_constraints",
+                Value::from(self.spatial_constraints),
+            ),
+        ]
+        .into_iter()
+        .map(|(name, rows)| (name.to_owned(), rows))
+        .collect();
         if self.rolled_back > 0 {
             report.push_coded(
                 Severity::Degraded,
@@ -1681,7 +1697,7 @@ impl Rows {
                 written.features, written.sketches
             ),
         );
-        Some((rows, written))
+        Some((Value::Object(rows), written))
     }
 }
 

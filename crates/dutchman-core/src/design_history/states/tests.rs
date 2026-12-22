@@ -1332,6 +1332,30 @@ fn name_entries_are_read_once_for_every_feature_and_scope() {
 }
 
 #[test]
+fn finishing_the_rows_moves_them_instead_of_copying_them() {
+    let ir = history(|_, _| Vec::new());
+    let design = crate::design_history::history_design(&ir).unwrap();
+    let mut plan = crate::design_history::Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id": "input"})];
+    let input = plan.input_topologies[0]["id"].as_str().unwrap().as_ptr();
+    let mut out = crate::design_history::Rows::default();
+    out.features.push(json!({"id": "feature"}));
+    let feature = out.features[0]["id"].as_str().unwrap().as_ptr();
+    let (rows, _) = out.finish(&mut crate::Report::default(), plan).unwrap();
+    assert_eq!(
+        rows["feature_input_topologies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .as_ptr(),
+        input
+    );
+    assert_eq!(
+        rows["features"][0]["id"].as_str().unwrap().as_ptr(),
+        feature
+    );
+}
+
+#[test]
 fn the_history_readers_get_no_stored_records_of_an_evaluation() {
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
     let read = crate::design_history::history_design(&ir).unwrap();
