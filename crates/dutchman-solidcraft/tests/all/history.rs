@@ -32803,8 +32803,10 @@ fn split_planar_start_faces_use_the_stated_plane() {
                 if hole {
                     assert_eq!(mapped["position"], json!([2.5, 5.0, 10.0]));
                 } else {
-                    assert_eq!(mapped["extent"]["from"], json!([2.5, 5.0, 10.0]));
-                    assert_eq!(mapped["extent"]["start_offset"], "1 mm");
+                    // A parallel object start is the same plane expressed entirely
+                    // along the profile normal: face height plus signed offset.
+                    assert!(mapped["extent"].get("from").is_none());
+                    assert_eq!(mapped["extent"]["start_offset"], "11 mm");
                 }
             }
         }
@@ -33753,6 +33755,26 @@ fn outside_cut_construction_with_verification_off_never_calls_a_supplied_host() 
     let (_, report) = convert(&solidworks_outside_datum_model(true), &writer);
     assert!(report.outcome().is_some());
     assert_eq!(host.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn an_extrude_object_start_requires_a_parallel_plane() {
+    let mut model = split_start_plane(false, 1);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["feature_input_topologies"][0]["face_geometry"][0]["surface"]["normal"] =
+        json!({"x":1.0,"y":0.0,"z":0.0});
+    wire["model"]["feature_input_topologies"][0]["face_geometry"][0]["surface"]["u_axis"] =
+        json!({"x":0.0,"y":1.0,"z":0.0});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("not parallel"),
+        "{}",
+        history_line(&report)
+    );
 }
 
 /// What `--stop-at-feature` leaves: the cut, and the loss code core gives it.

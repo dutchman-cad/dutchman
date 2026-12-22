@@ -1342,3 +1342,9 @@ Lofts through explicitly selected sketch regions can retain inner loops on Solid
 0.58.0 and newer when every section has one material region and the same hole count.
 Inner loops correspond in boundary order. Different hole counts stop the history with
 a named reason; ambiguous selections of several whole-sketch loops remain unsupported.
+
+An extrude starting on a historical planar input face with a nonzero offset uses a
+start offset measured along the profile normal: the signed distance to the input
+plane plus the stated offset in the extrusion's travel direction. Opposite face
+normals do not change that sign. Curved input faces and planes not parallel to the
+profile keep the original geometry with a named reason.
