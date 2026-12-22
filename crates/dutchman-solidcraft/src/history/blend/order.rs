@@ -204,9 +204,16 @@ pub(super) fn binding(
         .get("id")
         .and_then(Value::as_str)
         .ok_or(UNRESOLVED)?;
-    let topology =
-        dutchman_core::design_history::resolve_blend_input(&ctx.source.ok_or(UNRESOLVED)?.ir, id)
-            .map_err(|why| format!("{UNRESOLVED}: {why}"))?;
+    let topology = match ctx.states() {
+        Some(states) => states
+            .blend_input(id)
+            .ok_or_else(|| "the blend input evaluation is not available yet".to_owned()),
+        None => dutchman_core::design_history::resolve_blend_input(
+            &ctx.source.ok_or(UNRESOLVED)?.ir,
+            id,
+        ),
+    }
+    .map_err(|why| format!("{UNRESOLVED}: {why}"))?;
     let set = source_set(feature, group, ctx);
     let first = set.as_ref().map(first_faces).transpose()?.flatten();
     let ids = group
@@ -249,9 +256,7 @@ pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
     let Some(groups) = groups else {
         return Vec::new();
     };
-    let topology = feature.get("id").and_then(Value::as_str).and_then(|id| {
-        dutchman_core::design_history::resolve_blend_input(&ctx.source?.ir, id).ok()
-    });
+    let input = feature.get("id").and_then(Value::as_str).zip(ctx.states());
     groups
         .iter()
         .take(LIMIT)
@@ -291,18 +296,13 @@ pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
                 Some("distance_angle") => "distance_angle",
                 _ => "unknown",
             };
-            let resolved = topology.as_ref().is_some_and(|topology| {
+            let resolved = input.is_some_and(|(id, states)| {
                 group
                     .pointer("/edges/value/edges")
                     .and_then(Value::as_array)
                     .filter(|ids| !ids.is_empty() && ids.len() <= LIMIT)
-                    .is_some_and(|ids| {
-                        ids.iter().all(|id| {
-                            id.as_str()
-                                .and_then(|id| row(topology, "edges", id))
-                                .is_some()
-                        })
-                    })
+                    .and_then(|ids| ids.iter().map(Value::as_str).collect::<Option<_>>())
+                    .is_some_and(|edges| states.blend_input_holds_edges(id, &edges))
             });
             [
                 kind.to_owned(),

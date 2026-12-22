@@ -1,2 +1,3 @@
 ### History
-- Prepare long design histories with fewer repeated projections and stored-state reads, preserving converted output.
+
+- Designs with many components or many fillets and chamfers convert faster and use less memory.

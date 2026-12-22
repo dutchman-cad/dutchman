@@ -606,6 +606,29 @@ impl<'a> StateIndex<'a> {
                 .clone(),
         )
     }
+    /// The whole input shape of a fillet or chamfer as JSON. It copies every record of that
+    /// state, so ask [`Self::blend_input_holds_edges`] when only the picks matter.
+    pub fn blend_input(&self, feature: &str) -> Option<Value> {
+        let state = self.resolve(input_evaluation(self, feature, None)?)?;
+        serde_json::to_value(state.state.records()).ok()
+    }
+    /// Whether the input shape of a fillet or chamfer holds every edge in `edges`.
+    pub fn blend_input_holds_edges(&self, feature: &str, edges: &BTreeSet<&str>) -> bool {
+        let Some(state) =
+            input_evaluation(self, feature, None).and_then(|evaluation| self.resolve(evaluation))
+        else {
+            return false;
+        };
+        let held: BTreeSet<&str> = state
+            .state
+            .records()
+            .edges
+            .iter()
+            .map(|edge| edge.id.as_str())
+            .filter(|id| edges.contains(id))
+            .collect();
+        held.len() == edges.len()
+    }
     /// Records held by a historical body.
     pub fn topology(&self, body: &StateBody) -> Option<Topology> {
         let evaluation = self.evaluations.ids.get(body.evaluation.as_str())?;
@@ -1009,10 +1032,7 @@ fn input_evaluation<'a>(
 
 /// Full topology from the same input evaluation used by blend selection projection.
 pub(super) fn blend_input(ir: &CadIr, feature: &str) -> Option<Value> {
-    let index = StateIndex::new(ir);
-    let evaluation = input_evaluation(&index, feature, None)?;
-    let state = index.resolve(evaluation)?;
-    serde_json::to_value(state.state.records()).ok()
+    StateIndex::new(ir).blend_input(feature)
 }
 
 fn input_topology_in(
