@@ -12,6 +12,7 @@ mod blend;
 mod blocks;
 mod cap;
 mod chain;
+mod circular_section;
 mod constraints;
 mod corner_join;
 mod crossing;
