@@ -1049,6 +1049,16 @@ face is not rebuilt: the first face is proven only over the drawn profile. Where
 target body is refused when several bodies exist before it. Ambiguous chains retain the
 original geometry with a reason.
 
+An extension can leave the body and meet a second part of it, such as the other leg of a U.
+The file does not say whether the cut stops at the first exit. Dutchman compares the edges of
+the replayed bodies before and after the cut: a wall of the cut that begins beyond the first
+exit belongs to a second part. Without one, both readings give the same solid, and the report
+says nothing. With one, the stored result of the step decides, or the final body when no later
+step builds geometry: the cut takes both parts, or ends at the first exit, whichever matches.
+When neither exists, or both readings match it, the cut takes both parts and the report names that
+assumption. The comparison of the final body still runs. The report also says when the edges
+could not be compared, for example for a cut with draft.
+
 When the two tangent extensions of one open chain meet, their meeting point can
 close the cut. The stated material side selects the enclosed region or its
 complement. The rebuilt cut must agree with the stored result of the step. When the

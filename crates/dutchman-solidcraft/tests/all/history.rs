@@ -33546,6 +33546,160 @@ fn solidcraft_builds_both_material_sides_of_an_open_l_cut() {
     }
 }
 
+/// The example cube cut by open profiles, one after the other, through its whole height. The
+/// body the source ends with has the outline `ring`.
+fn open_cuts_model(cuts: &[(&[[f64; 2]], &str)], ring: &[[f64; 2]]) -> Model {
+    let base = cube_with_history(10.0, whole_sketch(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let m = &mut wire["model"];
+    m["parameters"] = json!([]);
+    m["sketch_constraints"] = json!([]);
+    for (n, (points, _)) in cuts.iter().enumerate() {
+        let profile = format!("synthetic:open:sketch#profile-{n}");
+        for (i, ends) in points.windows(2).enumerate() {
+            let mut curve = line((100 + n * 10 + i) as u32, ends[0], ends[1]);
+            curve["sketch"] = json!(profile);
+            m["sketch_entities"].as_array_mut().unwrap().push(curve);
+        }
+        m["sketches"].as_array_mut().unwrap().push(json!({"id":profile,"name":format!("Open profile {n}"),
+            "placement":{"kind":"resolved","frame":{"origin":{"x":0,"y":0,"z":0},"normal":{"x":0,"y":0,"z":1},"u_axis":{"x":1,"y":0,"z":0}}},"profiles":[]}));
+        m["features"].as_array_mut().unwrap().extend([
+            json!({"id":format!("synthetic:open:feature#sketch-{n}"),"ordinal":2 + 2 * n,"name":format!("Open sketch {n}"),"suppressed":false,"dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":{"kind":"sketch","value":{"sketch":{"kind":"planar","sketch":profile}}}}}),
+            json!({"id":format!("synthetic:open:feature#cut-{n}"),"ordinal":3 + 2 * n,"name":format!("Open cut {n}"),"suppressed":false,"dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":{"kind":"extrude","value":{"profile":{"kind":"planar","value":{"kind":"sketch","value":profile}},"direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},"op":"cut","extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}}}}}}),
+        ]);
+    }
+    let final_model = with_prism_body(cube_model(&wire), ring, 0.0, 10.0, |p| p);
+    let mut wire = serde_json::to_value(&final_model.ir).unwrap();
+    for (n, (_, side)) in cuts.iter().enumerate() {
+        let name = format!("Open cut {n}");
+        let cut = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == name.as_str())
+            .unwrap();
+        cut["definition"]["operation"]["value"]["native_options"]["solidedge:open-profile-side"] =
+            json!({"kind":"text","value":{"kind":"literal","value":side}});
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..final_model
+    }
+}
+
+/// Writes `model`, whose features must all rebuild to one body of `volume`, and gives the notes
+/// on how far its open cuts reach.
+fn open_cut_reach_notes(cli: &Path, model: &Model, count: usize, volume: f64) -> Vec<String> {
+    let (bytes, report) = written_with(model, &outside_replay_writer(cli));
+    assert!(
+        history_line(&report).starts_with(&format!("{count} of {count} features rebuilt")),
+        "{report:?}"
+    );
+    let got = volumes(cli, &bytes);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0] - volume).abs() < 1e-3, "{got:?} vs {volume}");
+    let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    assert_no_internal_history_keys(&document);
+    report
+        .losses()
+        .iter()
+        .filter(|loss| loss.detail.contains("extended open profile"))
+        .map(|loss| loss.detail.clone())
+        .collect()
+}
+
+/// The chain that cuts the example cube to a U: a base 2 mm high and two legs 2 mm wide.
+const TO_A_U: (&[[f64; 2]], &str) = (&[[2.0, 10.0], [2.0, 2.0], [8.0, 2.0], [8.0, 10.0]], "left");
+
+/// A line over the first leg of the U only, with the material above it removed.
+const OVER_THE_FIRST_LEG: (&[[f64; 2]], &str) = (&[[0.5, 8.0], [1.5, 8.0]], "left");
+
+#[test]
+fn solidcraft_names_the_assumption_when_an_open_cut_reaches_the_second_leg_of_a_u() {
+    let Some(cli) = solidcraft() else { return };
+    // The line is drawn over the first leg only. A later cut of the base follows, so no shape
+    // of the source shows the state after the cut.
+    let model = open_cuts_model(
+        &[
+            TO_A_U,
+            OVER_THE_FIRST_LEG,
+            (&[[3.0, 1.0], [7.0, 1.0]], "right"),
+        ],
+        &[
+            [0.0, 1.0],
+            [10.0, 1.0],
+            [10.0, 8.0],
+            [8.0, 8.0],
+            [8.0, 2.0],
+            [2.0, 2.0],
+            [2.0, 8.0],
+            [0.0, 8.0],
+        ],
+    );
+    let notes = open_cut_reach_notes(&cli, &model, 8, 340.0);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("assumed that it cuts the second part too"),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn solidcraft_stops_an_open_cut_at_the_first_leg_of_a_u_when_the_source_shape_shows_it() {
+    let Some(cli) = solidcraft() else { return };
+    let cuts = [TO_A_U, OVER_THE_FIRST_LEG];
+    let one_leg = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [8.0, 10.0],
+        [8.0, 2.0],
+        [2.0, 2.0],
+        [2.0, 8.0],
+        [0.0, 8.0],
+    ];
+    let notes = open_cut_reach_notes(&cli, &open_cuts_model(&cuts, &one_leg), 6, 480.0);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("stops at the first exit"), "{notes:?}");
+    // With both legs cut in the source, its shape decides for the other reading.
+    let mut both_legs = one_leg;
+    both_legs[2] = [10.0, 8.0];
+    both_legs[3] = [8.0, 8.0];
+    let notes = open_cut_reach_notes(&cli, &open_cuts_model(&cuts, &both_legs), 6, 440.0);
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
+#[test]
+fn solidcraft_adds_no_note_when_an_open_cut_meets_one_part_of_the_body() {
+    let Some(cli) = solidcraft() else { return };
+    let base_cut: (&[[f64; 2]], &str) = (&[[3.0, 1.0], [7.0, 1.0]], "right");
+    let l_shape = open_cuts_model(
+        &[
+            (&[[4.0, 10.0], [4.0, 4.0], [10.0, 4.0]], "left"),
+            (&[[1.0, 8.0], [3.0, 8.0]], "left"),
+            base_cut,
+        ],
+        &[
+            [0.0, 1.0],
+            [10.0, 1.0],
+            [10.0, 4.0],
+            [4.0, 4.0],
+            [4.0, 8.0],
+            [0.0, 8.0],
+        ],
+    );
+    let notes = open_cut_reach_notes(&cli, &l_shape, 8, 460.0);
+    assert!(notes.is_empty(), "{notes:?}");
+    let block = open_cuts_model(
+        &[(&[[2.0, 8.0], [8.0, 8.0]], "left"), base_cut],
+        &[[0.0, 1.0], [10.0, 1.0], [10.0, 8.0], [0.0, 8.0]],
+    );
+    let notes = open_cut_reach_notes(&cli, &block, 6, 700.0);
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
 #[test]
 fn solidcraft_builds_both_material_sides_of_an_open_spline_cut() {
     let Some(cli) = solidcraft() else { return };

@@ -50,7 +50,11 @@ mod thin;
 mod thread;
 mod wire;
 
-pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
+pub(crate) use extrude::{
+    is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
+    OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, STOPS_AT_FIRST_EXIT,
+};
+pub(crate) use open_region::{second_parts, Stop};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -3630,6 +3634,23 @@ pub(crate) fn prove_blends(
         {
             fields.remove(extrude::OUTSIDE_BOUNDS);
             fields.remove(extrude::OUTSIDE_TARGETS);
+            let note = fields.remove(extrude::OUTSIDE_NOTE);
+            if let Some(note) = note.as_ref().and_then(Value::as_str) {
+                mapping.notes.push(Severity::Info, &pending.subject, note);
+                if note == STOPS_AT_FIRST_EXIT && index.saturating_add(1) < blends.len() {
+                    // The cut keeps material the replay before it lacks, so later proofs need
+                    // the history as it will be written.
+                    let remaining: Vec<u64> = after
+                        .iter()
+                        .skip(index.saturating_add(1))
+                        .flatten()
+                        .copied()
+                        .collect();
+                    let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                    replayed = replay_for(&mut replay, history, &remaining, later);
+                    step = 0;
+                }
+            }
         }
         let result_proof = history
             .features
