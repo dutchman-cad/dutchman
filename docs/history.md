@@ -1004,3 +1004,9 @@ history. A fixed constraint on a 3D sketch with stored solved geometry is report
 as not supported yet and left out; its solved curve is retained. A fixed operand
 without stored solved geometry still stops that sketch. Replay and geometry
 verification continue to apply.
+
+A first solid sweep, loft, or revolve recorded as a join with unread input targets
+creates a new body only when the shared extrusion timeline proof rules out every
+earlier possible body producer and every stored input body. Earlier shape,
+unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
+their existing handling. Section and path support and replay verification still apply.
