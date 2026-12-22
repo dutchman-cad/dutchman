@@ -9659,6 +9659,63 @@ fn placed_cylinders_and_cones_become_solidcraft_primitives() {
     );
 }
 
+/// A cylinder and a cone with the sweep `angle`, or with none stated, and the volume of each
+/// when it is whole.
+fn whole_primitives(angle: Option<f64>) -> [(Model, f64); 2] {
+    use std::f64::consts::PI;
+    [
+        (
+            json!({"kind": "cylinder", "radius": 2.5, "height": 26.0}),
+            PI * 2.5 * 2.5 * 26.0,
+        ),
+        (
+            json!({"kind": "cone", "radius1": 4.0, "radius2": 1.0, "height": 6.0}),
+            PI * 6.0 / 3.0 * (16.0 + 4.0 + 1.0),
+        ),
+    ]
+    .map(|(mut solid, volume)| {
+        if let Some(angle) = angle {
+            solid["angle"] = json!(angle);
+        }
+        (primitive_history(placed_primitive(solid)), volume)
+    })
+}
+
+#[test]
+fn a_primitive_without_a_sweep_angle_is_written_whole() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.24.1".parse().unwrap()));
+    let stated = whole_primitives(Some(std::f64::consts::TAU));
+    for ((absent, _), (full, _)) in whole_primitives(None).iter().zip(&stated) {
+        let (document, report) = convert(absent, &writer);
+        assert!(
+            history_line(&report).contains("1 of 1 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(document["features"], convert(full, &writer).0["features"]);
+    }
+}
+
+#[test]
+fn a_primitive_without_a_sweep_angle_replays_at_its_whole_volume() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let detected = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+    let cones = detected >= "0.24.1".parse().unwrap();
+    let [cylinder, cone] = whole_primitives(None);
+    for (model, expected) in std::iter::once(cylinder).chain(cones.then_some(cone)) {
+        let measured = volumes(&cli, &written(&model).0);
+        assert_eq!(measured.len(), 1, "{measured:?}");
+        assert!(
+            (measured[0] - expected).abs() < 1e-6 * expected,
+            "{measured:?}, expected {expected}"
+        );
+    }
+}
+
 /// A box (a block) of `size` along its frame's x, y and z from the frame origin, its minimum
 /// corner; `placement` gives the frame as three rows of a 3x4 transform.
 fn block(size: [f64; 3], placement: [[f64; 4]; 3]) -> Value {
