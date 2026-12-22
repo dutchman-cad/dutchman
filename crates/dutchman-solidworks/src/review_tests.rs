@@ -9,7 +9,7 @@ use dutchman_solidcraft::saved::{Finished, StepMeasure};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::tests_more::{
+use super::more_tests::{
     block, circle, finished, generated, mapped, origin, related, sketch, step,
 };
 use super::{generate, SolidWorksWriter};

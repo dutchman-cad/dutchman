@@ -324,7 +324,6 @@ Private Sub RequireFace(ByVal X As Double, ByVal Y As Double, ByVal Z As Double)
 End Sub
 
 ' Which way SolidWorks made the axis is read back, so the pattern can be turned to match.
-' Which way SolidWorks made the axis is read back, so the pattern can be turned to match.
 Private Sub PickAxis(ByVal X1 As Double, ByVal Y1 As Double, ByVal Z1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Z2 As Double, ByVal Mark As Long)
     Dim Count As Long
     Count = Part.SelectionManager.GetSelectedObjectCount2(-1)

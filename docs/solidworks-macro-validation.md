@@ -20,6 +20,11 @@ only outer boundaries are drawn for the feature; "drawn material" keeps every co
 through-all cut goes to the side its saved distance points. A chamfer or fillet with
 tangent chain off keeps to the picked edges. SolidCraft moves a hole's start along its axis
 onto the first face; the macro does not, so it stops where the saved start is on no face.
+For holes at sketch points, SolidCraft picks the side that has material, whatever the saved
+direction says. The macro drills against the sketch normal, and stops unless each start is
+on a flat face that shows the part lies that way; a part on the other side only is not
+rebuilt yet. Outlines that share a side are extruded as one outline; branching sketches with
+arcs are not supported yet.
 A pattern reads back which way SolidWorks made its axis and turns itself to match.
 
 For a saved design with its finished shape, the history ends at the first step the writer
@@ -164,6 +169,9 @@ Construction planes, 3D sketches, and construction axes the macros add are not c
 Calls these macros use that our other SolidWorks macros have not run, or whose arguments
 the authors could not check, are **unverified**; report any mismatch against them:
 
+- First to settle: `FeatureExtrusion2` and `FeatureCut3`, which every extrusion and cut
+  uses. Our other macros have run `FeatureExtrusion3` and `FeatureCut4` instead.
+- `IFace2.Normal` as the outward normal that settles which way a sketch-point hole drills.
 - A reference plane through three 3D sketch points (`InsertRefPlane` with coincident
   constraints), and `ISketch::ModelToSketchTransform` for points on it.
 - The relation names passed to `SketchAddConstraints`, dimensions from `AddDimension2`,

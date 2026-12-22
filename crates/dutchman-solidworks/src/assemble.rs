@@ -44,6 +44,7 @@ pub(crate) struct Helpers {
     plane_pick: bool,
     origin_pick: bool,
     pub(crate) on_face: bool,
+    pub(crate) entry: bool,
 }
 
 /// A macro, and what it leaves out.
@@ -62,6 +63,8 @@ pub(crate) struct State {
     names: BTreeSet<String>,
     pub(crate) made: HashMap<String, usize>,
     procedures: Vec<Procedure>,
+    /// Whole procedures a step calls ahead of its sketch.
+    pub(crate) checks: Vec<String>,
     /// For each history step written, the number of procedures up to its end.
     ends: Vec<usize>,
     /// Sketch constraints left out.
@@ -208,7 +211,7 @@ pub(crate) fn build(
             rows.len()
         ));
     }
-    let mut lowering = Lowering::new(parameters);
+    let mut lowering = Lowering::new(parameters, rows);
     let mut lowered = Vec::new();
     // Each history row's place among the lowered rows.
     let mut groups = Vec::new();
@@ -397,6 +400,7 @@ fn assemble(
         (helpers.features, features::PRELUDE),
         (helpers.pick, features::PICK_PRELUDE),
         (helpers.on_face, features::ON_FACE_PRELUDE),
+        (helpers.entry, features::ENTRY_PRELUDE),
         (helpers.fillet, features::FILLET_PRELUDE),
         (helpers.chamfer, features::CHAMFER_PRELUDE),
         (helpers.shell, features::SHELL_PRELUDE),
@@ -496,6 +500,7 @@ fn assemble(
             out.push_str("End Sub\n");
         }
     }
+    out.push_str(&state.checks.concat());
     if let Some(at) = id_at {
         history::identify(&mut out, at);
     }

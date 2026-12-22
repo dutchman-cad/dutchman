@@ -3,8 +3,8 @@ use serde_json::Value;
 
 use crate::assemble::{parts, Settings, State};
 use crate::generate::{
-    crosses, meters, radius_mm, string_variable, text, vector, AxisSpec, Extent, Plane, Procedure,
-    Side,
+    crosses, decimal, meters, radius_mm, string_variable, text, vector, AxisSpec, Extent, Plane,
+    Procedure, Side,
 };
 use crate::planes::{self, SketchPlane};
 use crate::relations::{self, Drawn};
@@ -188,6 +188,8 @@ impl State {
             self.placed.insert(axis, side);
         }
         let mut head = Vec::new();
+        let into = vector(row.get("_into"));
+        let mut checks = Vec::new();
         for start in row
             .get("_on_faces")
             .and_then(Value::as_array)
@@ -195,9 +197,32 @@ impl State {
             .unwrap_or_default()
         {
             let start = vector(Some(start)).ok_or("a hole has no start")?;
-            head.push(format!("    RequireFace {}\n", planes::model_point(start)?));
-            (self.helpers.on_face, self.helpers.pick) = (true, true);
+            let at = planes::model_point(start)?;
+            checks.push(match into {
+                Some([x, y, z]) => {
+                    self.helpers.entry = true;
+                    format!(
+                        "    RequireEntry {at}, {}, {}, {}\n",
+                        decimal(x),
+                        decimal(y),
+                        decimal(z)
+                    )
+                }
+                None => {
+                    self.helpers.on_face = true;
+                    format!("    RequireFace {at}\n")
+                }
+            });
+            self.helpers.pick = true;
         }
+        // Many holes are checked in procedures of their own, ahead of the sketch.
+        for (chunk, body) in parts(&mut checks).into_iter().enumerate() {
+            let check = format!("HoleStarts{slot}Part{}", chunk + 1);
+            head.push(format!("    {check}\n"));
+            self.checks
+                .push(format!("\nPrivate Sub {check}()\n{body}End Sub\n"));
+        }
+        head.extend(checks);
         head.push(match plane {
             SketchPlane::Origin(Plane::Front) => "    OpenSketch\n".to_owned(),
             SketchPlane::Origin(Plane::Top) => "    OpenSketchOn 2\n".to_owned(),

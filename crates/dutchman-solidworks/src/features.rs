@@ -35,6 +35,18 @@ pub(crate) fn bookkeeping(key: &str, value: &Value) -> bool {
         | "name_kept_by"
         | "body_names"
         | "requested_body_names" => true,
+        // How designs saved by older builds number and name the pieces of a split body or
+        // face, and read such names; the macro picks by position.
+        "shell_piece_order"
+        | "kernel_piece_order"
+        | "least_face_piece_order"
+        | "plain_face_names"
+        | "pattern_names_in_order" => true,
+        // Which bodies a step may change. `*` is every body, as SolidWorks' features reach; a
+        // list of names would leave bodies out.
+        "participants" => value
+            .as_array()
+            .is_some_and(|list| list.iter().all(|body| body.as_str() == Some("*"))),
         // The component a step is in, which the reader has already split the design by.
         "component" | "started_component" => true,
         // Whether the walls swept from joined curve pieces are one face each.
@@ -52,7 +64,7 @@ pub(crate) fn bookkeeping(key: &str, value: &Value) -> bool {
     }
 }
 
-fn only(row: &Value, keys: &[&str], what: &str) -> Result<(), String> {
+pub(crate) fn only(row: &Value, keys: &[&str], what: &str) -> Result<(), String> {
     let common = ["id", "name", "type", "suppressed", "_of"];
     let extra = row.as_object().and_then(|row| {
         row.iter().find(|(key, value)| {
@@ -688,6 +700,32 @@ Private Sub RequireFace(ByVal X As Double, ByVal Y As Double, ByVal Z As Double)
         Next I
     End If
     Fail "a hole does not start on a face of the part"
+End Sub
+"#;
+
+/// A hole's start, where its drill direction also has to lead into the part.
+pub(crate) const ENTRY_PRELUDE: &str = r#"
+' A hole drilling along (DX, DY, DZ) must start on a flat face that looks against it, so that
+' the part lies ahead.
+Private Sub RequireEntry(ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal DX As Double, ByVal DY As Double, ByVal DZ As Double)
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, False)
+    If Not IsEmpty(Bodies) Then
+        Dim I As Long
+        Dim J As Long
+        For I = 0 To UBound(Bodies)
+            Dim Faces As Variant
+            Faces = Bodies(I).GetFaces()
+            For J = 0 To UBound(Faces)
+                If Near(Faces(J), X, Y, Z) Then
+                    Dim Outward As Variant
+                    Outward = Faces(J).Normal
+                    If Outward(0) * DX + Outward(1) * DY + Outward(2) * DZ < -0.000001 Then Exit Sub
+                End If
+            Next J
+        Next I
+    End If
+    Fail "a hole would not drill into the part from its start"
 End Sub
 "#;
 

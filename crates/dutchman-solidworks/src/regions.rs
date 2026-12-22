@@ -10,6 +10,10 @@ use crate::generate::text;
 const MAX_CURVES: usize = 2_000;
 /// Straight pieces standing for an arc or circle when loops are compared.
 const PIECES: usize = 32;
+/// Ends this close are one corner, as SolidCraft joins them (mm).
+const JOIN_MM: f64 = 1e-4;
+/// Sketches with more points than this are not split into regions.
+const MAX_POINTS: usize = 10_000;
 
 fn refused() -> String {
     "extrusions of selected sketch regions are not supported yet in SolidWorks output".to_owned()
@@ -70,15 +74,35 @@ struct Curve {
     outline: Vec<(f64, f64)>,
 }
 
+fn position(point: &Value) -> Option<(f64, f64)> {
+    let pos = point.get("pos")?.as_array()?;
+    Some((pos.first()?.as_f64()?, pos.get(1)?.as_f64()?))
+}
+
+/// For each point, the first point within the join distance of it, or itself.
+fn joints(points: &[(f64, f64)]) -> Option<Vec<usize>> {
+    if points.len() > MAX_POINTS {
+        return None;
+    }
+    let mut joints: Vec<usize> = Vec::with_capacity(points.len());
+    for (index, &(x, y)) in points.iter().enumerate() {
+        let near = points
+            .iter()
+            .take(index)
+            .position(|&(u, v)| (u - x).hypot(v - y) <= JOIN_MM);
+        let joint = near.and_then(|near| joints.get(near).copied());
+        joints.push(joint.unwrap_or(index));
+    }
+    Some(joints)
+}
+
 fn loops(geometry: &Value) -> Option<Vec<Loop>> {
     let list = |key: &str| geometry.get(key).and_then(Value::as_array);
     let points: Vec<(f64, f64)> = list("points")?
         .iter()
-        .map(|point| -> Option<(f64, f64)> {
-            let pos = point.get("pos")?.as_array()?;
-            Some((pos.first()?.as_f64()?, pos.get(1)?.as_f64()?))
-        })
+        .map(position)
         .collect::<Option<_>>()?;
+    let joints = joints(&points)?;
     let mut curves = Vec::new();
     for (index, curve) in list("curves")?.iter().enumerate() {
         if curve.get("construction").and_then(Value::as_bool) == Some(true) {
@@ -86,7 +110,7 @@ fn loops(geometry: &Value) -> Option<Vec<Loop>> {
         }
         let at = |key: &str| -> Option<(usize, (f64, f64))> {
             let point = usize::try_from(curve.get(key)?.as_u64()?).ok()?;
-            Some((point, *points.get(point)?))
+            Some((*joints.get(point)?, *points.get(point)?))
         };
         let id = id_text(curve.get("id")?);
         let round = |center: (f64, f64), radius: f64, from: f64, sweep: f64| {
@@ -103,6 +127,10 @@ fn loops(geometry: &Value) -> Option<Vec<Loop>> {
         let (ends, outline) = match text(curve, "type")? {
             "line" => {
                 let ((a, p), (b, q)) = (at("a")?, at("b")?);
+                // A line shorter than the join distance bounds nothing.
+                if a == b {
+                    continue;
+                }
                 (Some((a, b)), vec![p, q])
             }
             "circle" => {
@@ -182,14 +210,16 @@ fn loops(geometry: &Value) -> Option<Vec<Loop>> {
             .dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9);
         out.push(one);
     }
-    for (number, one) in out.iter().enumerate() {
-        for other in out.iter().skip(number + 1) {
-            if edges(&one.outline).any(|a| edges(&other.outline).any(|b| cross_inside(a, b))) {
-                return None;
-            }
-        }
-    }
-    Some(out)
+    (!any_cross(&out)).then_some(out)
+}
+
+/// Whether the outlines of two loops cross.
+fn any_cross(loops: &[Loop]) -> bool {
+    loops.iter().enumerate().any(|(number, one)| {
+        loops.iter().skip(number + 1).any(|other| {
+            edges(&one.outline).any(|a| edges(&other.outline).any(|b| cross_inside(a, b)))
+        })
+    })
 }
 
 /// The curves of the loops no other loop holds, or `None` when no loop is inside another, so
@@ -199,11 +229,16 @@ fn outer_boundaries(geometry: &Value) -> Result<Option<BTreeSet<usize>>, String>
         "extrusions of all regions of a sketch whose curves cross or branch are not supported yet in SolidWorks output"
             .to_owned()
     };
-    let loops = loops(&without_dangling(geometry)).ok_or_else(why)?;
+    let geometry = without_dangling(geometry);
+    let (loops, branched) = match loops(&geometry) {
+        Some(loops) => (loops, false),
+        None => (shared_outlines(&geometry).ok_or_else(why)?, true),
+    };
     let outer: Vec<bool> = (0..loops.len())
         .map(|number| parent(&loops, number).is_none())
         .collect();
-    if outer.iter().all(|outer| *outer) {
+    // Curves shared between outlines are never kept, so a branched sketch is always copied.
+    if !branched && outer.iter().all(|outer| *outer) {
         return Ok(None);
     }
     Ok(Some(
@@ -216,20 +251,200 @@ fn outer_boundaries(geometry: &Value) -> Result<Option<BTreeSet<usize>>, String>
     ))
 }
 
+/// The outline around each group of lines that share corners, for a sketch of lines and
+/// circles whose lines branch, such as two rectangles with a common side: every region is
+/// extruded, so what is left is that outline. `None` for arcs, lines that cross or end on one
+/// another's middle, lines drawn twice, and groups joined by a single line.
+fn shared_outlines(geometry: &Value) -> Option<Vec<Loop>> {
+    let points: Vec<(f64, f64)> = geometry
+        .get("points")?
+        .as_array()?
+        .iter()
+        .map(position)
+        .collect::<Option<_>>()?;
+    let joints = joints(&points)?;
+    let at = |index: usize| points.get(index).copied();
+    let mut lines: Vec<(usize, usize, usize, String)> = Vec::new();
+    let mut circles = Vec::new();
+    for (index, curve) in geometry.get("curves")?.as_array()?.iter().enumerate() {
+        if curve.get("construction").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let end = |key: &str| {
+            let point = usize::try_from(curve.get(key)?.as_u64()?).ok()?;
+            joints.get(point).copied()
+        };
+        match text(curve, "type")? {
+            "line" => {
+                let (a, b) = (end("a")?, end("b")?);
+                if a != b {
+                    lines.push((index, a, b, id_text(curve.get("id")?)));
+                }
+            }
+            "circle" => circles.push(curve.clone()),
+            _ => return None,
+        }
+    }
+    if lines.len() > MAX_CURVES {
+        return None;
+    }
+    // The circles are loops of their own, found as in any sketch.
+    let mut out = if circles.is_empty() {
+        Vec::new()
+    } else {
+        let numbers: Vec<usize> = geometry
+            .get("curves")?
+            .as_array()?
+            .iter()
+            .enumerate()
+            .filter(|(_, curve)| {
+                text(curve, "type") == Some("circle")
+                    && curve.get("construction").and_then(Value::as_bool) != Some(true)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let mut alone = geometry.clone();
+        alone
+            .as_object_mut()?
+            .insert("curves".to_owned(), Value::Array(circles));
+        let mut found = loops(&alone)?;
+        for one in &mut found {
+            for curve in &mut one.curves {
+                *curve = *numbers.get(*curve)?;
+            }
+        }
+        found
+    };
+    for (number, &(_, a, b, _)) in lines.iter().enumerate() {
+        let (p, q) = (at(a)?, at(b)?);
+        let twice = lines
+            .iter()
+            .skip(number + 1)
+            .any(|&(_, c, d, _)| (c, d) == (a, b) || (c, d) == (b, a));
+        let crossed = lines.iter().skip(number + 1).any(|&(_, c, d, _)| {
+            at(c)
+                .zip(at(d))
+                .is_some_and(|other| cross_inside((p, q), other))
+        });
+        let touched = lines
+            .iter()
+            .flat_map(|&(_, c, d, _)| [c, d])
+            .filter(|&c| c != a && c != b)
+            .any(|c| {
+                at(c).is_some_and(|r| {
+                    let via = (r.0 - p.0).hypot(r.1 - p.1) + (q.0 - r.0).hypot(q.1 - r.1);
+                    via - (q.0 - p.0).hypot(q.1 - p.1) < 1e-9
+                })
+            });
+        if twice || crossed || touched {
+            return None;
+        }
+    }
+    let angle = |from: usize, to: usize| -> Option<f64> {
+        let (p, q) = (at(from)?, at(to)?);
+        Some((q.1 - p.1).atan2(q.0 - p.0))
+    };
+    let neighbors = |of: usize| {
+        lines
+            .iter()
+            .enumerate()
+            .filter_map(move |(line, &(_, a, b, _))| {
+                (a == of)
+                    .then_some((line, b))
+                    .or_else(|| (b == of).then_some((line, a)))
+            })
+    };
+    let mut corners: Vec<usize> = lines.iter().flat_map(|&(_, a, b, _)| [a, b]).collect();
+    corners.sort_by(|&a, &b| {
+        let key = |corner| at(corner).unwrap_or_default();
+        key(a)
+            .0
+            .total_cmp(&key(b).0)
+            .then(key(a).1.total_cmp(&key(b).1))
+    });
+    let mut seen = BTreeSet::new();
+    for start in corners {
+        if seen.contains(&start) {
+            continue;
+        }
+        // Walk around the outside, counterclockwise from the leftmost corner: at each corner,
+        // take the first line counterclockwise from the one walked in on.
+        let first = neighbors(start)
+            .min_by(|a, b| {
+                let key = |to| angle(start, to).unwrap_or_default();
+                key(a.1).total_cmp(&key(b.1))
+            })?
+            .1;
+        let mut one = Loop {
+            curves: Vec::new(),
+            ids: BTreeSet::new(),
+            outline: Vec::new(),
+        };
+        let (mut from, mut to) = (start, first);
+        loop {
+            let (curve, _, _, id) = lines
+                .iter()
+                .find(|&&(_, a, b, _)| (a, b) == (from, to) || (a, b) == (to, from))?;
+            if !one.ids.insert(id.clone()) {
+                return None;
+            }
+            one.curves.push(*curve);
+            one.outline.push(at(from)?);
+            let back = angle(to, from)?;
+            let turn = |next: usize| {
+                let turned =
+                    (angle(to, next).unwrap_or(back) - back).rem_euclid(std::f64::consts::TAU);
+                if turned < 1e-9 {
+                    std::f64::consts::TAU
+                } else {
+                    turned
+                }
+            };
+            let next = neighbors(to)
+                .min_by(|a, b| turn(a.1).total_cmp(&turn(b.1)))?
+                .1;
+            (from, to) = (to, next);
+            if (from, to) == (start, first) {
+                break;
+            }
+        }
+        // Everything connected to this outline belongs to it.
+        let mut waiting = vec![start];
+        while let Some(corner) = waiting.pop() {
+            if seen.insert(corner) {
+                waiting.extend(neighbors(corner).map(|(_, next)| next));
+            }
+        }
+        out.push(one);
+    }
+    (!any_cross(&out)).then_some(out)
+}
+
 /// `geometry` with the lines and arcs that bound nothing marked as construction: an end of
 /// theirs meets no other curve. Indices stay as they are.
 fn without_dangling(geometry: &Value) -> Value {
     let mut geometry = geometry.clone();
+    let points: Option<Vec<(f64, f64)>> = geometry
+        .get("points")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().map(position).collect());
+    let Some(joints) = points.and_then(|points| joints(&points)) else {
+        return geometry;
+    };
     let Some(curves) = geometry.get_mut("curves").and_then(Value::as_array_mut) else {
         return geometry;
     };
     let solid = |curve: &Value| curve.get("construction").and_then(Value::as_bool) != Some(true);
-    let ends = |curve: &Value| -> Option<[u64; 2]> {
-        let (a, b) = (curve.get("a")?.as_u64()?, curve.get("b")?.as_u64()?);
+    let ends = |curve: &Value| -> Option<[usize; 2]> {
+        let end = |key: &str| {
+            let index = usize::try_from(curve.get(key)?.as_u64()?).ok()?;
+            joints.get(index).copied()
+        };
+        let (a, b) = (end("a")?, end("b")?);
         (a != b).then_some([a, b])
     };
     loop {
-        let mut uses: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut uses: BTreeMap<usize, usize> = BTreeMap::new();
         for curve in curves.iter().filter(|curve| solid(curve)) {
             for end in ends(curve).into_iter().flatten() {
                 *uses.entry(end).or_default() += 1;

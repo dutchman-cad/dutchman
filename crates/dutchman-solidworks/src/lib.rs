@@ -264,8 +264,10 @@ impl Writer for SolidWorksWriter {
 }
 
 #[cfg(test)]
+mod more_tests;
+#[cfg(test)]
+mod review_tests;
+#[cfg(test)]
+mod saved_tests;
+#[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tests_more;
-#[cfg(test)]
-mod tests_review;

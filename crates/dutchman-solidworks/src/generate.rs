@@ -532,7 +532,7 @@ pub(crate) fn string_variable(variable: &str, value: &str) -> String {
     if chars.is_empty() {
         let _ = writeln!(out, "    {variable} = \"\"");
     }
-    for (index, chunk) in chars.chunks(32).enumerate() {
+    for (index, chunk) in pieces(&chars).into_iter().enumerate() {
         if index == 0 {
             let _ = write!(out, "    {variable} = ");
         } else {
@@ -540,6 +540,35 @@ pub(crate) fn string_variable(variable: &str, value: &str) -> String {
         }
         out.push_str(&quoted(chunk));
         out.push('\n');
+    }
+    out
+}
+
+/// `chars` cut into pieces of at most 32 characters whose VBA spelling also fits a line: VBA
+/// takes 1023 characters a line, and a character outside printable ASCII takes many.
+fn pieces(chars: &[char]) -> Vec<&[char]> {
+    const MAX_SPELLED: usize = 900;
+    let spelled = |c: char| match c {
+        '"' => 2,
+        ' '..='~' => 1,
+        // `" & ChrW(65535) & "` for each UTF-16 unit.
+        other => 19 * other.len_utf16(),
+    };
+    let mut out = Vec::new();
+    let mut rest = chars;
+    while !rest.is_empty() {
+        let mut length = 0;
+        let cut = rest
+            .iter()
+            .take(32)
+            .take_while(|&&c| {
+                length += spelled(c);
+                length <= MAX_SPELLED
+            })
+            .count();
+        let (piece, after) = rest.split_at(cut.max(1).min(rest.len()));
+        out.push(piece);
+        rest = after;
     }
     out
 }

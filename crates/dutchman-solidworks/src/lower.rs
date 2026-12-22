@@ -1,11 +1,12 @@
 //! Steps written as other steps: selected regions and start offsets as a copy of the sketch,
 //! primitives as sketches with extrusions or revolves, and holes as plain and revolved cuts.
 //! Every row made here carries `_of`, the name of the step it stands for.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{json, Value};
 
 use crate::expr;
+use crate::features::only;
 use crate::generate::{decimal, quantity, text, vector};
 use crate::planes::{along, axes_for, coordinates, cross, dot, frame, unit, Frame};
 use crate::regions;
@@ -19,6 +20,20 @@ pub(crate) struct Lowering<'a> {
     /// The sketch rows seen so far, by id.
     sketches: HashMap<String, Value>,
     made: usize,
+    /// Names in use, in lower case, as SolidWorks compares them.
+    taken: BTreeSet<String>,
+}
+
+/// Refuses a setting of `row` that the steps written in its place would drop. `false` and an
+/// empty list are a setting left unset.
+fn settings(row: &Value, keys: &[&str], what: &str) -> Result<(), String> {
+    let mut row = row.clone();
+    if let Some(row) = row.as_object_mut() {
+        row.retain(|_, value| {
+            value.as_bool() != Some(false) && value.as_array().is_none_or(|list| !list.is_empty())
+        });
+    }
+    only(&row, keys, what)
 }
 
 /// A sketch of points, lines, circles and arcs being put together.
@@ -62,12 +77,28 @@ impl Drawing {
 }
 
 impl<'a> Lowering<'a> {
-    pub(crate) fn new(parameters: &'a BTreeMap<String, String>) -> Self {
+    pub(crate) fn new(parameters: &'a BTreeMap<String, String>, rows: &[Value]) -> Self {
         Self {
             parameters,
             sketches: HashMap::new(),
             made: 0,
+            taken: rows
+                .iter()
+                .filter_map(|row| text(row, "name"))
+                .map(str::to_lowercase)
+                .collect(),
         }
+    }
+
+    /// `wanted`, or the next name like it that no step and no made sketch or feature has.
+    fn unused(&mut self, wanted: String) -> String {
+        let mut name = wanted.clone();
+        let mut number = 1_usize;
+        while !self.taken.insert(name.to_lowercase()) {
+            number += 1;
+            name = format!("{wanted} ({number})");
+        }
+        name
     }
 
     fn size(&self, row: &Value, key: &str, what: &str) -> Result<f64, String> {
@@ -116,6 +147,7 @@ impl<'a> Lowering<'a> {
         } else {
             format!("{of} sketch {number}")
         };
+        let name = self.unused(name);
         let row = json!({"id": id, "name": name, "type": "sketch", "plane": plane,
             "sketch": geometry, "_of": of});
         (row, id)
@@ -153,6 +185,7 @@ impl<'a> Lowering<'a> {
     /// An extrusion or revolve of selected regions, or an extrusion that starts off its sketch
     /// plane, takes a copy of the sketch instead.
     fn profiled(&mut self, row: &Value, name: &str) -> Result<Vec<Value>, String> {
+        let row = &self.axis_resolved(row)?;
         let same = vec![row.clone()];
         let Some(source) = row
             .get("sketch")
@@ -235,6 +268,51 @@ impl<'a> Lowering<'a> {
         Ok(vec![sketch, feature])
     }
 
+    /// A revolve about a line of another sketch turns about that line in model space. Curve
+    /// ids repeat between sketches, so the id alone would name a line of the profile's sketch.
+    fn axis_resolved(&self, row: &Value) -> Result<Value, String> {
+        let Some(axis) = row.get("axis").filter(|axis| {
+            text(axis, "type") == Some("sketch_line")
+                && axis
+                    .get("sketch")
+                    .is_some_and(|owner| !owner.is_null() && Some(owner) != row.get("sketch"))
+        }) else {
+            return Ok(row.clone());
+        };
+        let (origin, dir) = self
+            .line_of(axis)
+            .ok_or_else(|| unsupported("revolves about this line of another sketch"))?;
+        let mut row = row.clone();
+        if let Some(row) = row.as_object_mut() {
+            row.insert(
+                "axis".to_owned(),
+                json!({"type": "line", "origin": origin, "dir": dir}),
+            );
+        }
+        Ok(row)
+    }
+
+    /// The start and direction in model space of the sketch line `axis` names.
+    fn line_of(&self, axis: &Value) -> Option<([f64; 3], [f64; 3])> {
+        let source = self.sketches.get(&axis.get("sketch")?.to_string())?;
+        let plane = frame(source.get("plane"), self.parameters).ok()?;
+        let geometry = source.get("sketch")?;
+        let line = geometry
+            .get("curves")?
+            .as_array()?
+            .iter()
+            .find(|curve| curve.get("id") == axis.get("curve"))
+            .filter(|curve| text(curve, "type") == Some("line"))?;
+        let end = |key: &str| -> Option<[f64; 3]> {
+            let index = usize::try_from(line.get(key)?.as_u64()?).ok()?;
+            let pos = geometry.get("points")?.as_array()?.get(index)?.get("pos")?;
+            let pos = pos.as_array()?;
+            Some(plane.point((pos.first()?.as_f64()?, pos.get(1)?.as_f64()?)))
+        };
+        let origin = end("a")?;
+        Some((origin, along(end("b")?, origin, -1.0)))
+    }
+
     fn operation(row: &Value) -> Value {
         row.get("operation")
             .filter(|operation| !operation.is_null())
@@ -263,10 +341,14 @@ impl<'a> Lowering<'a> {
         };
         let mut feature = json!({"id": self.id(), "name": label, "type": "extrude",
             "sketch": sketch, "extent": extent, "operation": Self::operation(row), "_of": name});
+        Self::keep_body_names(row, &mut feature);
+        Ok(feature)
+    }
+
+    fn keep_body_names(row: &Value, feature: &mut Value) {
         if let (Some(names), Some(feature)) = (row.get("body_names"), feature.as_object_mut()) {
             feature.insert("body_names".to_owned(), names.clone());
         }
-        Ok(feature)
     }
 
     fn revolution(
@@ -287,6 +369,18 @@ impl<'a> Lowering<'a> {
         if row.get("turn").is_some_and(|turn| !turn.is_null()) {
             return Err(unsupported("turned boxes"));
         }
+        settings(
+            row,
+            &[
+                "corner",
+                "length",
+                "width",
+                "height",
+                "operation",
+                "centred",
+            ],
+            "boxes",
+        )?;
         let [x, y, z] =
             coordinates(row.get("corner"), self.parameters).ok_or_else(|| unsupported(what))?;
         let length = self.size(row, "length", what)?;
@@ -320,6 +414,11 @@ impl<'a> Lowering<'a> {
 
     fn cylinder(&mut self, row: &Value, name: &str) -> Result<Vec<Value>, String> {
         let what = "cylinders with these settings";
+        settings(
+            row,
+            &["base", "axis", "radius", "height", "operation"],
+            "cylinders",
+        )?;
         let base =
             coordinates(row.get("base"), self.parameters).ok_or_else(|| unsupported(what))?;
         let axis = match row.get("axis") {
@@ -349,6 +448,7 @@ impl<'a> Lowering<'a> {
 
     fn sphere(&mut self, row: &Value, name: &str) -> Result<Vec<Value>, String> {
         let what = "spheres with these settings";
+        settings(row, &["center", "radius", "operation"], "spheres")?;
         let center =
             coordinates(row.get("center"), self.parameters).ok_or_else(|| unsupported(what))?;
         let radius = self.positive(row, "radius", what)?;
@@ -366,12 +466,14 @@ impl<'a> Lowering<'a> {
             sketch.insert("_one_side".to_owned(), Value::Bool(true));
         }
         let axis = json!({"type": "sketch_line", "curve": line});
-        let feature = self.revolution(name, name.to_owned(), id, axis, Self::operation(row));
+        let mut feature = self.revolution(name, name.to_owned(), id, axis, Self::operation(row));
+        Self::keep_body_names(row, &mut feature);
         Ok(vec![sketch, feature])
     }
 
     fn torus(&mut self, row: &Value, name: &str) -> Result<Vec<Value>, String> {
         let what = "tori with these settings";
+        settings(row, &["center", "major", "minor", "operation"], "tori")?;
         let center =
             coordinates(row.get("center"), self.parameters).ok_or_else(|| unsupported(what))?;
         let major = self.positive(row, "major", what)?;
@@ -383,7 +485,8 @@ impl<'a> Lowering<'a> {
         drawing.circle(major, 0.0, minor);
         let (sketch, id) = self.drawn(name, 1, Self::upright(center), drawing);
         let axis = json!({"type": "line", "origin": center, "dir": [0.0, 0.0, 1.0]});
-        let feature = self.revolution(name, name.to_owned(), id, axis, Self::operation(row));
+        let mut feature = self.revolution(name, name.to_owned(), id, axis, Self::operation(row));
+        Self::keep_body_names(row, &mut feature);
         Ok(vec![sketch, feature])
     }
 
@@ -410,25 +513,38 @@ impl<'a> Lowering<'a> {
             .collect()
     }
 
+    fn sketch_normal(&self, points: &Value) -> Option<[f64; 3]> {
+        let sketch = self.sketches.get(&points.get("sketch")?.to_string())?;
+        unit(frame(sketch.get("plane"), self.parameters).ok()?.normal())
+    }
+
     fn hole(&mut self, row: &Value, name: &str) -> Result<Vec<Value>, String> {
         let what = "holes with these settings";
-        for key in [
-            "modeled",
-            "far",
-            "hardware",
-            "references",
-            "from_position",
-            "position_in_component",
-            "to_ref",
-        ] {
-            let set = match row.get(key) {
-                None | Some(Value::Null | Value::Bool(false)) => false,
-                Some(Value::Array(list)) => !list.is_empty(),
-                Some(_) => true,
-            };
-            if set {
-                return Err(unsupported(what));
-            }
+        // The macro requires each start to be on a face. From there, where the depths are
+        // measured (`measure_from`) and how a point inside a body starts (`old_surface_start`)
+        // make no difference. `mirror_outward` is settled by the check of the drill side.
+        settings(
+            row,
+            &[
+                "diameter",
+                "direction",
+                "hole",
+                "position",
+                "at",
+                "points",
+                "depth",
+                "to",
+                "measure_from",
+                "old_surface_start",
+                "mirror_outward",
+            ],
+            "holes",
+        )?;
+        if !matches!(
+            text(row, "measure_from"),
+            None | Some("entry_face" | "position")
+        ) {
+            return Err(unsupported("holes measured from there"));
         }
         let kind = row
             .get("hole")
@@ -439,9 +555,21 @@ impl<'a> Lowering<'a> {
         }
         let diameter = self.positive(row, "diameter", what)?;
         let radius = diameter / 2.0;
-        let direction = vector(row.get("direction"))
-            .and_then(unit)
-            .ok_or_else(|| unsupported("holes without a direction"))?;
+        // At the points of a sketch (not a Single hole), SolidCraft ignores the saved direction
+        // and drills toward the material: against the sketch normal whenever that side has any.
+        // The macro takes that side, and stops where a start does not prove it.
+        let spots = row
+            .get("points")
+            .filter(|p| !p.is_null() && p.get("single").and_then(Value::as_bool) != Some(true));
+        let direction = match spots {
+            Some(points) => self
+                .sketch_normal(points)
+                .map(|normal| normal.map(|part| 0.0 - part)),
+            None => vector(row.get("direction")).and_then(unit),
+        }
+        .ok_or_else(|| unsupported("holes without a direction"))?;
+        let entry =
+            spots.is_some() || row.get("mirror_outward").and_then(Value::as_bool) == Some(true);
         let centers = match row.get("points").filter(|p| !p.is_null()) {
             Some(points) => self.hole_points(points).ok_or_else(|| unsupported(what))?,
             None => {
@@ -519,7 +647,7 @@ impl<'a> Lowering<'a> {
                 let (sketch, id) = self.drawn(name, sketches, face, drawing);
                 out.push(sketch);
                 let expression = kind.get("cb_depth").cloned().unwrap_or(json!(deep));
-                let label = format!("{name} counterbore");
+                let label = self.unused(format!("{name} counterbore"));
                 out.push(self.extrusion(name, label, id, &expression, &cut)?);
             }
             "countersink" => {
@@ -541,7 +669,7 @@ impl<'a> Lowering<'a> {
                 profile.push((0.0, end));
                 for (number, &center) in centers.iter().enumerate() {
                     sketches += 1;
-                    let label = format!("{name} countersink {}", number + 1);
+                    let label = self.unused(format!("{name} countersink {}", number + 1));
                     out.extend(self.turned(name, sketches, label, center, x, direction, &profile));
                 }
             }
@@ -561,7 +689,7 @@ impl<'a> Lowering<'a> {
                 ];
                 for (number, &center) in centers.iter().enumerate() {
                     sketches += 1;
-                    let label = format!("{name} point {}", number + 1);
+                    let label = self.unused(format!("{name} point {}", number + 1));
                     out.extend(self.turned(name, sketches, label, center, x, direction, &profile));
                 }
             }
@@ -569,6 +697,9 @@ impl<'a> Lowering<'a> {
         // The macro checks that each hole starts on a face before cutting.
         if let Some(first) = out.first_mut().and_then(Value::as_object_mut) {
             first.insert("_on_faces".to_owned(), json!(centers));
+            if entry {
+                first.insert("_into".to_owned(), json!(direction));
+            }
         }
         Ok(out)
     }
