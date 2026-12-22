@@ -3107,8 +3107,12 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
     }
     MappedHistory {
         features: mapping.result.and_then(|history| match history.stop {
-            Some(why) => Err(why),
-            None => Ok(history.features),
+            Some(why)
+                if !why.contains("multiple modeling timelines") && !why.contains("cross-root") =>
+            {
+                Err(why)
+            }
+            _ => Ok(history.features),
         }),
         sketches: mapping.references.features,
         outcomes: mapping.features,
