@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 use super::json::{kind, literal, payload, vector, xyz};
 use super::ops::{carrier, refuse_stated};
 use super::parameters::Binder;
+use super::pick::{states_only, NAME_AND_WITNESS};
 use super::sketch::Sketches;
 use super::Plan;
 
@@ -454,7 +455,7 @@ fn points(
     let mut entities = Vec::new();
     let mut whole = false;
     for pick in picks {
-        if !pick.as_object().is_some_and(|pick| pick.len() == 1) {
+        if !states_only(pick, NAME_AND_WITNESS) {
             return Err(
                 "a point pick states more than its target, which is not projected yet".to_owned(),
             );
