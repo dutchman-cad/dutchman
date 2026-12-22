@@ -72,7 +72,14 @@ pub(super) fn project(
         row.insert("prove_design_entry".to_owned(), json!(true));
     }
     if infer_body {
-        row.insert("infer_target_body".to_owned(), json!(true));
+        if let Some(Ok(body)) = plan.hole_targets.get(feature) {
+            row.insert(
+                "targets".to_owned(),
+                json!({"kind":"bodies","value":[body]}),
+            );
+        } else {
+            row.insert("infer_target_body".to_owned(), json!(true));
+        }
     }
     if infer_target {
         row.insert("infer_target_face".to_owned(), json!(true));
@@ -1051,6 +1058,11 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
     }
     match state.get("bodies").and_then(Value::as_array).map(Vec::as_slice) {
         Some([body]) if body.is_string() => Ok(true),
+        Some(bodies) if bodies.len() > 1 => {
+            plan.hole_targets.get(feature)
+                .ok_or_else(|| "its input or output state is missing".to_owned())?
+                .as_ref().map(|_| true).map_err(|reason| format!("its target body is not stated in the file; {reason}"))
+        }
         _ => Err("its target body is not stated in the file; exactly one body must exist before the hole".into()),
     }
 }

@@ -430,6 +430,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    // The first lookup of the input index: every state is collected by now.
+    plan.collect_hole_proofs(&outputs_index);
     // Read from the states themselves: a state too large to sample has no topology row,
     // and still holds its bodies.
     plan.stored_inputs = plan
@@ -704,6 +706,8 @@ struct Plan {
     /// lookup, after every state is collected.
     input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
     proven_joins: BTreeMap<String, String>,
+    /// The one body each hole with unread targets changes among several, or why none is proven.
+    hole_targets: BTreeMap<String, Result<String, String>>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
     /// What each of those features can have made when its own result does not tell.
@@ -730,6 +734,37 @@ struct Plan {
 }
 
 impl Plan {
+    fn collect_hole_proofs(&mut self, index: &states::StateIndex<'_>) {
+        let unread = serde_json::json!({
+            "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
+        });
+        self.hole_targets = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features.get(*id).is_some_and(|feature| {
+                    feature
+                        .pointer("/definition/operation/kind")
+                        .and_then(Value::as_str)
+                        == Some("hole")
+                        && feature.pointer("/definition/operation/value/targets") == Some(&unread)
+                })
+            })
+            .filter(|id| {
+                // A pinned selection's state is not the hole's own input.
+                self.input_states(id).any(|state| {
+                    state.get("selection_at").is_none()
+                        && state
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(|bodies| bodies.len() > 1)
+                })
+            })
+            .map(|id| (id.clone(), index.unique_hole_target(id)))
+            .collect();
+    }
+
     fn collect_join_proofs(&mut self, index: &states::StateIndex<'_>) {
         self.proven_joins = self
             .order
@@ -928,6 +963,7 @@ impl Plan {
             after_possible_body,
             input_index: OnceCell::new(),
             proven_joins: BTreeMap::new(),
+            hole_targets: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             target_windows: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
