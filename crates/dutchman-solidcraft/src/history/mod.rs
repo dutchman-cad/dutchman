@@ -62,6 +62,9 @@ const IR_VERSIONS: [&str; 6] = ["6", "7", "8", "9", "10", "11"];
 pub(crate) const AFTER_BLOCKER: &str =
     "after the first blocking feature; kept in the imported final shape";
 
+/// Where a history cut short on request stops, read as "history stopped at ...".
+const CUT_STOP: &str = "the feature where its history was cut on request";
+
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
@@ -233,7 +236,6 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let ir = &ctx.source?.ir;
     let id = feature.get("id")?.as_str()?;
-    let limits = cadmpeg_core::decode::ResourceLimits::default();
     if ir.design.evaluations.len() > 100_000 {
         return None;
     }
@@ -266,7 +268,7 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     ) {
         return None;
     }
-    let state = ir.resolved_evaluation_state(&evaluation.id, &limits).ok()?;
+    let state = ctx.states()?.resolved_state(evaluation)?;
     let topology = state.records();
     if [
         topology.points.len(),
@@ -831,6 +833,36 @@ impl History {
                 }
             }
         }
+    }
+
+    /// Keep a multi-root original distinct from the editable prefix's body names.
+    pub(crate) fn namespace_import_bodies(&mut self, document: &str) {
+        let rename = |name: &str| format!("{document} ({name})");
+        for feature in &mut self.features {
+            if let Some(names) = feature.get_mut("body_names").and_then(Value::as_array_mut) {
+                for name in names {
+                    if let Some(old) = name.as_str() {
+                        *name = Value::String(rename(old));
+                    }
+                }
+            }
+        }
+        self.looks = std::mem::take(&mut self.looks)
+            .into_iter()
+            .map(|(name, look)| (rename(&name), look))
+            .collect();
+        for name in &mut self.hidden_bodies {
+            *name = rename(name);
+        }
+        for face in &mut self.face_looks {
+            if let Some(name) = face.get_mut("body") {
+                if let Some(old) = name.as_str() {
+                    *name = Value::String(rename(old));
+                }
+            }
+        }
+        // The new names are explicit; they must not be removed as STEP defaults.
+        self.default_bodies.clear();
     }
 
     pub(crate) fn import_body_names(&self) -> Option<&Value> {
@@ -2141,6 +2173,12 @@ fn map_into(
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
+    // A history cut short on request (`--stop-at-feature`) still carries the finished design's
+    // stored shape. No feature it keeps is the source's last, so none is checked against it:
+    // the kept prefix stops there, and the rest is that stored shape.
+    let cut = source_losses
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(dutchman_core::HISTORY_CUT));
     let rollback = rollback_position(&ctx, &features);
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
@@ -2155,6 +2193,7 @@ fn map_into(
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature))
     });
+    let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
     // added after the timeline, below.
@@ -2777,7 +2816,7 @@ fn map_into(
             }
         }));
     }
-    history.stop = blocked;
+    history.stop = blocked.or_else(|| cut.then(|| CUT_STOP.to_owned()));
     history.params = params;
     params::unsigned_dimensions(&mut history, &ctx);
     let mut appearance_report = Report::default();
@@ -4140,6 +4179,7 @@ fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         return;
     }
     let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let mut resolver = ir.evaluation_resolver();
     for feature in features {
         let Some(id) = feature.get("id").and_then(Value::as_str) else {
             continue;
@@ -4230,8 +4270,8 @@ fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
             continue;
         }
         let (Ok(input), Ok(output)) = (
-            ir.resolved_evaluation_state(&input.id, &limits),
-            ir.resolved_evaluation_state(&output.id, &limits),
+            resolver.resolve(&input.id, &limits),
+            resolver.resolve(&output.id, &limits),
         ) else {
             continue;
         };
@@ -4309,6 +4349,7 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
         return None;
     }
     let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let mut resolver = ir.evaluation_resolver();
     for base in features.iter().filter(|base| {
         operation_kind(base) == Some("base_feature")
             && base.get("suppressed").and_then(Value::as_bool) != Some(true)
@@ -4391,7 +4432,7 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
         {
             continue;
         }
-        let Ok(state) = ir.resolved_evaluation_state(&cache.id, &limits) else {
+        let Ok(state) = resolver.resolve(&cache.id, &limits) else {
             continue;
         };
         if !serde_json::to_value(state.records()).is_ok_and(|records| records == final_geometry) {
@@ -4457,6 +4498,7 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
 fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let mut resolver = ir.evaluation_resolver();
     if ir.design.evaluations.len() > 100_000 {
         return;
     }
@@ -4497,7 +4539,7 @@ fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         {
             continue;
         }
-        let Ok(state) = ir.resolved_evaluation_state(&evaluation.id, &limits) else {
+        let Ok(state) = resolver.resolve(&evaluation.id, &limits) else {
             continue;
         };
         if let [body] = state.records().bodies.as_slice() {
@@ -6708,5 +6750,35 @@ mod tests {
             Ok(true)
         );
         assert!(history.features[0].get("flip").is_none());
+    }
+}
+
+#[cfg(test)]
+mod original_root_names {
+    use super::*;
+
+    #[test]
+    fn freecad_multi_root_original_names_keep_appearance_bindings() {
+        let mut looks = History {
+            features: vec![serde_json::json!({"body_names":["First", "Second"]})],
+            looks: BTreeMap::from([("First".into(), serde_json::json!({"color":[1,2,3]}))]),
+            face_looks: vec![serde_json::json!({"body":"Second","color":[4,5,6]})],
+            hidden_bodies: vec!["Second".into()],
+            ..History::default()
+        };
+        looks.namespace_import_bodies("Assembly part");
+        assert_eq!(
+            looks.import_body_names(),
+            Some(&serde_json::json!([
+                "Assembly part (First)",
+                "Assembly part (Second)"
+            ]))
+        );
+        assert!(looks.looks.contains_key("Assembly part (First)"));
+        assert_eq!(
+            looks.face_looks.first().unwrap()["body"],
+            "Assembly part (Second)"
+        );
+        assert_eq!(looks.hidden_bodies, ["Assembly part (Second)"]);
     }
 }

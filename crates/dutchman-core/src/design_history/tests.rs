@@ -1830,6 +1830,59 @@ fn independent_modeling_roots_keep_the_primary_prefix() {
 }
 
 #[test]
+fn freecad_imported_roots_keep_independent_sketch_owners() {
+    let mut wire = independent_modeling_roots();
+    let sketch = feature_id(3);
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":sketch,"definition":{"operation":{"kind":"sketch","value":{}}}
+        }));
+    wire["design"]["containers"][1]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":sketch}));
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(order.members.contains(&sketch));
+    assert!(!order.refusals.contains_key(&sketch));
+    assert!(order.refusals.contains_key(&feature_id(2)));
+}
+
+#[test]
+fn independent_shape_binder_planes_do_not_join_solid_timelines() {
+    let mut wire = independent_modeling_roots();
+    let plane = feature_id(3);
+    let binder = "fcstd:design:feature#PlaneCopy";
+    wire["design"]["features"].as_array_mut().unwrap().extend([
+        json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{
+            "element":{"kind":"plane"}}}}}),
+        json!({"id":binder,"definition":{"operation":{"kind":"stored","value":{
+            "bodies":[],"tessellations":[],"native_options":{},"source_settings":{},
+            "origin":{"kind":"linked","source":{"picks":{"kind":"named","value":[{
+                "target":{"kind":"datum","value":{"feature":plane}}}]}}}
+        }}}}),
+    ]);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":plane}));
+    wire["design"]["containers"][1]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind":"feature","value":binder}));
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(!order.refusals.contains_key(binder));
+    assert!(!order.refusals.contains_key(&feature_id(1)));
+    assert!(order.refusals[&feature_id(2)].contains("multiple modeling timelines"));
+
+    // A stored solid must not acquire the construction-plane exception.
+    wire["design"]["features"][3]["definition"]["operation"]["value"]["bodies"] = json!(["solid"]);
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(order.refusals.contains_key(binder));
+}
+
+#[test]
 fn a_native_consumer_in_an_imported_root_keeps_the_primary_prefix() {
     let mut wire = independent_modeling_roots();
     wire["design"]["features"][1]["definition"]["operation"] =
@@ -1838,6 +1891,32 @@ fn a_native_consumer_in_an_imported_root_keeps_the_primary_prefix() {
     let order = super::timeline::order(&wire["design"]).unwrap();
     assert!(!order.refusals.contains_key(&feature_id(1)));
     assert!(order.refusals[&feature_id(2)].contains("imported geometry"));
+}
+
+#[test]
+fn a_primary_native_consumer_keeps_the_earlier_prefix() {
+    let mut wire = independent_modeling_roots();
+    let mut consumer = wire["design"]["features"][1].clone();
+    consumer["id"] = json!(feature_id(3));
+    consumer["definition"]["operation"] = json!({"kind":"native","value":"synthetic binder"});
+    consumer["inputs"] = json!([{"kind":"feature","value":feature_id(2)}]);
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(consumer);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":feature_id(3)}));
+    for operation in [
+        json!({"kind":"native","value":"synthetic binder"}),
+        json!({"kind":"stored","value":{"bodies":[],"origin":{"kind":"linked"}}}),
+    ] {
+        wire["design"]["features"][2]["definition"]["operation"] = operation;
+        let order = super::timeline::order(&wire["design"]).unwrap();
+        assert!(!order.refusals.contains_key(&feature_id(1)));
+        assert!(order.refusals[&feature_id(3)].contains("cross-root"));
+    }
 }
 
 #[test]
@@ -3340,9 +3419,12 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
         .unwrap()
         .last_mut()
         .unwrap()["definition"]["operation"] = json!({"kind":"extrude","value":{}});
-    let error = super::timeline::order(&design).err().unwrap();
-    assert!(error.contains("cut-list"), "{error}");
-    assert!(error.contains("body-producing"), "{error}");
+    let order = super::timeline::order(&design).unwrap();
+    assert_eq!(order.members, ["base", "flat-feature", "folder"]);
+    assert_eq!(order.refusals, std::collections::BTreeMap::from([(
+        "folder".to_owned(),
+        "the independent root cut-list is kept as imported geometry; multiple modeling timelines are not supported yet".to_owned(),
+    )]));
 }
 
 #[test]

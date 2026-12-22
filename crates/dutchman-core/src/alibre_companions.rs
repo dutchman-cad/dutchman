@@ -80,8 +80,17 @@ impl Beside {
         let joined = folder.join(name);
         joined.canonicalize().or_else(|error| {
             same_name_other_case(folder, name)
-                .ok_or_else(|| format!("{}: {error}", joined.display()))
+                .ok_or_else(|| format!("{}: {}", joined.display(), reason(&error)))
         })
+    }
+}
+
+/// `error` in words. Each system words a missing file differently, so that one is ours.
+fn reason(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        "no such file".to_owned()
+    } else {
+        error.to_string()
     }
 }
 
@@ -112,7 +121,7 @@ impl Companions for Beside {
     fn open(&self, anchor: Option<&str>, path: &str, max_bytes: u64) -> Result<Companion, String> {
         let resolved = self.resolve(anchor, path)?;
         let shown = resolved.display();
-        let file = File::open(&resolved).map_err(|error| format!("{shown}: {error}"))?;
+        let file = File::open(&resolved).map_err(|error| format!("{shown}: {}", reason(&error)))?;
         if !file
             .metadata()
             .map_err(|error| format!("{shown}: {error}"))?
@@ -167,7 +176,18 @@ mod tests {
         let dir = folder();
         let beside = Beside::new(&dir.path().join("asm.AD_ASM"));
         let reason = beside.open(None, "Gone.AD_PRT", 100).unwrap_err();
-        assert!(reason.to_lowercase().contains("no such file"), "{reason}");
+        assert!(reason.ends_with("Gone.AD_PRT: no such file"), "{reason}");
+    }
+
+    #[test]
+    fn a_missing_file_is_worded_the_same_on_every_system() {
+        let windows = std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "The system cannot find the file specified.",
+        );
+        assert_eq!(reason(&windows), "no such file");
+        let other = std::io::Error::other("the disk is busy");
+        assert_eq!(reason(&other), "the disk is busy");
     }
 
     #[test]

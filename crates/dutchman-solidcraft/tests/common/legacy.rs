@@ -77,6 +77,10 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     sweeps::resolve_vertices(&mut wire);
     sweeps::spatial_profiles(&mut wire);
     let legacy = wire.clone();
+    // Edited model rows replace the native reader's cached history view.
+    if let Some(native) = wire.get_mut("native").and_then(Value::as_object_mut) {
+        native.remove("onshape");
+    }
     to_design(&mut wire);
     outputs::translate(&mut wire, &legacy);
     sketches::translate(&legacy, &mut wire);
@@ -1532,8 +1536,12 @@ fn extrude(value: &Value) -> Option<Value> {
             json!({"kind":"faces","value":{"faces":extent_faces(&value["start"]["face"])?,
             "offset":lit(value["start"]["offset"].clone())}})
         }
-        "offset_profile_plane" => json!({"kind": "offset",
-            "value": lit(json!(value["start"]["offset"].as_f64()?))}),
+        // The model view states this along the sketch normal, the design along its direction.
+        "offset_profile_plane" => {
+            let offset = value["start"]["offset"].as_f64()?;
+            let reversed = value["direction"]["kind"] == "reversed_profile_normal";
+            json!({"kind": "offset", "value": lit(json!(if reversed { -offset } else { offset }))})
+        }
         _ => return None,
     };
     let extent = &value["extent"];

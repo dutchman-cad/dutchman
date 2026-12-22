@@ -507,6 +507,42 @@ pub(crate) fn onshape_step(
     })
 }
 
+/// Decode assembly structure through cadmpeg, sharing the caller's resource session.
+#[cfg(feature = "onshape")]
+pub(crate) fn onshape_structure(
+    ctx: &DecodeContext<'_>,
+    bytes: &[u8],
+    report: &mut Report,
+) -> Result<cadmpeg_ir::CadIr, Error> {
+    let catalog = InputCatalog::with_builtins();
+    let forced = forced_input("onshape").map_err(|error| Error::Decode(error.to_string()))?;
+    let root = View::over_retained(bytes);
+    let ResolvedSource::Native { codec, .. } = catalog
+        .resolve_source(ctx, root, forced)
+        .map_err(|error| Error::Decode(error.to_string()))?
+    else {
+        return Err(Error::Decode(
+            "Onshape assembly decoder is not available in this build".into(),
+        ));
+    };
+    let decoded = codec
+        .decode_with_context(
+            ctx,
+            root,
+            &cadmpeg_ir::report::strictness::Strictness::default(),
+            ContentDigest::Record,
+        )
+        .map_err(|error| decode_failure(Format::OnshapeBundle, error))?;
+    let (ir, decoded_report, _) = decoded.into_parts();
+    // Studio history is mapped by Dutchman's existing reader. Its diagnostics
+    // must not be replaced by the structure decoder's separate history mapping.
+    report.extend_from_cadmpeg(decoded_report.losses.iter().filter(|note| {
+        let code = note.code.to_string();
+        code.starts_with("onshape/assembly.") || code.starts_with("onshape/external.")
+    }));
+    Ok(ir)
+}
+
 /// Whether `format` is one of the Solid Edge document kinds read through cadmpeg.
 fn solid_edge(format: Format) -> bool {
     matches!(
@@ -698,6 +734,14 @@ fn decode_onshape(
             if !incomplete {
                 return Ok(model);
             }
+            // The file states no rollback position: that holds whichever reader is used. The
+            // codec's other history findings are about its own reading, which is not used here.
+            let history_losses: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some("onshape/history.rollback-unread"))
+                .cloned()
+                .collect();
             *report = original_report;
             report.push_at(
                 Stage::Decode,
@@ -705,7 +749,30 @@ fn decode_onshape(
                 "history",
                 "cadmpeg's history does not state complete rollback evidence; the Part Studio history is read by Dutchman's own Onshape reader instead",
             );
-            return onshape_in_tree(path, bytes, &policy, planning, report, progress);
+            let mut fallback = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
+            for loss in history_losses {
+                if let Some(code) = loss.code.as_deref() {
+                    if !report.losses().iter().any(|existing| {
+                        existing.code == loss.code && existing.detail == loss.detail
+                    }) {
+                        report.push_coded_at(
+                            loss.stage,
+                            loss.severity,
+                            loss.subject,
+                            code,
+                            loss.detail,
+                        );
+                    }
+                }
+            }
+            // Keep typed source history for inspection and diagnosis. The native
+            // Onshape namespace remains authoritative for conversion's history view.
+            // An assembly's model only holds its placed Part Studios, each with its own
+            // history: the whole bundle's design would name bodies the holder doesn't have.
+            if fallback.assembly.is_none() {
+                fallback.ir.design = model.ir.design;
+            }
+            return Ok(fallback);
         }
         Err(error) => match refusal {
             Some(reason) => reason,
@@ -814,6 +881,46 @@ fn decode_unguarded(
     decode_native(
         format, codec_id, path, bytes, depth, policy, planning, drawings, report, progress,
         &mut None,
+    )
+}
+
+// Projection tests need the codec's typed design even when public reads use the
+// established reader for incomplete rollback evidence.
+#[cfg(feature = "onshape")]
+#[doc(hidden)]
+pub fn read_onshape_codec(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Model, Error> {
+    catch_unwind(AssertUnwindSafe(|| {
+        decode_native(
+            Format::OnshapeBundle,
+            Format::OnshapeBundle
+                .codec_id()
+                .ok_or(Error::NotSupportedYet {
+                    format: Format::OnshapeBundle,
+                })?,
+            path,
+            bytes,
+            DecodeDepth::Design,
+            policy(),
+            None,
+            false,
+            report,
+            None,
+            &mut None,
+        )
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::Decode(
+            "the Onshape decoder failed unexpectedly on this file".into(),
+        ))
+    })
+}
+
+#[cfg(all(test, feature = "onshape"))]
+pub(crate) fn onshape_typed_test_input(bytes: &[u8]) -> Result<Model, Error> {
+    read_onshape_codec(
+        Path::new("synthetic.onshape-bundle"),
+        bytes,
+        &mut Report::default(),
     )
 }
 
@@ -2192,6 +2299,38 @@ pub(crate) fn validate_decoded_whole(
     validate_decoded_inner(ir, depth, policy, input_bytes, report, false, true)
 }
 
+/// A color whose source identity is blank names no object, and cadmpeg's checks refuse the whole
+/// document over it. Drop the blank identity, and the color with it where nothing else says what
+/// it belongs to, so the rest of the design still converts.
+fn omit_unnamed_color_owners(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
+    let mut omitted = 0_usize;
+    ir.model.appearance_bindings.retain_mut(|binding| {
+        let blank = matches!(&binding.source_entity_id, Some(id) if id.trim().is_empty());
+        if !blank {
+            return true;
+        }
+        binding.source_entity_id = None;
+        let keep = binding.native_ref.is_some()
+            || !matches!(
+                binding.target.entity,
+                cadmpeg_ir::appearance::AppearanceTarget::Unresolved
+            );
+        omitted += usize::from(!keep);
+        keep
+    });
+    if omitted > 0 {
+        report.push_coded_at(
+            Stage::Project,
+            Severity::Degraded,
+            "appearance",
+            "appearance/owner-unnamed",
+            format!(
+                "{omitted} color(s) left out: the file does not name the object they belong to"
+            ),
+        );
+    }
+}
+
 fn validate_decoded_inner(
     ir: &mut cadmpeg_ir::CadIr,
     depth: DecodeDepth,
@@ -2204,6 +2343,7 @@ fn validate_decoded_inner(
     if depth == DecodeDepth::Geometry {
         geometry_only(ir);
     }
+    omit_unnamed_color_owners(ir, report);
 
     // Check the model the way cadmpeg's own conversion does before anything is built on it.
     let arena = DecodeArena::new();
@@ -3712,6 +3852,45 @@ mod tests {
             .losses()
             .iter()
             .any(|loss| loss.code.as_deref() == Some(crate::report::HISTORY_LEFT_OUT)));
+    }
+
+    #[test]
+    fn a_color_with_a_blank_owner_does_not_refuse_the_design() {
+        use crate::design_history::tests::{
+            blind, design_only, extrude, feature, new_body, square_sketch,
+        };
+        use cadmpeg_ir::appearance::{Appearance, AppearanceBinding, AppearanceTarget};
+        use serde_json::json;
+        for (owner, kept) in [("", 0), (" ", 0), ("Boss", 1)] {
+            let boss = feature(1, "Boss", extrude(1, Some(blind(2.0)), new_body()));
+            let mut ir = design_only(vec![boss], vec![square_sketch(1, 1)], None);
+            let appearance: Appearance = serde_json::from_value(json!({
+                "id": "test:model:appearance#red", "properties": {}, "textures": []
+            }))
+            .unwrap();
+            ir.model.appearance_bindings.push(AppearanceBinding {
+                id: serde_json::from_value(json!("test:model:appearance_binding#1")).unwrap(),
+                target: AppearanceTarget::Unresolved.into(),
+                appearance: appearance.id.clone(),
+                precedence: None,
+                source_entity_id: Some(owner.into()),
+                visible: None,
+                channels: Default::default(),
+                native_ref: None,
+            });
+            ir.model.appearances.push(appearance);
+            let mut report = Report::default();
+            validate_decoded(&mut ir, DecodeDepth::Design, &policy(), 0, &mut report).unwrap();
+            assert_eq!(ir.model.appearance_bindings.len(), kept);
+            assert_eq!(ir.design.features.len(), 1);
+            assert_eq!(ir.design.sketches.len(), 1);
+            let told = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some("appearance/owner-unnamed"))
+                .count();
+            assert_eq!(told, 1 - kept);
+        }
     }
 
     #[test]

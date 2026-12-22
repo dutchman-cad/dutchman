@@ -787,7 +787,18 @@ impl SolidCraftWriter {
             }
         }
         if matches!(live, Live::Partial | Live::PartialHidden | Live::Unverified) {
-            let mut looks = history::imported(model, step, report, false)?;
+            // Linked-root originals need explicit names even without appearance overrides.
+            let namespace_original = live == Live::Partial
+                && history.stop.as_deref().is_some_and(|reason| {
+                    reason.contains("cross-root") || reason.contains("multiple modeling timelines")
+                })
+                && model
+                    .ir
+                    .design
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.roots.len() > 1);
+            let mut looks = history::imported(model, step, report, namespace_original)?;
             // The bodies of a partial history are removed before the import, so the import
             // may keep every name; beside hidden history, its names must stay apart.
             let mut taken: history::BodyNames = if live == Live::Partial {
@@ -804,6 +815,9 @@ impl SolidCraftWriter {
             };
             if live != Live::Partial {
                 taken.add_defaults(history.default_bodies.keys().cloned());
+            }
+            if namespace_original {
+                looks.namespace_import_bodies(&model.name);
             }
             looks.rename_bodies("Original geometry", &mut taken);
             document::original_looks(&mut doc, &looks);

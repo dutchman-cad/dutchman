@@ -81,11 +81,17 @@ fn selected_section_regions_survive_projection_and_keep_timeline_checks() {
     )]);
     let region = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[{"entity":"test:design:sketch-entity#1"}],"holes":[]}}}}]}});
     doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] =
-        region;
+        region.clone();
+    // Shared projection keeps the explicit region; loft consumes whole loop indices.
+    let projected = Sketches::new(&doc["design"]);
+    assert_eq!(
+        projected.selected(&region, "test:design:sketch#1"),
+        json!({"kind":"sketch_regions","value":{"sketch":"test:design:sketch#1","regions":[{"kind":"loops","outer":0,"holes":[]}]}})
+    );
     let row = operand(&doc).unwrap();
     assert_eq!(
         row["sections"][0]["value"],
-        json!({"kind":"sketch_regions","value":{"sketch":"test:design:sketch#1","regions":[{"kind":"loops","outer":0,"holes":[]}]}})
+        json!({"kind":"sketch_profiles","value":{"sketch":"test:design:sketch#1","profiles":[0]}})
     );
     doc["design"]["sketches"][0]["owner"] = json!("loft");
     assert!(operand(&doc).unwrap_err().contains("not available before"));

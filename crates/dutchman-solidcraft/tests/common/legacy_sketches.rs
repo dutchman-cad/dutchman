@@ -446,6 +446,22 @@ fn constraints(row: &Value) -> Vec<Value> {
             })
             .collect();
     }
+    if definition["kind"] == "repeated_distance" {
+        return definition["measurements"].as_array().unwrap().iter().enumerate()
+            .filter_map(|(index, measurement)| {
+                let along = match measurement["kind"].as_str().unwrap() {
+                    "horizontal" => "horizontal",
+                    "vertical" => "vertical",
+                    "aligned" => "aligned",
+                    _ => return None,
+                };
+                Some(json!({"id":format!("{}-{index}", row["id"].as_str().unwrap()),
+                    "sketch":row["sketch"],"relation":{"kind":"distance","value":{
+                        "a":measurement["first"],"b":measurement["second"],
+                        "along":{"kind":along},"value":{"kind":"parameter","value":definition["parameter"]}}},
+                    "native_options":{},"source_settings":{}}))
+            }).collect();
+    }
     if definition["kind"] == "coradial" {
         return ["concentric", "equal"]
             .into_iter()
@@ -514,6 +530,26 @@ fn constraint(row: &Value) -> Value {
     }
     let pair = || json!({"a": operand(&d["first"]), "b": operand(&d["second"])});
     let (kind, value) = match kind {
+        "arc_angle" => (
+            "native",
+            json!({"kind":"arc_angle", "operands":[operand(&d["entity"])], "values":[{"kind":"angle","value":super::lit(d["angle"].clone())}]}),
+        ),
+        "polar_distance" => (
+            "native",
+            json!({"kind":"polar_distance", "operands":[d["first"],d["second"]], "values":[{"kind":"length","value":super::lit(d["distance"].clone())},{"kind":"angle","value":super::lit(d["angle"].clone())},{"kind":"length","value":{"kind":"parameter","value":d["distance_parameter"]}}]}),
+        ),
+        "equal_distance" => (
+            "native",
+            json!({"kind":"equal_distance", "operands":[d["first"]["first"],d["first"]["second"],d["second"]["first"],d["second"]["second"]],"values":[]}),
+        ),
+        "midpoint_coordinate" => (
+            "native",
+            json!({"kind":"midpoint_coordinate", "operands":[d["first"],d["second"]],"values":[{"kind":"ratio","value":super::lit(json!(if d["axis"] == "u" {0.0} else {1.0}))},{"kind":"length","value":super::lit(d["value"].clone())}]}),
+        ),
+        "parallel_line_set_distance" => (
+            "native",
+            json!({"kind":"parallel_line_set_distance", "operands":d["first"].as_array().unwrap().iter().chain(d["second"].as_array().unwrap()).map(operand).collect::<Vec<_>>(),"values":[{"kind":"ratio","value":super::lit(json!(d["first"].as_array().unwrap().len() as f64))},{"kind":"length","value":{"kind":"parameter","value":d["parameter"]}}]}),
+        ),
         "horizontal" | "vertical" => (kind, json!({"a": operand(&d["entity"])})),
         // Two points at one coordinate are a horizontal or vertical relation between them.
         "same_coordinate" => (

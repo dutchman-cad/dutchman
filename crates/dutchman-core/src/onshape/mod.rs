@@ -2,6 +2,7 @@
 //! to the native-codec rule: STEP decoding remains in cadmpeg, all writer policy is shared.
 
 mod archive;
+mod assembly;
 mod derived;
 mod expression;
 mod extent;
@@ -118,15 +119,21 @@ impl History {
             let rows = self.arena(name);
             let mut records = Vec::with_capacity(rows.len());
             for row in rows {
-                let identity = cadmpeg_ir::ids::Identity::try_from(
-                    row.get("id")
-                        .and_then(Value::as_str)
-                        .ok_or("a history row has no id")?,
-                )
-                .map_err(|error| error.to_string())?;
-                let Value::Object(fields) = row.clone() else {
+                let row_id = row
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or("a history row has no id")?;
+                let identity =
+                    cadmpeg_ir::ids::Identity::try_from(format!("{row_id}-native-history"))
+                        .map_err(|error| error.to_string())?;
+                let Value::Object(mut fields) = row.clone() else {
                     return Err("a history row is not an object".into());
                 };
+                fields.remove("id");
+                fields.insert(
+                    "dutchman_history_id".into(),
+                    Value::String(row_id.to_owned()),
+                );
                 records.push(
                     cadmpeg_ir::native::NativeRecord::new(identity, fields)
                         .map_err(|error| error.to_string())?,
@@ -465,6 +472,13 @@ pub(super) fn read(
     bundle.admit_records();
     bundle.report_losses(report);
     let manifest = bundle.json("manifest.json")?;
+    if rows(manifest, "elements")
+        .map_err(Error::Decode)?
+        .iter()
+        .any(|element| element.get("type").and_then(Value::as_str) == Some("ASSEMBLY"))
+    {
+        return assembly::read(ctx, path, bytes, &bundle, manifest, report, progress);
+    }
     let mut reference_budget = 256 << 20;
     read_studio(
         ctx,

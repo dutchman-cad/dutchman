@@ -418,6 +418,22 @@ fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
 }
 
 #[test]
+fn an_input_state_is_never_another_scopes_when_the_scope_states_its_own() {
+    let mut wire = cross_stream_blend();
+    let geometry =
+        serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    // The second scope states only the result of the step that needs an input.
+    let mut result = state(2, 3, &geometry);
+    result["scope"] = json!("test:design:product-definition#2");
+    wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(result);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    assert!(input_topology(&ir, &feature_id(3)).is_none());
+}
+
+#[test]
 fn pinned_capture_cannot_supply_a_body_before_its_new_body_extrude() {
     let ir = history(|_, _| Vec::new());
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
@@ -710,6 +726,13 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
             vec![state(1, 1, &before), state(2, 2, &after)]
         });
         let target = super::StateIndex::new(&ir).unique_join(&feature_id(2));
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["output"] = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+                "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+                "picks":{"kind":"unread"}}}});
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        plan.collect_join_proofs(&super::StateIndex::new(&ir));
+        assert_eq!(plan.proven_joins.get(&feature_id(2)), target.as_ref());
         assert_eq!(
             target.as_deref(),
             if touch_both {
@@ -847,4 +870,127 @@ fn chained_state_keeps_body_replaces_face_and_removes_edge() {
         .find(|face| json!(face.id) == changed_face["id"])
         .unwrap();
     assert_eq!(serde_json::to_value(face).unwrap(), changed_face);
+}
+
+#[test]
+fn design_history_empty_deltas_share_base_state() {
+    let ir = history(|records, nothing| {
+        let base = state(1, 1, records);
+        let mut first = state(2, 2, nothing);
+        first["content"]["base"] =
+            json!({"kind": "evaluation", "value": "test:design:evaluation#1"});
+        let mut second = state(3, 2, nothing);
+        second["content"]["base"] =
+            json!({"kind": "evaluation", "value": "test:design:evaluation#2"});
+        vec![base, first, second]
+    });
+    let index = super::StateIndex::new(&ir);
+    let last = index.resolve(&ir.design.evaluations[2]).unwrap();
+    for evaluation in &ir.design.evaluations {
+        let stored = index.resolve(evaluation).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&last, &stored));
+        assert_eq!(last.state, stored.state);
+        let original = ir
+            .resolved_evaluation_state(
+                &evaluation.id,
+                &cadmpeg_core::decode::ResourceLimits::default(),
+            )
+            .unwrap();
+        assert_eq!(*stored.state, original);
+    }
+    assert_eq!(index.resolver.borrow().stats().applied_deltas, 1);
+}
+
+#[test]
+fn design_history_empty_delta_cycles_are_not_states() {
+    let mut ir = history(|_, nothing| vec![state(1, 1, nothing), state(2, 2, nothing)]);
+    let first = ir.design.evaluations[0].id.clone();
+    let second = ir.design.evaluations[1].id.clone();
+    ir.design.evaluations[0].content.as_mut().unwrap().base =
+        cadmpeg_ir::design::evaluation::StateBase::Evaluation(second);
+    ir.design.evaluations[1].content.as_mut().unwrap().base =
+        cadmpeg_ir::design::evaluation::StateBase::Evaluation(first);
+    let index = super::StateIndex::new(&ir);
+    assert!(index.resolve(&ir.design.evaluations[0]).is_none());
+}
+
+#[test]
+fn design_history_empty_delta_cache_is_bounded() {
+    let ir = history(|records, nothing| {
+        let mut evaluations = vec![state(1, 1, records)];
+        for n in 2..=70 {
+            let mut evaluation = state(n, 2, nothing);
+            evaluation["content"]["base"] =
+                json!({"kind": "evaluation", "value": format!("test:design:evaluation#{}", n - 1)});
+            evaluations.push(evaluation);
+        }
+        evaluations
+    });
+    let index = super::StateIndex::new(&ir);
+    for evaluation in &ir.design.evaluations {
+        assert!(index.resolve(evaluation).is_some());
+        assert!(index.resolved.borrow().len() <= 64);
+    }
+    assert_eq!(index.resolver.borrow().stats().applied_deltas, 1);
+}
+
+#[test]
+fn design_history_duplicate_evaluation_ids_keep_first_record() {
+    let mut ir = history(|records, nothing| vec![state(1, 1, records), state(2, 2, nothing)]);
+    ir.design.evaluations[1].id = ir.design.evaluations[0].id.clone();
+    let index = super::StateIndex::new(&ir);
+    let duplicate = index.resolve(&ir.design.evaluations[1]).unwrap();
+    let original = ir
+        .resolved_evaluation_state(
+            &ir.design.evaluations[0].id,
+            &cadmpeg_core::decode::ResourceLimits::default(),
+        )
+        .unwrap();
+    assert_eq!(*duplicate.state, original);
+}
+
+#[test]
+fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
+    // Generated cubes with generic identities; no imported design or timing bound.
+    let seed = history(|_, _| Vec::new());
+    let mut records = elsewhere(&seed);
+    let template = records.clone();
+    for body in 1..32 {
+        let cube: Value = serde_json::from_str(
+            &template
+                .to_string()
+                .replace("synthetic:earlier:", &format!("synthetic:body{body}:")),
+        )
+        .unwrap();
+        for (arena, rows) in cube.as_object().unwrap() {
+            records[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().clone());
+        }
+    }
+    let count = 64;
+    let ir = design_only(
+        (1..=count)
+            .map(|n| feature(n, "Cut", extrude(n, Some(blind(2.0)), cut())))
+            .collect(),
+        (1..=count).map(|n| square_sketch(n, n)).collect(),
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!((1..=count)
+        .map(|n| state(n, n, &records))
+        .collect::<Vec<_>>());
+    let ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+    let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+    let index = super::StateIndex::new(&ir);
+    plan.collect_join_proofs(&index);
+    assert!(plan.proven_joins.is_empty());
+    assert_eq!(index.resolve_calls.get(), 0);
+    // The fixture really has resolvable adjacent states: the previous eager loop
+    // would visit them even though no cut can read the resulting proof.
+    assert!(index.unique_join(&feature_id(2)).is_none());
+    assert!(index.resolve_calls.get() >= 2);
+    let place = index.outputs.places.get(feature_id(2).as_str()).unwrap();
+    assert!(super::bodies(&index, place.scope, &place.before).is_some());
 }

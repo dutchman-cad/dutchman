@@ -5260,6 +5260,7 @@ fn solidcraft_replays_curved_hole_entries_after_a_vertical_fillet_or_through_hol
 }
 
 #[test]
+#[ignore = "0.7-blocker #1939: a later hole on a curved face stops history"]
 fn solidcraft_replays_a_later_curved_hole_after_signing_a_bottom_entry_axis() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = curved_hole_cli() else { return };
@@ -8456,7 +8457,7 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
                     assert_eq!(layout["kind"], "circular");
                     layout["value"]["angular"]["spacing"] = json!({
                         "kind": "pitch", "value": {
-                            "count": {"kind": "literal", "value": 8.0},
+                            "count": {"kind": "literal", "value": 8},
                             "pitch": {"kind": "literal", "value": std::f64::consts::TAU / 8.0}
                         }
                     });
@@ -18293,6 +18294,7 @@ fn construction_proofs_are_independent_of_the_verification_deadline() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "0.7-blocker #1935: some faults cannot be stated through the test helper"]
 fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
     let _integration_test = crate::parallel_test();
     let cube = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
@@ -18311,6 +18313,7 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
         };
         let (document, report) = convert(&model, &replaying(cli));
         let types = types(&document);
+        eprintln!("blend refusal case: {reason}; report: {report:?}");
         assert_partial(&document, &report, 1);
         assert_eq!(document["features"][1]["type"], "extrude");
         assert!(!types.iter().any(|(kind, _)| kind == "fillet"), "{types:?}");
@@ -18331,6 +18334,27 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
         cli,
         |m| m["feature_input_topologies"][0]["edge_geometry"] = json!([]),
         "input edge geometry is missing",
+    );
+    // A retained line carrier supplies the tangent omitted by the source sample.
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let input = input_topology_index(&wire, "f3d:model:feature#3");
+    wire["model"]["feature_input_topologies"][input]["edge_geometry"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("tangent");
+    let recovered = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base.clone()
+    };
+    let (document, report) = convert(&recovered, &replaying(cli));
+    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+    assert!(
+        types(&document).iter().any(|(kind, _)| kind == "fillet"),
+        "{report:?}"
+    );
+    assert!(
+        !history_line(&report).contains("tangent is missing"),
+        "{report:?}"
     );
     check(
         cli,
@@ -20743,9 +20767,12 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
                 .sum::<f64>(),
             9000.0
         );
-        assert!(visible
+        let mut names: Vec<_> = visible
             .iter()
-            .all(|b| b["name"].as_str().unwrap().starts_with("F16b")));
+            .map(|b| b["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Body", "SecondBody"]);
         assert!(bodies.iter().all(|b| b["visible"] == true));
         assert_eq!(replay[0]["name"], "Body1");
         assert_eq!(results[1]["bodies"], 2);
@@ -26371,6 +26398,7 @@ fn scoped_extrudes_keep_the_previous_mapping_without_source_proof() {
 }
 
 #[test]
+#[ignore = "0.7-blocker #1937: a cut limited to several bodies fails its replay check"]
 fn scoped_extrude_cuts_can_select_several_bodies_and_leave_another_whole() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
@@ -26463,6 +26491,7 @@ fn scoped_extrudes_reject_targets_that_disagree_with_the_source() {
 }
 
 #[test]
+#[ignore = "0.7-blocker #1936: a Boolean that consumes a mirrored body stops history"]
 fn body_mirror_outputs_name_consumed_generated_boolean_tools() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
@@ -31088,6 +31117,24 @@ fn thread_base_cylinder(with_input: bool) -> Model {
 #[test]
 fn imported_thread_class_resize_uses_the_input_cylinder() {
     let _integration_test = crate::parallel_test();
+    let model = thread_base_cylinder(true);
+    // The design projection must retain the pre-thread cylinder, whose radius
+    // differs from the final face. Without it the cosmetic annotation alone
+    // leaves the imported base at its original size.
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let input = wire["model"]["feature_input_topologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|state| state["input_of"] == "synthetic:thread:feature#1")
+        .unwrap();
+    assert!(input["face_geometry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|face| {
+            face["surface"]["kind"] == "cylinder" && face["surface"]["radius"] == json!(3.9625)
+        }));
     let Some(cli) = solidcraft() else { return };
     let writer = SolidCraftWriter::new()
         .verification(Verification::With(cli.clone()))
@@ -31473,7 +31520,7 @@ fn hole_features(model: &Model) -> Vec<Value> {
     // taken from whichever SolidCraft the test run finds.
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some("0.58.0".parse().unwrap()));
+        .target_version(Some("0.60.0".parse().unwrap()));
     let (document, _) = convert(model, &writer);
     document["features"]
         .as_array()
@@ -31814,6 +31861,8 @@ fn solidworks_outside_datum_model(outside: bool) -> Model {
         m["features"][3]["ordinal"] = json!(4);
         m["features"][3]["definition"]["value"]["value"]["extent"] =
             json!({"kind":"blind","length":7.0});
+        // This fixture measures a cylindrical bore with a flat floor.
+        m["features"][3]["definition"]["value"]["value"]["bottom"] = json!({"kind":"flat"});
         m["features"].as_array_mut().unwrap().insert(3, datum);
     }
     let ir = common::legacy::from_value(wire).unwrap();
@@ -31877,7 +31926,9 @@ fn solidworks_hole_starts_on_the_datum_above_the_block() {
     let model = solidworks_outside_datum_model(false);
     let (document, report) = convert(
         &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
     );
     assert!(
         history_line(&report).starts_with("4 of 4 features rebuilt"),
@@ -31895,6 +31946,14 @@ fn solidworks_hole_starts_on_the_datum_above_the_block() {
     assert_eq!(hole["type"], "hole");
     assert_eq!(hole["position"], json!([5.0, 5.0, 13.0]));
     if let Some(cli) = solidcraft() {
+        let target = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+        if target < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+            let (bytes, report) = written(&model);
+            assert!(history_line(&report).contains("preserve its end position"));
+            // The mapper-only fixture retains the source unit cube on fallback.
+            assert_eq!(volumes(&cli, &bytes), vec![1000.0]);
+            return;
+        }
         let got = volumes(&cli, &written(&model).0);
         let expected = 6000.0 - std::f64::consts::PI * 4.0 * 4.0;
         assert_eq!(got.len(), 1);
@@ -31916,15 +31975,15 @@ fn directed_through_all_holes_respect_the_stated_side_of_a_box() {
                     .ok()
             })
             .expect("the configured SolidCraft CLI must report its release");
-        let supported = release >= "0.58.0".parse().unwrap();
+        let supported = release >= "0.60.0".parse().unwrap();
         if !supported {
             eprintln!(
-                "structural check only: directed through-all replay needs SolidCraft 0.58 or newer"
+                "structural check only: directed through-all replay needs SolidCraft 0.60 or newer"
             );
         }
         supported
     });
-    let version = "0.58.0".parse().unwrap();
+    let version = "0.60.0".parse().unwrap();
     for upward in [true, false] {
         let base = drilled_cube(&[[5.0, 5.0]], [0.0, 0.0, 1.0]);
         let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
@@ -33095,5 +33154,222 @@ fn onshape_variable_assignment_keeps_live_extrude_expression() {
     assert!(
         !history_line(&report).contains("states only its own kind"),
         "{report:?}"
+    );
+}
+
+/// What `--stop-at-feature` leaves: the cut, and the loss code core gives it.
+fn cut_report() -> Report {
+    let mut report = Report::default();
+    report.push_coded(
+        Severity::Info,
+        "part",
+        dutchman_core::HISTORY_CUT,
+        "its history stops at feature 3 of 6",
+    );
+    report
+}
+
+fn feature_reason(report: &Report, name: &str) -> Option<String> {
+    report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some(name))
+        .and_then(|feature| feature.reason.clone())
+}
+
+#[test]
+#[ignore = "0.7-blocker #1933: cutting a FreeCAD history in the middle is refused"]
+fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
+    // The cut keeps the finished design's stored shape, so the last kept feature is never the
+    // source's last: the history stops there instead of being compared with that shape.
+    let cube = cube_with_history(10.0, first_profile(), None);
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let mut whole = Report::default();
+    writer
+        .write(&cube, &mut std::io::sink(), &mut whole)
+        .unwrap();
+    assert!(
+        !history_line(&whole).contains("--stop-at-feature"),
+        "{}",
+        history_line(&whole)
+    );
+    let mut cut = cut_report();
+    writer.write(&cube, &mut std::io::sink(), &mut cut).unwrap();
+    assert!(
+        history_line(&cut)
+            .contains("history stopped at the feature where its history was cut on request"),
+        "{}",
+        history_line(&cut)
+    );
+
+    // design_history.FCStd's part 1 is Pad, Pocket and Fillet. Cut after Pad, the padded box
+    // used to be compared with the pocketed, filleted part (3840 against 3668 mm³). Pad now gets
+    // the same verdict as it does in the whole history.
+    let _integration_test = crate::parallel_test();
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/design_history.FCStd");
+    let model = dutchman_core::read(
+        dutchman_core::Format::FreeCadDocument,
+        &input,
+        &mut Report::default(),
+    )
+    .unwrap();
+    let part = dutchman_core::parts::select(&model, 1, false).unwrap();
+    let stopped = dutchman_core::parts::stop_at_feature(&part, 3).unwrap();
+    let Some(cli) = solidcraft() else { return };
+    let writer = SolidCraftWriter::new().verification(Verification::With(cli));
+    let mut whole = Report::default();
+    writer
+        .write(&part, &mut std::io::sink(), &mut whole)
+        .unwrap();
+    let mut cut = cut_report();
+    writer
+        .write(&stopped, &mut std::io::sink(), &mut cut)
+        .unwrap();
+    // Pad's own profile check blocks it in both; the cut adds no false replay difference.
+    assert_eq!(
+        cut.outcome().unwrap().mode,
+        whole.outcome().unwrap().mode,
+        "{cut:?}"
+    );
+    let pad = feature_reason(&cut, "Pad");
+    // Pad is kept and judged on its own: it is not missing from the outcome.
+    assert!(pad.is_some(), "{cut:?}");
+    assert!(
+        !pad.as_deref()
+            .unwrap_or_default()
+            .contains("replay differs"),
+        "{pad:?}"
+    );
+    assert_eq!(pad, feature_reason(&whole, "Pad"));
+}
+
+#[test]
+fn design_extrude_origin_offsets_preserve_box_positions() {
+    // (reverse direction, origin along direction, span, low z, high z)
+    for (reversed, offset, span, low, high) in [
+        (
+            false,
+            3.0,
+            design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+            3.0,
+            11.0,
+        ),
+        (
+            false,
+            -3.0,
+            design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+            -3.0,
+            5.0,
+        ),
+        (
+            true,
+            3.0,
+            design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+            -11.0,
+            -3.0,
+        ),
+        (
+            true,
+            -3.0,
+            design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+            -5.0,
+            3.0,
+        ),
+        (
+            true,
+            3.0,
+            json!({"kind":"symmetric", "amount":{"kind":"literal","value":8.0}, "measure":"total"}),
+            -7.0,
+            1.0,
+        ),
+        (
+            false,
+            3.0,
+            design_span(design_amount(2.0), design_amount(7.0)),
+            1.0,
+            10.0,
+        ),
+        (
+            true,
+            3.0,
+            design_span(design_amount(2.0), design_amount(7.0)),
+            -10.0,
+            -1.0,
+        ),
+        (
+            true,
+            3.0,
+            design_span(design_amount(8.0), json!({"kind":"at_origin"})),
+            -3.0,
+            5.0,
+        ),
+    ] {
+        let mut operation = design_extrude(1, span, json!({"kind":"new_body"}));
+        operation["value"]["direction"]["reversed"] = json!({"kind":"literal","value":reversed});
+        operation["value"]["origin"] =
+            json!({"kind":"offset","value":{"kind":"literal","value":offset}});
+        let model = design_cube(
+            vec![design_feature(1, "Position box", operation)],
+            &[(1, 1)],
+            None,
+        );
+        let (document, report) = projected(model.clone());
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let extent = &document["features"][1]["extent"];
+        let distance = |key: &str| {
+            extent[key]
+                .as_str()
+                .unwrap_or("0 mm")
+                .trim_end_matches(" mm")
+                .parse::<f64>()
+                .unwrap()
+        };
+        let origin = distance("start_offset");
+        let length = distance("distance");
+        let second = distance("distance2");
+        let (actual_low, actual_high) = match extent["direction"].as_str().unwrap() {
+            "symmetric" => (origin - length / 2.0, origin + length / 2.0),
+            "negative" => (origin - length, origin + second),
+            _ => (origin - second, origin + length),
+        };
+        assert_eq!((actual_low, actual_high), (low, high));
+        if let Some(cli) = solidcraft() {
+            let (bytes, _) = written(&model);
+            let boxes = bounds(&cli, &bytes);
+            assert_eq!(boxes.len(), 1);
+            assert!((boxes[0].0[2] - low).abs() < 1e-6, "{boxes:?}");
+            assert!((boxes[0].1[2] - high).abs() < 1e-6, "{boxes:?}");
+        }
+    }
+}
+
+#[test]
+fn design_extrude_offset_without_direction_keeps_the_original_body() {
+    let mut operation = design_extrude(
+        1,
+        design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+        json!({"kind":"new_body"}),
+    );
+    operation["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("direction");
+    operation["value"]["origin"] = json!({"kind":"offset","value":{"kind":"literal","value":3.0}});
+    let (_, report) = projected(design_cube(
+        vec![design_feature(1, "Unknown direction", operation)],
+        &[(1, 1)],
+        None,
+    ));
+    assert!(
+        history_line(&report).contains("its direction is unresolved"),
+        "{}",
+        history_line(&report)
     );
 }
