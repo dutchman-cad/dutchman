@@ -41,6 +41,7 @@ mod extent;
 mod helix;
 pub mod hidden;
 mod hole;
+mod imported;
 mod json;
 mod loft;
 mod ops;
@@ -332,6 +333,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         plan.references = reference::references(ir, &plan.features);
     }
     let outputs_index = states::StateIndex::new(ir);
+    imported::prepare(&mut plan, ir, &outputs_index);
     plan.datum_inputs = plan
         .order
         .members
@@ -679,6 +681,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
 
 /// The history the design states, ahead of any row.
 struct Plan {
+    imported: BTreeMap<String, Result<Value, String>>,
     design: Value,
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
@@ -770,6 +773,7 @@ impl Plan {
             .map(|(position, id)| (id.clone(), position))
             .collect();
         Ok(Self {
+            imported: BTreeMap::new(),
             design: design.clone(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),

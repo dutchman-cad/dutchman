@@ -4117,3 +4117,255 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn solidworks_imported_uses_ordinal_state_or_safe_final_body() {
+    let imported = || {
+        feature(
+            1,
+            "Imported",
+            json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
+        )
+    };
+    for ir in [
+        design_only(vec![imported()], vec![], None),
+        with_final_cube(design_only(vec![imported()], vec![], None)),
+    ] {
+        let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+        super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
+        assert_eq!(
+            plan.imported[&feature_id(1)].as_ref().unwrap()["kind"],
+            "base_feature"
+        );
+    }
+}
+
+#[test]
+fn solidworks_imported_refuses_a_changed_final_body() {
+    let ir = design_only(
+        vec![
+            feature(
+                1,
+                "Imported",
+                json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
+            ),
+            feature(2, "Cut", extrude(1, Some(blind(2.0)), cut())),
+        ],
+        vec![],
+        None,
+    );
+    let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+    super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
+    let reason = plan.imported[&feature_id(1)].as_ref().unwrap_err();
+    assert!(reason.contains("no feature body payload or unique body state"));
+    assert!(!reason.contains("states only its own kind"));
+}
+
+#[test]
+fn solidworks_imported_payload_uses_existing_stored_solid_projection() {
+    let mut ir = design_only(vec![], vec![], None);
+    let body = ir.geometry.bodies.first().unwrap().id.as_str().to_owned();
+    ir = design_only(
+        vec![feature(
+            1,
+            "Imported",
+            json!({"kind":"stored","value":{
+                "bodies":[body], "tessellations":[], "origin":{"kind":"imported"},
+                "native_options":{}, "source_settings":{}
+            }}),
+        )],
+        vec![],
+        None,
+    );
+    assert!(project(&mut ir, &mut Report::default()).is_some());
+}
+
+#[test]
+fn solidworks_imported_final_body_survives_later_independent_body() {
+    use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+    use cadmpeg_ir::design::refs::EntityRef;
+    let mut ir = design_only(
+        vec![
+            feature(
+                1,
+                "Imported",
+                json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
+            ),
+            feature(2, "Separate", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![],
+        None,
+    );
+    let mut second = ir.geometry.bodies.first().unwrap().clone();
+    second.id = "test:body#second".into();
+    let mut entries = ir.design.names.entries().clone();
+    entries.insert(
+        EntityRef::Body(second.id.clone()),
+        NameEntry {
+            name: Some(TopoName::Generated {
+                kind: NameKind::Body,
+                feature: feature_id(2).into(),
+                role: Some(GenerationRole::Body),
+                generator: None,
+                index: None,
+            }),
+            native: None,
+        },
+    );
+    ir.design.names = entries.into();
+    ir.geometry.bodies.push(second);
+    let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+    super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
+    let row = plan.imported[&feature_id(1)].as_ref().unwrap();
+    assert_eq!(
+        row["value"]["bodies"]["value"]["bodies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        row.pointer("/value/bodies/value/native").unwrap(),
+        "final_count_and_creator_attribution"
+    );
+}
+
+/// A generated body name proves survival without needing names for all later
+/// independent extrusions. A fillet's edge pick still prevents that fallback.
+#[test]
+fn solidworks_imported_identity_proof_checks_later_edge_picks() {
+    use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+    use cadmpeg_ir::design::refs::EntityRef;
+    let mut ir = design_only(
+        vec![
+            feature(1, "Imported", native("sldprt:Imported")),
+            feature(2, "Separate", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![],
+        None,
+    );
+    let mut separate = ir.geometry.bodies.first().unwrap().clone();
+    separate.id = "test:body#separate".into();
+    ir.geometry.bodies.push(separate);
+    let body = ir.geometry.bodies.first().unwrap().id.clone();
+    let mut entries = ir.design.names.entries().clone();
+    entries.insert(
+        EntityRef::Body(body),
+        NameEntry {
+            name: Some(TopoName::Generated {
+                kind: NameKind::Body,
+                feature: feature_id(1).into(),
+                role: Some(GenerationRole::Body),
+                generator: None,
+                index: None,
+            }),
+            native: None,
+        },
+    );
+    ir.design.names = entries.into();
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
+    let states = super::states::StateIndex::new(&ir);
+    super::imported::prepare(&mut plan, &ir, &states);
+    assert_eq!(
+        plan.imported[&feature_id(1)]
+            .as_ref()
+            .unwrap()
+            .pointer("/value/bodies/value/native")
+            .unwrap(),
+        "surviving_body_identity"
+    );
+    let mut changed = design.clone();
+    changed["features"][1]["definition"]["operation"] = json!({"kind":"fillet","value":{
+        "groups":[{"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"entity","value":{"kind":"generated","value":{
+                "kind":"edge","feature":feature_id(1)}}}
+        }]}},"radius":{"kind":"constant","radius":lit(json!(1.0))}}]}});
+    let mut plan = super::Plan::new(&changed).unwrap();
+    super::imported::prepare(&mut plan, &ir, &states);
+    assert!(plan.imported[&feature_id(1)].is_err());
+
+    // Even a new-body operation cannot borrow an edge from the imported body.
+    let edge = ir.geometry.edges.first().unwrap().id.as_str();
+    let mut picked = design;
+    picked["features"][1]["definition"]["operation"]["value"]["reference"] =
+        json!({"kind":"edge","value":edge});
+    let mut plan = super::Plan::new(&picked).unwrap();
+    super::imported::prepare(&mut plan, &ir, &states);
+    assert!(plan.imported[&feature_id(1)]
+        .as_ref()
+        .unwrap_err()
+        .contains("targets or picks"));
+}
+
+/// One historical output must not hide a second, unchanged output of the import.
+#[test]
+fn solidworks_imported_accounts_for_complete_mixed_output() {
+    for mixed in [false, true] {
+        let mut ir = design_only(
+            vec![
+                feature(1, "Imported", native("sldprt:Imported")),
+                feature(2, "Later", native("test:changed")),
+            ],
+            vec![],
+            None,
+        );
+        let original = serde_json::to_value(&ir.geometry).unwrap();
+        let mut captured = original.clone();
+        if mixed {
+            // A second independent synthetic cube with distinct topology identities.
+            let ids: Vec<String> = original
+                .as_object()
+                .unwrap()
+                .values()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(|r| r["id"].as_str().map(str::to_owned))
+                .collect();
+            fn rename(v: &mut Value, ids: &[String]) {
+                match v {
+                    Value::String(s) if ids.contains(s) => s.push_str("-second"),
+                    Value::Array(a) => a.iter_mut().for_each(|v| rename(v, ids)),
+                    Value::Object(o) => o.values_mut().for_each(|v| rename(v, ids)),
+                    _ => {}
+                }
+            }
+            let mut second = original.clone();
+            rename(&mut second, &ids);
+            for (key, rows) in second.as_object().unwrap() {
+                if let Some(rows) = rows.as_array() {
+                    captured[key].as_array_mut().unwrap().extend(rows.clone());
+                }
+            }
+        }
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["geometry"] = captured.clone();
+        // Only the first body's face inventory changes in the final state.
+        wire["geometry"]["faces"].as_array_mut().unwrap().remove(0);
+        wire["design"]["evaluations"] = json!([{
+            "id":"test:design:evaluation#import", "scope":SCOPE, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":captured,
+                "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        }]);
+        ir = crate::ir_wire::from_value(wire).unwrap();
+        let states = super::states::StateIndex::new(&ir);
+        assert_eq!(states.made_by(&feature_id(1)).len(), 1);
+        let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+        super::imported::prepare(&mut plan, &ir, &states);
+        let result = &plan.imported[&feature_id(1)];
+        if mixed {
+            assert!(result
+                .as_ref()
+                .unwrap_err()
+                .contains("mixed historical and unchanged"));
+        } else {
+            assert_eq!(result.as_ref().unwrap()["kind"], "base_feature");
+            let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+            assert_eq!(
+                rows["features"][0]["definition"]["value"]["kind"],
+                "base_feature"
+            );
+        }
+    }
+}

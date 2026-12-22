@@ -36,6 +36,9 @@ pub(super) fn project(
             .unwrap_or("this feature failed the source model's checks")
             .to_owned());
     }
+    if let Some(result) = plan.imported.get(feature) {
+        return result.clone().map(|row| (row, Vec::new()));
+    }
     match kind(operation) {
         Some("curve") => Err(curve_refusal(payload(operation))),
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),

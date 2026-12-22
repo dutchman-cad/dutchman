@@ -434,3 +434,10 @@ don't change.
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+Native Imported solids can use a captured historical body, or an unchanged final
+body whose identity and later independent outputs prove it survives. Historical
+imports require the complete new-body inventory: a mixed result containing a
+historical body and an unchanged final body is not supported yet, rather than
+silently importing only one of them. Missing or ambiguous evidence keeps the
+original geometry and a named reason.
