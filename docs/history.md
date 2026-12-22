@@ -989,8 +989,3 @@ differ. If the input state lacks the geometry to compare them, or the pick names
 something else, such as a sketch point, it stays as it was for its reader. Unresolved resolutions, qualified
 picks, missing members, and ambiguous matches retain their refusal. Missing input
 topology retains operation types and dimensions for the history mapper to report.
-
-An unevaluated blend can also state a straight segment using two finite,
-distinct endpoints and a parallel direction. The replay proof requires exactly
-one straight input edge with those endpoints, in either order. Longer collinear
-edges, curved edges, and ambiguous matches remain refused.

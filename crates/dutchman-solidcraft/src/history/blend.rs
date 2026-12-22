@@ -1678,7 +1678,6 @@ fn select_midpoint(
 /// The unbounded curve an edge pick's witness states, in model coordinates.
 #[derive(Clone, Debug)]
 pub(super) enum Carrier {
-    Segment { start: V3, end: V3 },
     Line { origin: V3, direction: V3 },
     Circle(CutCircle),
 }
@@ -1687,11 +1686,6 @@ impl Carrier {
     /// Whether the whole rebuilt `edge` lies on this carrier.
     fn holds(&self, edge: &ReplayedEdge) -> bool {
         match *self {
-            Self::Segment { start, end } => {
-                straight(edge)
-                    && ((near(start, edge.start) && near(end, edge.end))
-                        || (near(start, edge.end) && near(end, edge.start)))
-            }
             Self::Line { origin, direction } => {
                 straight(edge)
                     && [edge.start, edge.end].into_iter().all(|point| {
@@ -1733,14 +1727,6 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
                         "the feature that generated its edge is not replayed before it".to_owned(),
                     );
                 }
-            }
-            if let Some(segment) = row.get("segment") {
-                let start = v3(segment.get("start")).ok_or(CARRIER)?;
-                let end = v3(segment.get("end")).ok_or(CARRIER)?;
-                if near(start, end) {
-                    return Err(CARRIER.to_owned());
-                }
-                return Ok(Carrier::Segment { start, end });
             }
             let curve = row.get("curve").ok_or(CARRIER)?;
             let point = |key: &str| v3(curve.get(key)).ok_or(CARRIER);
@@ -4735,41 +4721,6 @@ mod tests {
         let mut notes = dutchman_core::Report::default();
         super::super::refusal::report(&json!({"name": "Treatment"}), reason, &mut notes);
         notes.losses().first().and_then(|loss| loss.code.clone())
-    }
-
-    #[test]
-    fn segment_carriers_require_exact_straight_ends_and_one_match() {
-        let model = blend_edges();
-        let ctx = Context::testing(&model);
-        let selection = json!({"kind":"carrier_edge","value":{"edges":[{"segment":{
-            "start":{"x":0.0,"y":0.0,"z":0.0},"end":{"x":6.0,"y":0.0,"z":0.0}}}]}});
-        let carriers = super::carrier_edges(&selection, &ctx).unwrap();
-        let edge = crate::verify::ReplayedEdge {
-            start: [0.0, 0.0, 0.0],
-            end: [6.0, 0.0, 0.0],
-            mid: [3.0, 0.0, 0.0],
-            length: 6.0,
-            name: String::new(),
-            index: None,
-            circle: None,
-        };
-        let prove = |edges| super::prove_carriers(&carriers, &vec![("Body".to_owned(), edges)]);
-        assert!(prove(vec![edge.clone()]).is_ok());
-        let mut reversed = edge.clone();
-        std::mem::swap(&mut reversed.start, &mut reversed.end);
-        assert!(prove(vec![reversed]).is_ok());
-        let mut longer = edge.clone();
-        longer.end = [12.0, 0.0, 0.0];
-        longer.mid = [6.0, 0.0, 0.0];
-        longer.length = 12.0;
-        assert!(prove(vec![longer]).unwrap_err().contains("no rebuilt edge"));
-        let mut curved = edge.clone();
-        curved.mid = [3.0, 3.0, 0.0];
-        curved.length = 9.0;
-        assert!(prove(vec![curved]).unwrap_err().contains("no rebuilt edge"));
-        assert!(prove(vec![edge.clone(), edge])
-            .unwrap_err()
-            .contains("more than one rebuilt edge"));
     }
 
     #[test]
