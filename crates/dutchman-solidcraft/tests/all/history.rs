@@ -11569,6 +11569,22 @@ fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
 }
 
 #[test]
+fn edge_flange_heights_from_the_inner_faces_are_written_from_the_outer_ones() {
+    let _integration_test = crate::parallel_test();
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["height_datum"] =
+        json!("inner_faces");
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    // The sheet is 1 mm thick and the flange stands square to it.
+    assert_eq!(document["features"][2]["height"], "31 mm");
+}
+
+#[test]
 fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
     let _integration_test = crate::parallel_test();
     let mutations = [
@@ -11606,11 +11622,6 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
             "/model/feature_input_topologies/0/edge_geometry/0/tangent",
             json!({"x": 0.0, "y": 1.0, "z": 0.0}),
             "vertices or tangent",
-        ),
-        (
-            "/model/features/2/definition/value/value/height_datum",
-            json!("inner_faces"),
-            "inner faces",
         ),
         (
             "/model/features/2/definition/value/value/bend_position",

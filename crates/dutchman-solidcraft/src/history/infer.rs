@@ -66,6 +66,12 @@ pub(crate) trait Host {
         self.fit(prefix, stored, final_state, true)
     }
 
+    /// Whether every candidate is taken to match without being measured, as a plan made
+    /// without SolidCraft takes it.
+    fn assumes_match(&self) -> bool {
+        false
+    }
+
     /// Count SolidCraft's regions in one discovery proof step.
     /// Centroids alone cannot prove selections for these regions.
     fn regions(&mut self, _prefix: &History, _sketch: u64, _budget: Duration) -> Option<usize> {
@@ -114,6 +120,22 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    if super::operation_kind(feature) == Some("sheet_metal_edge_flange")
+        && super::operation(feature)
+            .pointer("/edges/kind")
+            .and_then(Value::as_str)
+            == Some(super::sheet::UNSTATED_EDGE)
+    {
+        return Some(flange_edge(
+            feature,
+            ctx,
+            report,
+            history,
+            params,
+            final_state,
+            check,
+        ));
+    }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
             return Some(found);
@@ -284,6 +306,98 @@ pub(super) fn map(
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
+}
+
+/// `feature` with its operation's payload replaced.
+fn with_definition(feature: &Value, definition: Value) -> Option<Value> {
+    let path = match feature.pointer("/definition/kind").and_then(Value::as_str) {
+        Some("post_process") => "/definition/value/operation/value",
+        _ => "/definition/value/value",
+    };
+    let mut candidate = feature.clone();
+    *candidate.pointer_mut(path)? = definition;
+    Some(candidate)
+}
+
+/// A flange whose source states no edge: it is tried along every edge of the base sheet, and
+/// kept only where one replay matches the source's final solid. That takes a flange no later
+/// step changes, and every candidate measured.
+fn flange_edge(
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    final_state: bool,
+    check: &mut Check<'_>,
+) -> Result<Mapped, String> {
+    const UNSTATED: &str = "the file does not state which edge its flange is on";
+    if !final_state {
+        return Err(format!(
+            "{UNSTATED}, and a later step changes the body, so the original shape can't show it"
+        ));
+    }
+    let definitions =
+        super::sheet::edge_candidates(super::operation(feature), ctx, &history.features)?;
+    let total = definitions.len();
+    let work = Budget::new(MAX_CANDIDATES, "flange edge inference");
+    let mut found: Vec<(Trial, Measure)> = Vec::new();
+    let mut failure = None;
+    let mut unknown = false;
+    for definition in definitions {
+        work.charge()?;
+        let candidate =
+            with_definition(feature, definition).ok_or("its flange construction is malformed")?;
+        let Some(trial) = Trial::map(&candidate, None, ctx, history, params, &mut failure) else {
+            continue;
+        };
+        match check.fit(&trial.prefix, None, true, true) {
+            Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
+                found.push((trial, measure));
+                if check.assumes_match() {
+                    break;
+                }
+            }
+            Fit::Matches(_) | Fit::Differs(_) => {}
+            Fit::Exhausted(why) => return Err(why),
+            Fit::Unknown => unknown = true,
+        }
+    }
+    if unknown {
+        return Err(format!(
+            "{UNSTATED}, and not every candidate edge could be compared with the original in SolidCraft"
+        ));
+    }
+    let matches = found.len();
+    if matches > 1 {
+        found.retain(|(_, measure)| {
+            measure
+                .deviation
+                .and_then(|d| d.faces)
+                .is_some_and(|(replayed, source)| replayed == source)
+        });
+    }
+    if found.len() > 1 || (matches > 1 && found.is_empty()) {
+        return Err(format!(
+            "{UNSTATED}, and {matches} of {total} candidate flanges match the original equally"
+        ));
+    }
+    let Some((trial, measure)) = found.pop() else {
+        return Err(failure.unwrap_or_else(|| {
+            format!("{UNSTATED}, and none of {total} candidate flanges matches the original")
+        }));
+    };
+    let mapped = trial.admit(ctx, history, report, measure, total, matches);
+    if let Some(inferred) = ctx.inferred.as_mut() {
+        inferred.selection = InferredSelection::Edges;
+    }
+    report.push_coded(
+        Severity::Degraded,
+        describe(feature),
+        "history/flange-edge-inferred",
+        "Dutchman found the flange's edge by comparing every candidate with the original shape",
+    );
+    Ok(mapped)
 }
 
 fn circular_start(
@@ -1221,5 +1335,157 @@ mod tests {
         assert!(choices(8, 2).is_err());
         assert!(choices(usize::MAX, 1).is_err());
         assert!(choices(usize::MAX, 2).is_err());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod flange_edge_tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::{json, Value};
+
+    use super::super::sketch::{Curve, Mapped as Sketch, Shape};
+    use super::{map, Check, Fit, Host, Measure};
+    use crate::history::{Context, History, Mapped};
+
+    /// Matches the candidates whose edge midpoint and position are listed.
+    struct Matching(Vec<(Value, &'static str)>, usize);
+
+    impl Host for Matching {
+        fn fit(
+            &mut self,
+            prefix: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            compare: bool,
+        ) -> Fit {
+            assert!(compare);
+            self.1 += 1;
+            let flange = prefix.features.last().unwrap();
+            let found = self.0.iter().any(|(edge, position)| {
+                flange["edges"] == json!([edge]) && flange["position"] == *position
+            });
+            if !found {
+                return Fit::Differs("synthetic mismatch".to_owned());
+            }
+            Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            })
+        }
+    }
+
+    /// A 10 x 20 rectangle on XY with a construction copy of its first side.
+    fn sketch() -> Sketch {
+        let line = |index: usize, a: usize, b: usize| {
+            Shape::Curve(Curve {
+                pieces: Vec::new(),
+                index,
+                id: format!("l{index}"),
+                kind: "line",
+                start: Some(a),
+                end: Some(b),
+                center: None,
+            })
+        };
+        let shapes = [
+            line(0, 0, 1),
+            line(1, 1, 2),
+            line(2, 2, 3),
+            line(3, 3, 0),
+            line(4, 0, 1),
+        ];
+        Sketch {
+            feature: 7,
+            normal: [0.0, 0.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, 1.0, 0.0],
+            point_displacement: 0.0,
+            points: [[0.0, 0.0], [10.0, 0.0], [10.0, 20.0], [0.0, 20.0]]
+                .into_iter()
+                .enumerate()
+                .map(|(index, point)| (format!("p{index}"), point))
+                .collect(),
+            shapes: shapes
+                .into_iter()
+                .enumerate()
+                .map(|(index, shape)| (format!("l{index}"), shape))
+                .collect::<BTreeMap<_, _>>(),
+        }
+    }
+
+    fn run(
+        check: &mut Check<'_>,
+        final_state: bool,
+        datum: &str,
+    ) -> Result<(Value, Option<dutchman_core::Inferred>), String> {
+        let model = Value::Null;
+        let mut ctx = Context::testing(&model);
+        ctx.sketches.insert("s".to_owned(), sketch());
+        let rule = ctx.sheet_rule(2.0);
+        let curves: Vec<_> = (0..5).map(|i| json!({"construction": i == 4})).collect();
+        let mut history = History {
+            features: vec![
+                json!({"id": 7, "type": "sketch", "sketch": {"curves": curves}}),
+                json!({"id": 8, "type": "sheet_base", "sketch": 7, "profiles": {"type": "all"},
+                    "rule": rule}),
+            ],
+            ..History::default()
+        };
+        let feature = json!({"id": "flange", "definition": {"kind": "operation", "value": {
+            "kind": "sheet_metal_edge_flange", "value": {
+                "edges": {"kind": "unread"},
+                "height": {"kind": "distance", "value": 20.0},
+                "height_datum": datum,
+                "angle": std::f64::consts::FRAC_PI_2,
+                "bend_radius": 1.0,
+        }}}});
+        let mut report = dutchman_core::Report::default();
+        match map(
+            &feature,
+            &mut ctx,
+            &mut report,
+            &mut history,
+            &[],
+            final_state,
+            check,
+        ) {
+            Some(Ok(Mapped::Feature(flange))) => Ok((flange, ctx.inferred)),
+            Some(Err(why)) => Err(why),
+            _ => panic!("an unstated flange edge is always inferred or refused"),
+        }
+    }
+
+    #[test]
+    fn the_one_matching_edge_and_position_are_kept() {
+        let mut host = Matching(vec![(json!([5.0, 20.0, 2.0]), "outside")], 0);
+        let (flange, inferred) = run(&mut host, true, "inner_faces").unwrap();
+        assert_eq!(flange["edges"], json!([[5.0, 20.0, 2.0]]));
+        assert_eq!(flange["position"], "outside");
+        // 20 from the inner faces, on a 2 mm sheet bent square.
+        assert_eq!(flange["height"], "22 mm");
+        assert_eq!(host.1, 16);
+        let inferred = inferred.unwrap();
+        assert_eq!((inferred.candidates, inferred.matches), (16, 1));
+    }
+
+    #[test]
+    fn a_tie_no_match_or_a_later_change_keeps_the_refusal() {
+        let both = vec![
+            (json!([5.0, 0.0, 2.0]), "inside"),
+            (json!([5.0, 20.0, 2.0]), "inside"),
+        ];
+        let why = run(&mut Matching(both, 0), true, "outer_faces").unwrap_err();
+        assert!(why.contains("2 of 16"), "{why}");
+        let why = run(&mut Matching(Vec::new(), 0), true, "outer_faces").unwrap_err();
+        assert!(why.contains("none of 16"), "{why}");
+        let mut host = Matching(Vec::new(), 0);
+        let why = run(&mut host, false, "outer_faces").unwrap_err();
+        assert!(why.contains("a later step"), "{why}");
+        assert_eq!(host.1, 0);
+        let why = run(&mut super::Unmeasured, true, "outer_faces").unwrap_err();
+        assert!(why.contains("could be compared"), "{why}");
     }
 }

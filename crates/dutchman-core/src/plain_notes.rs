@@ -105,6 +105,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/flange-edge-inferred",
+        "Dutchman worked out which edge a flange is on and the result matched the source; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
         "history/modeled-thread-retained",
         "A modeled thread was kept in the shape but is not an editable thread feature yet.",
         Shown::Yes,

@@ -403,8 +403,46 @@ fn open_chain(sketch: &super::sketch::Mapped, entities: &[Value]) -> Result<Vec<
     Ok(ids)
 }
 
+/// The selection kind of a flange whose source states no edge.
+pub(super) const UNSTATED_EDGE: &str = "unread";
+/// An edge of the rebuilt base sheet tried for such a flange. Only [`edge_candidates`]
+/// writes it.
+const BASE_EDGE: &str = "rebuilt_base_edge";
+
+/// Every way a flange with an unstated edge could stand on the base sheet: along each edge
+/// of its two faces, with each bend position when that is unstated too. Nothing here chooses
+/// among them; the inference measures each.
+pub(super) fn edge_candidates(
+    definition: &Value,
+    ctx: &Context,
+    preceding: &[Value],
+) -> Result<Vec<Value>, String> {
+    let base = base_edges(ctx, preceding, false)?;
+    let positions = match definition.get("bend_position") {
+        Some(position) if !position.is_null() => vec![position.clone()],
+        _ => vec![json!("inside"), json!("outside")],
+    };
+    let mut candidates = Vec::new();
+    for index in 0..2 * base.perimeter {
+        for position in &positions {
+            let mut candidate = definition.clone();
+            let fields = candidate
+                .as_object_mut()
+                .ok_or("its flange construction is malformed")?;
+            fields.insert("edges".into(), json!({"kind": BASE_EDGE, "value": index}));
+            fields.insert("bend_position".into(), position.clone());
+            // An unstated width is tried as the whole edge; a narrower one won't match.
+            fields
+                .entry("width")
+                .or_insert_with(|| json!({"kind": "full_edge"}));
+            candidates.push(candidate);
+        }
+    }
+    Ok(candidates)
+}
+
 /// A flange on a proven perimeter edge of the sole, unchanged rectangular base sheet.
-/// Selection reads only this feature's input state; the final B-rep is never consulted.
+/// Selection reads only this feature's input state, or is a candidate the inference measures.
 pub(super) fn edge_flange(
     feature: &Value,
     definition: &Value,
@@ -414,13 +452,27 @@ pub(super) fn edge_flange(
     let selection = definition
         .get("edges")
         .ok_or("its edge selection is missing")?;
-    let (state, selected) = selected_edges(feature, selection, ctx)?;
+    let (input, candidate) = match selection.get("kind").and_then(Value::as_str) {
+        Some(UNSTATED_EDGE) => {
+            return Err("the file does not state which edge its flange is on".to_owned())
+        }
+        Some(BASE_EDGE) => (
+            None,
+            selection
+                .get("value")
+                .and_then(Value::as_u64)
+                .and_then(|index| usize::try_from(index).ok()),
+        ),
+        _ => (Some(selected_edges(feature, selection, ctx)?), None),
+    };
     if definition.pointer("/height/kind").and_then(Value::as_str) != Some("distance") {
         return Err("a flange height ending at an object is not supported yet".to_owned());
     }
-    if definition.get("height_datum").and_then(Value::as_str) != Some("outer_faces") {
-        return Err("a flange height measured from inner faces is not supported yet".to_owned());
-    }
+    let inner = match definition.get("height_datum").and_then(Value::as_str) {
+        Some("outer_faces") => false,
+        Some("inner_faces") => true,
+        _ => return Err("the faces its flange height is measured from are not given".to_owned()),
+    };
     if definition.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
         return Err("a flange spanning only part of its edge is not supported yet".to_owned());
     }
@@ -448,16 +500,37 @@ pub(super) fn edge_flange(
     if definition.get("neutral_factor").is_some() {
         return Err("its flange rule k_factor is not supported yet: SolidCraft's edge flange has no K-factor override".into());
     }
-    let picks: Vec<V3> = prove_picks(state, selected, &base)?
-        .into_iter()
-        .map(|pick| pick.point)
-        .collect();
+    let picks: Vec<V3> = match (input, candidate) {
+        (Some((state, selected)), _) => prove_picks(state, selected, &base)?
+            .into_iter()
+            .map(|pick| pick.point)
+            .collect(),
+        (None, index) => {
+            let (a, b) = index
+                .filter(|&index| index < 2 * base.perimeter)
+                .and_then(|index| base.edges.get(index))
+                .ok_or("its candidate edge is not on the base sheet")?;
+            let mut middle = *a;
+            for (middle, end) in middle.iter_mut().zip(b) {
+                *middle = (*middle + end) / 2.0;
+            }
+            vec![middle]
+        }
+    };
+    // SolidCraft measures from where the outer faces meet. Along the flange, that point is
+    // thickness * tan(angle / 2) farther from the tip than where the inner faces meet.
+    let (height, bound) = if inner {
+        let outer = super::helpers::clean(height + base.thickness * (angle / 2.0).tan());
+        (outer, None)
+    } else {
+        (height, ctx.bound_parameter(feature, height))
+    };
     let id = ctx.id();
     Ok(json!({
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Flange{id}")),
         "type": "sheet_flange", "suppressed": false,
-        "edges": picks, "height": ctx.bound_parameter(feature, height).unwrap_or_else(|| format!("{height} mm")),
+        "edges": picks, "height": bound.unwrap_or_else(|| format!("{height} mm")),
         "angle": ctx.bound_parameter(feature, angle).unwrap_or_else(|| format!("{} deg", angle.to_degrees())),
         "radius": ctx.bound_parameter(feature, radius).unwrap_or_else(|| format!("{radius} mm")), "position": position,
     }))
@@ -833,11 +906,9 @@ fn rectangular_ring(
     curves: &[Value],
     reason: &str,
 ) -> Result<Vec<(P2, P2)>, String> {
-    if curves.len() != 4
-        || curves
-            .iter()
-            .any(|c| c.get("construction").and_then(Value::as_bool) == Some(true))
-    {
+    let construction =
+        |curve: &Value| curve.get("construction").and_then(Value::as_bool) == Some(true);
+    if curves.iter().filter(|curve| !construction(curve)).count() != 4 {
         return Err(reason.to_owned());
     }
     let mut lines = Vec::new();
@@ -845,6 +916,9 @@ fn rectangular_ring(
         let Shape::Curve(curve) = shape else {
             continue;
         };
+        if curves.get(curve.index).is_some_and(construction) {
+            continue;
+        }
         if curve.kind != "line" {
             return Err(reason.to_owned());
         }
