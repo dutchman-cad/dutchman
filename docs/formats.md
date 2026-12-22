@@ -25,7 +25,7 @@ The **Designs** input row shows only the plain reader status.
 | Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
+| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
 | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
@@ -46,6 +46,9 @@ Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools`
 
 Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
 <!-- /formats -->
+
+Resolved Inventor origin datums retain their literal origin-folder and visibility flags
+as provenance; these display flags do not change their resolved construction geometry.
 
 Resolved Creo datum planes can be projected into feature history. The provenance-only
 `creo:row_classes`, `creo:parents`, `creo:parent_feature_ids` and `creo:schema_class` native options are retained as an Info note naming

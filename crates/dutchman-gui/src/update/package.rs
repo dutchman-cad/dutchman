@@ -21,7 +21,7 @@ mod windows;
 
 /// The message shown when GitHub cannot be reached during a download.
 pub(super) fn unreachable_message() -> &'static str {
-    windows::UNREACHABLE
+    windows::unreachable()
 }
 
 /// Button cards show the failure alone; logs and standalone errors keep recovery advice.
@@ -225,7 +225,7 @@ impl Install {
     }
 
     // Both inputs come from this user: LOCALAPPDATA and the installer's HKCU value.
-    // Normalise separators and case explicitly so the pure check is testable on Linux.
+    // Normalize separators and case explicitly so the pure check is testable on Linux.
     #[cfg(any(windows, test))]
     pub fn detect_msi(exe: &Path, local: &Path, registered: &Path) -> Self {
         let normal = |p: &Path| {
@@ -679,12 +679,12 @@ fn execute(
 }
 
 fn download_progress_line(downloading: bool, seconds: u64) -> String {
-    let step = if downloading {
-        "Downloading the update: waiting for the server…"
+    let text = if downloading {
+        Text::UpdatePackageDownloadWaiting
     } else {
-        "Checking the update and getting it ready…"
+        Text::UpdatePackageDownloadChecking
     };
-    format!("{step} ({seconds} seconds elapsed).")
+    say(text, &[("seconds", &seconds.to_string())])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

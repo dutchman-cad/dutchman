@@ -21,7 +21,15 @@ pub(crate) fn rows(model: &Model, arena: &str) -> Vec<Value> {
         .map(|(_, records)| {
             records
                 .iter()
-                .filter_map(|record| serde_json::to_value(record).ok())
+                .filter_map(|record| {
+                    let mut row = serde_json::to_value(record).ok()?;
+                    if let Some(fields) = row.as_object_mut() {
+                        if let Some(id) = fields.remove("dutchman_history_id") {
+                            fields.insert("id".into(), id);
+                        }
+                    }
+                    Some(row)
+                })
                 .collect()
         })
         .unwrap_or_default()

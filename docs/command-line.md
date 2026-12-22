@@ -1,5 +1,9 @@
 # The command line
 
+`inspect` and `convert` refuse input files larger than 1 GiB (1,073,741,824 bytes)
+before reading their contents. The error names the file size and cap. Split the
+design into smaller files in the source CAD program, then try again.
+
 ## Continue from a desktop result
 
 The desktop **Ask your AI about this file** prompt reads the installed
@@ -70,6 +74,9 @@ the ZIP directory is allocated; entry budgets count every declared entry.
 
 `dutchman convert project.zip` and `dutchman convert project-folder` convert a whole
 project. The short forms `dutchman project.zip` and `dutchman project-folder` also work.
+When `convert` receives a folder, it identifies it as a folder and suggests
+`convert-all` with the same input and options. Use `--out-dir` in place of
+`-o`, `--output`, or a positional output folder with `convert-all`.
 The default output is a new folder beside the input, named `project (SolidCraft)`;
 use `-o DIR` to choose another. `convert-all` also accepts ZIP inputs and its `--out-dir`
 is optional, defaulting beside the first input. ZIP extraction uses a private temporary
@@ -79,7 +86,7 @@ and extracted files are cleaned up after the run.
 The plan reads Inventor and SolidWorks assembly references to select assemblies no other
 assembly in the project references. These convert with parts resolved inside the project,
 followed by parts no assembly uses. Reference cycles remain visible for error reporting. A STEP export beside a same-name native file is used only if native
-conversion fails. The batch report's `plan` describes its conversion list;
+conversion fails (not when the native result kept feature history and lacks only some geometry). The batch report's `plan` describes its conversion list;
 `native_failure` retains the native report when a STEP fallback was attempted.
 
 Everything the desktop app does is also a command. `dutchman convert --help` lists every option.
@@ -87,9 +94,9 @@ Everything the desktop app does is also a command. `dutchman convert --help` lis
 ## Fetch an Onshape document at a slower pace
 
 `dutchman onshape fetch <document-url> --min-interval SECONDS` leaves at least that many seconds
-(0 to 600, default 0) between one Onshape API call and the next, and between one fetch and the
+(0 to 31536000, default 0) between one Onshape API call and the next, and between one fetch and the
 next when several run in a row, so a batch stays under Onshape's rate limit. A 429 still waits for
-`Retry-After`. A value outside 0 to 600, or not a number, is refused before any call.
+`Retry-After`. A value outside 0 to 31536000, or not a number, is refused before any call.
 See [Onshape](onshape.md#before-you-fetch).
 
 ## Output files
@@ -97,6 +104,9 @@ See [Onshape](onshape.md#before-you-fetch).
 Omit the output to write beside the input, using its stem and the extension chosen by
 `--to`: `.sc` (default), `.FCMacro`, or `.FCStd` for model output.
 Targets before SolidCraft 0.25.1 get `.solidcraft` by default.
+For `convert`, the output folder must already exist: Dutchman does not create it.
+If it is missing, conversion fails with exit 1 and a message naming the folder.
+Create the folder and try again.
 `--to dxf` writes one `part-PageName.dxf` per TechDraw page; see
 [TechDraw drawing output](freecad.md#techdraw-to-dxf). If a model default exists, Dutchman
 writes the next free name (`part (2).sc`) and leaves it as it is. A default
@@ -107,7 +117,9 @@ new design is numbered, with a line saying why. `--replace` (`--force` means the
 existing file without asking, sending it to the trash (or keeping it beside the new one as
 `name.replaced-<time>.sc`); `DUTCHMAN_NO_TRASH=1` always keeps it beside. The old `--no-clobber` is
 accepted and does nothing, and `--force` conflicts with it. The report names the file actually
-written. Built-in commands win
+written. When a file is kept, the note on stderr names it, says it was left untouched, and points to
+`--force` to replace it or `-o PATH` to write elsewhere; the exit code is still `0`, because the design
+was written. If a run is refused because the output exists, the exit code is `1`. Built-in commands win
 over files with the same name; use `dutchman convert pilot` for a file named `pilot`.
 Installed tools take precedence over bare files; otherwise an existing file or a recognized
 CAD extension selects conversion.
@@ -141,7 +153,7 @@ CAD extension selects conversion.
 | `--threads N` | Bound the assembly part workers; `1` is serial (see [Assembly workers](#assembly-workers)). |
 | `--diagnostics`, `--diagnostics-default` | Write an anonymous diagnostic log while converting (see [Diagnostic logs](troubleshooting.md#diagnostic-logs-for-unfinished-runs)). |
 | `--json` | One final JSON report on stdout, with progress JSON lines on stderr. |
-| `--quiet` | Hide conversion progress and the volunteer invitation. |
+| `--quiet`, `-q` | Hide conversion progress and the volunteer invitation. |
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
 | `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). See [Find what breaks in a large private file](diagnose.md). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
@@ -196,7 +208,9 @@ passed that check, and sends nothing. `--json` prints
 
 `dutchman convert big.f3z --part 17 --stop-at-feature 41` converts part 17 with its history cut
 after feature 41 (0: no history), counting the features not suppressed, in timeline order. Its
-stored shape stays whole.
+stored shape stays whole, so SolidCraft output writes the kept features as a partial history
+that stops at feature 41, and the last of them is never compared with the finished design's
+shape.
 
 ## Look before you convert: inspect
 
@@ -225,6 +239,11 @@ fail and why. Then comes each feature of the history
 with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reason for a
 blocked one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
+
+If the format is recognized but cannot be read yet, plain-text `inspect` says
+“not supported yet,” names the format, and points to `dutchman formats` and
+[the supported formats](formats.md). An unknown extension gets the same support
+pointers. Both refusals exit with code `1`; a successful inspection exits with `0`.
 
 ## List what a file holds: contents
 
@@ -365,6 +384,11 @@ A PDM or a script runs one file at a time:
 dutchman convert in.ipt out.sc --json --quiet
 ```
 
+The `convert` and `convert-all` commands check the output folder before converting. A
+read-only folder or volume fails with exit code `1`; the message names the folder and asks
+you to choose a writable folder or enable write access. For a new folder, the check uses
+its nearest existing parent. Write access can still change after this check.
+
 - **Exit code:** `0` when the design was written; `3` when it was written but some parts
   couldn't be placed (the JSON report says which); `1` when it was not written (missing or
   unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
@@ -381,9 +405,20 @@ dutchman convert in.ipt out.sc --json --quiet
 
 ## Convert a whole folder: convert-all
 
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
 `convert-all` converts every file named, and every file Dutchman knows inside the folders
 named (with their subfolders; symbolic links are not followed). The designs go to
 `--out-dir` when supplied, otherwise a new folder beside the first input, keeping the folder layout. A file that fails does not stop the others.
+
+When explicitly named files share an output name, the first keeps that name and
+later inputs get `-2`, `-3`, and so on before the extension. For example,
+`first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
+folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
+Each JSON `results` entry maps `input.path` to the actual `output.path`.
+Existing files can require an additional free-name suffix.
 
 ```sh
 dutchman convert-all --jobs 2 --out-dir converted project
@@ -414,7 +449,14 @@ output folder (`--log FILE` puts it elsewhere). This log, ordinary JSON, and the
 file names and paths; keep them private. For an issue, request `--report-anon FILE`, review
 it, and share that report as [Troubleshooting](troubleshooting.md) shows. Files in the folders that are not in
 a format Dutchman knows (`notes.txt`, say) are skipped and counted at the end. The exit code is 0
-only when every file converted, else 1. `--jobs N` sets how many files
+when no conversions failed, including when there is nothing to convert, and 1 when
+one or more conversions failed. Skipped files do not count as failures. A memory-budget
+refusal uses exit code 2. An empty folder or a folder containing only unsupported files
+says "No designs were found," with a pointer to `dutchman formats` for supported
+extensions. If a converter crashes or is killed before writing a complete report,
+that file is recorded as failed and the batch continues. For an unexplained crash
+or kill, the message suggests `--max-memory` or reporting the failure.
+`--jobs N` sets how many files
 convert at once (default: the machine's cores, at most 8). With more than one file at a
 time the batch schedules middle-out: the largest files (assemblies and multi-document
 archives first) start first, and a file starts only when its predicted peak memory fits the
@@ -425,6 +467,9 @@ It takes the same options as
 `convert`, and `--json` prints one `dutchman.convert-all/1` report holding a
 `dutchman.convert/1` report per file. One run converts at most 10,000 files and searches
 folders at most 32 levels deep.
+
+Files beyond the 10,000-file cap receive failure reports. Split larger batches into
+separate folders of at most 10,000 files and run each folder separately.
 
 Folder paths are relative to each input folder: `in/ProjectA/part.f3d` writes
 `out/ProjectA/part.sc`. Linked design companions are written beside that design.
@@ -442,7 +487,9 @@ Large batches:
   reported as failed. Any file also stops if the computer really runs low on memory, and the rest carry on. A file that crashes the converter fails alone.
 - **Carry on where you stopped.** `--journal FILE` records each file's result as it finishes. Its folder is made if it does not exist yet, as are those of `--report-anon` and `--report-key` (for `convert` too).
   Run the same command again and the files already recorded, unchanged since, are not
-  converted again; their results come from the journal. Files another version of Dutchman
+  converted again; their results come from the journal. A file counts as changed when its
+  size or its modification time differs from what the journal recorded; it is converted again
+  and its new result is recorded. Files another version of Dutchman
   recorded, or an older journal format (before 0.1.4), are converted again.
 - **Every positional argument is an input.** `convert-all` takes files and folders only; the
   output folder is `--out-dir DIR`. A missing argument that looks like an output path (no
@@ -542,6 +589,9 @@ source's old modification time (Finder, `cp -p`, `rsync -t`), so that time alone
 mean the copy has finished. With `--once`, which looks only once, a file is ready when its
 modification time is at least `--settle` seconds old; future timestamps always wait. Use
 `--settle 0` for files already uploaded.
+Files renamed into the inbox and saves that replace an input by renaming a temporary file
+are picked up on later scans. Each new content hash at an input path converts once;
+renaming identical bytes over the same input does not convert them again.
 The inbox is only read: mount it read-only in a container if desired. Choose a separate
 output folder, with neither folder inside the other and no symbolic links in output subfolders.
 
@@ -610,7 +660,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.60). The current window is 0.55–0.66.
+default minor (currently 0.60). The current window is 0.58–0.69.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -777,6 +827,9 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman diagnose` | Rank parts and isolate a conversion failure. |
 | `dutchman watch` | Convert settled files from an inbox. |
 | `dutchman sync` | Refresh converted designs whose sources changed. |
+| `dutchman addin` | Install the export add-ins that run inside Fusion and Inventor. |
+| `dutchman addin status` | Show whether each export add-in is installed. |
+| `dutchman addin install` | Download, check, and install an export add-in's newest release. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |
@@ -794,6 +847,7 @@ shown by their help; shared conversion options also apply to `doctor` and
 
 | Option | Meaning |
 |---|---|
+| `--activity-log` | Append timestamped process, file, and network activity to the specified file. Recording is off unless requested. |
 | `--assembly-step` | Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes). |
 | `--bearer-token-file` | Read an OAuth bearer token from a private file (or set DUTCHMAN_ONSHAPE_BEARER_TOKEN). |
 | `--board` | Select a named circuit board from the file. |

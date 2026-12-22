@@ -22,9 +22,17 @@ pub(super) struct Bundle {
     failures: BTreeMap<String, String>,
 }
 
-fn failure(detail: impl std::fmt::Display) -> Error {
+pub(crate) fn failure(detail: impl std::fmt::Display) -> Error {
+    let detail = detail.to_string();
+    let detail = detail.strip_prefix("Onshape bundle: ").unwrap_or(&detail);
+    // The codec cannot distinguish a partial header from a missing directory.
+    // Retain its diagnosis and name both checks without inspecting bundle bytes.
+    let detail = detail.replace(
+        "ZIP directory cannot be read",
+        "ZIP directory cannot be read; check whether the ZIP bundle header is missing or incomplete, or the ZIP directory is missing, incomplete, or unreadable",
+    );
     Error::Decode(format!(
-        "Onshape bundle: {detail}; fetch a new bundle and try again"
+        "Onshape bundle: {detail}; download the bundle again with dutchman onshape fetch using the same Part Studio link, and try again"
     ))
 }
 
@@ -34,10 +42,10 @@ impl Bundle {
         bytes: &[u8],
     ) -> Result<Self, Error> {
         if !bytes.starts_with(b"PK\x03\x04") {
-            return Err(failure("the contents do not have ZIP bundle magic"));
+            return Err(failure("the ZIP bundle header is missing or incomplete"));
         }
         directory(bytes).ok_or_else(|| {
-            failure("the ZIP directory exceeds the bundle limits or cannot be read")
+            failure("the ZIP directory is missing, incomplete, or exceeds the bundle limits")
         })?;
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(failure)?;
         if zip.len() > MEMBERS {
@@ -147,24 +155,40 @@ impl Bundle {
                 }
             }
         }
-        let prefixes: Vec<_> = json
-            .iter()
-            .filter_map(|(path, manifest)| {
-                let folder = path.strip_suffix("manifest.json")?;
-                let element = manifest
-                    .get("root_element")
-                    .or_else(|| manifest.pointer("/elements/0/id"))?
-                    .as_str()?;
-                if element.is_empty()
-                    || !element
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                {
-                    return None;
+        let mut prefixes = Vec::new();
+        for (path, manifest) in &json {
+            let Some(folder) = path.strip_suffix("manifest.json") else {
+                continue;
+            };
+            let assembly = manifest
+                .get("elements")
+                .and_then(Value::as_array)
+                .is_some_and(|elements| {
+                    elements.iter().any(|element| {
+                        element.get("type").and_then(Value::as_str) == Some("ASSEMBLY")
+                    })
+                });
+            if assembly {
+                for element in super::rows(manifest, "elements").map_err(Error::Decode)? {
+                    if element.get("type").and_then(Value::as_str) == Some("PARTSTUDIO") {
+                        if let Some(id) = element
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| studio_id(id))
+                        {
+                            prefixes.push(format!("{folder}partstudios/{id}/"));
+                        }
+                    }
                 }
-                Some(format!("{folder}partstudios/{element}/"))
-            })
-            .collect();
+            } else if let Some(id) = manifest
+                .get("root_element")
+                .or_else(|| manifest.pointer("/elements/0/id"))
+                .and_then(Value::as_str)
+                .filter(|id| studio_id(id))
+            {
+                prefixes.push(format!("{folder}partstudios/{id}/"));
+            }
+        }
         for name in members.keys() {
             if prefixes.iter().any(|prefix| schema_response(name, prefix)) {
                 // Syntax is member-local. Resource refusals retain the caller's budget.
@@ -343,7 +367,7 @@ impl Bundle {
                 crate::Severity::Degraded,
                 path,
                 "onshape/member.not-supported",
-                format!("{reason}; skipped this record; fetch a new bundle to recover it"),
+                format!("{reason}; skipped this record; download the bundle again with CAD Lifeboat to recover it"),
             );
         }
     }
@@ -543,6 +567,13 @@ fn schema_response(name: &str, prefix: &str) -> bool {
                 && !ordinal.is_empty()
                 && ordinal.bytes().all(|b| b.is_ascii_digit())
         })
+}
+
+fn studio_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 #[cfg(test)]

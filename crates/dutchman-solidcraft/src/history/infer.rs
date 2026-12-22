@@ -37,7 +37,7 @@ pub(crate) struct Measure {
 }
 
 /// The measurement the writer supplies: the existing body comparison (body count, box,
-/// volume and area against the source's final shape, or the centres of the bodies the source
+/// volume and area against the source's final shape, or the centers of the bodies the source
 /// stores after the feature). `final_state` means no later active feature builds geometry, so
 /// the final source is also this feature's state; `compare` also loads the source's solid
 /// beside the replay, when it has one body, for the distance between their surfaces.
@@ -166,7 +166,7 @@ pub(super) fn map(
     } else {
         first
     };
-    // Design history stores checkpoint topology, not the legacy body's centre
+    // Design history stores checkpoint topology, not the legacy body's center
     // strings. Use the same complete, current, local-state proof used when
     // retaining a checkpoint; do not infer from final-geometry alias caches.
     let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
@@ -489,7 +489,7 @@ fn measured(
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
     let stored = stored_body_centers(feature);
-    // Stored body centres cannot prove an unrecorded region's shape. New measured
+    // Stored body centers cannot prove an unrecorded region's shape. New measured
     // selections require the source's final solid; the earlier two readings stay unchanged.
     if !final_state {
         return None;
@@ -1098,10 +1098,14 @@ mod tests {
     #[test]
     fn region_candidate_work_exhaustion_is_independent_of_host_speed() {
         let mut model = crate::historical_profiles::tests::model();
+        // Historical faces have their own mapping path. This budget bounds unresolved
+        // sketch picks, so explicitly give the sweep that operand while retaining the
+        // synthetic sketch's three loops and preceding base body.
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let sketch = wire["model"]["sketches"][0]["id"].clone();
-        wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = serde_json::json!({"kind":"sketch_selection", "value":{"sketch":sketch,"selections":["synthetic opaque region"]}});
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = serde_json::json!({"kind": "sketch_selection", "value": {
+            "sketch": "synthetic:model:sketch#rings", "selections": ["synthetic pick"]
+        }});
+        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         for delay in [Duration::ZERO, Duration::from_millis(2)] {
             for _ in 0..4 {
                 let mapping = crate::work::with_limit("profile region inference", 0, || {

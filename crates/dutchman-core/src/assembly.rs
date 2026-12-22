@@ -17,6 +17,7 @@ pub(crate) mod products;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
+mod stored_states;
 
 pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;
@@ -225,6 +226,8 @@ impl Assembly {
 /// placements in the world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Joint {
+    /// Assigns an as-built group frame without moving descendants.
+    pub as_built_group: bool,
     /// The first side: the indices of the placements leading to it, from the top assembly's
     /// [`Assembly::placements`] down through each sub-assembly's; empty for the top assembly
     /// itself, which stays fixed.
@@ -322,7 +325,7 @@ pub struct Placement {
     pub name: Option<String>,
     /// Which of [`Assembly::parts`] it places.
     pub part: usize,
-    /// Its placement in the assembly: a rigid transform, row-major 3 × 4, in millimetres.
+    /// Its placement in the assembly: a rigid transform, row-major 3 × 4, in millimeters.
     pub transform: [[f64; 4]; 3],
     /// Whether the source hides it: the occurrence is hidden or suppressed, or every body of
     /// the part it places is hidden. It is placed all the same, and the writer keeps it hidden.
@@ -2089,8 +2092,8 @@ fn place_by_joints(assembly: &mut Assembly, posed: &BTreeSet<Vec<usize>>) -> Vec
     place_by_joints_with(assembly, posed, &BTreeSet::new(), &BTreeSet::new())
 }
 
-/// Rebase the connector along with its endpoint when an identity organiser is the
-/// movable island. Otherwise a leaf-local frame would be applied to the organiser.
+/// Rebase the connector along with its endpoint when an identity organizer is the
+/// movable island. Otherwise a leaf-local frame would be applied to the organizer.
 fn lift_identity_joint_side(
     assembly: &Assembly,
     path: &mut Vec<usize>,
@@ -2125,7 +2128,7 @@ fn lift_identity_joint_side(
 /// group reaches no anchor, prefer a non-identity stored world pose over an
 /// identity partner, then the outermost occurrence, with B first on a tie.
 ///
-/// Identity organisers carry only connected children. A rejected organiser can
+/// Identity organizers carry only connected children. A rejected organizer can
 /// contain a smaller holder that should travel as a whole; an origin body can
 /// also identify a holder when no outside joint independently places its children.
 /// Internal joints solve before outer joints, and hold their parts relative to
@@ -2376,12 +2379,19 @@ fn place_by_joints_with(
             placed_in(&fixed, &joint.b, &scope),
         );
         // Never move an occurrence that holds a placed one: check the joint instead.
-        let (a_fixed, b_fixed) =
-            if (a_fixed && !b_fixed && b_holds_a) || (b_fixed && !a_fixed && a_holds_b) {
-                (true, true)
-            } else {
-                (a_fixed, b_fixed)
-            };
+        // A stand-in identity is not an anchor. A placed descendant can supply
+        // its missing holder pose, provided that descendant stays in world space.
+        let recover_a = a_holds_b && unstored.contains(&joint.a) && b_fixed;
+        let recover_b = b_holds_a && unstored.contains(&joint.b) && a_fixed;
+        let (a_fixed, b_fixed) = if recover_a {
+            (false, true)
+        } else if recover_b {
+            (true, false)
+        } else if (a_fixed && !b_fixed && b_holds_a) || (b_fixed && !a_fixed && a_holds_b) {
+            (true, true)
+        } else {
+            (a_fixed, b_fixed)
+        };
         // A pending outer joint may place, from something placed already (a part joined to
         // the origin, say), the part this joint would move or a part inside it. That joint
         // places the part where it goes: this joint then only checks a part it would move, and
@@ -2414,7 +2424,26 @@ fn place_by_joints_with(
         } else {
             (a_fixed, b_fixed)
         };
-        let stay: Vec<Vec<usize>> = placed_by_outer.iter().chain(world_posed).cloned().collect();
+        let mut stay: Vec<Vec<usize>> =
+            placed_by_outer.iter().chain(world_posed).cloned().collect();
+        if joint.as_built_group {
+            // Only immediate children need compensation: their subtrees follow them.
+            for path in [&joint.a, &joint.b] {
+                if let Some(inner) = assembly_at(assembly, path) {
+                    stay.extend((0..inner.placements.len()).map(|index| {
+                        let mut child = path.clone();
+                        child.push(index);
+                        child
+                    }));
+                }
+            }
+        }
+        if recover_a {
+            stay.push(joint.b.clone());
+        }
+        if recover_b {
+            stay.push(joint.a.clone());
+        }
         match (a_fixed, b_fixed) {
             (true, true) => {
                 let b_frame = compose(&b, &joint.frame_b);
@@ -2498,7 +2527,7 @@ fn place_by_joints_with(
 /// joint names, so it is moved only when internal joints or file poses bind that rest to the part, and when
 /// the joints that reach into it agree on where it goes. Parts nothing binds stay where the
 /// file puts them; and when each of many joints (a part to the origin, say) asks for a place
-/// of its own, the holder is only an organiser of parts that each joint places, and moving it
+/// of its own, the holder is only an organizer of parts that each joint places, and moving it
 /// for the first would carry the rest away from their joints.
 fn keep_holders_the_joints_agree_on(
     assembly: &Assembly,
@@ -2603,7 +2632,7 @@ fn keep_holders_the_joints_agree_on(
             joint.b.clone_from(&exact.b);
         }
     }
-    // A rejected outer organiser may still contain a smaller connected assembly.
+    // A rejected outer organizer may still contain a smaller connected assembly.
     // Also admit a non-identity holder when its origin body is the only connector
     // through which outside joints reach it.
     for (index, joint) in joints.iter_mut().enumerate() {
@@ -2697,7 +2726,7 @@ fn holder_requests_agree(assembly: &Assembly, holder: &[usize]) -> bool {
 }
 
 /// A holder's children must all belong to the joined group. An unrelated internal
-/// joint does not bind the rest of an organiser to the connector part.
+/// joint does not bind the rest of an organizer to the connector part.
 fn holder_is_bound(
     assembly: &Assembly,
     posed: &BTreeSet<Vec<usize>>,
@@ -3125,6 +3154,10 @@ fn joints(
                 if let Some(changed) = changed {
                     note(changed);
                 }
+                let kept = row.get("written_notes").and_then(Value::as_array);
+                for kept in kept.into_iter().flatten().filter_map(Value::as_str) {
+                    note(kept.to_owned());
+                }
                 joints.push(joint);
                 copied.push(copy);
             }
@@ -3306,6 +3339,7 @@ fn joint(
         // the design as a paired joint to the root, with frames that preserve its placement.
         return Ok((
             Joint {
+                as_built_group: false,
                 a: Vec::new(),
                 b: located.path,
                 frame_a: world,
@@ -3469,6 +3503,10 @@ fn joint(
     };
     Ok((
         Joint {
+            as_built_group: row
+                .get("as_built_group")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             a,
             b,
             frame_a,
@@ -4722,15 +4760,16 @@ fn typed_part(
         .cloned()
         .collect();
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
+    crate::ir_retain::drop_unowned_shells(&mut ir.geometry);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
     history_slice::retain(
-        &mut ir.design,
-        &source.design,
+        &mut ir,
+        source,
+        slices,
         carried,
         carried_features,
         definition,
     )?;
-    let _ = slices;
     ir.set_scope(source.scope());
     Ok(ir)
 }
@@ -6470,6 +6509,67 @@ mod tests {
         json!({"kind": "sketch_profiles", "value": {"sketch": "synthetic:model:sketch#layout", "profiles": [0]}})
     }
 
+    /// A second component's sketch drawn on a face of the first component's body reaches that
+    /// face, its shell and its region, but not the body. The slice must not carry that shell
+    /// along: a STEP restatement of the part counts a shell with no body as one more body.
+    #[test]
+    fn a_slice_drops_the_shell_of_a_body_another_component_owns() {
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let block_body = wire["geometry"]["bodies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let face = wire["geometry"]["faces"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut ring = wire["geometry"]["bodies"][0].clone();
+        ring["id"] = json!("synthetic:test:body#ring");
+        wire["geometry"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(ring);
+        wire["model"]["product_definitions"] = json!([
+            {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [block_body], "bom_properties": {}},
+            {"id": "f3d:model:component#ring", "kind": "part", "label": "Ring", "bodies": ["synthetic:test:body#ring"], "bom_properties": {}},
+        ]);
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..model
+        };
+        let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
+        // The sketch is only a row of the slicing document: the typed model has no such field.
+        document["model"]["product_definitions"][1]["sketches"] =
+            json!(["synthetic:test:sketch#on-block"]);
+        document["model"]["sketches"] =
+            json!([{"id": "synthetic:test:sketch#on-block", "face": face}]);
+        let ring = only(
+            &model,
+            &document,
+            &["synthetic:test:body#ring"],
+            HistoryOwner::Unknown,
+            "Ring".to_owned(),
+        )
+        .unwrap();
+        let geometry = &ring.ir.geometry;
+        assert_eq!(geometry.bodies.len(), 1);
+        assert!(geometry.regions.is_empty(), "{:?}", geometry.regions);
+        assert!(geometry.shells.is_empty());
+        assert!(geometry.faces.is_empty());
+        assert!(geometry.loops.is_empty());
+        assert!(geometry.coedges.is_empty());
+        let block = only(
+            &model,
+            &document,
+            &[block_body.as_str()],
+            HistoryOwner::Unknown,
+            "Block".to_owned(),
+        )
+        .unwrap();
+        assert_eq!(block.ir.geometry.faces.len(), 6);
+    }
+
     fn slice_repeated_sketch(model: &Model) -> Model {
         let wire = placed_document(model);
         only(
@@ -6860,6 +6960,259 @@ mod tests {
             crate::design_history::synthetic(&design::feature_id(n), &design::sketch_id(sketch)),
             design::feature_id(n),
         ]
+    }
+
+    #[test]
+    fn component_slices_keep_stored_input_evaluations() {
+        use crate::design_history::tests as design;
+        let features = (1..=4)
+            .map(|n| {
+                design::feature(
+                    n,
+                    "Step",
+                    design::extrude(
+                        if n % 2 == 1 { 1 } else { 2 },
+                        Some(design::blind(2.0)),
+                        design::new_body(),
+                    ),
+                )
+            })
+            .collect();
+        let mut model = component_histories(
+            design::two_scopes(
+                features,
+                vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                &[2, 4],
+            ),
+            "other",
+            true,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let records =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        let mut evaluations = Vec::new();
+        for (scope_index, first, second) in [(0, 1, 3), (1, 2, 4)] {
+            let scope = wire["design"]["scopes"][scope_index]["definition"].clone();
+            let at = json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(second)}});
+            wire["design"]["scopes"][scope_index]["current"] = json!([
+                {"at":at,"bodies":[],"poses":[],"status":"current"}]);
+            let later = format!("test:design:evaluation#later-{first}");
+            for (id, feature, base, records) in [
+                (
+                    format!("test:design:evaluation#input-{first}"),
+                    first,
+                    json!({"kind":"evaluation","value":later}),
+                    records.clone(),
+                ),
+                (
+                    later,
+                    second,
+                    json!({"kind":"current","value":at}),
+                    serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap(),
+                ),
+            ] {
+                evaluations.push(json!({"id":id,"scope":scope,"status":"current",
+                    "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":design::feature_id(feature)}}},
+                    "content":{"base":base,"delta":{"records":records,"removed":[],"names":[],
+                        "owners":{},"members":{},"instance_bodies":[],"poses":[]}}}));
+            }
+        }
+        wire["design"]["evaluations"] = json!(evaluations);
+        model.ir = crate::test_products::read(&wire);
+        assert_eq!(model.ir.design.evaluations.len(), 4);
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap()
+        .unwrap();
+        for (name, second) in [("Block", 3), ("Other", 4)] {
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == name)
+                .unwrap();
+            assert_eq!(part.ir.design.evaluations.len(), 2);
+            assert_eq!(part.ir.design.scopes.len(), 1);
+            assert!(part
+                .ir
+                .design
+                .evaluations
+                .iter()
+                .all(|evaluation| evaluation.scope == part.ir.design.scopes[0].definition));
+            let index = crate::design_history::states::StateIndex::new(&part.ir);
+            assert!(index.input_topology(&design::feature_id(second)).is_some());
+        }
+    }
+
+    /// One timeline of two components: Block's step, Other's step, then a second step of Block.
+    /// The states run back from the current bodies of both, as a Fusion design stores them.
+    #[test]
+    fn a_component_slice_restates_a_shared_timeline_over_its_own_bodies() {
+        use crate::design_history::tests as design;
+        let step = |n| {
+            design::feature(
+                n,
+                "Step",
+                design::extrude(1, Some(design::blind(2.0)), design::new_body()),
+            )
+        };
+        let mut model = component_histories(
+            design::scopes(
+                vec![step(1), step(2), step(3)],
+                vec![design::square_sketch(1, 1)],
+                &[],
+            ),
+            "other",
+            true,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let ours =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        let ids: Vec<String> = ours
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|rows| rows.as_array().unwrap())
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        let mut text = ours.to_string();
+        for id in &ids {
+            text = text.replace(&format!("\"{id}\""), &format!("\"{id}-other\""));
+        }
+        let theirs: Value = serde_json::from_str(&text).unwrap();
+        let mut both = ours.clone();
+        for (arena, rows) in both.as_object_mut().unwrap() {
+            rows.as_array_mut()
+                .unwrap()
+                .extend(theirs[arena].as_array().unwrap().iter().cloned());
+        }
+        wire["geometry"] = both;
+        let (block, other) = (
+            ours["bodies"][0]["id"].clone(),
+            theirs["bodies"][0]["id"].clone(),
+        );
+        let definitions = wire["model"]["product_definitions"].clone();
+        for (at, body) in [(0, &block), (1, &other)] {
+            wire["model"]["product_definitions"][at]["bodies"] = json!([body]);
+        }
+        for (at, owner) in [(0, 0), (1, 1), (2, 0)] {
+            wire["design"]["features"][at]["component"] = definitions[owner]["id"].clone();
+        }
+        let root = json!("synthetic:fixture:definition#file");
+        wire["design"]["scopes"][0]["definition"] = root.clone();
+        let after =
+            |n| json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(n)}});
+        wire["design"]["scopes"][0]["current"] = json!([
+            {"at": after(3), "bodies": [block, other], "poses": [], "status": "current"}]);
+        // Block's second step moved a point; Other's step made its whole body.
+        let mut moved = ours["points"][0].clone();
+        moved["position"]["x"] = json!(-4.0);
+        let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        let mut earlier = nothing.clone();
+        earlier["points"] = json!([moved]);
+        let removed: Vec<Value> = theirs
+            .as_object()
+            .unwrap()
+            .iter()
+            .flat_map(|(arena, rows)| {
+                let kind = match arena.as_str() {
+                    "bodies" => "body",
+                    "vertices" => "vertex",
+                    name => name.strip_suffix('s').unwrap(),
+                };
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(move |row| json!({"kind": kind, "value": row["id"]}))
+            })
+            .collect();
+        let state = |n: u32, base: Value, records: &Value, removed: &[Value]| {
+            json!({"id": format!("test:design:evaluation#after-{n}"), "scope": root,
+                "status": "current", "of": {"kind": "state", "value": after(n)},
+                "content": {"base": base, "delta": {"records": records, "removed": removed,
+                    "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+        };
+        wire["design"]["evaluations"] = json!([
+            state(
+                2,
+                json!({"kind": "current", "value": after(3)}),
+                &earlier,
+                &[]
+            ),
+            state(
+                1,
+                json!({"kind": "evaluation", "value": "test:design:evaluation#after-2"}),
+                &nothing,
+                &removed
+            ),
+        ]);
+        model.ir = crate::test_products::read(&wire);
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap()
+        .unwrap();
+        let held = |name: &str, n: u32| {
+            let part = &assembly
+                .parts
+                .iter()
+                .find(|part| part.name == name)
+                .unwrap()
+                .ir;
+            let state = cadmpeg_ir::design::refs::Evaluated::State(
+                serde_json::from_value(after(n)).unwrap(),
+            );
+            let row = part
+                .design
+                .evaluations
+                .iter()
+                .find(|row| row.of == state)
+                .unwrap_or_else(|| panic!("{name} holds no state after step {n}"));
+            let records = part
+                .resolved_evaluation_state(
+                    &row.id,
+                    &cadmpeg_core::decode::ResourceLimits::default(),
+                )
+                .unwrap()
+                .records()
+                .clone();
+            serde_json::to_value(records).unwrap()
+        };
+        let input = held("Block", 1);
+        assert_eq!(input["bodies"].as_array().unwrap().len(), 1);
+        assert_eq!(input["bodies"][0]["id"], block);
+        assert_eq!(
+            input["faces"].as_array().unwrap().len(),
+            ours["faces"].as_array().unwrap().len()
+        );
+        let point = input["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == moved["id"])
+            .unwrap();
+        assert_eq!(point["position"]["x"], json!(-4.0));
+        let theirs_after = held("Other", 2);
+        assert_eq!(theirs_after["bodies"].as_array().unwrap().len(), 1);
+        assert_eq!(theirs_after["bodies"][0]["id"], other);
+        let part = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        let index = crate::design_history::states::StateIndex::new(&part.ir);
+        let topology = index.input_topology(&design::feature_id(3)).unwrap();
+        assert_eq!(topology["bodies"], json!([block]));
     }
 
     #[test]
@@ -7526,6 +7879,50 @@ mod tests {
     }
 
     #[test]
+    fn joints_recover_an_unstored_holder_from_a_placed_descendant() {
+        for reverse in [false, true] {
+            let model = nested(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 0.0),
+                    placed(1, "block", inside(0), 24.0),
+                ])),
+            );
+            let mut assembly = local_components(&model).unwrap().unwrap().0;
+            let (a, b) = if reverse {
+                (vec![0, 0], vec![0])
+            } else {
+                (vec![0], vec![0, 0])
+            };
+            assembly.joints = vec![Joint {
+                as_built_group: false,
+                a,
+                b,
+                frame_a: IDENTITY,
+                frame_b: IDENTITY,
+                motion: Motion::Rigid,
+                flip: true,
+                suppressed: false,
+            }];
+            assembly.remember_placements();
+            let notes = place_by_joints_with(
+                &mut assembly,
+                &BTreeSet::from([vec![0, 0]]),
+                &BTreeSet::from([vec![0, 0]]),
+                &BTreeSet::from([vec![0]]),
+            );
+            assert!(notes.is_empty(), "{notes:?}");
+            for path in [vec![0], vec![0, 0]] {
+                assert!(near(
+                    &world_at(&assembly, &path).unwrap(),
+                    &at([24.0, 0.0, 0.0], 0.0)
+                ));
+            }
+            assert!(!assembly.joints[0].suppressed);
+        }
+    }
+
+    #[test]
     fn a_copy_held_by_its_own_joint_is_not_held_again_through_a_part_inside_it() {
         // A rigid group holding a frame placed twice, and a block inside that frame, to the
         // design: the frame's own joint holds it, and the block's joint, which could only hold
@@ -7704,6 +8101,7 @@ mod tests {
                 );
                 let mut assembly = local_components(&model).unwrap().unwrap().0;
                 let mut joint = Joint {
+                    as_built_group: false,
                     a: vec![0, 0],
                     b: vec![0, 1],
                     frame_a: at([7.0, 0.0, 0.0], 0.0),
@@ -7877,9 +8275,9 @@ mod tests {
     }
 
     #[test]
-    fn a_joint_carries_a_connected_holder_below_an_identity_organiser() {
+    fn a_joint_carries_a_connected_holder_below_an_identity_organizer() {
         // The inner holder has a stored local pose. Its two blocks are connected;
-        // the other block under the organiser has no connection to that holder.
+        // the other block under the organizer has no connection to that holder.
         let model = with_mid(nested(
             false,
             Some(json!([
@@ -7893,6 +8291,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            as_built_group: false,
             a,
             b,
             frame_a,
@@ -7942,6 +8341,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            as_built_group: false,
             a: vec![0, 0, 0],
             b: vec![1],
             frame_a: at([-50.0, 0.0, 0.0], 0.0),
@@ -7971,7 +8371,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unrelated_internal_joint_does_not_bind_an_identity_organiser() {
+    fn an_unrelated_internal_joint_does_not_bind_an_identity_organizer() {
         let model = nested(
             false,
             Some(json!([
@@ -7984,6 +8384,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            as_built_group: false,
             a,
             b,
             frame_a,
@@ -8029,6 +8430,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let to_root = |part, x| Joint {
+            as_built_group: false,
             a: vec![],
             b: part,
             frame_a: at([x, 0.0, 0.0], 0.0),
@@ -8074,6 +8476,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            as_built_group: false,
             a: vec![0, 0],
             b: vec![1],
             frame_a: IDENTITY,
@@ -8116,6 +8519,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                as_built_group: false,
                 a: vec![0],
                 b: vec![1],
                 frame_a: IDENTITY,
@@ -8182,6 +8586,7 @@ mod tests {
             };
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                as_built_group: false,
                 a: vec![1],
                 b: vec![0],
                 frame_a: IDENTITY,
@@ -8222,6 +8627,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let to_root = |part, x| Joint {
+                as_built_group: false,
                 a: vec![],
                 b: part,
                 frame_a: at([x, 0.0, 0.0], 0.0),
@@ -8266,6 +8672,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let rigid = |a, b, frame_a| Joint {
+                as_built_group: false,
                 a,
                 b,
                 frame_a,
@@ -8421,7 +8828,7 @@ mod tests {
     #[test]
     fn joints_that_place_the_parts_of_a_holder_apart_do_not_move_the_holder() {
         // An identity holder whose two blocks are each joined to the origin at a place of its
-        // own: the holder is an organiser, so each joint places its block and the holder stays.
+        // own: the holder is an organizer, so each joint places its block and the holder stays.
         let mut holder = placed(0, "frame", root(), 0.0);
         holder["native_ref"] = json!("f3d:xref:reference#0");
         let model = nested(
@@ -8587,6 +8994,37 @@ mod tests {
     fn posed_child(mut row: Value, native: &str) -> Value {
         row["native_ref"] = json!(native);
         row
+    }
+
+    #[test]
+    fn as_built_rigid_group_reframes_holder_without_moving_descendants() {
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 2.0),
+                placed(1, "mid", inside(0), 5.0),
+                placed(2, "block", inside(1), 3.0),
+            ])),
+        );
+        let mut assembly = local_components(&model).unwrap().unwrap().0;
+        let child = world_at(&assembly, &[0, 0]).unwrap();
+        let descendant = world_at(&assembly, &[0, 0, 0]).unwrap();
+        let frame = at([17.0, 11.0, 4.0], 0.7);
+        assembly.joints = vec![Joint {
+            as_built_group: true,
+            a: vec![],
+            b: vec![0],
+            frame_a: frame,
+            frame_b: IDENTITY,
+            suppressed: false,
+            motion: Motion::Rigid,
+            flip: true,
+        }];
+        let notes = place_by_joints(&mut assembly, &BTreeSet::new());
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(near(&world_at(&assembly, &[0]).unwrap(), &frame));
+        assert!(near(&world_at(&assembly, &[0, 0]).unwrap(), &child));
+        assert!(near(&world_at(&assembly, &[0, 0, 0]).unwrap(), &descendant));
     }
 
     #[test]
@@ -9643,6 +10081,38 @@ mod tests {
         assert_eq!(world_at(&assembly, &ground.b), Some(world));
         assert_eq!(ground.frame_a, world);
         assert_eq!(ground.frame_b, FACING);
+    }
+
+    #[test]
+    fn written_joint_reports_limits_not_carried_over() {
+        let row = joint(
+            1,
+            json!({"kind":"revolute"}),
+            connector(Some((1, &[]))),
+            connector(Some((2, &[]))),
+        );
+        let model = with_joints(nested(false, None), json!([row]));
+        // The design states a limit that only its native settings hold.
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut stated = 0;
+        for feature in wire["design"]["features"].as_array_mut().unwrap() {
+            let operation = &mut feature["definition"]["operation"];
+            if operation["kind"] == "joint" {
+                operation["value"]["native_options"]["f3d:limit_maximum"] =
+                    json!({"kind": "real", "value": {"kind": "literal", "value": 1.0}});
+                stated += 1;
+            }
+        }
+        assert_eq!(stated, 1);
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let (assembly, notes) = local_components(&model).unwrap().unwrap();
+        assert_eq!(assembly.joints.len(), 1);
+        assert!(notes.iter().any(
+            |note| note.contains("joint 1: it is written, but its limits are not carried over")
+        ));
     }
 
     #[test]

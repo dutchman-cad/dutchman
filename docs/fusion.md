@@ -26,9 +26,17 @@ Face partitions made by one datum plane, or by flat faces of the input that lie 
 can retain editable history on SolidCraft 0.52 or newer for surface intersection with an
 extended tool, when the historical input faces have resolved boundaries and lie on one
 uniquely named earlier body. A flat tool face extended is its plane, so the partition is
-written as a split by that plane. Sketch, edge, and curved-face tools, several planes, and
-incomplete face selections are left out with a named reason; a Split Face changes no
-shape, so the features after it keep their editable history on the unpartitioned faces.
+written as a split by that plane. A tool of sketch curves on an earlier planar sketch is
+written as a split by those curves swept along the sketch normal, joined end to end: a
+closed loop cuts along itself and an open chain is extended straight past its ends. Lines,
+arcs, circles, and ellipses are mapped when no three curve ends meet at one point and every
+open end is on a line; when the tool picks some of a sketch's curves, a copy of the sketch
+keeps only those curves solid. A sketch tool that is not extended is mapped too when its
+curves close into loops with no open end, since a closed loop has nothing to extend; an
+unextended tool with an open end, plane, or face is left out. Branching curves, open chains that end on an arc, splines,
+3D sketch, edge, and curved-face tools, several planes, and incomplete face selections are
+left out with a named reason; a Split Face changes no shape, so the features after it keep
+their editable history on the unpartitioned faces.
 
 Linked components whose designs are absent from the file are left out and reported,
 including unresolved placeholders in definition-owned product structure. Export the
@@ -52,6 +60,8 @@ reported with a reason.
 Bodies now follow the component that stored them, and component placements read from saved
 local occurrence paths, so more designs open as placed parts with their own history. A local
 occurrence whose placement no stored path proves stays unplaced and is reported.
+When a joint supplies a missing holder pose from a placed descendant, the descendant keeps
+its world position while the holder is placed. Holders with stored poses keep those poses.
 The reader also retains Combine operations, partial Sweeps, path patterns, face-group edits,
 spheres, Emboss, and mesh conversions in neutral history. Features that still need an operand
 or form Dutchman does not map stay blocked, with the final shape preserved.
@@ -163,6 +173,24 @@ add-in when a converted file keeps the shape but loses features you want to edit
 You need Fusion on Windows, or on a Mac with Apple silicon, and SolidCraft 0.61 or newer on the same computer.
 
 1. Start Fusion once, so its add-ins folder exists.
+2. In Dutchman, open **Settings** and, under **Export from inside Fusion and Inventor**, choose
+   **Install Fusion add-in**. Dutchman downloads the add-in's newest release (the highest version,
+   pre-releases included), checks it against the
+   release's checksums, and writes it into Fusion's add-ins folder. Nothing needs a terminal.
+3. In Fusion, open **Utilities > Add-Ins**, select **DutchmanExport**, and press **Run**.
+4. Open a design, choose **Utilities > Add-Ins > Export to SolidCraft...**, and pick where to save.
+5. Open the saved `.sc` file in SolidCraft.
+
+From a script: `dutchman addin install fusion` (`dutchman addin status` shows what is installed).
+**Reinstall** in Settings, or running the command again, replaces the add-in with the newest release.
+
+A feature the add-in can't export exactly is refused by name, with the reason. The release page
+lists what exports and what doesn't yet. This add-in is not the one **Export from Fusion** uses
+below: that one downloads many designs from your account as files.
+
+### Without Dutchman
+
+1. Start Fusion once, so its add-ins folder exists.
 2. Download the zip for your system from the
    [release page](https://github.com/dutchman-cad/dutchman-export-fusion/releases/tag/v0.1.0-preview.2)
    and unzip it.
@@ -170,12 +198,6 @@ You need Fusion on Windows, or on a Mac with Apple silicon, and SolidCraft 0.61 
    - Windows: `.\bin\dutchman-export-fusion.exe install-addin`
    - Mac: `xattr -dr com.apple.quarantine . && ./bin/dutchman-export-fusion install-addin`
 4. In Fusion, open **Utilities > Add-Ins**, select **DutchmanExport**, and press **Run**.
-5. Open a design, choose **Utilities > Add-Ins > Export to SolidCraft...**, and pick where to save.
-6. Open the saved `.sc` file in SolidCraft.
-
-A feature the add-in can't export exactly is refused by name, with the reason. The release page
-lists what exports and what doesn't yet. This add-in is not the one **Export from Fusion** uses
-below: that one downloads many designs from your account as files.
 
 ## Export from Fusion
 
@@ -508,9 +530,10 @@ The mapper uses only cadmpeg's resolved plane, input face boundaries, and nested
 `history_bodies` (`produced_by` / `consumed_by`). It does not infer a splitting plane
 from final result bodies when the tool is native. Component slices carry history bodies
 with their producing or consuming feature, without mixing their topology into final geometry.
-They carry each kept feature's input and result states (`feature_input_topologies`,
-`feature_result_topologies`) the same way, though no other row points at them, so a component's
-features can still name a body by the feature that made or last wrote it.
+They carry the stored states of their own timeline (`design.evaluations`) the same way, though
+no other row points at them, so a component's features can still pick a face, edge, or body of an
+earlier step. Each state is restated over the bodies the component's steps change, read, or end
+with; the other components' geometry stays out of it.
 The current Fusion reader pin emits produced snapshots but does not populate `consumed_by`.
 A native target without a consumed body association remains a reported loss; consumed-body
 preservation and mapping are covered by synthetic tests against the current neutral model API.
@@ -862,6 +885,8 @@ transform, and each component as a product definition.
   layout) is left out as before.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
+  A joint's rest position isn't carried over. A joint whose limits can't be read is written
+  without them. The report says both.
   Each connector frame is in its own part. Offsets apply to the second connector:
   `C0 = C1 * T(offset) * Rz(angle) * F`, where `C0` and `C1` are the stored connector
   world frames. `F` is a half turn about x for `opposed` frame sense (also the default),

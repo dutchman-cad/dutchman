@@ -1,4 +1,4 @@
-//! Synthetic report-flow layout, routing and colour regressions.
+//! Synthetic report-flow layout, routing and color regressions.
 use super::*;
 use egui_kittest::{kittest::Queryable, Harness};
 use serde_json::json;
@@ -131,7 +131,7 @@ fn report_question_and_actions_stay_inside_the_wide_window() {
 }
 
 #[test]
-fn converted_results_with_missing_history_or_degraded_losses_use_warning_colour() {
+fn converted_results_with_missing_history_or_degraded_losses_use_warning_color() {
     for p in [theme::DAY, theme::NIGHT] {
         let degraded = json!({"ok":true,"mode":"history","losses":[{"level":"Degraded","subject":"body","message":"Color is missing."}]});
         let info = json!({"ok":true,"mode":"history","losses":[{"level":"Info","subject":"body","message":"Converted."}]});
@@ -537,7 +537,7 @@ fn shared_theme_changes_preserve_explicit_choices_until_a_new_publication() {
 #[test]
 fn format_expectations_follow_selection_and_language() {
     const ONSHAPE_NOTE: &str =
-        "* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.";
+        "* Assembly instances keep their saved positions; Onshape mates aren't converted yet.";
     let mut h = harness(&[], false);
     for (path, label) in [
         (

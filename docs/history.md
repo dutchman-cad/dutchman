@@ -58,7 +58,8 @@ history, with no flattened-history warning.
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
     tangency weight of exactly 1 maps as a circular fillet, and a chord-length fillet maps as
-    SolidCraft's chord fillet.
+    SolidCraft's chord fillet. A two-offset (asymmetric) fillet on square faces maps as SolidCraft's
+    two-distance fillet on SolidCraft 0.68 or newer.
 
   The sections below have the detail, and what stops a history.
 - A blocker keeps the editable prefix and resolved sketches live in the part's timeline, then
@@ -339,7 +340,19 @@ bodies becomes one chamfer per body, and each is flipped on its own when SolidCr
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
 cutting it elsewhere either way round are refused, saying which. Variable fillets need a stated
-chain start (below); carrier sample order alone does not establish a direction. A fillet with several radius
+chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
+own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
+two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical
+cross-section where the faces are square. CADIR's side convention decides the order:
+for an edge set, `offsets.first` lies on the adjacent face whose loop traverses the seed
+in the edge's own direction; for a face set it lies on the first face set. Seeds must
+resolve in the feature's input evaluation. A bare or unresolved seed stops with a
+message naming cadmpeg#3624. SolidCraft's own cut is checked and flipped when needed.
+The fillet's stored result (or final faces when no stored result exists) is only a
+cross-check: opposite-only evidence refuses the convention, while missing evidence
+no longer stops the fillet. Straight seeds and their tangential open continuations
+are supported; curved seed-side binding is not supported yet. Other tangency weights
+and faces that are not square still stop the history. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
 an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
@@ -494,6 +507,10 @@ That is not mapped yet, and the report says its profile is several selected regi
 one self-crossing loop, to tell it from a profile whose loop is crossed by other curves of the
 sketch ("a profile crossed by its own sketch's curves is not mapped yet"). The self-crossing
 test covers lines, arcs, and circles; a loop with other curve types gets the second message.
+
+A convex profile with straight cuts retraced inside its outline keeps those cuts when the
+selected outline is matched to its source loop. The cuts still divide the editable sketch
+into atomic regions. Retraces outside the outline do not qualify for this match.
 
 A selection cadmpeg keeps native (it names no profile Dutchman can read) maps only when the
 region is certain. In a sketch with one profile loop that is the whole sketch, unless other solid
@@ -942,3 +959,15 @@ We keep the original geometry and name the reason when:
 A station's fraction of the whole chain is read as a fraction of the chain's length. Stations
 along single edges or at constructed points are not converted. Each radius set stays its own
 SolidCraft fillet.
+
+SolidCraft 0.67.0 saves `solidcraft/95` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
+
+SolidCraft 0.68.0 still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
+
+SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
+format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
+writer gate. No command we write changed.
