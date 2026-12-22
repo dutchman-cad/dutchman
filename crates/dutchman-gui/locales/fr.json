@@ -4273,7 +4273,7 @@
   },
   "notice.more_not_supported": {
     "source": "{name} and {count} more are not supported designs, so they were not added.",
-    "text": "{name} et {count} autres ne sont pas des conceptions prises en charge et n’ont pas été ajoutés."
+    "text": "Non ajoutés, car non pris en charge : {name} et {count} de plus."
   },
   "positions.last_shown_by": {
     "source": "As {program} last showed them",
@@ -4541,7 +4541,7 @@
   },
   "solidcraft_notice.unread": {
     "source": "Couldn't read your SolidCraft version; wrote for {version} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result.",
-    "text": "Impossible de lire votre version de SolidCraft ; l’écriture a visé la version {version} pour que le résultat s’ouvre dans tout SolidCraft pris en charge ; une partie de l’historique peut être conservée sous forme de formes. Relancez pour obtenir le résultat complet."
+    "text": "Impossible de lire votre version de SolidCraft ; le fichier a été écrit pour la version {version} afin de s’ouvrir dans tout SolidCraft pris en charge ; une partie de l’historique peut être conservée sous forme de formes. Relancez pour obtenir le résultat complet."
   },
   "solidcraft_notice.newer": {
     "source": "Found SolidCraft {installed}, newer than the supported range {low} through {high}.x. Designs are written for {target} and open fine in {installed}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.",
@@ -4629,7 +4629,7 @@
   },
   "report_source.size_notice": {
     "source": "The bundle plus reserved metadata and upload overhead exceeds the 25 MiB send limit. Use the private-send card or send an anonymous summary.",
-    "text": "Le paquet, avec les métadonnées réservées et le surcoût d’envoi, dépasse la limite d’envoi de 25 MiB. Utilisez l’envoi privé ou envoyez un résumé anonyme."
+    "text": "Le paquet, avec les métadonnées réservées et le surcoût d’envoi, dépasse la limite d’envoi de 25 Mio. Utilisez l’envoi privé ou envoyez un résumé anonyme."
   },
   "report_source.none": {
     "source": "No report is available; prepare this file’s report and retry.",
@@ -4653,7 +4653,7 @@
   },
   "header.update": {
     "source": "Update",
-    "text": "Mettre à jour"
+    "text": "Actualiser"
   },
   "header.update_to": {
     "source": "Update to {version}",

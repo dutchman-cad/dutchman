@@ -4257,7 +4257,7 @@
   },
   "notice.added_while_running": {
     "source": "Added {what}. Press Convert when this conversion finishes.",
-    "text": "Se añadió {what}. Pulse Convertir cuando termine esta conversión."
+    "text": "Añadido: {what}. Pulse Convertir cuando termine esta conversión."
   },
   "notice.file_count": {
     "source": "{count} files",
@@ -4589,11 +4589,11 @@
   },
   "onshape_fetch.stopped_more": {
     "source": "About {more} more needed, {total} in all; choose Continue fetching to confirm them against your yearly allowance.",
-    "text": "Faltan unas {more}, {total} en total; elija Seguir obteniendo para confirmarlas con cargo a su cuota anual."
+    "text": "Faltan unas {more}, {total} en total; elija «Seguir obteniendo» para confirmarlas con cargo a su cuota anual."
   },
   "onshape_fetch.stopped_unknown": {
     "source": "Choose Continue fetching to use more of your yearly allowance, after the app shows how many.",
-    "text": "Elija Seguir obteniendo para usar más de su cuota anual, después de que la aplicación indique cuánto."
+    "text": "Elija «Seguir obteniendo» para usar más de su cuota anual, después de que la aplicación indique cuánto."
   },
   "onshape_fetch.stopped_kept": {
     "source": "What's fetched so far is kept.",

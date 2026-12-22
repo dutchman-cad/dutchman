@@ -4250,5 +4250,449 @@
   "update_package.advice_manual": {
     "source": "Use the manual download link to get the new version.",
     "text": "请使用手动下载链接获取新版本。"
+  },
+  "notice.link_while_running": {
+    "source": "The link starts when this conversion finishes.",
+    "text": "当前转换完成后开始处理该链接。"
+  },
+  "notice.added_while_running": {
+    "source": "Added {what}. Press Convert when this conversion finishes.",
+    "text": "已添加 {what}。当前转换完成后请按“转换”。"
+  },
+  "notice.file_count": {
+    "source": "{count} files",
+    "text": "{count} 个文件"
+  },
+  "notice.no_supported_designs": {
+    "source": "{name} has no supported designs, so it was not added.",
+    "text": "{name} 中没有受支持的设计，因此未添加。"
+  },
+  "notice.not_supported_design": {
+    "source": "{name} is not a supported design, so it was not added.",
+    "text": "{name} 不是受支持的设计，因此未添加。"
+  },
+  "notice.more_not_supported": {
+    "source": "{name} and {count} more are not supported designs, so they were not added.",
+    "text": "{name} 及另外 {count} 项不是受支持的设计，因此未添加。"
+  },
+  "positions.last_shown_by": {
+    "source": "As {program} last showed them",
+    "text": "按 {program} 最后显示的位置"
+  },
+  "positions.last_shown": {
+    "source": "As last shown in the original program",
+    "text": "按原程序中最后显示的位置"
+  },
+  "positions.smart": {
+    "source": "Smart",
+    "text": "智能"
+  },
+  "positions.first_placed": {
+    "source": "As first placed",
+    "text": "按最初放置的位置"
+  },
+  "notice.fusion_queued": {
+    "source": "The folder exported from Fusion is queued. Press Convert when the current conversion ends.",
+    "text": "从 Fusion 导出的文件夹已加入队列。当前转换结束后请按“转换”。"
+  },
+  "notice.old_snapshot": {
+    "source": "Paste the original Onshape link to fetch this older snapshot again.",
+    "text": "请粘贴原始 Onshape 链接，以重新获取此旧快照。"
+  },
+  "transfer.fetching": {
+    "source": "Fetching from Onshape…",
+    "text": "正在从 Onshape 获取…"
+  },
+  "transfer.downloading": {
+    "source": "Downloading…",
+    "text": "正在下载…"
+  },
+  "transfer.calls_of": {
+    "source": "Fetching from Onshape: {sent} of about {needed} API calls…",
+    "text": "正在从 Onshape 获取：已用 {sent} 次 API 调用，预计约 {needed} 次…"
+  },
+  "transfer.calls": {
+    "source": "Fetching from Onshape: {sent} API calls…",
+    "text": "正在从 Onshape 获取：已用 {sent} 次 API 调用…"
+  },
+  "transfer.downloading_size": {
+    "source": "Downloading: {done} MB of {total}",
+    "text": "正在下载：{done} MB，共 {total}"
+  },
+  "transfer.megabytes": {
+    "source": "{value} MB",
+    "text": "{value} MB"
+  },
+  "notice.fetch_canceled": {
+    "source": "Fetch canceled. No more Onshape API calls were used.",
+    "text": "已取消获取。没有再使用 Onshape API 调用。"
+  },
+  "notice.too_many_links": {
+    "source": "Add at most 16 share links at a time.",
+    "text": "每次最多添加 16 个分享链接。"
+  },
+  "notice.shortcut_unread": {
+    "source": "Cannot read this link shortcut. Copy its public share link and paste it into Dutchman.",
+    "text": "无法读取此链接快捷方式。请复制其公开分享链接，并粘贴到 Dutchman 中。"
+  },
+  "notice.cannot_save": {
+    "source": "Cannot save {path}: {reason}",
+    "text": "无法保存 {path}：{reason}"
+  },
+  "notice.no_temp_folder": {
+    "source": "Cannot create a temporary download folder. Check free disk space.",
+    "text": "无法创建临时下载文件夹。请检查可用磁盘空间。"
+  },
+  "notice.cannot_start_sync": {
+    "source": "Cannot start Dutchman Sync: {reason}",
+    "text": "无法启动 Dutchman Sync：{reason}"
+  },
+  "notice.system_default": {
+    "source": "No SolidCraft is chosen, so the design opened with the system's default app for it, which may be another SolidCraft release. Choose a solidcraft-cli in the SolidCraft version window to open it in that release.",
+    "text": "尚未选择 SolidCraft，因此该设计用系统默认应用打开，它可能是另一个 SolidCraft 版本。请在“SolidCraft 版本”窗口中选择 solidcraft-cli，以便用该版本打开。"
+  },
+  "result_file.replace": {
+    "source": "Replace {path}?",
+    "text": "要替换 {path} 吗？"
+  },
+  "result_file.gone": {
+    "source": "The result is no longer available.",
+    "text": "该结果已不可用。"
+  },
+  "result_file.no_file": {
+    "source": "The result has no saved file.",
+    "text": "该结果没有已保存的文件。"
+  },
+  "result_file.name_taken": {
+    "source": "That name already exists. Choose another name.",
+    "text": "该名称已存在。请换一个名称。"
+  },
+  "result_file.not_moved": {
+    "source": "Could not move the converted file: {reason}. Choose another location.",
+    "text": "无法移动转换后的文件：{reason}。请选择其他位置。"
+  },
+  "board_variant.gone": {
+    "source": "The board is no longer available.",
+    "text": "该电路板已不可用。"
+  },
+  "board_variant.add_again": {
+    "source": "Add the board again to convert a variant.",
+    "text": "请重新添加电路板，以转换某个变体。"
+  },
+  "ai_prompt.no_executable": {
+    "source": "Could not locate dutchman beside the app: {reason}. Check where Dutchman is installed.",
+    "text": "无法在应用旁找到 dutchman：{reason}。请检查 Dutchman 的安装位置。"
+  },
+  "ai_prompt.no_folder": {
+    "source": "Could not locate the app's folder. Check where Dutchman is installed.",
+    "text": "无法找到应用所在的文件夹。请检查 Dutchman 的安装位置。"
+  },
+  "header.solidcraft_not_found_short": {
+    "source": "not found",
+    "text": "未找到"
+  },
+  "header.solidcraft_not_found": {
+    "source": "SolidCraft not found",
+    "text": "未找到 SolidCraft"
+  },
+  "layers.layer": {
+    "source": "Layer",
+    "text": "图层"
+  },
+  "layers.default_drawing": {
+    "source": "Default drawing",
+    "text": "默认绘制方式"
+  },
+  "layers.draw_as": {
+    "source": "Draw as",
+    "text": "绘制方式"
+  },
+  "board_models.part_bodies": {
+    "source": "Part bodies",
+    "text": "元件实体"
+  },
+  "inventor.from_each_assembly": {
+    "source": "found from each assembly",
+    "text": "根据各装配体查找"
+  },
+  "left.unchecked_why": {
+    "source": "History is written unchecked: {why}.",
+    "text": "历史未经验证即写入：{why}。"
+  },
+  "report_panel.options_label": {
+    "source": "Report options: {question}",
+    "text": "报告选项：{question}"
+  },
+  "sync_card.checking": {
+    "source": "Checking…",
+    "text": "正在检查…"
+  },
+  "sync_card.all_match": {
+    "source": "Every design here matches its source.",
+    "text": "此处的所有设计都与其源文件一致。"
+  },
+  "sync_card.changed": {
+    "source": "{changed} to convert again.",
+    "text": "需重新转换：{changed}。"
+  },
+  "sync_card.others": {
+    "source": "{others} to look at.",
+    "text": "需查看：{others}。"
+  },
+  "sync_card.both": {
+    "source": "{changed} to convert again, {others} to look at.",
+    "text": "需重新转换：{changed}；需查看：{others}。"
+  },
+  "sync_card.input_missing": {
+    "source": "Input file missing",
+    "text": "缺少输入文件"
+  },
+  "sync_card.input_changed": {
+    "source": "Input file changed",
+    "text": "输入文件已更改"
+  },
+  "sync_card.cannot_check": {
+    "source": "Cannot check",
+    "text": "无法检查"
+  },
+  "actions.stop": {
+    "source": "Stop",
+    "text": "停止"
+  },
+  "actions.stopping": {
+    "source": "Stopping…",
+    "text": "正在停止…"
+  },
+  "actions.stopping_note": {
+    "source": "Stopping the converter and its children. No other file starts.",
+    "text": "正在停止转换器及其子进程。不会再开始处理其他文件。"
+  },
+  "actions.sharing_statistics": {
+    "source": "Sharing usage statistics; this takes a moment.",
+    "text": "正在分享使用统计信息，请稍候。"
+  },
+  "actions.finish_updating": {
+    "source": "Finish updating before starting another conversion.",
+    "text": "请先完成更新，再开始下一次转换。"
+  },
+  "actions.report_saved": {
+    "source": "Report saved to {folder}/",
+    "text": "报告已保存到 {folder}/"
+  },
+  "check.total_one": {
+    "source": "1 design needs {memory} of memory at peak and {time} in total to convert.",
+    "text": "1 个设计的转换在峰值时需要 {memory} 内存，总计需要 {time}。"
+  },
+  "check.total": {
+    "source": "{count} designs need {memory} of memory at peak and {time} in total to convert.",
+    "text": "{count} 个设计的转换在峰值时需要 {memory} 内存，总计需要 {time}。"
+  },
+  "check.available": {
+    "source": "For {count} designs with available estimates, conversion needs {memory} of memory at peak.",
+    "text": "有可用估算的设计：{count} 个。转换在峰值时需要 {memory} 内存。"
+  },
+  "check.available_total": {
+    "source": "For {count} designs with available estimates, conversion needs {memory} of memory at peak and {time} in total to convert.",
+    "text": "有可用估算的设计：{count} 个。转换在峰值时需要 {memory} 内存，总计需要 {time}。"
+  },
+  "check.hover": {
+    "source": "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.",
+    "text": "内存为单个文件估算中的最高值；总时间为各文件估算之和。没有估算的文件不计入。"
+  },
+  "check.large": {
+    "source": "A large conversion: it can take a while and use much of this computer's memory. If it seems stuck, tell us in \"Is there a problem? Is something missing?\"",
+    "text": "这是一次大型转换：可能耗时较长并占用本机大量内存。如果看起来卡住了，请在“有问题吗？缺了什么吗？”中告诉我们。"
+  },
+  "result.missing_help": {
+    "source": "Choose the folder that holds them, or one of them, to convert this file again searching there too.",
+    "text": "请选择包含它们的文件夹或其中一个文件，以便在该处一并查找并重新转换此文件。"
+  },
+  "file_filter.cad_designs": {
+    "source": "CAD designs",
+    "text": "CAD 设计"
+  },
+  "file_filter.drawings": {
+    "source": "Drawings",
+    "text": "工程图"
+  },
+  "file_filter.tool_libraries": {
+    "source": "Fusion tool libraries",
+    "text": "Fusion 刀具库"
+  },
+  "file_filter.log": {
+    "source": "Log",
+    "text": "日志"
+  },
+  "file_filter.inventor": {
+    "source": "Inventor parts and assemblies",
+    "text": "Inventor 零件和装配体"
+  },
+  "sync_card.hover_missing": {
+    "source": "input file {path} is missing",
+    "text": "缺少输入文件 {path}"
+  },
+  "sync_card.hover_changed": {
+    "source": "input file {path} changed",
+    "text": "输入文件 {path} 已更改"
+  },
+  "header.mark_alt": {
+    "source": "Dutchman mark",
+    "text": "Dutchman 标志"
+  },
+  "solidcraft_notice.unread": {
+    "source": "Couldn't read your SolidCraft version; wrote for {version} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result.",
+    "text": "无法读取您的 SolidCraft 版本；已按 {version} 版本写入，以便在任何受支持的 SolidCraft 中打开；部分历史可能以形状保留。请重新运行以获得完整结果。"
+  },
+  "solidcraft_notice.newer": {
+    "source": "Found SolidCraft {installed}, newer than the supported range {low} through {high}.x. Designs are written for {target} and open fine in {installed}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.",
+    "text": "检测到 SolidCraft {installed}，高于受支持的范围 {low} 至 {high}.x。设计按 {target} 版本写入，可在 {installed} 中正常打开。如果检查失败，请安装更新版本的 Dutchman。您也可以选择该范围内的 solidcraft-cli。"
+  },
+  "solidcraft_notice.too_old": {
+    "source": "Found SolidCraft {installed}, older than the supported range {low} through {high}.x. Install SolidCraft in that range and choose its solidcraft-cli.",
+    "text": "检测到 SolidCraft {installed}，低于受支持的范围 {low} 至 {high}.x。请安装该范围内的 SolidCraft 并选择其 solidcraft-cli。"
+  },
+  "solidcraft_notice.loses_history": {
+    "source": "Designs are written for SolidCraft {target}, the version you have. A newer SolidCraft keeps more of their history.",
+    "text": "设计按您现有的 SolidCraft {target} 版本写入。更新版本的 SolidCraft 能保留更多历史。"
+  },
+  "solidcraft_notice.older_default": {
+    "source": "SolidCraft {installed} is older than {target}, which Dutchman writes for by default; update SolidCraft, or choose a target no newer than {found} to write for it.",
+    "text": "SolidCraft {installed} 低于 Dutchman 默认写入的版本 {target}；请更新 SolidCraft，或选择不高于 {found} 的目标版本。"
+  },
+  "solidcraft_notice.older_chosen": {
+    "source": "SolidCraft {installed} is older than {target}, which Dutchman is writing for; update SolidCraft, or choose a target no newer than {found} to write for it.",
+    "text": "SolidCraft {installed} 低于 Dutchman 当前写入的版本 {target}；请更新 SolidCraft，或选择不高于 {found} 的目标版本。"
+  },
+  "report_github.button": {
+    "source": "File a GitHub issue ↗",
+    "text": "在 GitHub 上提交 issue ↗"
+  },
+  "report_github.help": {
+    "source": "Opens a prefilled GitHub issue under your GitHub username.",
+    "text": "以您的 GitHub 用户名打开一个预先填写好的 GitHub issue。"
+  },
+  "onshape_fetch.approval_needs": {
+    "source": "This document needs about {calls} of your yearly Onshape API calls ({yearly} on Free plans). Continue?",
+    "text": "此文档大约需要您全年 Onshape API 调用额度中的 {calls} 次（Free 套餐为 {yearly} 次）。要继续吗？"
+  },
+  "onshape_fetch.approval_rest": {
+    "source": "Fetching the rest needs about {calls} more of your yearly Onshape API calls ({yearly} on Free plans); replies already fetched cost none. Continue?",
+    "text": "获取其余部分大约还需要您全年 Onshape API 调用额度中的 {calls} 次（Free 套餐为 {yearly} 次）；已获取的回复不再消耗调用。要继续吗？"
+  },
+  "onshape_fetch.approval_rest_at_most": {
+    "source": "Fetching the rest may use up to {calls} more of your yearly Onshape API calls ({yearly} on Free plans); replies already fetched cost none. Continue?",
+    "text": "获取其余部分最多可能再使用您全年 Onshape API 调用额度中的 {calls} 次（Free 套餐为 {yearly} 次）；已获取的回复不再消耗调用。要继续吗？"
+  },
+  "onshape_fetch.stopped": {
+    "source": "Stopped after {calls} Onshape API calls.",
+    "text": "已在使用 {calls} 次 Onshape API 调用后停止。"
+  },
+  "onshape_fetch.stopped_more": {
+    "source": "About {more} more needed, {total} in all; choose Continue fetching to confirm them against your yearly allowance.",
+    "text": "大约还需要 {more} 次，共 {total} 次；请选择“继续获取”，确认从您的年度额度中扣除。"
+  },
+  "onshape_fetch.stopped_unknown": {
+    "source": "Choose Continue fetching to use more of your yearly allowance, after the app shows how many.",
+    "text": "应用显示所需次数后，请选择“继续获取”，以使用更多年度额度。"
+  },
+  "onshape_fetch.stopped_kept": {
+    "source": "What's fetched so far is kept.",
+    "text": "目前已获取的内容会保留。"
+  },
+  "onshape_fetch.not_fetched": {
+    "source": "Onshape could not be fetched; check the link and retry.",
+    "text": "无法从 Onshape 获取；请检查链接后重试。"
+  },
+  "onshape_fetch.link_not_saved": {
+    "source": "Could not save the source link: {reason}. Fetch the link again to retry.",
+    "text": "无法保存来源链接：{reason}。请重新获取该链接后重试。"
+  },
+  "onshape_fetch.bundle_unread": {
+    "source": "Could not read the Onshape bundle; check that it is still in the output folder and retry.",
+    "text": "无法读取 Onshape 数据包；请检查它是否仍在输出文件夹中，然后重试。"
+  },
+  "onshape_fetch.step_unread": {
+    "source": "Could not read the STEP attachment within the bundle limits. Fetch a new bundle and retry.",
+    "text": "无法在数据包限制内读取 STEP 附件。请重新获取数据包后重试。"
+  },
+  "onshape_fetch.step_not_saved": {
+    "source": "Could not save the STEP file: {reason}. Choose a writable folder and retry.",
+    "text": "无法保存 STEP 文件：{reason}。请选择可写入的文件夹后重试。"
+  },
+  "report_source.unread": {
+    "source": "Could not read the source file: {reason}. Check that it is still available and retry.",
+    "text": "无法读取源文件：{reason}。请检查它是否仍然可用，然后重试。"
+  },
+  "report_source.too_large": {
+    "source": "Too large: {notice} Use the original file with the private-send card's DM/upload-link route.",
+    "text": "文件过大：{notice}请通过“私密发送”卡片中的私信或上传链接方式发送原文件。"
+  },
+  "report_source.size_notice": {
+    "source": "The bundle plus reserved metadata and upload overhead exceeds the 25 MiB send limit. Use the private-send card or send an anonymous summary.",
+    "text": "数据包连同预留的元数据和上传开销超过了 25 MiB 的发送上限。请使用“私密发送”卡片，或发送匿名摘要。"
+  },
+  "report_source.none": {
+    "source": "No report is available; prepare this file’s report and retry.",
+    "text": "没有可用的报告；请先为此文件准备报告，然后重试。"
+  },
+  "update_window.fixes_your_report": {
+    "source": "This update fixes a problem you reported ({id}).",
+    "text": "此更新修复了您报告的一个问题（{id}）。"
+  },
+  "update_check.rate_limited": {
+    "source": "GitHub is limiting requests right now. Try again in a few minutes.",
+    "text": "GitHub 目前正在限制请求。请几分钟后重试。"
+  },
+  "update_check.unreachable": {
+    "source": "Could not reach GitHub. Check your internet connection and try again.",
+    "text": "无法连接 GitHub。请检查网络连接后重试。"
+  },
+  "update_check.failed": {
+    "source": "Could not check for updates.",
+    "text": "无法检查更新。"
+  },
+  "header.update": {
+    "source": "Update",
+    "text": "更新"
+  },
+  "header.update_to": {
+    "source": "Update to {version}",
+    "text": "更新到 {version}"
+  },
+  "header.settings_update_available": {
+    "source": "Settings, update available",
+    "text": "设置，有可用更新"
+  },
+  "update_state.cache_too_large": {
+    "source": "Update cache is too large. Remove it and try again.",
+    "text": "更新缓存过大。请删除后重试。"
+  },
+  "update_state.cache_version": {
+    "source": "This update cache version is not supported yet.",
+    "text": "尚不支持此版本的更新缓存。"
+  },
+  "update_state.preferences_too_large": {
+    "source": "Update preferences are too large. Remove them and try again.",
+    "text": "更新首选项过大。请删除后重试。"
+  },
+  "update_state.preferences_version": {
+    "source": "This update preferences version is not supported yet.",
+    "text": "尚不支持此版本的更新首选项。"
+  },
+  "update_state.preferences_unread": {
+    "source": "Update preferences could not be read.",
+    "text": "无法读取更新首选项。"
+  },
+  "module_update.no_platform_update": {
+    "source": "no update for this platform",
+    "text": "没有适用于此平台的更新"
+  },
+  "notice.sync_helper_missing": {
+    "source": "the installed helper could not be found",
+    "text": "找不到已安装的辅助程序"
+  },
+  "update_window.source_build": {
+    "source": "source build",
+    "text": "源代码构建"
   }
 }

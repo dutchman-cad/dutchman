@@ -4397,7 +4397,7 @@
   },
   "layers.layer": {
     "source": "Layer",
-    "text": "Ebene"
+    "text": "Lage"
   },
   "layers.default_drawing": {
     "source": "Default drawing",
@@ -4489,11 +4489,11 @@
   },
   "check.available": {
     "source": "For {count} designs with available estimates, conversion needs {memory} of memory at peak.",
-    "text": "Für {count} Konstruktionen mit Schätzung benötigt die Konvertierung {memory} Arbeitsspeicher in der Spitze."
+    "text": "Konstruktionen mit Schätzung: {count}. Die Konvertierung benötigt {memory} Arbeitsspeicher in der Spitze."
   },
   "check.available_total": {
     "source": "For {count} designs with available estimates, conversion needs {memory} of memory at peak and {time} in total to convert.",
-    "text": "Für {count} Konstruktionen mit Schätzung benötigt die Konvertierung {memory} Arbeitsspeicher in der Spitze und {time} insgesamt."
+    "text": "Konstruktionen mit Schätzung: {count}. Die Konvertierung benötigt {memory} Arbeitsspeicher in der Spitze und insgesamt {time}."
   },
   "check.hover": {
     "source": "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.",
