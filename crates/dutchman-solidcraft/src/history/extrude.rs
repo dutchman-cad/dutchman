@@ -17,6 +17,15 @@ pub(super) const OUTSIDE_RESULT: &str = "_outside_result";
 pub(crate) const OUTSIDE_BOUNDS: &str = "_outside_bounds";
 /// The names of the bodies an outside cut states it changes.
 pub(crate) const OUTSIDE_TARGETS: &str = "_outside_targets";
+/// What the report says about how far a proven open profile cut reaches.
+pub(crate) const OUTSIDE_NOTE: &str = "_outside_note";
+
+/// No stored shape decides between the two readings of an extension.
+pub(crate) const CUTS_SECOND_PART: &str = "the extended open profile leaves the body and meets a second part of it; the file does not say if the cut stops at the first exit, so Dutchman assumed that it cuts the second part too";
+/// The stored shape has the second part whole.
+pub(crate) const STOPS_AT_FIRST_EXIT: &str = "the extended open profile leaves the body and meets a second part of it; the original shape shows that the cut stops at the first exit";
+/// The replay gave no edges to compare.
+pub(crate) const REACH_UNCHECKED: &str = "Dutchman could not check if the extended open profile meets a second part of the body, and assumed that the cut takes everything the profile meets";
 /// The profile pick of an outside cut's region sketch, taken off the sketch by the cut.
 const OUTSIDE_PROFILES: &str = "_outside_profiles";
 
@@ -1880,7 +1889,7 @@ fn enclosed_sketch(
 fn enclosed_sketch_side(
     id: u64,
     frame: ([f64; 3], [f64; 3], [f64; 3]),
-    mut entities: Vec<Value>,
+    entities: Vec<Value>,
     points: Vec<[f64; 3]>,
     margin: f64,
     source: Option<&Value>,
@@ -1889,7 +1898,6 @@ fn enclosed_sketch_side(
     let refused =
         "an outside cut has no finite bounds inside SolidCraft size limits; not supported yet";
     let (origin, x, y) = frame;
-    let profile_entities = entities.clone();
     let mut low_u = f64::INFINITY;
     let mut low_v = f64::INFINITY;
     let mut high_u = f64::NEG_INFINITY;
@@ -1916,7 +1924,7 @@ fn enclosed_sketch_side(
     }
     // A profile can reach past the measured bodies; a boundary across it would close
     // another region.
-    for [u, v] in profile_entities.iter().flat_map(curve_extent) {
+    for [u, v] in entities.iter().flat_map(curve_extent) {
         low_u = low_u.min(u);
         high_u = high_u.max(u);
         low_v = low_v.min(v);
@@ -1944,10 +1952,29 @@ fn enclosed_sketch_side(
         [high_u + pad, high_v + pad],
         [low_u - pad, high_v + pad],
     ];
+    enclosed_in(id, frame, entities, corners, margin, source, open_side)
+}
+
+/// The region sketch of `entities` inside the rectangle `corners`, listed counterclockwise.
+fn enclosed_in(
+    id: u64,
+    frame: ([f64; 3], [f64; 3], [f64; 3]),
+    mut entities: Vec<Value>,
+    corners: [[f64; 2]; 4],
+    margin: f64,
+    source: Option<&Value>,
+    open_side: Option<&Value>,
+) -> Result<Value, String> {
+    let refused =
+        "an outside cut has no finite bounds inside SolidCraft size limits; not supported yet";
+    let (origin, x, y) = frame;
+    let profile_entities = entities.clone();
+    let [low, _, high, _] = corners;
     let mut meeting = None;
+    let mut extensions = Vec::new();
     if let Some(side) = open_side {
         let closed = super::open_region::enclose(&entities, corners, side.as_str())?;
-        (entities, meeting) = (closed.rows, closed.meeting);
+        (entities, meeting, extensions) = (closed.rows, closed.meeting, closed.extensions);
     } else {
         for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
             let [u, v] = *a;
@@ -1995,14 +2022,15 @@ fn enclosed_sketch_side(
             json!({
                 "origin": origin, "x": x, "y": y,
                 "entities": profile_entities, "margin": margin,
-                "low": [low_u - pad, low_v - pad],
-                "high": [high_u + pad, high_v + pad],
+                "low": low,
+                "high": high,
             }),
         );
     }
     if let Some(side) = open_side {
         if let Some(bounds) = copy.get_mut(OUTSIDE_BOUNDS).and_then(Value::as_object_mut) {
             bounds.insert("open_side".to_owned(), side.clone());
+            bounds.insert("extensions".to_owned(), json!(extensions));
             if let Some(meeting) = meeting {
                 bounds.insert("meeting".to_owned(), json!(meeting));
             }
@@ -2178,7 +2206,7 @@ pub(crate) fn rebuild_outside(
             }
         }
     }
-    let mut copy = enclosed_sketch_side(
+    let copy = enclosed_sketch_side(
         sketch,
         frame,
         entities,
@@ -2187,6 +2215,73 @@ pub(crate) fn rebuild_outside(
         None,
         bounds.get("open_side"),
     )?;
+    replace_region(history, at, sketch, copy)
+}
+
+/// Whether the feature cuts with a region closed around an open profile.
+pub(crate) fn is_open_cut(cut: &Value) -> bool {
+    cut.get("operation").and_then(Value::as_str) == Some("cut")
+        && cut
+            .get(OUTSIDE_BOUNDS)
+            .is_some_and(|bounds| bounds.get("open_side").is_some())
+}
+
+/// Close the region of the open profile cut at `at` where its extensions first leave the body.
+pub(crate) fn stop_at_first_exit(
+    history: &mut super::History,
+    at: usize,
+    stops: &[super::Stop],
+) -> Result<(), String> {
+    let refused = "the open profile cut cannot be ended at the first exit from the body";
+    let cut = history.features.get(at).ok_or(refused)?;
+    let bounds = cut.get(OUTSIDE_BOUNDS).ok_or(refused)?;
+    let read = |key: &str| -> Result<[f64; 3], String> {
+        serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())
+    };
+    let corner = |key: &str| -> Result<[f64; 2], String> {
+        serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())
+    };
+    let frame = (read("origin")?, read("x")?, read("y")?);
+    let [left, bottom] = corner("low")?;
+    let [right, top] = corner("high")?;
+    let entities: Vec<Value> =
+        serde_json::from_value(bounds.get("entities").cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())?;
+    let margin = bounds
+        .get("margin")
+        .and_then(Value::as_f64)
+        .ok_or(refused)?;
+    let sketch = cut.get("sketch").and_then(Value::as_u64).ok_or(refused)?;
+    let mut profile = super::open_region::spline_poles(&entities);
+    profile.extend(entities.iter().flat_map(curve_extent));
+    let corners = super::open_region::narrowed(
+        [[left, bottom], [right, bottom], [right, top], [left, top]],
+        stops,
+        &profile,
+    )
+    .ok_or(refused)?;
+    let copy = enclosed_in(
+        sketch,
+        frame,
+        entities,
+        corners,
+        margin,
+        None,
+        bounds.get("open_side"),
+    )?;
+    replace_region(history, at, sketch, copy)
+}
+
+/// Give the cut at `at` the region in `copy`, a rebuilt row of its region sketch.
+fn replace_region(
+    history: &mut super::History,
+    at: usize,
+    sketch: u64,
+    mut copy: Value,
+) -> Result<(), String> {
+    let refused = "the outside cut region could not be rebuilt";
     let crossing_selection = copy
         .as_object_mut()
         .and_then(|fields| fields.remove(OUTSIDE_PROFILES));
@@ -2332,6 +2427,49 @@ mod open_cut_tests {
                 json!(entities)
             );
         }
+    }
+
+    #[test]
+    fn a_cut_ends_between_the_legs_of_a_u() {
+        let line = json!({"id":"line","geometry":{"kind":"line",
+            "start":{"u":0.5,"v":8.0},"end":{"u":1.5,"v":8.0}}});
+        let region = enclosed_sketch_side(
+            1,
+            ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            vec![line],
+            vec![[0.0; 3], [10.0; 3]],
+            0.01,
+            None,
+            Some(&json!("left")),
+        )
+        .unwrap();
+        let cut = json!({"id":2,"sketch":1,"operation":"cut",
+            OUTSIDE_BOUNDS:region[OUTSIDE_BOUNDS]});
+        assert!(is_open_cut(&cut));
+        let mut history = super::super::History {
+            features: vec![region, cut],
+            ..Default::default()
+        };
+        // The top edges of the two legs, on the wall of the cut.
+        let edge = |a: f64, b: f64| crate::verify::ReplayedEdge {
+            start: [a, 8.0, 0.0],
+            end: [b, 8.0, 0.0],
+            mid: [(a + b) / 2.0, 8.0, 0.0],
+            length: b - a,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let bounds = &history.features[1][OUTSIDE_BOUNDS];
+        let stops =
+            super::super::second_parts(bounds, &[], &[edge(0.0, 2.0), edge(8.0, 10.0)]).unwrap();
+        let outline = history.features[0]["sketch"].clone();
+        stop_at_first_exit(&mut history, 1, &stops).unwrap();
+        assert_ne!(history.features[0]["sketch"], outline);
+        let bounds = &history.features[1][OUTSIDE_BOUNDS];
+        assert!((bounds["high"][0].as_f64().unwrap() - 5.0).abs() < 1e-9);
+        assert!(bounds["high"][1].as_f64().unwrap() > 10.0);
+        assert!(bounds["low"][0].as_f64().unwrap() < 0.0);
     }
 
     #[test]

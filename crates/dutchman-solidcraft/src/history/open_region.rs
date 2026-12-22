@@ -6,9 +6,12 @@ use super::sketch::{number, p2, spline_parts, COINCIDENT};
 
 mod clearance;
 mod join;
+mod lobes;
 
 use clearance::Piece;
 pub(super) use join::{enclose_join, Region};
+pub(super) use lobes::narrowed;
+pub(crate) use lobes::{second_parts, Stop};
 
 type P = [f64; 2];
 const EPS: f64 = COINCIDENT;
@@ -320,6 +323,21 @@ pub(super) struct Enclosure {
     pub(super) rows: Vec<Value>,
     /// Where the two extensions meet, when that point closes the region.
     pub(super) meeting: Option<P>,
+    /// Each extension, from the profile's end to where it closes.
+    pub(super) extensions: Vec<[P; 2]>,
+}
+
+fn extensions(chains: &[Chain]) -> Vec<[P; 2]> {
+    chains
+        .iter()
+        .flat_map(|chain| {
+            [
+                chain.curves.first().map(|line| [line.b, line.a]),
+                chain.curves.last().map(|line| [line.a, line.b]),
+            ]
+        })
+        .flatten()
+        .collect()
 }
 
 /// Every control point of the profile's splines: a rebuilt rectangle has to hold them.
@@ -647,6 +665,7 @@ pub(super) fn enclose(
         return Ok(Enclosure {
             rows,
             meeting: crossing_loop,
+            extensions: extensions(&chains),
         });
     }
     // Two parallel lines keep the strip between them, whichever side is stated, so each takes
@@ -747,6 +766,7 @@ pub(super) fn enclose(
     Ok(Enclosure {
         rows: result,
         meeting: None,
+        extensions: extensions(&chains),
     })
 }
 
