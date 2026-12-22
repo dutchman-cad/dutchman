@@ -33155,7 +33155,6 @@ fn feature_reason(report: &Report, name: &str) -> Option<String> {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1933: cutting a FreeCAD history in the middle is refused"]
 fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
     // The cut keeps the finished design's stored shape, so the last kept feature is never the
     // source's last: the history stops there instead of being compared with that shape.
@@ -33203,15 +33202,18 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
     writer
         .write(&stopped, &mut std::io::sink(), &mut cut)
         .unwrap();
-    // Pad's own profile check blocks it in both; the cut adds no false replay difference.
-    assert_eq!(
-        cut.outcome().unwrap().mode,
-        whole.outcome().unwrap().mode,
+    // A cut history is always partial, as docs/command-line.md says: the rest is the stored shape.
+    assert_eq!(cut.outcome().unwrap().mode, Mode::PartialHistory, "{cut:?}");
+    // Pad is kept, judged on its own, and rebuilt.
+    let kept = &cut.outcome().unwrap().features;
+    assert!(
+        kept.iter().any(|feature| {
+            feature.name.as_deref() == Some("Pad")
+                && feature.status == dutchman_core::FeatureStatus::Mapped
+        }),
         "{cut:?}"
     );
     let pad = feature_reason(&cut, "Pad");
-    // Pad is kept and judged on its own: it is not missing from the outcome.
-    assert!(pad.is_some(), "{cut:?}");
     assert!(
         !pad.as_deref()
             .unwrap_or_default()
@@ -33353,9 +33355,12 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
 fn native_helpers_keep_rectangle_circle_and_divided_rectangle_extrudes_mapped() {
     let _integration_test = crate::parallel_test();
     for outline in ["rectangle", "circle", "divided"] {
+        // The model's saved body is a 10 mm cube. A circle that reached its top face would
+        // rightly be refused, because the areas differ, so the circle ends inside the cube.
+        let height = if outline == "circle" { 5.0 } else { 10.0 };
         let mut model = design_block(design_span(
             json!({"kind":"at_origin"}),
-            design_amount(10.0),
+            design_amount(height),
         ));
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
