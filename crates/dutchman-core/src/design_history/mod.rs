@@ -38,6 +38,7 @@ pub(crate) mod configuration;
 mod datum;
 mod dress_up;
 mod extent;
+pub mod handover;
 mod helix;
 pub mod hidden;
 mod hole;
@@ -307,8 +308,19 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+    project_planned(ir, design, report).map(|(rows, projected, _)| (rows, projected))
+}
+
+/// [`project_design`], with the plan the rows were built from. A design saved without history
+/// has rows for its sketches and no plan.
+fn project_planned(
+    ir: &CadIr,
+    design: &Value,
+    report: &mut Report,
+) -> Option<(Value, Projected, Option<Plan>)> {
     if without_design_history(ir) {
-        return project_without_history(design, report);
+        return project_without_history(design, report)
+            .map(|(rows, projected)| (rows, projected, None));
     }
     if ir.design.features.is_empty() {
         return None;
@@ -670,7 +682,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             format!("{unbound} final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colors are not bound to those rows"),
         );
     }
-    out.finish(report, &plan)
+    let (rows, projected) = out.finish(report, &plan)?;
+    Some((rows, projected, Some(plan)))
 }
 
 /// The history the design states, ahead of any row.

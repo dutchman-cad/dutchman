@@ -1,0 +1,25 @@
+{
+  "name": "example-module",
+  "display_name": "Example module (an example, not a real module)",
+  "description": "An example entry that shows every field. It is not a real module, and its download does not exist.",
+  "author": "Example Author",
+  "repository": "https://github.com/example-owner/dutchman-example-module",
+  "license": "MIT",
+  "standing": "unverified",
+  "reads": ["exa"],
+  "writes": ["step"],
+  "interface": 1,
+  "version": "1.0.0",
+  "files": {
+    "x86_64-pc-windows-msvc": {
+      "url": "https://github.com/example-owner/dutchman-example-module/releases/download/v1.0.0/dutchman-example-module-1.0.0-x86_64-pc-windows-msvc.zip",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size": 1048576
+    },
+    "x86_64-unknown-linux-gnu": {
+      "url": "https://github.com/example-owner/dutchman-example-module/releases/download/v1.0.0/dutchman-example-module-1.0.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size": 1048576
+    }
+  }
+}
