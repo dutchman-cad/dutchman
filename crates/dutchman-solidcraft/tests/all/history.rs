@@ -33137,6 +33137,134 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
 }
 
 #[test]
+fn design_extrude_origin_offsets_preserve_box_positions() {
+    // (reverse direction, origin along direction, span, low z, high z)
+    for (reversed, offset, span, low, high) in [
+        (
+            false,
+            3.0,
+            design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+            3.0,
+            11.0,
+        ),
+        (
+            false,
+            -3.0,
+            design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+            -3.0,
+            5.0,
+        ),
+        (
+            true,
+            3.0,
+            design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+            -11.0,
+            -3.0,
+        ),
+        (
+            true,
+            -3.0,
+            design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+            -5.0,
+            3.0,
+        ),
+        (
+            true,
+            3.0,
+            json!({"kind":"symmetric", "amount":{"kind":"literal","value":8.0}, "measure":"total"}),
+            -7.0,
+            1.0,
+        ),
+        (
+            false,
+            3.0,
+            design_span(design_amount(2.0), design_amount(7.0)),
+            1.0,
+            10.0,
+        ),
+        (
+            true,
+            3.0,
+            design_span(design_amount(2.0), design_amount(7.0)),
+            -10.0,
+            -1.0,
+        ),
+        (
+            true,
+            3.0,
+            design_span(design_amount(8.0), json!({"kind":"at_origin"})),
+            -3.0,
+            5.0,
+        ),
+    ] {
+        let mut operation = design_extrude(1, span, json!({"kind":"new_body"}));
+        operation["value"]["direction"]["reversed"] = json!({"kind":"literal","value":reversed});
+        operation["value"]["origin"] =
+            json!({"kind":"offset","value":{"kind":"literal","value":offset}});
+        let model = design_cube(
+            vec![design_feature(1, "Position box", operation)],
+            &[(1, 1)],
+            None,
+        );
+        let (document, report) = projected(model.clone());
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let extent = &document["features"][1]["extent"];
+        let distance = |key: &str| {
+            extent[key]
+                .as_str()
+                .unwrap_or("0 mm")
+                .trim_end_matches(" mm")
+                .parse::<f64>()
+                .unwrap()
+        };
+        let origin = distance("start_offset");
+        let length = distance("distance");
+        let second = distance("distance2");
+        let (actual_low, actual_high) = match extent["direction"].as_str().unwrap() {
+            "symmetric" => (origin - length / 2.0, origin + length / 2.0),
+            "negative" => (origin - length, origin + second),
+            _ => (origin - second, origin + length),
+        };
+        assert_eq!((actual_low, actual_high), (low, high));
+        if let Some(cli) = solidcraft() {
+            let (bytes, _) = written(&model);
+            let boxes = bounds(&cli, &bytes);
+            assert_eq!(boxes.len(), 1);
+            assert!((boxes[0].0[2] - low).abs() < 1e-6, "{boxes:?}");
+            assert!((boxes[0].1[2] - high).abs() < 1e-6, "{boxes:?}");
+        }
+    }
+}
+
+#[test]
+fn design_extrude_offset_without_direction_keeps_the_original_body() {
+    let mut operation = design_extrude(
+        1,
+        design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+        json!({"kind":"new_body"}),
+    );
+    operation["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("direction");
+    operation["value"]["origin"] = json!({"kind":"offset","value":{"kind":"literal","value":3.0}});
+    let (_, report) = projected(design_cube(
+        vec![design_feature(1, "Unknown direction", operation)],
+        &[(1, 1)],
+        None,
+    ));
+    assert!(
+        history_line(&report).contains("its direction is unresolved"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
 fn design_history_canvas_and_coordinate_system_are_not_needed() {
     let _integration_test = crate::parallel_test();
     use dutchman_core::FeatureStatus::{Mapped, NotNeeded};
