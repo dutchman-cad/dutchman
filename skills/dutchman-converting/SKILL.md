@@ -556,7 +556,9 @@ Like `inspect`, its reply holds the file's private names: keep it local.
 
 Sheet-metal histories map base flanges and full-edge flanges on unchanged rectangular base
 sheets when their own input-edge midpoint, tangent, and vertices prove the pick. Fixed
-outer-face heights, inside/outside placement, angles, and bend radii map. An attached rectangular
+heights, inside/outside placement, angles, and bend radii map; a height from the inner faces and
+material outside the edge need SolidCraft 0.60 or newer, and a SolidWorks flange maps at 90 degrees
+only. An attached rectangular
 plate with its paired bend can map on an unchanged L-shaped or notched base: its entire straight
 profile edge must be proven, with a square plate of matching thickness. Curved, open, crossing,
 disconnected, or collinear base edges and base holes or partial regions remain unsupported

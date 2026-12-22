@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use super::profile::profile;
 use super::sketch::{cross, dot, number, v3, Shape, P2, V3};
 use super::{name, Context};
+use crate::verify::VersionGate;
 
 /// Adapt the typed CADIR sheet-metal operation to the existing, proven mappers.
 /// Native source labels alone never supply construction parameters.
@@ -431,17 +432,26 @@ pub(super) fn edge_flange(
     if definition.pointer("/height/kind").and_then(Value::as_str) != Some("distance") {
         return Err("a flange height ending at an object is not supported yet".to_owned());
     }
-    if definition.get("height_datum").and_then(Value::as_str) != Some("outer_faces") {
-        return Err("a flange height measured from inner faces is not supported yet".to_owned());
-    }
+    let inner = match definition.get("height_datum").and_then(Value::as_str) {
+        Some("outer_faces") => false,
+        Some("inner_faces") => true,
+        _ => {
+            return Err(
+                "a flange height measured from another place is not supported yet".to_owned(),
+            )
+        }
+    };
     if definition.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
         return Err("a flange spanning only part of its edge is not supported yet".to_owned());
     }
-    let position = match definition.get("bend_position").and_then(Value::as_str) {
-        Some("inside") => "inside",
-        Some("outside") => "outside",
+    let outside = match definition.get("bend_position").and_then(Value::as_str) {
+        Some("inside") => false,
+        Some("outside") => true,
         _ => return Err("this flange bend position is not supported yet".to_owned()),
     };
+    if (inner || outside) && !VersionGate::FlangePlacement.supported(ctx.target_version) {
+        return Err("a flange measured from its inner faces, or with its material outside its edge, needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned());
+    }
     let height = number(definition.pointer("/height/value"))
         .filter(|v| *v > 0.0)
         .ok_or("its flange height is not given")?;
@@ -472,14 +482,21 @@ pub(super) fn edge_flange(
         .map(|pick| pick.point)
         .collect();
     let id = ctx.id();
-    Ok(json!({
+    let mut flange = json!({
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Flange{id}")),
         "type": "sheet_flange", "suppressed": false,
         "edges": picks, "height": ctx.bound_parameter(feature, height).unwrap_or_else(|| format!("{height} mm")),
         "angle": ctx.bound_parameter(feature, angle).unwrap_or_else(|| format!("{} deg", angle.to_degrees())),
-        "radius": ctx.bound_parameter(feature, radius).unwrap_or_else(|| format!("{radius} mm")), "position": position,
-    }))
+        "radius": ctx.bound_parameter(feature, radius).unwrap_or_else(|| format!("{radius} mm")),
+        // SolidCraft's own "outside" starts the bend at the edge. The source's puts the flange's
+        // inner face there.
+        "position": if outside { "material_outside" } else { "inside" },
+    });
+    if let (true, Some(fields)) = (inner, flange.as_object_mut()) {
+        fields.insert("height_from".into(), json!("inner"));
+    }
+    Ok(flange)
 }
 
 /// One proven input edge of the rebuilt body: a base-sheet perimeter edge or the
@@ -694,9 +711,6 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
     } else {
         "an edge flange on a base sheet that is not one plain rectangle is not supported yet"
     };
-    if !attached && base.pointer("/profiles/type").and_then(Value::as_str) != Some("all") {
-        return Err(reason.to_owned());
-    }
     let sketch = ctx
         .sketches
         .values()
@@ -710,6 +724,13 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         .pointer("/sketch/curves")
         .and_then(Value::as_array)
         .ok_or(reason)?;
+    if !attached
+        && !base
+            .get("profiles")
+            .is_some_and(|selection| whole_sketch(selection, curves))
+    {
+        return Err(reason.to_owned());
+    }
     let ring = if attached {
         profile_ring(sketch, curves, base.get("profiles").ok_or(reason)?).ok_or(reason)?
     } else {
@@ -847,6 +868,30 @@ fn millimetres(value: Option<&Value>) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|n| n.is_finite())
+}
+
+/// Whether a base's profile selection takes every curve of its sketch: all of its profiles, or
+/// one loop that names each curve once.
+fn whole_sketch(selection: &Value, curves: &[Value]) -> bool {
+    match selection.get("type").and_then(Value::as_str) {
+        Some("all") => true,
+        Some("curves") => {
+            let Some([only]) = selection
+                .get("loops")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+            else {
+                return false;
+            };
+            only.as_array().is_some_and(|only| {
+                only.len() == curves.len()
+                    && curves
+                        .iter()
+                        .all(|curve| curve.get("id").is_some_and(|id| only.contains(id)))
+            })
+        }
+        _ => false,
+    }
 }
 
 /// Preserve the existing rectangular edge-flange proof and edge ordering.

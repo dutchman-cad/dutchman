@@ -579,3 +579,182 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     .unwrap_err()
     .contains("thickness conflicts"));
 }
+
+fn point(x: f64, y: f64) -> Value {
+    json!({"x":x,"y":y,"z":0.0})
+}
+fn line_edge(id: &str, y: f64) -> Value {
+    json!({"edge":id,"curve_kind":"line","start":point(0.0, y),"end":point(8.0, y),
+        "interior":point(4.0, y),"tangent":{"x":1.0,"y":0.0,"z":0.0}})
+}
+fn witnessed_flange(y: f64) -> Value {
+    let mut edges = selection(
+        json!({"kind":"native","value":{"within":{"kind":"feature","value":feature_id(2)}}}),
+    );
+    edges["picks"]["value"][0]["native"] =
+        json!({"codec":"test","value":{"kind":"text","value":"edge"}});
+    edges["picks"]["value"][0]["witness"] = json!({"point":point(4.0, y),
+        "direction":{"x":-1.0,"y":0.0,"z":0.0},"endpoints":[point(8.0, y), point(0.0, y)],"curves":[]});
+    sheet(
+        "flange",
+        json!({"edges":edges,
+        "height":{"kind":"distance","value":{"kind":"literal","value":5.0}},
+        "angle":{"kind":"literal","value":1.0},"width":{"kind":"full"},
+        "bend":{"radius":{"kind":"literal","value":1.0},"radius_side":"inside"},
+        "height_datum":"outer_sharp","position":"material_inside"}),
+    )
+}
+fn run_with_input(value: &Value, geometry: Value) -> Result<(Value, Vec<String>), String> {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies.push(
+        json!({"id":"before","input_of":feature_id(2),"edges":["a","b"],"edge_geometry":geometry}),
+    );
+    project(
+        value,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+}
+#[test]
+fn a_flange_edge_known_by_its_geometry_is_the_one_equal_input_edge() {
+    let both = json!([line_edge("a", 0.0), line_edge("b", 6.0)]);
+    let (row, _) = run_with_input(&witnessed_flange(6.0), both.clone()).unwrap();
+    assert_eq!(row["kind"], "sheet_metal_edge_flange");
+    assert_eq!(row["value"]["edges"]["value"]["edges"], json!(["b"]));
+    assert!(run_with_input(&witnessed_flange(3.0), both)
+        .unwrap_err()
+        .contains("matches no edge"));
+    let twice = json!([line_edge("a", 6.0), line_edge("b", 6.0)]);
+    assert!(run_with_input(&witnessed_flange(6.0), twice)
+        .unwrap_err()
+        .contains("matches several edges"));
+}
+#[test]
+fn a_flange_edge_known_only_by_name_is_refused() {
+    let mut value = witnessed_flange(6.0);
+    value["kind"]["value"]["edges"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("witness");
+    assert!(run_with_input(&value, json!([line_edge("a", 6.0)]))
+        .unwrap_err()
+        .contains("states no edge geometry"));
+}
+#[test]
+fn a_solidworks_flange_maps_only_at_a_right_angle() {
+    let run = |codec: &str, angle: f64| {
+        let mut value = witnessed_flange(6.0);
+        let flange = &mut value["kind"]["value"];
+        flange["edges"]["picks"]["value"][0]["native"]["codec"] = json!(codec);
+        flange["angle"] = json!({"kind":"literal","value":angle});
+        run_with_input(&value, json!([line_edge("a", 6.0)]))
+    };
+    assert!(run("sldprt", std::f64::consts::FRAC_PI_2).is_ok());
+    assert!(run("test", 1.0).is_ok());
+    let reason = run("sldprt", 1.0).unwrap_err();
+    assert!(reason.contains("other than 90 degrees is not supported yet"));
+}
+#[test]
+fn a_flange_on_part_of_its_edge_names_what_is_missing() {
+    let mut value = witnessed_flange(6.0);
+    let distance = |v: f64| json!({"kind":"literal","value":v});
+    value["kind"]["value"]["width"] =
+        json!({"kind":"from_ends","value":{"first":distance(1.0),"second":distance(2.0)}});
+    let reason = run_with_input(&value, json!([line_edge("a", 6.0)])).unwrap_err();
+    assert!(reason.contains("only part of its edge is not supported yet"));
+    assert!(reason.contains("relief"));
+}
+#[test]
+fn applying_a_rule_and_flattening_a_bend_change_no_solid() {
+    let (row, _) = run(sheet("apply_rule", json!({"rule":"r"}))).unwrap();
+    assert_eq!(row["kind"], "tree_node");
+    assert!(run(sheet("apply_rule", json!({})))
+        .unwrap_err()
+        .contains("rule"));
+    assert!(run(sheet("apply_rule", json!({"rule":"r","bodies":["b"]})))
+        .unwrap_err()
+        .contains("bodies"));
+    let (row, _) = run(sheet("native", json!("sldprt:flatten_bend"))).unwrap();
+    assert_eq!(row["value"]["kind"], "FlatPattern");
+}
+#[test]
+fn corner_reliefs_hems_and_unread_steps_name_what_stops_them() {
+    for (value, words) in [
+        (
+            sheet(
+                "corner_relief",
+                json!({"cut":{"kind":"round","value":{"radius":3.0}}}),
+            ),
+            "a round corner relief",
+        ),
+        (
+            sheet(
+                "corner_relief",
+                json!({"cut":{"kind":"square","value":{"width":3.0}}}),
+            ),
+            "a square corner relief",
+        ),
+        (
+            sheet("corner_relief", json!({"cut":{"kind":"tear"}})),
+            "a torn corner relief",
+        ),
+        (
+            sheet(
+                "corner_relief",
+                json!({"cut":{"kind":"native","value":"test:cut"}}),
+            ),
+            "whose cut is not stated",
+        ),
+        (
+            sheet(
+                "hem",
+                json!({"side":"selected_edge_face",
+                "form":{"kind":"flat_or_open","value":{"length_basis":"outer_apex"}}}),
+            ),
+            "a flat or open hem",
+        ),
+        (
+            sheet("native", json!("sldprt:edge_flange")),
+            "an edge flange",
+        ),
+        (sheet("native", json!("sldprt:bend")), "a bend"),
+        (sheet("native", json!("sldprt:other_step")), "other_step"),
+    ] {
+        let reason = run(value).unwrap_err();
+        assert!(
+            reason.contains(words) && reason.contains("not supported yet"),
+            "{reason}"
+        );
+    }
+}
+#[test]
+fn a_bend_is_covered_only_by_an_earlier_flange_that_reads_all_it_states() {
+    let mut d = design();
+    let parameter = |id: &str| json!({"kind":"parameter","value":id});
+    d["features"][0]["definition"]["operation"] = json!({"kind":"sheet_metal","value":sheet("flange",
+        json!({"height":{"kind":"distance","value":parameter("height")},"angle":parameter("angle"),
+            "bend":{"radius":parameter("radius"),"radius_side":"inside"}}))});
+    d["sketches"] = json!([]);
+    d["sketch_entities"] = json!([]);
+    let plan = Plan::new(&d).unwrap();
+    let bend = |options: Value| {
+        let mut bend = sheet("native", json!("sldprt:bend"));
+        bend["native_options"] = options;
+        json!({"kind":"sheet_metal","value":bend})
+    };
+    let option = |id: &str| json!({"kind":"length","value":parameter(id)});
+    let both = bend(json!({"d":option("height"),"e":option("angle")}));
+    assert!(covered_bend(&both, &feature_id(2), &plan));
+    let radius = bend(json!({"d":option("height"),"e":option("angle"),"f":option("radius")}));
+    assert!(covered_bend(&radius, &feature_id(2), &plan));
+    assert!(!covered_bend(&both, &feature_id(1), &plan));
+    assert!(!covered_bend(&bend(json!({})), &feature_id(2), &plan));
+    assert!(!covered_bend(
+        &bend(json!({"d":option("height"),"e":option("other")})),
+        &feature_id(2),
+        &plan
+    ));
+}

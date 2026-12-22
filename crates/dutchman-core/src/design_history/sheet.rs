@@ -198,6 +198,13 @@ fn operation(
     binder: &Binder<'_>,
     plan: &Plan,
 ) -> Result<Value, String> {
+    // An unread step's options say nothing its own reason doesn't.
+    if let Some(step) = sheet
+        .get("kind")
+        .filter(|step| kind(step) == Some("native"))
+    {
+        return native_step(payload(step));
+    }
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
         if checked_construction(sheet) && sheet.get(key).is_some_and(Value::is_object) {
@@ -226,19 +233,16 @@ fn operation(
     let operation = sheet.get("kind").ok_or("a sheet-metal kind is missing")?;
     let data = payload(operation);
     match kind(operation) {
-        Some("hem") => {
-            let reason = if data.get("side").is_none() {
-                "a hem with unresolved fold direction is not supported yet"
-            } else {
-                match kind(data.get("form").unwrap_or(&Value::Null)) {
-                    Some("rolled") => "a rolled hem is not supported yet",
-                    Some("teardrop") => "a teardrop hem is not supported yet",
-                    Some("native") if data.pointer("/form/value").and_then(Value::as_str) == Some("gap_length") => "an unresolved flat-or-open hem is not supported yet",
-                    Some("native") if data.pointer("/form/value").and_then(Value::as_str).is_some_and(|v| matches!(v, "flat developed length" | "open developed length")) => "a hem specified by developed length is not supported yet; SolidCraft requires length to the outer face",
-                    _ => "this hem form is not supported yet",
-                }
-            };
-            Err(reason.into())
+        Some("hem") => Err(hem_reason(data).into()),
+        Some("corner_relief") => Err(corner_relief_reason(data)),
+        // The rule governs the features after it, and each of them states it: the step itself
+        // moves no face.
+        Some("apply_rule") => {
+            super::ops::refuse_stated(data, &["rule"], &[])?;
+            if data.get("rule").is_none_or(Value::is_null) {
+                return Err("its governing sheet-metal rule is not given".into());
+            }
+            Ok(json!({"kind":"tree_node", "value":{}}))
         }
         Some("wall") => {
             super::ops::refuse_stated(data, &["profile", "thickness", "side", "rule"], &[])?;
@@ -557,7 +561,10 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         let target = pick
             .get("target")
             .ok_or("its flange edge target is missing")?;
-        let edge = if let Some(resolved) = pick.get("resolved") {
+        let edge = if kind(target) == Some("native") && pick.get("resolved").is_none() {
+            super::ops::refuse_stated(pick, &["target", "native", "witness"], &[])?;
+            witnessed_edge(pick, feature, plan)?
+        } else if let Some(resolved) = pick.get("resolved") {
             super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
             let [identity] = resolved
                 .as_array()
@@ -570,29 +577,22 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
                 return Err("its flange does not select whole named input edges".into());
             }
             payload(identity)
+                .as_str()
+                .ok_or("its flange input edge identity is missing")?
         } else {
             if kind(target) != Some("edge") || pick.as_object().is_none_or(|v| v.len() != 1) {
                 return Err("its flange does not select whole named input edges".into());
             }
             payload(target)
-        }
-        .as_str()
-        .ok_or("its flange input edge identity is missing")?;
+                .as_str()
+                .ok_or("its flange input edge identity is missing")?
+        };
         if edges.contains(&edge) {
             return Err("its flange edge is repeated".into());
         }
         edges.push(edge);
     }
-    let mut states = plan
-        .input_topologies
-        .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
-    let state = states
-        .next()
-        .ok_or("its flange input state is missing; it needs this feature's input edge geometry")?;
-    if states.next().is_some() {
-        return Err("its flange input state is ambiguous".into());
-    }
+    let state = flange_input(feature, plan)?;
     let members = state
         .get("edges")
         .and_then(Value::as_array)
@@ -642,11 +642,20 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         );
     }
     if let Some(angle) = data.get("angle") {
-        row.insert("angle".into(), json!(binder.number(angle)?));
+        let angle = binder.number(angle)?;
+        let solidworks = picks
+            .iter()
+            .any(|pick| pick.pointer("/native/codec").and_then(Value::as_str) == Some("sldprt"));
+        // The recorded bend position names a plane, and at another angle SolidWorks does not hold
+        // the flange to the plane SolidCraft does.
+        if solidworks && (angle - std::f64::consts::FRAC_PI_2).abs() > 1e-9 {
+            return Err("a SolidWorks edge flange at an angle other than 90 degrees is not supported yet: SolidCraft starts its bend at another place on the edge".into());
+        }
+        row.insert("angle".into(), json!(angle));
     }
     if let Some(width) = data.get("width") {
         if kind(width) != Some("full") {
-            return Err("a flange spanning only part of its edge is not supported yet".into());
+            return Err("a flange spanning only part of its edge is not supported yet: the relief cut beside its bend is not stated".into());
         }
         row.insert("width".into(), json!({"kind":"full_edge"}));
     }
@@ -684,6 +693,151 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let mut row = Value::Object(row);
     rule(data, &mut row, plan, binder)?;
     Ok(json!({"kind":"sheet_metal_edge_flange","value":row}))
+}
+
+/// The one stored state of the body just before the flange.
+fn flange_input<'a>(feature: &str, plan: &'a Plan) -> Result<&'a Value, String> {
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| text(s, "input_of") == Some(feature));
+    let state = states
+        .next()
+        .ok_or("its flange input state is missing; it needs this feature's input edge geometry")?;
+    if states.next().is_some() {
+        return Err("its flange input state is ambiguous".into());
+    }
+    Ok(state)
+}
+
+/// The single input edge whose stored geometry equals the pick's own copy of the edge.
+fn witnessed_edge<'a>(pick: &Value, feature: &str, plan: &'a Plan) -> Result<&'a str, String> {
+    let witness = pick
+        .get("witness")
+        .filter(|witness| !witness.is_null())
+        .ok_or("its flange edge is known only by its source name, which is not supported yet; it states no edge geometry to match")?;
+    let state = flange_input(feature, plan)?;
+    let mut matches = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|sample| super::ops::blend_witness_matches(witness, sample))
+        .filter_map(|sample| text(sample, "edge"));
+    let edge = matches
+        .next()
+        .ok_or("its flange edge geometry matches no edge of the body before it")?;
+    if matches.next().is_some() {
+        return Err("its flange edge geometry matches several edges of the body before it".into());
+    }
+    Ok(edge)
+}
+
+/// Why SolidCraft can't take a hem whose length runs from the fold to its free end.
+fn hem_reason(data: &Value) -> &'static str {
+    if data.get("side").is_none() {
+        return "a hem with unresolved fold direction is not supported yet";
+    }
+    let form = data.get("form").unwrap_or(&Value::Null);
+    match kind(form) {
+        Some("rolled") => "a rolled hem is not supported yet",
+        Some("teardrop") => "a teardrop hem is not supported yet",
+        Some("flat" | "open" | "flat_or_open") => match text(payload(form), "length_basis") {
+            Some("outer_apex") => "a flat or open hem is not supported yet; the source does not state where on the edge its fold starts",
+            _ => "a hem specified by developed length is not supported yet; SolidCraft requires length to the outer face",
+        },
+        Some("native") => match payload(form).as_str() {
+            Some("gap_length") => "an unresolved flat-or-open hem is not supported yet",
+            Some("flat developed length" | "open developed length") => "a hem specified by developed length is not supported yet; SolidCraft requires length to the outer face",
+            _ => "this hem form is not supported yet",
+        },
+        _ => "this hem form is not supported yet",
+    }
+}
+
+/// A sheet-metal step the reader kept in the source's own form.
+fn native_step(data: &Value) -> Result<Value, String> {
+    let step = match data.as_str().and_then(|name| name.rsplit(':').next()) {
+        // A flattened bend belongs to the flat pattern.
+        Some("flatten_bend") => {
+            return Ok(json!({"kind":"native", "value":{"kind":"FlatPattern","parameters":{}}}))
+        }
+        Some("edge_flange") => "an edge flange",
+        Some("base_flange") => "a base flange",
+        Some("miter_flange") => "a miter flange",
+        Some("bend") => "a bend",
+        Some("sketched_bend" | "sketched_bend_3d") => "a sketched bend",
+        Some("hem") => "a hem",
+        Some("corner_relief") => "a corner relief",
+        Some(name) => {
+            return Err(format!(
+                "a sheet-metal step cadmpeg does not type (\"{name}\") is not supported yet"
+            ))
+        }
+        None => return Err("a sheet-metal step cadmpeg does not type is not supported yet".into()),
+    };
+    Err(format!(
+        "{step} whose construction cadmpeg could not read in full is not supported yet"
+    ))
+}
+
+/// Why a corner relief that cuts the sheet stops the history, naming its cut.
+fn corner_relief_reason(data: &Value) -> String {
+    let cut = match data.get("cut").and_then(kind) {
+        Some("round") => "a round",
+        Some("square") => "a square",
+        Some("tear") => "a torn",
+        _ => return "a corner relief whose cut is not stated is not supported yet".into(),
+    };
+    format!("{cut} corner relief is not supported yet; Dutchman writes no SolidCraft feature that cuts the corner of two bends")
+}
+
+/// Whether `bend` only repeats the construction of an earlier flange of the timeline: the
+/// flange reads its height, angle or radius from every parameter the bend states.
+pub(super) fn covered_bend(operation: &Value, feature: &str, plan: &Plan) -> bool {
+    if operation
+        .pointer("/value/kind/value")
+        .and_then(Value::as_str)
+        != Some("sldprt:bend")
+    {
+        return false;
+    }
+    let Some(options) = payload(operation)
+        .get("native_options")
+        .and_then(Value::as_object)
+        .filter(|options| !options.is_empty() && options.len() <= 64)
+    else {
+        return false;
+    };
+    let stated: Vec<&str> = options
+        .values()
+        .filter_map(|option| {
+            let value = payload(option);
+            (kind(value) == Some("parameter")).then(|| payload(value).as_str())?
+        })
+        .collect();
+    if stated.len() != options.len() {
+        return false;
+    }
+    plan.order
+        .members
+        .iter()
+        .take_while(|id| id.as_str() != feature)
+        .filter_map(|id| {
+            plan.features
+                .get(id)?
+                .pointer("/definition/operation/value/kind")
+        })
+        .filter(|sheet| kind(sheet) == Some("flange"))
+        .any(|sheet| {
+            let read = [
+                "/value/height/value/value",
+                "/value/angle/value",
+                "/value/bend/radius/value",
+            ]
+            .map(|at| sheet.pointer(at).and_then(Value::as_str));
+            stated.iter().all(|id| read.contains(&Some(id)))
+        })
 }
 
 // This variant proves geometry and topology unchanged. The bend is provenance,

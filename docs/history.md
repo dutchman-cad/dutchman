@@ -626,8 +626,10 @@ You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file 
 Sheet-metal history includes base flanges (not of symmetric thickness) and full-edge flanges
 on an unchanged rectangular base sheet. An edge flange needs its own CADIR input topology
 with edge midpoint, tangent, and end vertices; each midpoint must identify exactly one edge
-of the rebuilt base sheet. Fixed outer-face heights, angles between zero and 180 degrees,
-inside/outside bend placement, and positive bend radii map. Inner-face heights, partial widths,
+of the rebuilt base sheet. Fixed heights, angles between zero and 180 degrees,
+inside/outside bend placement, and positive bend radii map. A height from the inner faces, and
+material placed outside the edge, need SolidCraft 0.60 or newer. A SolidWorks flange maps at 90
+degrees only: at other angles the two programs start the bend at different places. Partial widths,
 object-ended heights, adjacent/tangent bend placement, and picks on already modified sheets
 keep the geometry and report the reason. Final-body edges alone never select a flange.
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
@@ -642,8 +644,8 @@ collinear base edges and base profiles with holes or partial regions are not sup
 by this attachment proof. A plate attached along several edges is the same flange on every edge when each further
 edge is as long as the first, parallel to it and on the same face of the sheet; the flange lists
 all of them. Any other plate, or a bend without its plate, keeps the geometry
-and reports the unsupported shape. Hems keep geometry: CADIR specifies developed length while SolidCraft requires length to the
-outer face, and rolled, teardrop, and unresolved hem forms are not supported yet. A sheet-metal
+and reports the unsupported shape. Hems keep geometry: a length CADIR specifies as developed is not SolidCraft's length to the
+outer face, a SolidWorks hem doesn't state where on the edge its fold starts, and rolled, teardrop, and unresolved hem forms are not supported yet. A sheet-metal
 corner that cadmpeg proves leaves its body unchanged (a single flange's corner, with nothing to
 relieve) needs no SolidCraft feature and is counted as not needed. Contour flanges map when
 cadmpeg supplies one open chain of sketch lines and arcs, one blind distance along the sketch

@@ -124,6 +124,10 @@ pub(super) fn project(
             &plan.input_topologies,
             binder,
         ),
+        // The flange before it already builds this bend.
+        Some("sheet_metal") if super::sheet::covered_bend(operation, feature, plan) => {
+            Ok((json!({"kind":"tree_node","value":{}}), Vec::new()))
+        }
         Some("sheet_metal") => {
             super::sheet::project(payload(operation), feature, plan, sketches, binder)
         }
@@ -2177,7 +2181,7 @@ pub(super) fn resolve_blend_edge<'a>(
     }
 }
 
-fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
+pub(super) fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
     let close = |a: &Value, b: &Value| {
         ["x", "y", "z"].iter().all(|axis| {
             a.get(*axis)

@@ -11609,7 +11609,13 @@ fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
             assert_eq!(flange["height"], "30 mm");
             assert_eq!(flange["angle"], "90 deg");
             assert_eq!(flange["radius"], "2 mm");
-            assert_eq!(flange["position"], position);
+            // SolidCraft's "outside" is the source's bend at the edge.
+            let written = if position == "outside" {
+                "material_outside"
+            } else {
+                position
+            };
+            assert_eq!(flange["position"], written);
             assert_eq!(
                 document["sheet"]["rules"][0]["corner_relief_shape"],
                 "notch"
@@ -11697,6 +11703,180 @@ fn an_edge_flange_takes_its_rules_values_unless_it_states_its_own() {
     assert_eq!(document["features"][2]["radius"], "5 mm");
 }
 
+/// [`input_edge_flange`] with the sheet stated as SolidWorks states it: a governing rule applied
+/// before the base, the flange edge known by its geometry, and the flange's bend as its own step.
+fn solidworks_edge_flange() -> Model {
+    let mut model = input_edge_flange(true, "inside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let design = &mut wire["design"];
+    let literal = |value: f64| json!({"kind": "literal", "value": value});
+    let rule = "test:sheet:rule#1";
+    let (height, angle) = ("test:sheet:parameter#height", "test:sheet:parameter#angle");
+    let scope = design["scopes"][0]["definition"].clone();
+    design["sheet_metal_rules"] = json!([{"id": rule, "scope": scope, "thickness": literal(1.0),
+        "bend": {"radius": literal(2.0), "radius_side": "inside"},
+        "allowance": {"kind": "k_factor", "value": literal(0.4)},
+        "native_options": {}, "source_settings": {}}]);
+    let number = |id: &str, name: &str, position: u32, angle: bool, text: &str, value: f64| {
+        json!({"id": id, "scope": scope, "position": position, "name": name,
+            "kind": {"kind": "quantity", "value": {
+                "length": u32::from(!angle), "mass": 0, "angle": u32::from(angle), "time": 0}},
+            "definition": {"kind": "expression", "value": {"kind": "neutral", "value": {
+                "text": text, "refs": [], "measures": []}}},
+            "value": {"kind": "number", "value": value},
+            "native_options": {}, "source_settings": {}})
+    };
+    design["parameters"] = json!([
+        number(
+            angle,
+            "FlangeAngle",
+            1,
+            true,
+            "90[deg]",
+            std::f64::consts::FRAC_PI_2
+        ),
+        number(height, "FlangeHeight", 0, false, "30[mm]", 30.0),
+    ]);
+    let features = design["features"].as_array_mut().unwrap();
+    let mut steps = Vec::new();
+    let mut wall = Value::Null;
+    for feature in features.iter_mut() {
+        if feature["definition"]["operation"]["kind"] != "sheet_metal" {
+            continue;
+        }
+        let sheet = &mut feature["definition"]["operation"]["value"]["kind"];
+        match sheet["kind"].as_str() {
+            Some("wall") => {
+                sheet["value"]["rule"] = json!(rule);
+                wall = json!({"kind": "feature", "value": feature["id"]});
+            }
+            Some("flange") => {
+                sheet["value"]["rule"] = json!(rule);
+                sheet["value"]["height"] =
+                    json!({"kind": "distance", "value": {"kind": "parameter", "value": height}});
+                sheet["value"]["angle"] = json!({"kind": "parameter", "value": angle});
+                let point = |x: f64| json!({"x": x, "y": 10.0, "z": 1.0});
+                sheet["value"]["edges"]["picks"] = json!({"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {"within": wall}},
+                    "native": {"codec": "sldprt", "value": {"kind": "text", "value": "edge"}},
+                    "witness": {"point": point(5.0), "direction": {"x": -1.0, "y": 0.0, "z": 0.0},
+                        "endpoints": [point(10.0), point(0.0)], "curves": []},
+                }]});
+            }
+            _ => continue,
+        }
+        steps.push(feature.clone());
+    }
+    let step = |id: &str, name: &str, sheet: Value, options: Value| {
+        let mut step = steps[0].clone();
+        step["id"] = json!(id);
+        step["name"] = json!(name);
+        step["definition"]["operation"]["value"] =
+            json!({"kind": sheet, "native_options": options, "source_settings": {}});
+        step
+    };
+    let option =
+        |kind: &str, id: &str| json!({"kind": kind, "value": {"kind": "parameter", "value": id}});
+    let added = [
+        step(
+            "test:sheet:feature#rule",
+            "Sheet-Metal",
+            json!({"kind": "apply_rule", "value": {"rule": rule}}),
+            json!({}),
+        ),
+        step(
+            "test:sheet:feature#bend",
+            "EdgeBend",
+            json!({"kind": "native", "value": "sldprt:bend"}),
+            json!({"sldprt:D4": option("angle", angle), "sldprt:D7": option("length", height)}),
+        ),
+    ];
+    features.extend(added);
+    features.sort_by_key(|feature| feature["id"].as_str().unwrap().to_owned());
+    let timeline = design["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap();
+    timeline.insert(
+        0,
+        json!({"kind": "feature", "value": "test:sheet:feature#rule"}),
+    );
+    timeline.push(json!({"kind": "feature", "value": "test:sheet:feature#bend"}));
+    model.ir = serde_json::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn solidworks_sheet_rules_and_bends_replay_as_one_flange() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &solidworks_edge_flange(),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let flanges: Vec<&Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "sheet_flange")
+        .collect();
+    let [flange] = flanges.as_slice() else {
+        panic!("one flange: {document}");
+    };
+    assert_eq!(flange["edges"], json!([[5.0, 10.0, 1.0]]));
+    assert_eq!(flange["height"], "FlangeHeight");
+    assert_eq!(flange["angle"], "FlangeAngle");
+    assert_eq!(flange["radius"], "2 mm");
+}
+
+/// [`input_edge_flange`] with one of its flange's fields replaced.
+fn changed_edge_flange(field: &str, value: Value) -> Model {
+    let mut model = input_edge_flange(true, "inside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"][field] = value;
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_flange_height_from_the_inner_faces_stays_so() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &changed_edge_flange("height_datum", json!("inner_faces")),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["height_from"], "inner");
+}
+
+#[test]
+fn flange_placements_older_targets_lack_name_the_version_they_need() {
+    let _integration_test = crate::parallel_test();
+    for (field, value) in [
+        ("height_datum", json!("inner_faces")),
+        ("bend_position", json!("outside")),
+    ] {
+        let (_, report) = convert(
+            &changed_edge_flange(field, value),
+            &SolidCraftWriter::new()
+                .target_version(Some("0.58.0".parse().unwrap()))
+                .verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains("needs SolidCraft 0.60.0 or newer"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
 #[test]
 fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
     let _integration_test = crate::parallel_test();
@@ -11735,11 +11915,6 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
             "/model/feature_input_topologies/0/edge_geometry/0/tangent",
             json!({"x": 0.0, "y": 1.0, "z": 0.0}),
             "vertices or tangent",
-        ),
-        (
-            "/model/features/2/definition/value/value/height_datum",
-            json!("inner_faces"),
-            "inner faces",
         ),
         (
             "/model/features/2/definition/value/value/bend_position",
@@ -11867,6 +12042,8 @@ fn sheet_measurements(cli: &Path, input: &Path, output: &Path) -> Value {
 fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
     for (back, position, degrees, radius, both) in [
         (false, "outside", 90.0_f64, 2.0, false),
         (true, "outside", 90.0, 2.0, false),
@@ -11874,6 +12051,10 @@ fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
         (true, "inside", 120.0, 3.0, false),
         (false, "outside", 90.0, 2.0, true),
     ] {
+        // Before 0.60 SolidCraft can only start the bend at the edge, or inside it.
+        if position == "outside" && version < "0.60.0".parse().unwrap() {
+            continue;
+        }
         let mut model = input_edge_flange(back, position, degrees.to_radians(), radius);
         let mut points = vec![[5.0, if back { 10.0 } else { 0.0 }, 1.0]];
         if both {
@@ -11905,7 +12086,8 @@ fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
             {"command": "sheet.flange", "params": {"sketch": "Base"}},
             {"command": "sheet.flange", "params": {
                 "edges": points, "height": "30 mm",
-                "angle": format!("{degrees} deg"), "radius": format!("{radius} mm"), "position": position,
+                "angle": format!("{degrees} deg"), "radius": format!("{radius} mm"),
+                "position": if position == "outside" { "material_outside" } else { position },
             }},
         ]);
         let script = dir.path().join("expected.json");
@@ -11927,17 +12109,10 @@ fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
         }
         if !both && degrees == 90.0 && position == "outside" {
             let corner = if back { "max" } else { "min" };
-            let y = if back { 13.0 } else { -3.0 };
+            // The flange's 1 mm lies past the edge, the bend's radius inside it.
+            let y = if back { 11.0 } else { -1.0 };
             assert!((actual["bbox"][corner][1].as_f64().unwrap() - y).abs() < 1e-6);
-            // 0.44 merges the plate, bend and flange side faces (one plane) into one face on each side: 14 becomes 10.
-            let version =
-                dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
-            let faces = if version < "0.44.0".parse().unwrap() {
-                14
-            } else {
-                10
-            };
-            assert_eq!(actual["faces"], faces);
+            assert_eq!(actual["faces"], 10);
         }
     }
 }

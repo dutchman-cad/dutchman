@@ -523,9 +523,9 @@ An assembly is checked for warnings and bodies inside out, with sheets exempt as
 Sheet-metal edge flanges select only from their own input topology. Midpoints, tangents, and
 end vertices must match unique perimeter edges of an unchanged rectangular base sheet,
 reconstructed from the mapped sketch and thickness; other input bodies are refused. Fixed
-outer-face heights, full-edge widths, inside/outside placement, angles, and bend radii map.
+heights, full-edge widths, inside/outside placement, angles, and bend radii map.
 Hems are refused because their developed lengths cannot be passed as SolidCraft outer-face lengths,
-and rolled, teardrop, and unresolved hems have no SolidCraft form.
+or because the source doesn't state where the fold starts, and rolled, teardrop, and unresolved hems have no SolidCraft form.
 
 ## Presentation
 

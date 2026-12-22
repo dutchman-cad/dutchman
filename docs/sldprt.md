@@ -124,6 +124,13 @@ SolidWorks Weld Folder, Weld Sub Folder, and Detail Folder rows are folders mark
 features: display-only weld beads change no body state. These rules use the stated feature
 kind, never the editable name; other blockers still stop body-building history.
 
+A Sheet-Metal step states the thickness, bend radius, and K-factor that the features after it
+use, and a flat pattern with its flattened bends describes the unfolded sheet: neither changes
+the folded solid, so both are marked `not_needed`. A bend row is `not_needed` too when an
+earlier flange already reads every dimension the bend states. A flange edge that cadmpeg knows
+by its geometry is matched to the one equal edge of the body stored before the flange; no equal
+edge, or several, stops the history with that reason.
+
 ## What still stops history
 
 History replays in order and keeps every editable feature before the first one that doesn't
@@ -144,7 +151,7 @@ SolidWorks set:
 | Sweeps | "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
 | Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
 | Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
-| Sheet metal | Sheet-Metal, Corner Relief, and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
+| Sheet metal | The base flange maps, and so does a 90 degree edge flange along the whole of one edge of an unchanged rectangular base ([limits](history.md#sheet-metal)). Other sheet-metal steps stop the history and name themselves: "a round corner relief is not supported yet", "a flat or open hem is not supported yet", "a flange spanning only part of its edge is not supported yet", or "an edge flange whose construction cadmpeg could not read in full is not supported yet" (a flange on several edges with walls of different heights). | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
 | Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
 
 A pattern can arrive with decoded directions and instance counts but no seed operands
