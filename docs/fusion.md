@@ -1311,3 +1311,6 @@ stream identities, including encoded prefixes. Exact identities take precedence.
 identity that states no member matches one that does, but two different members never match.
 Missing or ambiguous references retain a named refusal. Sketch dimension constraints match
 exact parameter identities only.
+
+Picks with several possible identities remain unsupported. An input position stored by the consumer's own component takes
+precedence when several container boundaries share a timeline traversal position.

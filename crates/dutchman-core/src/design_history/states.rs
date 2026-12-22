@@ -338,6 +338,8 @@ pub struct StateIndex<'a> {
     /// The same evaluations by the scope that states them.
     scope_evaluations: BTreeMap<&'a str, BTreeMap<usize, Option<&'a Evaluation>>>,
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
+    /// The same by the scope that states them: another scope's state is another shape.
+    scoped_positions: BTreeMap<(&'a str, Position), Option<&'a Evaluation>>,
 }
 
 struct StoredState {
@@ -368,6 +370,7 @@ impl<'a> StateIndex<'a> {
         let mut scope_evaluations: BTreeMap<&str, BTreeMap<usize, Option<&Evaluation>>> =
             BTreeMap::new();
         let mut pinned_evaluations = BTreeMap::new();
+        let mut scoped_positions = BTreeMap::new();
         let active_scopes: BTreeSet<_> = ir
             .design
             .scopes
@@ -388,6 +391,10 @@ impl<'a> StateIndex<'a> {
             };
             pinned_evaluations
                 .entry(position.clone())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(evaluation));
+            scoped_positions
+                .entry((evaluation.scope.as_str(), position.clone()))
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(evaluation));
             // Two evaluations at the same global boundary do not establish a unique input.
@@ -414,6 +421,7 @@ impl<'a> StateIndex<'a> {
             input_evaluations,
             scope_evaluations,
             pinned_evaluations,
+            scoped_positions,
         }
     }
 
@@ -1294,10 +1302,31 @@ fn input_evaluation<'a>(
             return None;
         }
         (*index.pinned_evaluations.get(position)?)?
+    } else if let Some(evaluation) = exact_evaluation(index, place) {
+        // Adjacent container boundaries can share a traversal rank. The exact
+        // position before this consumer is stronger evidence than that rank.
+        evaluation?
     } else {
         nearest_input(index, place, *rank)??
     };
     Some(evaluation)
+}
+
+/// What the consumer's own scope states at the position just before it; any scope's when
+/// its scope states no evaluations. `None` when nothing is stated there.
+fn exact_evaluation<'a>(
+    index: &StateIndex<'a>,
+    place: &Place<'a>,
+) -> Option<Option<&'a Evaluation>> {
+    let scope = place.scope.definition.as_str();
+    if index.scope_evaluations.contains_key(scope) {
+        index
+            .scoped_positions
+            .get(&(scope, place.before.clone()))
+            .copied()
+    } else {
+        index.pinned_evaluations.get(&place.before).copied()
+    }
 }
 
 /// Full topology from the same input evaluation used by blend selection projection.

@@ -259,3 +259,47 @@ fn shell_refuses_a_native_face_whose_witness_describes_another_plane() {
         .is_err());
     }
 }
+
+fn explicit_rule(propagation: Option<Value>, excluded: Value) -> Value {
+    let mut term = json!({"rule":{"kind":"explicit"},"seeds":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"test","value":{"kind":"integers","value":[3]}},
+        "resolved":[{"kind":"face","value":"face"}]}]});
+    if let Some(propagation) = propagation {
+        term["propagation"] = propagation;
+    }
+    json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[term],"excluded":excluded}}})
+}
+
+#[test]
+fn an_explicit_rule_of_named_seeds_selects_exactly_its_resolved_faces() {
+    for propagation in [None, Some(json!({"kind":"off"}))] {
+        let rule = explicit_rule(propagation, json!([]));
+        let ids = selection_ids(&rule, "face", &state(), "f").unwrap();
+        assert_eq!(ids["value"]["faces"], json!(["face"]));
+    }
+}
+
+#[test]
+fn a_rule_that_grows_or_excludes_picks_is_still_not_resolved() {
+    for rule in [
+        explicit_rule(Some(json!({"kind":"tangent"})), json!([])),
+        explicit_rule(None, json!([{"kind":"face","value":"x"}])),
+    ] {
+        let why = selection_ids(&rule, "face", &state(), "f").unwrap_err();
+        assert!(why.contains("not completely resolved"), "{why}");
+    }
+    let mut rule = explicit_rule(None, json!([]));
+    rule["picks"]["value"]["terms"][0]["rule"] = json!({"kind":"all"});
+    assert!(selection_ids(&rule, "face", &state(), "f").is_err());
+}
+
+#[test]
+fn a_native_seed_without_a_resolved_face_is_refused() {
+    let mut rule = explicit_rule(None, json!([]));
+    rule["picks"]["value"]["terms"][0]["seeds"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    assert!(selection_ids(&rule, "face", &state(), "f").is_err());
+}

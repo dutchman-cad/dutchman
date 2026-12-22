@@ -1442,6 +1442,18 @@ impl<'a> Context<'a> {
             })
     }
 
+    /// The stored input states of `feature`, without those a selection of it pins.
+    fn implicit_input_states(&self, feature: &Value) -> impl Iterator<Item = &'a Value> {
+        let id = feature.get("id").cloned();
+        self.arena("feature_input_topologies")
+            .iter()
+            .filter(move |state| {
+                id.is_some()
+                    && state.get("input_of") == id.as_ref()
+                    && state.get("selection_at").is_none()
+            })
+    }
+
     /// Whether a body the history makes already has this name.
     fn body_name_taken(&self, name: &str) -> bool {
         self.named_bodies

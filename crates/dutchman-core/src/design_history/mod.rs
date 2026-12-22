@@ -47,6 +47,7 @@ mod native_picks;
 mod ops;
 mod parameters;
 mod pattern;
+mod pick;
 mod plane;
 mod primitive;
 mod profile_reference;
@@ -350,84 +351,125 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .collect();
     plan.collect_join_proofs(&outputs_index);
     plan.collect_target_producers(&outputs_index);
-    // The faces and edges a pick can only name in the state just before its feature.
-    plan.input_topologies = plan
+    // Count consumers before resolving or cloning any stored input topology.
+    plan.input_topology_limit_exceeded = plan
         .order
         .members
         .iter()
         .filter(|id| plan.reads_input_topology(id))
-        .filter_map(|id| {
-            if plan
-                .features
-                .get(id)
-                .and_then(|f| f.pointer("/definition/operation/kind"))
-                .and_then(Value::as_str)
-                .is_some_and(|kind| matches!(kind, "pattern" | "transform_bodies"))
-            {
-                outputs_index.input_bodies(id)
-            } else {
-                let topology = outputs_index.input_topology(id)?;
-                if let Some(operation) = plan
+        .take(10_001)
+        .count()
+        > 10_000;
+    if !plan.input_topology_limit_exceeded {
+        // The faces and edges a pick can only name in the state just before its feature.
+        plan.input_topologies = plan
+            .order
+            .members
+            .iter()
+            .filter(|id| plan.reads_input_topology(id))
+            .filter_map(|id| {
+                if plan
                     .features
                     .get(id)
-                    .and_then(|feature| feature.pointer("/definition/operation"))
-                    .filter(|operation| kind(operation) == Some("thread"))
+                    .and_then(|f| f.pointer("/definition/operation/kind"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| matches!(kind, "pattern" | "transform_bodies"))
                 {
-                    // A nearby base snapshot is not the thread's captured input
-                    // face. Keep only states containing the selected identity.
-                    let picks = operation.pointer("/value/face/picks/value")?.as_array()?;
-                    let [pick] = picks.as_slice() else {
-                        return None;
-                    };
-                    let resolved = pick.get("resolved")?.as_array()?;
-                    let [face] = resolved.as_slice() else {
-                        return None;
-                    };
-                    if kind(face) != Some("face")
-                        || !topology
-                            .get("faces")?
-                            .as_array()?
-                            .contains(face.get("value")?)
+                    outputs_index.input_bodies(id)
+                } else {
+                    let topology = outputs_index.input_topology(id)?;
+                    if let Some(operation) = plan
+                        .features
+                        .get(id)
+                        .and_then(|feature| feature.pointer("/definition/operation"))
+                        .filter(|operation| kind(operation) == Some("thread"))
                     {
-                        return None;
+                        // A nearby base snapshot is not the thread's captured input
+                        // face. Keep only states containing the selected identity.
+                        let picks = operation.pointer("/value/face/picks/value")?.as_array()?;
+                        let [pick] = picks.as_slice() else {
+                            return None;
+                        };
+                        let resolved = pick.get("resolved")?.as_array()?;
+                        let [face] = resolved.as_slice() else {
+                            return None;
+                        };
+                        if kind(face) != Some("face")
+                            || !topology
+                                .get("faces")?
+                                .as_array()?
+                                .contains(face.get("value")?)
+                        {
+                            return None;
+                        }
+                    }
+                    Some(topology)
+                }
+            })
+            .collect();
+        // Blends may pin their picks to a specific historical input position. Keep those
+        // separate from the implicit input so a missing pin cannot use a nearby state.
+        for id in &plan.order.members {
+            let Some(operation) = plan
+                .features
+                .get(id)
+                .and_then(|f| f.pointer("/definition/operation"))
+            else {
+                continue;
+            };
+            if !matches!(kind(operation), Some("fillet" | "chamfer")) {
+                continue;
+            }
+            for key in ["sets", "groups"] {
+                for group in payload(operation)
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .take(256)
+                {
+                    let Some(at) = group
+                        .pointer("/edges/at")
+                        .filter(|at| kind(at) == Some("pinned"))
+                    else {
+                        continue;
+                    };
+                    if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
+                        if !plan.input_topologies.contains(&topology) {
+                            plan.input_topologies.push(topology);
+                        }
                     }
                 }
-                Some(topology)
             }
-        })
-        .collect();
-    // Blends may pin their picks to a specific historical input position. Keep those
-    // separate from the implicit input so a missing pin cannot use a nearby state.
-    for id in &plan.order.members {
-        let Some(operation) = plan
-            .features
-            .get(id)
-            .and_then(|f| f.pointer("/definition/operation"))
-        else {
-            continue;
-        };
-        if !matches!(kind(operation), Some("fillet" | "chamfer")) {
-            continue;
         }
-        for key in ["sets", "groups"] {
-            for group in payload(operation)
-                .get(key)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .take(256)
-            {
-                let Some(at) = group
-                    .pointer("/edges/at")
-                    .filter(|at| kind(at) == Some("pinned"))
-                else {
-                    continue;
-                };
+        // Extent and face selections may also pin their picks to a historical input position.
+        for id in &plan.order.members {
+            let Some(operation) = plan
+                .features
+                .get(id)
+                .and_then(|f| f.pointer("/definition/operation"))
+            else {
+                continue;
+            };
+            if matches!(kind(operation), Some("fillet" | "chamfer")) {
+                continue;
+            }
+            let mut pins = Vec::new();
+            pinned_selections(payload(operation), 0, &mut pins);
+            for at in pins {
                 if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
                     if !plan.input_topologies.contains(&topology) {
                         plan.input_topologies.push(topology);
                     }
                 }
+            }
+        }
+        for (index, state) in plan.input_topologies.iter().enumerate() {
+            if let Some(feature) = text(state, "input_of") {
+                plan.input_topologies_by_feature
+                    .entry(feature.to_owned())
+                    .or_default()
+                    .push(index);
             }
         }
     }
@@ -706,6 +748,8 @@ struct Plan {
     /// Positions in `input_topologies` by the feature that reads the state, built at the first
     /// lookup, after every state is collected.
     input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
+    input_topology_limit_exceeded: bool,
+    input_topologies_by_feature: BTreeMap<String, Vec<usize>>,
     proven_joins: BTreeMap<String, String>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
@@ -965,6 +1009,8 @@ impl Plan {
             stored_inputs: BTreeSet::new(),
             after_possible_body,
             input_index: OnceCell::new(),
+            input_topology_limit_exceeded: false,
+            input_topologies_by_feature: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             target_producers: BTreeMap::new(),
@@ -2060,6 +2106,36 @@ fn input_references(value: &Value, id: &str) -> bool {
             (key == "inputs" && contains_reference(value, id)) || input_references(value, id)
         }),
         _ => false,
+    }
+}
+
+/// Whether `state` is the implicit input topology of `feature`, not a state a selection pins.
+fn implicit_input_of(state: &Value, feature: &str) -> bool {
+    text(state, "input_of") == Some(feature) && state.get("selection_at").is_none()
+}
+
+/// The `at` of each pinned pick selection within `value`, to a bounded depth and count.
+fn pinned_selections<'v>(value: &'v Value, depth: usize, pins: &mut Vec<&'v Value>) {
+    if depth > 12 || pins.len() >= 256 {
+        return;
+    }
+    match value {
+        Value::Object(fields) => {
+            if let (Some(at), Some(_)) = (fields.get("at"), fields.get("picks")) {
+                if kind(at) == Some("pinned") && !pins.contains(&at) {
+                    pins.push(at);
+                }
+            }
+            for child in fields.values().take(256) {
+                pinned_selections(child, depth + 1, pins);
+            }
+        }
+        Value::Array(rows) => {
+            for child in rows.iter().take(10_000) {
+                pinned_selections(child, depth + 1, pins);
+            }
+        }
+        _ => {}
     }
 }
 

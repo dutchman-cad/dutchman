@@ -481,12 +481,8 @@ pub(super) fn profile<'a>(
             }
             _ => false,
         };
-        if !same
-            || pick.as_object().is_none_or(|p| {
-                p.keys()
-                    .any(|k| k != "target" && !(kind(target) == Some("native") && k == "native"))
-            })
-        {
+        // A pick's own native name and witnessed geometry do not change the entity it names.
+        if !same || !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS) {
             return Err("its profile picks are not boundaries of one sketch".to_owned());
         }
     }
@@ -587,7 +583,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     let mut inputs = plan
         .input_topologies
         .iter()
-        .filter(|state| text(state, "input_of") == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     if let (Some(input), None) = (inputs.next(), inputs.next()) {
         if let Some(bodies) = input
             .get("bodies")
@@ -621,7 +617,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     let state = states
         .next()
         .ok_or("its Boolean input topology is missing")?;
@@ -720,7 +716,9 @@ pub(super) fn extrude_op(
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
-                let mut inputs = plan.input_states(feature);
+                let mut inputs = plan
+                    .input_states(feature)
+                    .filter(|state| super::implicit_input_of(state, feature));
                 if let (Some(input), None) = (inputs.next(), inputs.next()) {
                     if input
                         .get("bodies")
@@ -841,6 +839,7 @@ pub(super) const EXTRUDE_KEYS: &[&str] = &[
     "native_options",
     "source_settings",
     "outside",
+    "native",
 ];
 
 /// The operand keys of a revolution that the projection reads or ignores by design.
@@ -851,6 +850,7 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
     "output",
     "native_options",
     "source_settings",
+    "native",
 ];
 
 /// Face profiles retain their input membership proof; sketch profiles retain their carrier.
@@ -919,7 +919,7 @@ fn feature_profile(selection: &Value) -> Option<&str> {
     let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
         return None;
     };
-    if pick.as_object()?.len() != 1 {
+    if !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS) {
         return None;
     }
     let target = pick.get("target")?;
@@ -3604,6 +3604,8 @@ mod face_extent_tests {
         let mut plan = Plan::new(&d).unwrap();
         plan.input_topologies =
             vec![json!({"id":"input","input_of":feature_id(2),"faces":["test:brep:face#1"]})];
+        plan.input_topologies_by_feature
+            .insert(feature_id(2), vec![0]);
         let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"face","feature":feature_id(1),"index":0}}},"resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
         let operation = json!({"profile":super::super::tests::whole_sketch(1),
             "direction":{"kind":"profile_normal"},
@@ -3786,6 +3788,38 @@ mod boolean_target_tests {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod feature_profile_tests {
     use super::*;
+    #[test]
+    fn annotated_feature_profiles_keep_the_producer_and_dependency() {
+        let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":"test:design:feature#producer"},
+            "native":{"codec":"f3d","integers":[17]},
+            "witness":{"curve":{"kind":"line"}}}]}});
+        assert_eq!(
+            feature_profile(&source),
+            Some("test:design:feature#producer")
+        );
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let (profile, dependencies) = swept_profile(
+            Some(&source),
+            "test:design:feature#consumer",
+            &plan,
+            &Sketches::new(&design),
+        )
+        .unwrap();
+        assert_eq!(
+            profile,
+            json!({"kind":"feature","value":"test:design:feature#producer"})
+        );
+        assert_eq!(dependencies, vec!["test:design:feature#producer"]);
+        for field in ["context", "domain", "resolved", "unknown"] {
+            let mut selection = source.clone();
+            selection["picks"]["value"][0][field] = json!({});
+            assert_eq!(feature_profile(&selection), None, "{field}");
+        }
+    }
+
     #[test]
     fn bare_feature_results_keep_identity_and_contextual_picks_do_not_collapse() {
         let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
@@ -4183,6 +4217,106 @@ mod base_mesh_tests {
             assert!(stored(value).unwrap_err().contains("stored tessellations"));
         }
     }
+}
+
+pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, String> {
+    let Some(position) = plan.positions.get(feature) else {
+        return Ok(false);
+    };
+    let mut count = 0usize;
+    let mut earlier: Vec<_> = plan
+        .positions
+        .iter()
+        .filter(|(id, p)| *p < position && plan.owners.get(*id) == plan.owners.get(feature))
+        .collect();
+    earlier.sort_by_key(|(_, position)| **position);
+    for (id, _) in earlier {
+        let row = plan
+            .features
+            .get(id)
+            .ok_or("its earlier feature is missing from the plan")?;
+        let Some(operation) = plan
+            .features
+            .get(id)
+            .and_then(|f| f.pointer("/definition/operation"))
+        else {
+            return Ok(false);
+        };
+        // Sketches and datums cannot add a body, regardless of suppression.
+        if matches!(kind(operation), Some("sketch" | "datum")) {
+            continue;
+        }
+        match super::suppressed(row)? {
+            Some(false) => {},
+            Some(true) => continue,
+            None => {
+                return Err("its one input body is not proven: an earlier feature does not state whether it is suppressed".into())
+            }
+        }
+        match kind(operation) {
+            Some("sketch" | "datum") => continue,
+            Some("extrude" | "revolve") => {
+                match operation.pointer("/value/output/boolean").and_then(kind) {
+                    Some("new_body") if operation.pointer("/value/profile").is_some() => {
+                        count = count
+                            .checked_add(1)
+                            .ok_or("its body count exceeds the limit")?
+                    }
+                    Some("apply")
+                        if count == 1
+                            && operation.pointer("/value/profile").is_some()
+                            && matches!(
+                                operation.pointer("/value/output/boolean/op").and_then(kind),
+                                Some("join" | "cut" | "intersect")
+                            ) => {}
+                    _ => return Ok(false),
+                }
+            }
+            Some("fillet" | "chamfer" | "hole") if count == 1 => {}
+            Some("pattern" | "mirror") if count == 1 && additive_seeds(operation, id, plan) => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(count == 1)
+}
+
+fn additive_seeds(operation: &Value, feature: &str, plan: &Plan) -> bool {
+    let Some(selection) = operation.pointer("/value/seeds/features") else {
+        return false;
+    };
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return false;
+    }
+    let Some(picks) = selection.pointer("/picks/value").and_then(Value::as_array) else {
+        return false;
+    };
+    !picks.is_empty()
+        && picks.iter().all(|pick| {
+            if pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result") {
+                return false;
+            }
+            let Some(id) = pick.pointer("/target/value").and_then(Value::as_str) else {
+                return false;
+            };
+            plan.positions
+                .get(id)
+                .zip(plan.positions.get(feature))
+                .is_some_and(|(a, b)| a < b)
+                && plan.features.get(id).is_some_and(|row| {
+                    super::suppressed(row) == Ok(Some(false))
+                        && matches!(
+                            row.pointer("/definition/operation/value/output/boolean/op")
+                                .and_then(kind),
+                            Some("join" | "cut")
+                        )
+                        && row
+                            .pointer("/definition/operation/value/output/boolean")
+                            .and_then(kind)
+                            == Some("apply")
+                })
+        })
 }
 
 #[cfg(test)]

@@ -159,7 +159,7 @@ impl Selections<'_> {
             let mut states = self
                 .topologies
                 .iter()
-                .filter(|state| text(state, "input_of") == Some(self.consumer));
+                .filter(|state| super::implicit_input_of(state, self.consumer));
             let Some(state) = states.next() else {
                 return targets(value);
             };
@@ -197,7 +197,7 @@ impl Selections<'_> {
         let mut inputs = self
             .topologies
             .iter()
-            .filter(|state| text(state, "input_of") == Some(self.consumer));
+            .filter(|state| super::implicit_input_of(state, self.consumer));
         let state = inputs.next();
         if let Some(state) = state.filter(|_| inputs.next().is_none()) {
             let resolved: Option<Vec<_>> = picks
@@ -261,7 +261,7 @@ impl Selections<'_> {
         let mut states = self
             .topologies
             .iter()
-            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(self.consumer));
+            .filter(|state| super::implicit_input_of(state, self.consumer));
         let state = states
             .next()
             .ok_or("its resolved historical input topology is missing")?;
@@ -318,7 +318,7 @@ impl Selections<'_> {
         let mut curves = Vec::new();
         let mut spatial = false;
         for pick in picks {
-            if pick.as_object().is_none_or(|p| p.len() != 1) {
+            if !super::pick::states_only(pick, super::pick::WITH_RESOLVED) {
                 return Err(format!(
                     "its {what} occurrence or orientation is not supported yet"
                 ));

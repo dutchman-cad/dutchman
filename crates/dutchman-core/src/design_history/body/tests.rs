@@ -15,12 +15,21 @@ fn boolean_options_cannot_disappear() {
         ("tools_after", json!("absorbed")),
         ("new_component", json!({"occurrence":"synthetic"})),
         ("native_options", json!({"unknown":true})),
-        ("source_settings", json!({"unknown":true})),
     ] {
         let mut op = json!({"kind":"combine","value":{"tools_after":"kept","native_options":{},"source_settings":{}}});
         op["value"][key] = value;
         assert!(normalize(&op).is_err());
     }
+}
+#[test]
+fn source_settings_have_no_design_effect() {
+    let mut op = json!({"kind":"split","value":{"native_options":{},"source_settings":{"unknown":true},
+        "mode":{"kind":"mutual"}}});
+    // The settings are not what stops this split: its mode is.
+    let why = normalize(&op).unwrap_err();
+    assert!(!why.contains("source_settings"), "{why}");
+    op["value"]["native_options"] = json!({"unknown":true});
+    assert!(normalize(&op).unwrap_err().contains("native_options"));
 }
 #[test]
 fn unresolved_motion_is_refused() {
@@ -48,6 +57,13 @@ fn resolved_picks_preserve_identity_and_refuse_instance_options() {
         ["test:model:body#1"]
     );
     assert!(named(Some(&selection), "face").is_err());
+    // The source's own name for the pick does not change the identity.
+    selection["picks"]["value"][0]["native"] =
+        json!({"codec":"test","value":{"kind":"integers","value":[4]}});
+    assert_eq!(
+        named(Some(&selection), "body").unwrap(),
+        ["test:model:body#1"]
+    );
     selection["picks"]["value"][0]["context"] = json!({"occurrence":"instance"});
     assert!(named(Some(&selection), "body").is_err());
 }
@@ -234,6 +250,9 @@ fn native_body_face_witness_uses_the_extent_resolver() {
     plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
         "bodies":["body"],"faces":["face"],"face_owners":[{"face":"face","body":"body"}],
         "face_geometry":[{"face":"face","surface":surface,"reversed":false}]})];
+    // Match the index built alongside stored topologies by project_design.
+    plan.input_topologies_by_feature
+        .insert("consumer".to_owned(), vec![0]);
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"native","value":{}},"witness":{"surface":surface}}]}});
     assert_eq!(
@@ -264,6 +283,31 @@ fn native_body_edge_witness_requires_unique_input_ownership() {
     );
     plan.input_topologies[0]["face_owners"] = json!([]);
     assert!(input_bodies(&selection, "consumer", &plan).is_err());
+}
+
+#[test]
+fn a_pinned_selection_state_leaves_the_input_bodies_unambiguous() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let pin = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"earlier"}}});
+    plan.input_topologies = vec![
+        json!({"id":"input","input_of":"consumer","bodies":["test:model:body#1"]}),
+        json!({"id":"pinned","input_of":"consumer","bodies":["test:model:body#1"],"selection_at":pin}),
+    ];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"body","value":"test:model:body#1"}}]}});
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["test:model:body#1"]
+    );
+    let boolean = crate::design_history::ops::all_input_bodies(&selection, "consumer", &plan);
+    assert!(!boolean.is_err_and(|e| e.contains("ambiguous")));
+    plan.input_topologies
+        .push(json!({"id":"second","input_of":"consumer","bodies":[]}));
+    assert!(input_bodies(&selection, "consumer", &plan)
+        .unwrap_err()
+        .contains("ambiguous"));
 }
 
 #[test]
@@ -546,4 +590,131 @@ fn a_face_two_bodies_claim_names_neither() {
     plan.input_topologies[0]["face_owners"] =
         json!([{"face":"f","body":"a"},{"face":"f","body":"b"}]);
     assert!(input_bodies(&selection, "mirror", &plan).is_err());
+}
+
+fn inventor_split(kept: Value, flag: bool) -> Value {
+    json!({"kind":"split","value":{"native_options":{"inventor:property_6_boolean":{"kind":"bool","value":{"kind":"literal","value":flag}}},"source_settings":{},"mode":{"kind":"by_tools","kept":kept,"targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}},"tools":{"kind":"plane","inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},"reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"datum","value":{"feature":"test:design:feature#1"}}}]}}}}],"after":[],"resolved_in":{}},"method":{"kind":"intersect"}}}})
+}
+
+#[test]
+fn inventor_all_accepts_both_controls_and_keeps_the_plane() {
+    for flag in [false, true] {
+        let op = inventor_split(json!({"kind":"all","value":{"form":"bodies"}}), flag);
+        let row = normalize(&op).unwrap();
+        assert_eq!(row["value"]["kept"], op["value"]["mode"]["kept"]);
+        assert_eq!(row["value"]["tool"]["kind"], "plane");
+    }
+}
+
+#[test]
+fn inventor_side_requires_a_complementary_control() {
+    for side in [false, true] {
+        let kept = json!({"kind":"side","value":{"side":{"kind":"literal","value":side}}});
+        let row = normalize(&inventor_split(kept.clone(), !side)).unwrap();
+        assert_eq!(row["value"]["kept"], kept);
+        assert!(normalize(&inventor_split(kept, side))
+            .unwrap_err()
+            .contains("contradicts"));
+    }
+}
+
+#[test]
+fn inventor_unread_tool_stays_refused() {
+    let mut op = inventor_split(json!({"kind":"all","value":{}}), false);
+    op["value"]["mode"]["tools"] = json!({"kind":"unread"});
+    assert!(normalize(&op).unwrap_err().contains("splitting tool"));
+    op["value"]["mode"].as_object_mut().unwrap().remove("kept");
+    assert!(normalize(&op).unwrap_err().contains("not stated"));
+}
+
+#[test]
+fn split_one_body_proof_refuses_two_body_timeline() {
+    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+    for (id, position) in [("seed", 0), ("second", 1), ("split", 2)] {
+        plan.positions.insert(id.into(), position);
+    }
+    let seed = json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}});
+    plan.features.insert("seed".into(), seed.clone());
+    plan.features.insert("second".into(), seed);
+    assert!(!super::super::ops::single_body_proof("split", &plan).unwrap());
+    plan.positions.remove("second");
+    assert!(super::super::ops::single_body_proof("split", &plan).unwrap());
+}
+
+#[test]
+fn split_producer_target_requires_one_earlier_stored_body() {
+    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+    plan.positions.insert("producer".into(), 0);
+    plan.positions.insert("split".into(), 1);
+    plan.result_topologies =
+        vec![json!({"output_of":"producer","members":[{"kind":"body","id":"body"}]})];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"producer"}}]}});
+    let resolved = producer_bodies(&selection, "split", &plan).unwrap();
+    assert_eq!(
+        resolved["picks"]["value"][0]["resolved"],
+        json!([{"kind":"body","value":"body"}])
+    );
+    assert!(combine_selection(Some(&resolved), "split", &plan).is_ok());
+    plan.input_topologies = vec![json!({"input_of":"split","bodies":["body"]})];
+    assert_eq!(
+        input_bodies(&selection, "split", &plan).unwrap(),
+        vec!["body"]
+    );
+    plan.positions.insert("producer".into(), 2);
+    assert!(producer_bodies(&selection, "split", &plan).is_none());
+    plan.positions.insert("producer".into(), 0);
+    plan.result_topologies[0]["members"] =
+        json!([{"kind":"body","id":"a"},{"kind":"body","id":"b"}]);
+    assert!(producer_bodies(&selection, "split", &plan).is_none());
+}
+
+#[test]
+fn known_control_is_checked_before_unread_options_and_other_sources_stay_refused() {
+    let kept = json!({"kind":"side","value":{"side":{"kind":"literal","value":true}}});
+    let mut op = inventor_split(kept, true);
+    op["value"]["native_options"]["synthetic:unread"] = json!({"kind":"unread"});
+    assert!(normalize(&op).unwrap_err().contains("contradicts"));
+    op["value"]["native_options"] = json!({});
+    assert!(normalize(&op).unwrap_err().contains("kept pieces"));
+}
+
+#[test]
+fn split_projection_needs_one_body_for_an_unread_or_native_target() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let datum = "test:design:feature#1";
+    for (id, position) in [("seed", 0), (datum, 1), ("second", 2), ("split", 3)] {
+        plan.positions.insert(id.into(), position);
+    }
+    let seed = json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}});
+    plan.features.insert("seed".into(), seed.clone());
+    plan.features.insert(
+        datum.into(),
+        json!({"definition":{"operation":{"kind":"datum","value":{}}}}),
+    );
+    plan.features.insert(
+        "second".into(),
+        json!({"definition":{"operation":{"kind":"sketch","value":{}}}}),
+    );
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let native = inventor_split(json!({"kind":"all","value":{}}), false);
+    let mut unread = native.clone();
+    unread["value"]["mode"]["targets"]["picks"] = json!({"kind":"unread"});
+    for (op, refusal) in [(&native, "native split target"), (&unread, "unread")] {
+        plan.features.insert(
+            "second".into(),
+            json!({"definition":{"operation":{"kind":"sketch","value":{}}}}),
+        );
+        let (row, _) = project(op, "split", &plan, &sketches, &binder).unwrap();
+        assert_eq!(row["value"]["targets"], json!({"kind":"only_body"}));
+        plan.features.insert("second".into(), seed.clone());
+        let why = project(op, "split", &plan, &sketches, &binder).unwrap_err();
+        assert!(why.contains(refusal), "{why}");
+    }
+    let mut unstated = seed.clone();
+    unstated.as_object_mut().unwrap().remove("suppressed");
+    plan.features.insert("second".into(), unstated);
+    let why = project(&unread, "split", &plan, &sketches, &binder).unwrap_err();
+    assert!(why.contains("whether it is suppressed"), "{why}");
 }

@@ -402,3 +402,10 @@ signed-entry path. When the outward hole is the last feature that changes a body
 it must also reproduce the stored source result. If it does not, that hole is
 refused and the prior editable history is retained. An outward hole that a later
 body operation follows is not compared.
+
+
+A split by an earlier coincident work plane can retain all pieces or one stated
+side. The known Inventor side Boolean must agree with the typed kept choice;
+other options stay unsupported. An unread body target requires a one-body timeline
+proof; a resolved producer target must identify an earlier body. One-side retention
+requires SolidCraft 0.40 or newer. Replay and geometry verification remain enabled.
