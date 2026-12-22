@@ -33264,3 +33264,128 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+#[test]
+fn native_helpers_keep_rectangle_circle_and_divided_rectangle_extrudes_mapped() {
+    let _integration_test = crate::parallel_test();
+    for outline in ["rectangle", "circle", "divided"] {
+        // The model's saved body is a 10 mm cube. A circle that reached its top face would
+        // rightly be refused, because the areas differ, so the circle ends inside the cube.
+        let height = if outline == "circle" { 5.0 } else { 10.0 };
+        let mut model = design_block(design_span(
+            json!({"kind":"at_origin"}),
+            design_amount(height),
+        ));
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+        if outline == "circle" {
+            entities.truncate(1);
+            entities[0]["definition"] = json!({"kind":"free","value":{"kind":"circle",
+                "value":{"center":{"u":5.0,"v":5.0},"radius":3.0}}});
+        } else if outline == "divided" {
+            for (i, start, end) in [(0, [0., 0.], [10., 10.]), (1, [10., 0.], [0., 10.])] {
+                let mut diagonal = entities[0].clone();
+                diagonal["id"] = json!(format!("se:design:sketch-entity#diagonal{i}"));
+                diagonal["construction"] = json!(false);
+                diagonal["definition"]["value"]["value"] = json!({
+                    "start":{"u":start[0],"v":start[1]},"end":{"u":end[0],"v":end[1]}});
+                entities.push(diagonal);
+            }
+        }
+        let mut axis = entities[0].clone();
+        axis["id"] = json!("se:design:sketch-entity#axis");
+        axis["construction"] = json!(true);
+        axis["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"}}});
+        entities.push(axis);
+        for (i, role) in ["start", "end"].into_iter().enumerate() {
+            entities.push(json!({"id":format!("se:design:sketch-entity#helper{i}"),
+                "sketch":"se:design:sketch#1","definition":{"kind":"defined","value":{
+                    "form":{"kind":"native","value":"creo:point"}}},
+                "roles":[{"of":"se:design:sketch-entity#axis","role":{"kind":role}}],
+                "native_options":{},"source_settings":{}}));
+        }
+        let mut unsolved = wire.clone();
+        unsolved["design"]["sketch_entities"][0]["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"}}});
+        let mut missing = model.clone();
+        missing.ir = dutchman_core::ir_wire::from_value(unsolved).unwrap();
+        let (document, _) = projected(missing);
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "extrude"));
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = projected(model);
+        assert_eq!(
+            types(&document)[..2],
+            [("sketch".to_owned(), false), ("extrude".to_owned(), false)],
+            "{outline}: {}",
+            history_line(&report)
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{outline}: {}",
+            history_line(&report)
+        );
+        if outline == "divided" {
+            assert_eq!(document["features"][1]["profiles"]["type"], "all");
+        }
+    }
+}
+
+/// A box from an extrude that starts 3 mm along its reversed direction, then a step whose
+/// source states only its own kind, so the history stops there.
+fn reversed_offset_then_unread() -> Model {
+    let mut operation = design_extrude(
+        1,
+        design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+        json!({"kind":"new_body"}),
+    );
+    operation["value"]["direction"]["reversed"] = json!({"kind":"literal","value":true});
+    operation["value"]["origin"] = json!({"kind":"offset","value":{"kind":"literal","value":3.0}});
+    design_cube(
+        vec![
+            design_feature(1, "Offset box", operation),
+            design_feature(
+                2,
+                "Vendor step",
+                json!({"kind": "native", "value": {"kind": "test:vendor", "native_options": {}, "source_settings": {}}}),
+            ),
+        ],
+        &[(1, 1)],
+        None,
+    )
+}
+
+#[test]
+fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
+    let _integration_test = crate::parallel_test();
+    let model = reversed_offset_then_unread();
+    let writer = match solidcraft() {
+        Some(cli) => SolidCraftWriter::new().verification(Verification::With(cli)),
+        None => SolidCraftWriter::new().verification(Verification::Off),
+    };
+    let (document, report) = convert(&model, &writer);
+    let extent = &document["features"][1]["extent"];
+    assert_eq!(extent["direction"], "negative");
+    assert_eq!(extent["start_offset"], "-3 mm");
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::PartialHistory);
+    let unchecked: Vec<_> = outcome
+        .features
+        .iter()
+        .filter(|feature| feature.body_unchecked)
+        .map(|feature| feature.name.clone().unwrap())
+        .collect();
+    assert_eq!(unchecked, ["Offset box"]);
+    assert!(
+        history_line(&report).ends_with(
+            "the position and shape of 1 rebuilt feature could not be confirmed against the \
+             original"
+        ),
+        "{}",
+        history_line(&report)
+    );
+}
