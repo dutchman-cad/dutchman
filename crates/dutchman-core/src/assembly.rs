@@ -4661,7 +4661,7 @@ fn slice(
         // its rows happen to reach.
         let mut used: BTreeSet<String> = BTreeSet::new();
         // A step that isn't projected names its sketches only in the design.
-        let stated: BTreeMap<&str, &cadmpeg_ir::design::Feature> = model
+        let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = model
             .ir
             .design
             .features
