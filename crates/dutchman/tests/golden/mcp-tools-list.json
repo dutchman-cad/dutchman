@@ -36,30 +36,30 @@
             "type": "string"
           },
           "jobs": {
-            "description": "Doctor only: maximum concurrent designs.",
+            "description": "Doctor only: maximum concurrent designs (default: machine cores, at most 8, reduced to fit the memory budget).",
             "minimum": 1,
             "type": "integer"
           },
           "memory_mb": {
-            "description": "Converter memory budget in MiB.",
+            "description": "Converter memory budget in MiB (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB).",
             "minimum": 256,
             "type": "integer"
           },
           "out": {
-            "description": "Local checkpoint folder; keep private.",
+            "description": "Local checkpoint folder (default: none); keep private.",
             "type": "string"
           },
           "part": {
-            "description": "Anonymous report target.",
+            "description": "Anonymous report target (default: all parts).",
             "minimum": 1,
             "type": "integer"
           },
           "step_path": {
-            "description": "Matching STEP export; otherwise an adjacent same-name STEP is found.",
+            "description": "Matching STEP export (default: automatic discovery); otherwise an adjacent same-name STEP is found.",
             "type": "string"
           },
           "time_limit": {
-            "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed.",
+            "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed (default: 300 seconds).",
             "type": [
               "number",
               "string"
@@ -85,26 +85,26 @@
             "type": "string"
           },
           "memory_limit_mb": {
-            "description": "Alias of memory_mb; choose one.",
+            "description": "Alias of memory_mb; choose one (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB).",
             "minimum": 1,
             "type": "integer"
           },
           "memory_mb": {
-            "description": "Converter memory budget in MiB.",
+            "description": "Converter memory budget in MiB (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB).",
             "minimum": 256,
             "type": "integer"
           },
           "part": {
-            "description": "Anonymous report target.",
+            "description": "Anonymous report target (default: all parts).",
             "minimum": 1,
             "type": "integer"
           },
           "step_path": {
-            "description": "Matching STEP export; otherwise an adjacent same-name STEP is found.",
+            "description": "Matching STEP export (default: automatic discovery); otherwise an adjacent same-name STEP is found.",
             "type": "string"
           },
           "time_limit": {
-            "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed.",
+            "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed (default: 300 seconds).",
             "type": [
               "number",
               "string"
@@ -131,11 +131,11 @@
         "properties": {
           "assembly_step": {
             "default": false,
-            "description": "Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available.",
+            "description": "Default: false. Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available.",
             "type": "boolean"
           },
           "bearer_token_file": {
-            "description": "Private local token file path. Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value.",
+            "description": "Private local token file path (default: environment token or configured API keys). Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value.",
             "type": "string"
           },
           "document_url": {
@@ -143,7 +143,7 @@
             "type": "string"
           },
           "max_calls": {
-            "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself.",
+            "description": "Default: estimate first, with approval required above 50 calls. Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself.",
             "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
@@ -155,11 +155,11 @@
             "type": "number"
           },
           "out": {
-            "description": "Bundle file path. An existing file is replaced only after a successful fetch.",
+            "description": "Bundle file path (default: <document name> - <tab name>.onshape-bundle, or the element ID when no name is known). An existing file is replaced only after a successful fetch.",
             "type": "string"
           },
           "version": {
-            "description": "Immutable Onshape version ID overriding the URL.",
+            "description": "Immutable Onshape version ID overriding the URL (default: use the URL).",
             "type": "string"
           }
         },
@@ -266,7 +266,7 @@
         "properties": {
           "board_bodies": {
             "default": "file",
-            "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module.",
+            "description": "Default: file. Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module.",
             "enum": [
               "standard",
               "file",
@@ -280,15 +280,16 @@
               "conformal",
               "flat"
             ],
-            "type": "string"
+            "type": "string",
+            "description": "Default: conformal. Select a solder mask that follows copper (conformal), or a flat sheet."
           },
           "board_variant": {
-            "description": "Named board variant",
+            "description": "Named board variant to convert (default: no variant selected).",
             "type": "string"
           },
           "copper": {
             "default": "outer",
-            "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so).",
+            "description": "Default: outer. Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so).",
             "enum": [
               "outer",
               "all"
@@ -296,26 +297,26 @@
             "type": "string"
           },
           "diagnostics": {
-            "description": "Absolute path to append an anonymous live diagnostic JSONL log. Includes progress and resource samples even if a conversion never finishes; no names or file contents.",
+            "description": "Absolute path to append an anonymous live diagnostic JSONL log (default: no explicit log path). Includes progress and resource samples even if a conversion never finishes; no names or file contents.",
             "type": "string"
           },
           "diagnostics_default": {
             "default": false,
-            "description": "Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics.",
+            "description": "Default: false. Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics.",
             "type": "boolean"
           },
           "dry_run": {
             "default": false,
-            "description": "Return estimate, choices, and fits from a quick pre-read, without decoding or writing. Output is optional.",
+            "description": "Default: false. Return estimate, choices, and fits from a quick pre-read, without decoding or writing. Output is optional.",
             "type": "boolean"
           },
           "history": {
             "default": true,
-            "description": "Keep feature history when the preset allows it; false narrows the preset like import_only.",
+            "description": "Default: true. Keep feature history when the preset allows it; false narrows the preset like import_only.",
             "type": "boolean"
           },
           "import_only": {
-            "description": "Leave feature history out; keep geometry and the preset's reference sketches.",
+            "description": "Leave feature history out (default: false); keep geometry and the preset's reference sketches.",
             "type": "boolean"
           },
           "input": {
@@ -324,19 +325,21 @@
           },
           "joints": {
             "default": true,
-            "description": "Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving.",
+            "description": "Default: true. Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving.",
             "type": "boolean"
           },
           "layers": {
-            "description": "Board source layers and drawing roles",
+            "description": "Board source layers and drawing roles, using the CLI layer mapping roles and precedence (default: automatic layer selection).",
             "items": {
               "additionalProperties": false,
               "properties": {
                 "role": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Drawing role for the source layer, such as silkscreen-top."
                 },
                 "source": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Source layer name or purpose selector, such as purpose:CourtyardTop."
                 }
               },
               "required": [
@@ -353,16 +356,16 @@
           },
           "no_memory_check": {
             "default": false,
-            "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping.",
+            "description": "Default: false. Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping.",
             "type": "boolean"
           },
           "no_stand_up": {
             "default": false,
-            "description": "Keep the file's axes and never rotate (the CLI's --keep-axes). Cannot be combined with stand_up.",
+            "description": "Default: false. Keep the file's axes and never rotate (the CLI's --keep-axes). Cannot be combined with stand_up.",
             "type": "boolean"
           },
           "output": {
-            "description": "Absolute path of the .sc (legacy .solidcraft or .solvecraft) or .FCMacro file to write, matching to. An existing file there is never replaced unless overwrite is true; the design is written to the next free numbered name instead. If supplied, diagnostics is also written at its specified path.",
+            "description": "Output path (default: none; required unless dry_run is true). Absolute path of the .sc (legacy .solidcraft or .solvecraft) or .FCMacro file to write, matching to. An existing file there is never replaced unless overwrite is true; the design is written to the next free numbered name instead. If supplied, diagnostics is also written at its specified path.",
             "type": "string"
           },
           "overwrite": {
@@ -371,7 +374,7 @@
           },
           "part_positions": {
             "default": "smart",
-            "description": "Part positions: Smart, As last shown in the original program, or As first placed.",
+            "description": "Default: smart. Part positions: Smart, As last shown in the original program, or As first placed.",
             "enum": [
               "smart",
               "last-shown",
@@ -381,7 +384,7 @@
           },
           "preset": {
             "default": "standard",
-            "description": "Fast keeps shape only; Standard keeps history, sketches, and joints but budgets history before decoding; Full never drops history for memory.",
+            "description": "Default: standard. Fast keeps shape only; Standard keeps history, sketches, and joints but budgets history before decoding; Full never drops history for memory.",
             "enum": [
               "fast",
               "standard",
@@ -394,7 +397,7 @@
             "type": "string"
           },
           "search": {
-            "description": "Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold.",
+            "description": "Absolute paths of more folders to search (default: none), with their subfolders, for part files the project folder does not hold.",
             "items": {
               "type": "string"
             },
@@ -402,7 +405,7 @@
           },
           "sketches": {
             "default": true,
-            "description": "Keep reference sketches when the preset allows it. Sketches needed by retained history stay.",
+            "description": "Default: true. Keep reference sketches when the preset allows it. Sketches needed by retained history stay.",
             "type": "boolean"
           },
           "solidcraft": {
@@ -415,23 +418,23 @@
           },
           "stand_up": {
             "default": false,
-            "description": "Rotate the design +90 degrees about +X so +Y becomes +Z, whatever its source says. By default a design is stood up only when its source states it is Y-up. Cannot be combined with no_stand_up.",
+            "description": "Default: false. Rotate the design +90 degrees about +X so +Y becomes +Z, whatever its source says. By default a design is stood up only when its source states it is Y-up. Cannot be combined with no_stand_up.",
             "type": "boolean"
           },
           "stored_placements": {
             "default": false,
-            "description": "Place parts where they were first placed, ignoring later moves",
+            "description": "Default: false. Place parts where they were first placed, ignoring later moves.",
             "type": "boolean"
           },
           "threads": {
             "default": 0,
-            "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory.",
+            "description": "Default: 0. Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory.",
             "minimum": 0,
             "type": "integer"
           },
           "to": {
             "default": "solidcraft",
-            "description": "Output format: SolidCraft design or self-contained FreeCAD rebuild macro.",
+            "description": "Default: solidcraft. Output format: SolidCraft design or self-contained FreeCAD rebuild macro.",
             "enum": [
               "solidcraft",
               "freecad"
@@ -473,7 +476,7 @@
             "type": "string"
           },
           "search": {
-            "description": "Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold.",
+            "description": "Absolute paths of more folders to search (default: none), with their subfolders, for part files the project folder does not hold.",
             "items": {
               "type": "string"
             },
@@ -505,7 +508,7 @@
             "type": "string"
           },
           "search": {
-            "description": "Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold.",
+            "description": "Absolute paths of more folders to search (default: none), with their subfolders, for part files the project folder does not hold.",
             "items": {
               "type": "string"
             },
@@ -540,7 +543,7 @@
         "properties": {
           "board_bodies": {
             "default": "file",
-            "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module.",
+            "description": "Default: file. Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module.",
             "enum": [
               "standard",
               "file",
@@ -554,15 +557,16 @@
               "conformal",
               "flat"
             ],
-            "type": "string"
+            "type": "string",
+            "description": "Default: conformal. Select a solder mask that follows copper (conformal), or a flat sheet."
           },
           "board_variant": {
-            "description": "Named board variant",
+            "description": "Named board variant to convert (default: no variant selected).",
             "type": "string"
           },
           "copper": {
             "default": "outer",
-            "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so).",
+            "description": "Default: outer. Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so).",
             "enum": [
               "outer",
               "all"
@@ -570,21 +574,21 @@
             "type": "string"
           },
           "diagnostics": {
-            "description": "Absolute path to append an anonymous live diagnostic JSONL log. Includes progress and resource samples even if a conversion never finishes; no names or file contents.",
+            "description": "Absolute path to append an anonymous live diagnostic JSONL log (default: no explicit log path). Includes progress and resource samples even if a conversion never finishes; no names or file contents.",
             "type": "string"
           },
           "diagnostics_default": {
             "default": false,
-            "description": "Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics.",
+            "description": "Default: false. Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics.",
             "type": "boolean"
           },
           "history": {
             "default": true,
-            "description": "Keep feature history when the preset allows it; false narrows the preset like import_only.",
+            "description": "Default: true. Keep feature history when the preset allows it; false narrows the preset like import_only.",
             "type": "boolean"
           },
           "import_only": {
-            "description": "Leave feature history out; keep geometry and the preset's reference sketches.",
+            "description": "Leave feature history out (default: false); keep geometry and the preset's reference sketches.",
             "type": "boolean"
           },
           "inputs": {
@@ -602,23 +606,25 @@
           },
           "joints": {
             "default": true,
-            "description": "Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving.",
+            "description": "Default: true. Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving.",
             "type": "boolean"
           },
           "journal": {
-            "description": "Absolute path of a file recording each file's result as it finishes. Files already recorded there, unchanged since, are not converted again, so a stopped run carries on.",
+            "description": "Default: no journal. Absolute path of a file recording each file's result as it finishes. Files already recorded there, unchanged since, are not converted again, so a stopped run carries on.",
             "type": "string"
           },
           "layers": {
-            "description": "Board source layers and drawing roles",
+            "description": "Board source layers and drawing roles, using the CLI layer mapping roles and precedence (default: automatic layer selection).",
             "items": {
               "additionalProperties": false,
               "properties": {
                 "role": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Drawing role for the source layer, such as silkscreen-top."
                 },
                 "source": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Source layer name or purpose selector, such as purpose:CourtyardTop."
                 }
               },
               "required": [
@@ -640,12 +646,12 @@
           },
           "no_memory_check": {
             "default": false,
-            "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping.",
+            "description": "Default: false. Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping.",
             "type": "boolean"
           },
           "no_stand_up": {
             "default": false,
-            "description": "Keep the file's axes and never rotate (the CLI's --keep-axes). Cannot be combined with stand_up.",
+            "description": "Default: false. Keep the file's axes and never rotate (the CLI's --keep-axes). Cannot be combined with stand_up.",
             "type": "boolean"
           },
           "out_dir": {
@@ -658,7 +664,7 @@
           },
           "part_positions": {
             "default": "smart",
-            "description": "Part positions: Smart, As last shown in the original program, or As first placed.",
+            "description": "Default: smart. Part positions: Smart, As last shown in the original program, or As first placed.",
             "enum": [
               "smart",
               "last-shown",
@@ -668,7 +674,7 @@
           },
           "preset": {
             "default": "standard",
-            "description": "Fast keeps shape only; Standard keeps history, sketches, and joints but budgets history before decoding; Full never drops history for memory.",
+            "description": "Default: standard. Fast keeps shape only; Standard keeps history, sketches, and joints but budgets history before decoding; Full never drops history for memory.",
             "enum": [
               "fast",
               "standard",
@@ -681,15 +687,15 @@
             "type": "string"
           },
           "report_anon": {
-            "description": "Absolute path to also write an anonymous report to: counts, causes, and timings with no file names, paths, or geometry, safe to share (docs/report-anon.md). The result's report_anon gives its path and the salt of its file ids, which stays private.",
+            "description": "Default: no anonymous report. Absolute path to also write an anonymous report to: counts, causes, and timings with no file names, paths, or geometry, safe to share (docs/report-anon.md). The result's report_anon gives its path and the salt of its file ids, which stays private.",
             "type": "string"
           },
           "report_counts": {
-            "description": "Use counts and fixed categories only at report_anon. Review before sharing; no salt or key.",
+            "description": "Default: false. Use counts and fixed categories only at report_anon. Review before sharing; no salt or key.",
             "type": "boolean"
           },
           "report_key": {
-            "description": "Absolute path to write the key from each anonymous id to its file's path to. Keep it private.",
+            "description": "Default: no key file. Absolute path to write the key from each anonymous id to its file's path to. Keep it private.",
             "type": "string"
           },
           "report_salt": {
@@ -697,7 +703,7 @@
             "type": "string"
           },
           "search": {
-            "description": "Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold.",
+            "description": "Absolute paths of more folders to search (default: none), with their subfolders, for part files the project folder does not hold.",
             "items": {
               "type": "string"
             },
@@ -705,7 +711,7 @@
           },
           "sketches": {
             "default": true,
-            "description": "Keep reference sketches when the preset allows it. Sketches needed by retained history stay.",
+            "description": "Default: true. Keep reference sketches when the preset allows it. Sketches needed by retained history stay.",
             "type": "boolean"
           },
           "solidcraft": {
@@ -718,17 +724,17 @@
           },
           "stand_up": {
             "default": false,
-            "description": "Rotate the design +90 degrees about +X so +Y becomes +Z, whatever its source says. By default a design is stood up only when its source states it is Y-up. Cannot be combined with no_stand_up.",
+            "description": "Default: false. Rotate the design +90 degrees about +X so +Y becomes +Z, whatever its source says. By default a design is stood up only when its source states it is Y-up. Cannot be combined with no_stand_up.",
             "type": "boolean"
           },
           "stored_placements": {
             "default": false,
-            "description": "Place parts where they were first placed, ignoring later moves",
+            "description": "Default: false. Place parts where they were first placed, ignoring later moves.",
             "type": "boolean"
           },
           "threads": {
             "default": 0,
-            "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory.",
+            "description": "Default: 0. Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory.",
             "minimum": 0,
             "type": "integer"
           },
@@ -739,7 +745,7 @@
           },
           "to": {
             "default": "solidcraft",
-            "description": "Output format: SolidCraft design or self-contained FreeCAD rebuild macro.",
+            "description": "Default: solidcraft. Output format: SolidCraft design or self-contained FreeCAD rebuild macro.",
             "enum": [
               "solidcraft",
               "freecad"
@@ -771,16 +777,20 @@
         "additionalProperties": false,
         "properties": {
           "folder": {
-            "type": "string"
+            "type": "string",
+            "description": "Local report folder to prepare, preview, or submit."
           },
           "report_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Default: saved report ID; required for a new report."
           },
           "signature": {
-            "type": "string"
+            "type": "string",
+            "description": "Default: saved signature; required for a new report."
           },
           "source_format": {
-            "type": "string"
+            "type": "string",
+            "description": "Default: saved source format; required for a new report."
           }
         },
         "required": [
@@ -800,17 +810,21 @@
             "enum": [
               "bundle",
               "summary"
-            ]
+            ],
+            "description": "Report contents (default: bundle); explicit choice is required."
           },
           "explicit_yes": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Confirm explicit user consent to this exact preview and choice; a failure does not authorize a resend."
           },
           "folder": {
-            "type": "string"
+            "type": "string",
+            "description": "Local report folder to prepare, preview, or submit."
           },
           "public_test": {
             "default": false,
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Allow public test use (default: false)."
           }
         },
         "required": [
@@ -829,7 +843,7 @@
         "properties": {
           "include_local_key": {
             "default": false,
-            "description": "Return private names for local use only. Keep this response local; never include it in an issue or send it to a remote assistant.",
+            "description": "Default: false. Return private names for local use only. Keep this response local; never include it in an issue or send it to a remote assistant.",
             "type": "boolean"
           },
           "input": {
@@ -861,14 +875,15 @@
           },
           "memory_limit_mb": {
             "minimum": 1,
-            "type": "integer"
+            "type": "integer",
+            "description": "Memory budget per trial in MiB (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB)."
           },
           "out": {
             "description": "Absolute local path; never returned to the assistant.",
             "type": "string"
           },
           "time_limit": {
-            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed (default: 300 seconds).",
             "type": [
               "string",
               "number"
@@ -911,32 +926,34 @@
           },
           "memory_limit_mb": {
             "minimum": 1,
-            "type": "integer"
+            "type": "integer",
+            "description": "Memory budget per trial in MiB (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB)."
           },
           "memory_mb": {
-            "description": "Alias of memory_limit_mb; choose one.",
+            "description": "Alias of memory_limit_mb; choose one (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB).",
             "minimum": 256,
             "type": "integer"
           },
           "narrow": {
             "default": false,
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Narrow a conversion failure (default: false)."
           },
           "out": {
             "description": "Absolute local path; never returned to the assistant.",
             "type": "string"
           },
           "part": {
-            "description": "Anonymous report target.",
+            "description": "Anonymous report target (default: all parts).",
             "minimum": 1,
             "type": "integer"
           },
           "step_path": {
-            "description": "Matching STEP export; otherwise a same-name adjacent export is found.",
+            "description": "Matching STEP export (default: automatic discovery); otherwise a same-name adjacent export is found.",
             "type": "string"
           },
           "time_limit": {
-            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed (default: 300 seconds).",
             "type": [
               "string",
               "number"
@@ -962,10 +979,11 @@
           },
           "memory_limit_mb": {
             "minimum": 1,
-            "type": "integer"
+            "type": "integer",
+            "description": "Memory budget per trial in MiB (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB)."
           },
           "memory_mb": {
-            "description": "Alias of memory_limit_mb; choose one.",
+            "description": "Alias of memory_limit_mb; choose one (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB).",
             "minimum": 256,
             "type": "integer"
           },
@@ -974,16 +992,16 @@
             "type": "string"
           },
           "part": {
-            "description": "Anonymous report target.",
+            "description": "Anonymous report target (default: all parts).",
             "minimum": 1,
             "type": "integer"
           },
           "step_path": {
-            "description": "Matching STEP export; otherwise a same-name adjacent export is found.",
+            "description": "Matching STEP export (default: automatic discovery); otherwise a same-name adjacent export is found.",
             "type": "string"
           },
           "time_limit": {
-            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed (default: 300 seconds).",
             "type": [
               "string",
               "number"
@@ -1009,23 +1027,26 @@
           },
           "memory_limit_mb": {
             "minimum": 1,
-            "type": "integer"
+            "type": "integer",
+            "description": "Memory budget per trial in MiB (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB)."
           },
           "neighbors": {
             "default": false,
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Include neighboring parts (default: false)."
           },
           "neighbours": {
             "default": false,
-            "description": "Accepted spelling of neighbors.",
+            "description": "Default: false. Accepted spelling of neighbors.",
             "type": "boolean"
           },
           "part": {
             "minimum": 1,
-            "type": "integer"
+            "type": "integer",
+            "description": "Numbered part to try."
           },
           "time_limit": {
-            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed (default: 300 seconds).",
             "type": [
               "string",
               "number"
@@ -1047,7 +1068,8 @@
         "properties": {
           "feature": {
             "minimum": 0,
-            "type": "integer"
+            "type": "integer",
+            "description": "History feature to stop at; zero tries stored shape only."
           },
           "input": {
             "description": "Absolute local path; never returned to the assistant.",
@@ -1055,23 +1077,26 @@
           },
           "memory_limit_mb": {
             "minimum": 1,
-            "type": "integer"
+            "type": "integer",
+            "description": "Memory budget per trial in MiB (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB)."
           },
           "neighbors": {
             "default": false,
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Include neighboring parts (default: false)."
           },
           "neighbours": {
             "default": false,
-            "description": "Accepted spelling of neighbors.",
+            "description": "Default: false. Accepted spelling of neighbors.",
             "type": "boolean"
           },
           "part": {
             "minimum": 1,
-            "type": "integer"
+            "type": "integer",
+            "description": "Numbered part to try."
           },
           "time_limit": {
-            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed (default: 300 seconds).",
             "type": [
               "string",
               "number"
@@ -1098,14 +1123,15 @@
           },
           "memory_limit_mb": {
             "minimum": 1,
-            "type": "integer"
+            "type": "integer",
+            "description": "Memory budget per trial in MiB (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB)."
           },
           "out": {
             "description": "Absolute local path; never returned to the assistant.",
             "type": "string"
           },
           "time_limit": {
-            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed (default: 300 seconds).",
             "type": [
               "string",
               "number"
