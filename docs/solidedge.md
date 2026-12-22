@@ -128,8 +128,8 @@ Typed thickness, bend radius, neutral factor, relief, and side operands still mu
 be supported and unambiguous. Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
 
-Stored vertex extrusion limits with one finite point witness become fixed lengths
-from the known profile plane, with a report note preserving the source intent.
-Points on the plane or opposite the stated side, multiple picks, and unplaced
-offsets or tapers retain a refusal. Two-sided first-face limits use the writer's
-existing per-side geometry proof and version gates.
+An extrusion that ends at a vertex becomes a fixed length, measured from the
+profile plane to the stored point, and the report says so. It is not rebuilt
+when the point lies on the profile plane or on the other side of it, when the
+limit names more than one point, or when the limit has an offset or a taper. An
+extrusion can run to the next face on one side or on both.

@@ -1,3 +1,3 @@
 ### History
-- Rebuild stored vertex extrusion limits as fixed lengths with a source-intent note, and project two-sided first-face limits.
-- Document supported limits in docs/history.md and docs/solidedge.md.
+- An extrusion that ends at a vertex now rebuilds with the length it had in the source file. The report says that the length is fixed and no longer follows the vertex.
+- An extrusion that runs to the next face on both sides now rebuilds.
