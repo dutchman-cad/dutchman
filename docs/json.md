@@ -3257,6 +3257,15 @@ These codes identify evaluator operations or limitations described by the messag
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
 
+<<<<<<< 42c8c1c0da41bd9c2daa54fbd7dabcdebe33f533
 Assembly feature totals retain projected source steps that no part reports. These steps
 have `status: "blocked"`, no output ids, and a reason explaining that part ownership
 or output could not be proven. Their presence prevents a complete-history verdict.
+=======
+When an unread Boolean target is inferred from the only body existing at that
+point in history, `losses[]` includes an `Info` note with code
+`design-history/target-body-inferred`, the feature name in `subject`, and the
+inference explanation in `message`. This uses existing report fields; the schema
+is unchanged. A first join that starts an empty part and refused ambiguous targets
+do not receive this note.
+>>>>>>> origin/se-one-body-timeline

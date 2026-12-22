@@ -177,6 +177,7 @@ pub(crate) fn literal_bool(dimension: &Value) -> Option<bool> {
 const SUBJECT: &str = "design history";
 
 /// The loss code of a history read from the design layer.
+pub const CODE_INFERRED_TARGET: &str = "design-history/target-body-inferred";
 pub const CODE_PROJECTED: &str = "design-history/projected";
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
@@ -331,6 +332,15 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
+    }
+    if plan.order.scopes.len() == 1 && plan.owners.values().collect::<BTreeSet<_>>().len() <= 1 {
+        plan.final_body_count = Some(
+            ir.geometry
+                .bodies
+                .iter()
+                .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+                .count(),
+        );
     }
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
@@ -687,6 +697,7 @@ struct Plan {
     proven_joins: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
+    final_body_count: Option<usize>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -778,6 +789,7 @@ impl Plan {
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             references: BTreeMap::new(),
+            final_body_count: None,
             result_topologies: Vec::new(),
             positions,
             order,
@@ -1100,6 +1112,25 @@ impl Plan {
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
+            let inferred = match kind(operation) {
+                Some("extrude" | "revolve") => ops::inferred_boolean_target(
+                    operation.pointer("/value/output").unwrap_or(&Value::Null),
+                    id,
+                    self,
+                ),
+                Some("hole") => {
+                    operation.pointer("/value/targets")
+                        == Some(
+                            &json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}),
+                        )
+                        && ops::sole_body_without_state(id, self)
+                }
+                _ => false,
+            };
+            if inferred {
+                report.push_coded(Severity::Info, header.name.clone(), CODE_INFERRED_TARGET, "its target body is not stated in the file; Dutchman used the only body that exists at this point in the history");
+            }
+
             for option in ignored {
                 report.push_coded(
                     Severity::Info,
