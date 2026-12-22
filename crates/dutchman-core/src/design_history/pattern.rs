@@ -95,7 +95,19 @@ fn seeds(
                 let (value, dependencies) = generated_seeds(selection, feature, plan)?;
                 return Ok((json!([{"kind":"bodies","value":value}]), dependencies));
             }
-            let bodies = super::body::selection(Some(selection))?;
+            let native_input = selection
+                .pointer("/picks/value")
+                .and_then(Value::as_array)
+                .is_some_and(|picks| {
+                    picks.iter().any(|pick| {
+                        pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                    })
+                });
+            let bodies = if native_input {
+                super::body::input_bodies(selection, feature, plan)?
+            } else {
+                super::body::selection(Some(selection))?
+            };
             let input_pick = selection
                 .pointer("/picks/value")
                 .and_then(Value::as_array)
@@ -108,7 +120,7 @@ fn seeds(
             let historical = plan
                 .input_topologies
                 .iter()
-                .filter(|_| input_pick)
+                .filter(|_| input_pick || native_input)
                 .find(|state| {
                     state.get("input_of").and_then(Value::as_str) == Some(feature)
                         && bodies.iter().all(|id| {
@@ -306,7 +318,7 @@ fn layout(
         Some("linear") => linear(body, omitted, binder),
         Some("circular") => circular(body, binder),
         Some("path") => path(body, feature, plan, sketches, binder),
-        Some("mirror") => mirror(body),
+        Some("mirror") => mirror(body, feature, plan),
         Some("composite") => {
             let stages = body.as_array().ok_or("its pattern stages are malformed")?;
             let mut rows = Vec::with_capacity(stages.len());
@@ -314,7 +326,7 @@ fn layout(
                 let pattern = match kind(stage) {
                     Some("linear") => linear(payload(stage), Vec::new(), binder)?,
                     Some("circular") => circular(payload(stage), binder)?,
-                    Some("mirror") => mirror(payload(stage))?,
+                    Some("mirror") => mirror(payload(stage), feature, plan)?,
                     Some("scale") => json!({"kind": "scale"}),
                     _ => json!({"kind": "native"}),
                 };
@@ -803,12 +815,134 @@ fn path(
         "spacing": spacing, "count": count}))
 }
 
-fn mirror(layout: &Value) -> Result<Value, String> {
+fn mirror(layout: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     refuse_stated(layout, &["plane", "stitch_tolerance"], &[])?;
-    let plane = layout.get("plane");
+    let stored;
+    let plane = match layout.get("plane") {
+        Some(plane) if plane.get("resolved").is_none_or(Value::is_null) => {
+            stored = json!({"resolved": picked_plane(plane, feature, plan)?});
+            Some(&stored)
+        }
+        plane => plane,
+    };
     let origin = resolved(plane, "origin", "mirror plane")?;
     let normal = resolved(plane, "normal", "mirror plane")?;
     Ok(json!({"kind": "mirror", "plane_origin": xyz(origin), "plane_normal": xyz(normal)}))
+}
+
+/// Read only the plane recorded in this feature's input topology.
+fn picked_plane(plane: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    refuse_stated(plane, &["inputs", "after", "resolved_in", "resolved"], &[])?;
+    if !plane
+        .get("after")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        return Err("its mirror plane has non-empty after constraints".into());
+    }
+    if !plane
+        .get("resolved_in")
+        .and_then(Value::as_object)
+        .is_some_and(Map::is_empty)
+    {
+        return Err("its mirror plane has non-empty resolved_in context".into());
+    }
+    let inputs = plane
+        .get("inputs")
+        .and_then(Value::as_array)
+        .ok_or("its mirror plane inputs are missing")?;
+    let [input] = inputs.as_slice() else {
+        return Err("its mirror plane needs exactly one input".into());
+    };
+    refuse_stated(input, &["role", "reference"], &[])?;
+    if input.pointer("/role/subject").and_then(Value::as_str) != Some("whole")
+        || input.pointer("/role/relation/kind").and_then(Value::as_str) != Some("coincident")
+    {
+        return Err("its mirror plane input must be whole and coincident".into());
+    }
+    let reference = input
+        .get("reference")
+        .ok_or("its mirror plane reference is missing")?;
+    if kind(reference) != Some("picks") {
+        return Err("its mirror plane needs a face pick".into());
+    }
+    let selection = payload(reference);
+    refuse_stated(selection, &["at", "picks"], &[])?;
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return Err("its mirror plane pick is not at input".into());
+    }
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or("its mirror plane pick is missing")?;
+    let [pick] = picks.as_slice() else {
+        return Err("its mirror plane needs exactly one face pick".into());
+    };
+    refuse_stated(pick, &["target", "native", "resolved", "witness"], &[])?;
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+    let state = states
+        .next()
+        .ok_or("its mirror plane input topology is missing")?;
+    if states.next().is_some() {
+        return Err("its mirror plane input topology is ambiguous".into());
+    }
+    let resolved = pick
+        .get("resolved")
+        .and_then(Value::as_array)
+        .ok_or("its mirror plane face is not resolved")?;
+    let [face] = resolved.as_slice() else {
+        return Err("its mirror plane pick must resolve to one face".into());
+    };
+    let id = payload(face)
+        .as_str()
+        .filter(|_| kind(face) == Some("face"))
+        .ok_or("its mirror plane pick must resolve to one face")?;
+    if !state
+        .get("faces")
+        .and_then(Value::as_array)
+        .is_some_and(|faces| {
+            faces
+                .iter()
+                .filter(|face| face.as_str() == Some(id))
+                .count()
+                == 1
+        })
+    {
+        return Err("its mirror plane face is not a member of its input state".into());
+    }
+    let mut geometry = state
+        .get("face_geometry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("face").and_then(Value::as_str) == Some(id));
+    let surface = geometry
+        .next()
+        .and_then(|row| row.get("surface"))
+        .ok_or("its mirror plane face geometry is missing")?;
+    if geometry.next().is_some() {
+        return Err("its mirror plane face geometry is ambiguous".into());
+    }
+    if kind(surface) != Some("plane") {
+        return Err("its mirror plane face is non-planar".into());
+    }
+    if super::native_picks::plane(surface).is_none() {
+        return Err("its mirror plane face geometry is incomplete".into());
+    }
+    let fields = surface.get("value").unwrap_or(surface);
+    let result = json!({"origin":fields.get("origin"),"normal":fields.get("normal")});
+    if let Some(witness) = pick.get("witness").filter(|w| !w.is_null()) {
+        let stated = json!({"surface":{"kind":"plane","origin":witness.get("point"),"normal":witness.get("direction")}});
+        if super::native_picks::face_agrees(&stated, surface) != Some(true) {
+            return Err("its mirror plane witness disagrees with the stored plane".into());
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1315,5 +1449,150 @@ mod native_reason_tests {
                 super::super::json::kind_reason("its spacing is not established", Some(label))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod picked_mirror_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    fn fixture() -> (Plan, Value, Value) {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        let at = |z| json!({"x":0.0,"y":0.0,"z":z});
+        plan.input_topologies = vec![json!({"id":"input","input_of":"mirror","bodies":["body"],
+            "faces":["face"],"face_geometry":[{"face":"face","surface":{
+                "kind":"plane","origin":at(0.0),"normal":at(1.0)}}]})];
+        let pick = |kind, id| {
+            json!({"target":{"kind":"native","value":{"within":{"kind":"feature"}}},
+            "native":{"codec":"synthetic","value":{"kind":"integers","value":[17]}},
+            "resolved":[{"kind":kind,"value":id}]})
+        };
+        let mut face = pick("face", "face");
+        face["witness"] = json!({"point":at(0.0),"direction":at(-1.0),"curves":[]});
+        let selection =
+            |pick| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+        let plane = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":selection(face)}}],"after":[],"resolved_in":{}});
+        (
+            plan,
+            plane,
+            json!({"kind":"bodies","bodies":selection(pick("body","body"))}),
+        )
+    }
+
+    #[test]
+    fn picked_body_and_plane_project_together() {
+        let (mut plan, plane, operand) = fixture();
+        for bodies in [json!(["body"]), json!(["other", "body"])] {
+            plan.input_topologies[0]["bodies"] = bodies;
+            let (seed, _) = seeds(Some(&operand), "mirror", &plan).unwrap();
+            assert_eq!(seed[0]["value"]["kind"], "historical");
+            assert_eq!(seed[0]["value"]["value"]["bodies"], json!(["body"]));
+            let row = mirror(&json!({"plane":plane}), "mirror", &plan).unwrap();
+            assert_eq!(row["kind"], "mirror");
+            assert_eq!(row["plane_normal"], json!({"x":0.0,"y":0.0,"z":1.0}));
+        }
+        plan.input_topologies[0]["bodies"] = json!(["other"]);
+        assert!(seeds(Some(&operand), "mirror", &plan).is_err());
+    }
+
+    #[test]
+    fn shared_pick_normalization_keeps_the_forms_the_mirror_reads() {
+        let (plan, plane, operand) = fixture();
+        let operation = json!({"kind":"pattern","value":{"seeds":operand,
+            "layout":{"kind":"mirror","value":{"plane":plane}}}});
+        let normalized =
+            super::super::native_picks::normalize(&operation, "mirror", &plan.input_topologies);
+        let body = &normalized["value"];
+        let (seed, _) = seeds(body.get("seeds"), "mirror", &plan).unwrap();
+        assert_eq!(seed[0]["value"]["value"]["bodies"], json!(["body"]));
+        assert!(mirror(&body["layout"]["value"], "mirror", &plan).is_ok());
+    }
+
+    #[test]
+    fn plane_refusals_name_the_missing_proof() {
+        let (plan, plane, _) = fixture();
+        let mut cases = Vec::new();
+        for (key, value, reason) in [
+            ("after", json!([{}]), "after"),
+            ("resolved_in", json!({"context":{}}), "resolved_in"),
+            ("inputs", json!([]), "exactly one input"),
+            (
+                "inputs",
+                json!([plane["inputs"][0], plane["inputs"][0]]),
+                "exactly one input",
+            ),
+        ] {
+            let mut changed = plane.clone();
+            changed[key] = value;
+            cases.push((
+                changed,
+                Plan::new(&plan.design)
+                    .map(|mut copy| {
+                        copy.input_topologies = plan.input_topologies.clone();
+                        copy
+                    })
+                    .unwrap(),
+                reason,
+            ));
+        }
+        for (field, value) in [
+            ("point", json!({"x":0.0,"y":0.0,"z":2.0})),
+            ("direction", json!({"x":1.0,"y":0.0,"z":0.0})),
+        ] {
+            let mut changed = plane.clone();
+            changed["inputs"][0]["reference"]["value"]["picks"]["value"][0]["witness"][field] =
+                value;
+            cases.push((
+                changed,
+                Plan::new(&plan.design)
+                    .map(|mut copy| {
+                        copy.input_topologies = plan.input_topologies.clone();
+                        copy
+                    })
+                    .unwrap(),
+                "witness disagrees",
+            ));
+        }
+        for (field, value, reason) in [
+            ("face_geometry", json!([]), "geometry is missing"),
+            (
+                "face_geometry",
+                json!([{"face":"face","surface":{"kind":"cylinder"}}]),
+                "non-planar",
+            ),
+            ("faces", json!(["other"]), "not a member"),
+        ] {
+            let mut changed = Plan::new(&plan.design)
+                .map(|mut copy| {
+                    copy.input_topologies = plan.input_topologies.clone();
+                    copy
+                })
+                .unwrap();
+            changed.input_topologies[0][field] = value;
+            cases.push((plane.clone(), changed, reason));
+        }
+        for (plane, plan, reason) in cases {
+            assert!(
+                picked_plane(&plane, "mirror", &plan)
+                    .unwrap_err()
+                    .contains(reason),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn stated_plane_remains_authoritative() {
+        let (plan, mut plane, _) = fixture();
+        plane["resolved"] =
+            json!({"origin":{"x":3.0,"y":0.0,"z":0.0},"normal":{"x":1.0,"y":0.0,"z":0.0}});
+        assert_eq!(
+            mirror(&json!({"plane":plane}), "mirror", &plan).unwrap()["plane_origin"]["x"],
+            3.0
+        );
     }
 }

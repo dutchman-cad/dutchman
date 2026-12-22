@@ -1080,6 +1080,14 @@ impl Plan {
         // names survive beside the resolved values.
         let bound = binder.take();
         if built.is_ok() {
+            if kind(operation) == Some("pattern")
+                && operation
+                    .pointer("/value/layout/value/stitch_tolerance")
+                    .is_some_and(|v| !v.is_null())
+            {
+                report.push(Severity::Degraded, &header.name,
+                    "The mirror stitch tolerance was dropped; SolidCraft uses its own stitching tolerance.");
+            }
             header.bound = bound;
             for option in ignored {
                 report.push_coded(

@@ -293,7 +293,7 @@ fn only_surface(witness: &Value) -> Option<&Value> {
 
 /// One plane can state any of its points as its origin, and either side as its normal.
 /// Other surfaces compare only when both sides state the same fields.
-fn face_agrees(witness: &Value, surface: &Value) -> Option<bool> {
+pub(super) fn face_agrees(witness: &Value, surface: &Value) -> Option<bool> {
     let stated = only_surface(witness)?;
     if stated == surface {
         return Some(true);
@@ -306,7 +306,7 @@ fn face_agrees(witness: &Value, surface: &Value) -> Option<bool> {
     Some(dot(n, m).abs() >= 1.0 - 1e-9 && dot(between, m).abs() <= 1e-7)
 }
 
-fn plane(surface: &Value) -> Option<([f64; 3], [f64; 3])> {
+pub(super) fn plane(surface: &Value) -> Option<([f64; 3], [f64; 3])> {
     let fields = surface.get("value").unwrap_or(surface);
     let vector = |key: &str| {
         let row = fields.get(key)?;
