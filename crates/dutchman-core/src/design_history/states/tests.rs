@@ -1010,7 +1010,7 @@ fn a_boolean_target_named_by_its_feature_is_the_body_that_feature_made() {
         let made = by_feature["features"].as_array().unwrap();
         assert!(
             made.iter()
-                .any(|row| row.pointer("/definition/value/op") == Some(&json!(op))),
+                .any(|row| row.pointer("/definition/value/value/op") == Some(&json!(op))),
             "{by_feature}"
         );
     }
