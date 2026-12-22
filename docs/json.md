@@ -3257,12 +3257,9 @@ These codes identify evaluator operations or limitations described by the messag
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
 
-When a blend edge pick has several candidates on one proven tangent chain,
-`design-history/blend-edge-assumption` reports that choosing the first candidate
-gives the same blend. A pick can also settle by elimination: modeled line or
-full-circle corners with no supporting new blend face are disproven. Exactly one
-candidate must remain, and all picks must still have distinct edges. An ellipse
-or another unmodeled kind is never disproven by this test. For an elimination
-choice, the same assumption code explains that the other candidates have no
-blend face along them. Picks with zero or multiple survivors are refused.
+Ambiguous blend edge picks remain refused when tangent propagation is not proven
+for the operation. Tangent connectivity alone is insufficient. Missing or omitted
+after-state face geometry is unknown and cannot eliminate a candidate. Geometric
+seed checks reject numeric extremes before arithmetic and require finite measured
+distances and projections. Distinct picks must still resolve to distinct edges.
 Already resolved picks bypass this settlement.

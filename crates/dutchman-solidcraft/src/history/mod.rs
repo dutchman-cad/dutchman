@@ -232,6 +232,64 @@ fn compared_state(
 
 /// Measure a complete single polyhedral body at the captured output boundary.
 /// An explicitly matching scope current position can supply that boundary too.
+fn capture_allowed(
+    feature: &Value,
+    ir: &cadmpeg_ir::CadIr,
+    evaluation: &cadmpeg_ir::design::evaluation::Evaluation,
+) -> bool {
+    feature
+        .get("product_definition")
+        .and_then(Value::as_str)
+        .is_none_or(|owner| owner == evaluation.scope.as_str())
+        && ir.design.scopes.iter().any(|scope| {
+            scope.definition == evaluation.scope
+                && scope.active_configuration == evaluation.configuration
+        })
+}
+
+fn captured_state(
+    feature: &Value,
+    ctx: &Context,
+) -> Option<std::rc::Rc<cadmpeg_ir::design::edit::state_view::ResolvedState>> {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let ir = &ctx.source?.ir;
+    let id = feature.get("id")?.as_str()?;
+    if ir.design.evaluations.len() > 100_000 {
+        return None;
+    }
+    let mut candidates = ir.design.evaluations.iter().filter(|evaluation| {
+        capture_allowed(feature, ir, evaluation)
+            && evaluation.content.is_some()
+            && matches!(&evaluation.of,
+            Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id)
+    });
+    let evaluation = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    // A source-reference-only cache may bind final geometry to an earlier body
+    // identity. It is useful for selection, but is not a neutral checkpoint proof.
+    if evaluation.native_ref.is_some() {
+        return None;
+    }
+    let content = evaluation.content.as_ref()?;
+    if !matches!(
+        &content.base,
+        cadmpeg_ir::design::evaluation::StateBase::Empty
+    ) || !content.delta.poses.is_empty()
+        || !content.delta.instance_bodies.is_empty()
+    {
+        return None;
+    }
+    if !matches!(
+        &evaluation.status,
+        cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+    ) {
+        return None;
+    }
+    ctx.states()?.resolved_state(evaluation)
+}
+
 fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let ir = &ctx.source?.ir;
@@ -240,7 +298,8 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
         return None;
     }
     let mut candidates = ir.design.evaluations.iter().filter(|evaluation| {
-        matches!(&evaluation.of,
+        capture_allowed(feature, ir, evaluation)
+            && matches!(&evaluation.of,
             Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id)
     });
     let Some(evaluation) = candidates.next() else {
@@ -271,8 +330,25 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
         .collect();
     let mut current = evaluation;
     for _ in 0..=ir.design.evaluations.len() {
+        if !capture_allowed(feature, ir, current)
+            || current.scope != evaluation.scope
+            || current.configuration != evaluation.configuration
+            || !matches!(
+                current.status,
+                cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+            )
+        {
+            return None;
+        }
         let content = current.content.as_ref()?;
-        if !content.delta.poses.is_empty() || !content.delta.instance_bodies.is_empty() {
+        if (current.native_ref.is_some()
+            && matches!(
+                content.base,
+                cadmpeg_ir::design::evaluation::StateBase::Empty
+            ))
+            || !content.delta.poses.is_empty()
+            || !content.delta.instance_bodies.is_empty()
+        {
             return None;
         }
         match &content.base {
@@ -297,7 +373,14 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
                     (state.get("at") == Some(&position)).then_some(state)
                 });
                 let state = matches.next()?;
-                if matches.next().is_some() || !state.get("poses")?.as_array()?.is_empty() {
+                let scope_value = serde_json::to_value(scope).ok()?;
+                if state.get("configuration").filter(|v| !v.is_null())
+                    != scope_value
+                        .get("active_configuration")
+                        .filter(|v| !v.is_null())
+                    || matches.next().is_some()
+                    || !state.get("poses")?.as_array()?.is_empty()
+                {
                     return None;
                 }
                 break;
@@ -310,7 +393,11 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     ) {
         return None;
     }
-    let state = ctx.states()?.resolved_state(evaluation)?;
+    let state = if let Some(state) = captured_state(feature, ctx) {
+        state
+    } else {
+        ctx.states()?.resolved_state(evaluation)?
+    };
     let topology = state.records();
     if [
         topology.points.len(),
@@ -344,11 +431,26 @@ fn current_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::
         return None;
     }
     for scope in &ir.design.scopes {
+        if feature
+            .get("product_definition")
+            .and_then(Value::as_str)
+            .is_some_and(|owner| owner != scope.definition.as_str())
+        {
+            continue;
+        }
         if scope.current.len() > 4096 {
             return None;
         }
         for current in &scope.current {
             let current = serde_json::to_value(current).ok()?;
+            let scope_value = serde_json::to_value(scope).ok()?;
+            if current.get("configuration").filter(|v| !v.is_null())
+                != scope_value
+                    .get("active_configuration")
+                    .filter(|v| !v.is_null())
+            {
+                continue;
+            }
             if current.pointer("/at/kind")?.as_str()? != "after"
                 || current.pointer("/at/value/kind")?.as_str()? != "feature"
                 || current.pointer("/at/value/value")?.as_str()? != id
@@ -5197,6 +5299,30 @@ mod tests {
     use super::*;
     use crate::testing::design;
     use crate::testing::{cube, design_with as with};
+
+    #[test]
+    fn inactive_captured_and_current_states_cannot_supply_centers() {
+        let mut source = cube();
+        source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = "test:design:product-definition#1";
+        let id = "test:design:feature#1";
+        let at = json!({"kind":"after","value":{"kind":"feature","value":id}});
+        wire["design"]["scopes"] = json!([{"definition":scope,"roots":[],"active_configuration":"test:design:configuration#1","current":[{"at":at,"configuration":"test:design:configuration#2","bodies":["synthetic:cube:body#0"],"poses":[],"status":"current"}]}]);
+        wire["design"]["evaluations"] = json!([{
+            "id":"test:design:evaluation#1","scope":scope,"configuration":"test:design:configuration#2","status":"current",
+            "of":{"kind":"state","value":at},
+            "content":{"base":{"kind":"empty"},"delta":{"records":wire["geometry"],"removed":[],"names":[],"owners":{},"members":{},"poses":[],"instance_bodies":[]}}
+        }]);
+        source.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        ctx.set_source(&source);
+        let feature = json!({"id":id,"product_definition":scope});
+        assert!(captured_state(&feature, &ctx).is_none());
+        assert!(current_centers(&feature, &ctx).is_none());
+        assert!(captured_centers(&feature, &ctx).is_none());
+    }
 
     #[test]
     fn a_stopped_prefix_is_unreachable_only_when_nothing_after_it_builds() {

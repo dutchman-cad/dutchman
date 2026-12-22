@@ -365,7 +365,11 @@ fn explicit_seeds(rule: &Value) -> Option<Vec<Value>> {
         return None;
     }
     let mut seeds = Vec::new();
-    for term in rule.get("terms")?.as_array()? {
+    let terms = rule.get("terms")?.as_array()?;
+    if terms.len() > 10_000 {
+        return None;
+    }
+    for term in terms {
         if term.get("rule").and_then(kind) != Some("explicit")
             || term
                 .get("propagation")
@@ -373,7 +377,11 @@ fn explicit_seeds(rule: &Value) -> Option<Vec<Value>> {
         {
             return None;
         }
-        seeds.extend(term.get("seeds")?.as_array()?.iter().cloned());
+        let added = term.get("seeds")?.as_array()?;
+        if seeds.len().checked_add(added.len())? > 10_000 {
+            return None;
+        }
+        seeds.extend(added.iter().cloned());
     }
     Some(seeds)
 }

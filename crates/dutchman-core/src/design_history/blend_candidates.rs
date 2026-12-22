@@ -127,13 +127,8 @@ fn walk(
             {
                 return Err(REFUSAL.into());
             }
-            let chain = one_chain(state, &ids);
-            let survivors = if chain {
-                if let Some(note) = assumed.first_mut() {
-                    *note = true;
-                }
-                vec![ids.first().copied().ok_or(REFUSAL)?.to_owned()]
-            } else {
+            // Connectivity alone does not prove the operation propagates across these seeds.
+            let survivors = {
                 // None is an unmodeled kind or incomplete evidence, never disproof.
                 let evidence: Vec<_> = ids
                     .iter()
@@ -267,7 +262,18 @@ fn parallel(a: [f64; 3], b: [f64; 3]) -> bool {
     (1. - dot(a, b).abs()).abs() <= 1e-6
 }
 fn seed(state: &Value, id: &str, radius: Option<f64>) -> Option<bool> {
+    fn bounded(value: &Value) -> bool {
+        match value {
+            Value::Number(n) => n.as_f64().is_some_and(|n| n.is_finite() && n.abs() <= 1e50),
+            Value::Array(rows) => rows.iter().all(bounded),
+            Value::Object(fields) => fields.values().all(bounded),
+            _ => true,
+        }
+    }
     let r = radius?;
+    if !r.is_finite() || r <= 0. || r > 1e50 || !bounded(state) {
+        return None;
+    }
     let edge = sample(state, id)?;
     let after = state.get("blend_after")?;
     let old = state.get("faces")?.as_array()?;
@@ -287,6 +293,9 @@ fn seed(state: &Value, id: &str, radius: Option<f64>) -> Option<bool> {
     }
     let direction = unit(sub(b, a))?;
     let length = dot(sub(b, a), direction);
+    if !length.is_finite() || length <= 0. {
+        return None;
+    }
     let beside = edge.get("faces")?.as_array()?;
     if beside.len() != 2 {
         return None;
@@ -327,6 +336,9 @@ fn seed(state: &Value, id: &str, radius: Option<f64>) -> Option<bool> {
         return None;
     }
     let distance = r / half_sine;
+    if !distance.is_finite() {
+        return None;
+    }
     for face in geometry {
         let f = face.get("face")?;
         if old.contains(f) || !faces.contains(f) {
@@ -345,6 +357,9 @@ fn seed(state: &Value, id: &str, radius: Option<f64>) -> Option<bool> {
         }
         let offset = sub(vector(surface.get("origin")?)?, a);
         let actual = dot(cross(offset, direction), cross(offset, direction)).sqrt();
+        if !actual.is_finite() {
+            return None;
+        }
         if (actual - distance).abs() > r * 1e-5 {
             continue;
         }
@@ -361,6 +376,9 @@ fn seed(state: &Value, id: &str, radius: Option<f64>) -> Option<bool> {
             }
             for key in ["start", "interior", "end"] {
                 let t = dot(sub(vector(boundary.get(key)?)?, a), direction);
+                if !t.is_finite() {
+                    return None;
+                }
                 low = low.min(t);
                 high = high.max(t);
             }
@@ -369,7 +387,8 @@ fn seed(state: &Value, id: &str, radius: Option<f64>) -> Option<bool> {
             return Some(true);
         }
     }
-    Some(false)
+    // Omitted or unmodeled output geometry cannot prove absence.
+    None
 }
 // Prove the common right-angle circular corner between a coaxial cylinder
 // and an axial plane. Other circular corner configurations remain unproved.
@@ -381,6 +400,9 @@ fn circular_seed(state: &Value, edge: &Value, after: &Value, r: f64) -> Option<b
     let center = vector(circle.get("center")?)?;
     let axis = unit(vector(circle.get("axis")?)?)?;
     let radius = circle.get("radius")?.as_f64()?;
+    if !radius.is_finite() || radius <= 0. {
+        return None;
+    }
     let adjacent = edge.get("faces")?.as_array()?;
     if adjacent.len() != 2 {
         return None;
@@ -464,7 +486,8 @@ fn circular_seed(state: &Value, edge: &Value, after: &Value, r: f64) -> Option<b
             }
         }
     }
-    Some(false)
+    // Omitted or unmodeled output geometry cannot prove absence.
+    None
 }
 fn sample<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
     let rows = state.get("edge_geometry")?.as_array()?;
@@ -484,6 +507,7 @@ fn cross([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a.into_iter().zip(b).map(|(a, b)| a * b).sum()
 }
+#[cfg(test)]
 fn tangent(row: &Value, end: &str) -> Option<[f64; 3]> {
     let a = vector(row.get("start")?)?;
     let b = vector(row.get("end")?)?;
@@ -529,6 +553,7 @@ fn tangent(row: &Value, end: &str) -> Option<[f64; 3]> {
         _ => None,
     }
 }
+#[cfg(test)]
 fn connected(a: &Value, b: &Value) -> bool {
     for x in ["start", "end"] {
         for y in ["start", "end"] {
@@ -556,6 +581,7 @@ fn connected(a: &Value, b: &Value) -> bool {
     }
     false
 }
+#[cfg(test)]
 fn one_chain(state: &Value, ids: &[&str]) -> bool {
     let Some(rows) = state
         .get("edge_geometry")
@@ -592,12 +618,11 @@ mod tests {
         json!({"input_of":"blend","edges":["a","b"],"faces":["old"],"edge_geometry":[edge("a",0.,"v0","v1"),edge("b",1.,"v1","v2")]})
     }
     #[test]
-    fn candidate_tangent_chain_adds_assumption() {
+    fn candidate_tangent_chain_requires_operation_proof() {
         let mut pick = selection();
         let mut note = false;
-        assert!(settle(&mut pick, "blend", &[state()], &mut note).unwrap());
-        assert!(note);
-        assert_eq!(pick["picks"]["value"][0]["resolved"][0]["value"], "a");
+        assert!(settle(&mut pick, "blend", &[state()], &mut note).is_err());
+        assert!(!note);
     }
     #[test]
     fn blend_candidates_deleted_edges_with_only_input_faces_refuse() {
@@ -627,35 +652,39 @@ mod tests {
     fn blend_candidates_cylinder_proves_longitudinal_seed() {
         let input = block();
         assert_eq!(seed(&input, "a", Some(1.)), Some(true));
-        assert_eq!(seed(&input, "b", Some(1.)), Some(false));
-        let mut pick = selection();
-        pick["radius"] = json!({"kind":"constant","radius":1.});
-        assert!(settle(&mut pick, "blend", &[input], &mut false).unwrap());
-        assert_eq!(pick["picks"]["value"][0]["resolved"][0]["value"], "a");
-    }
-    #[test]
-    fn blend_candidates_wrong_radius_short_extent_and_no_proof_refuse() {
-        let mut input = block();
-        assert_eq!(seed(&input, "a", Some(2.)), Some(false));
-        input["blend_after"]["edge_geometry"][0]["end"] = json!([2., 1., 0.]);
-        input["blend_after"]["edge_geometry"][0]["interior"] = json!([1., 1., 0.]);
-        assert_eq!(seed(&input, "a", Some(1.)), Some(false));
+        assert_eq!(seed(&input, "b", Some(1.)), None);
         let mut pick = selection();
         pick["radius"] = json!({"kind":"constant","radius":1.});
         assert!(settle(&mut pick, "blend", &[input], &mut false).is_err());
     }
     #[test]
-    fn blend_candidates_eliminate_line_choose_ellipse_with_note() {
+    fn blend_candidates_wrong_radius_short_extent_and_no_proof_refuse() {
         let mut input = block();
-        input["edge_geometry"][0]["curve_kind"] = json!("ellipse");
+        assert_eq!(seed(&input, "a", Some(2.)), None);
+        input["blend_after"]["edge_geometry"][0]["end"] = json!([2., 1., 0.]);
+        input["blend_after"]["edge_geometry"][0]["interior"] = json!([1., 1., 0.]);
+        assert_eq!(seed(&input, "a", Some(1.)), None);
+        let mut pick = selection();
+        pick["radius"] = json!({"kind":"constant","radius":1.});
+        assert!(settle(&mut pick, "blend", &[input], &mut false).is_err());
+    }
+    #[test]
+    fn missing_after_geometry_cannot_eliminate_candidates() {
+        let mut input = block();
         input["blend_after"]["face_geometry"] = json!([]);
         let mut pick = selection();
         pick["radius"] = json!({"kind":"constant","radius":1.});
-        let mut notes = [false; 2];
-        assert!(settle_bound(&mut pick, "blend", &[input], &mut notes, None).unwrap());
-        assert_eq!(pick["picks"]["value"][0]["resolved"][0]["value"], "a");
-        assert_eq!(notes, [false, true]);
-        assert!(ELIMINATION_NOTE.contains("other candidates have no blend face"));
+        assert!(settle(&mut pick, "blend", &[input], &mut false).is_err());
+    }
+    #[test]
+    fn tangent_seeds_without_propagation_refuse() {
+        assert!(settle(&mut selection(), "blend", &[state()], &mut false).is_err());
+    }
+    #[test]
+    fn extreme_seed_coordinates_refuse() {
+        let mut input = block();
+        input["blend_after"]["face_geometry"][0]["surface"]["origin"] = json!([1e308, -1e308, 0.]);
+        assert_eq!(seed(&input, "a", Some(1.)), None);
     }
     #[test]
     fn blend_candidates_two_undisproven_refuse() {
@@ -670,8 +699,8 @@ mod tests {
     fn blend_candidates_all_disproven_refuse() {
         let mut input = block();
         input["blend_after"]["face_geometry"] = json!([]);
-        assert_eq!(seed(&input, "a", Some(1.)), Some(false));
-        assert_eq!(seed(&input, "b", Some(1.)), Some(false));
+        assert_eq!(seed(&input, "a", Some(1.)), None);
+        assert_eq!(seed(&input, "b", Some(1.)), None);
         let mut pick = selection();
         pick["radius"] = json!({"kind":"constant","radius":1.});
         assert!(settle(&mut pick, "blend", &[input], &mut false).is_err());

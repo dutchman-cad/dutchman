@@ -227,3 +227,11 @@ fn a_native_seed_without_a_resolved_face_is_refused() {
         .remove("resolved");
     assert!(selection_ids(&rule, "face", &state(), "f").is_err());
 }
+
+#[test]
+fn explicit_rule_bounds_terms_and_cumulative_seeds() {
+    let term = json!({"rule":{"kind":"explicit"},"seeds":[]});
+    assert!(explicit_seeds(&json!({"terms":vec![term;10_001]})).is_none());
+    let term = json!({"rule":{"kind":"explicit"},"seeds":vec![json!({});5_001]});
+    assert!(explicit_seeds(&json!({"terms":[term.clone(),term]})).is_none());
+}

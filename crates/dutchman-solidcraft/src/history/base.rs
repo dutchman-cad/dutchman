@@ -32,8 +32,39 @@ const BODIES: &str = "_bodies";
 /// Where it keeps their STEP text, until the text is stored in the container.
 const STEP: &str = "_step";
 
-/// Whether a base feature's operation `definition` resolves to no bodies at all: the source
-/// proves it holds none, so it builds nothing.
+/// Retain aliases only through an uninterrupted sequence of proven single-body moves.
+fn move_aliases<'a>(
+    rows: impl IntoIterator<Item = &'a Value>,
+    body_counts: impl Fn(&str) -> Option<(usize, usize)>,
+) -> Vec<String> {
+    rows.into_iter()
+        .take_while(|row| {
+            super::operation_kind(row) == Some("move_body")
+                && super::operation(row)
+                    .get("copies")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    == 0
+        })
+        .take_while(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| body_counts(id) == Some((1, 1)))
+        })
+        .filter_map(|row| {
+            let definition = super::operation(row);
+            let selection = definition.get("bodies")?;
+            let ids = match selection.get("kind").and_then(Value::as_str) {
+                Some("bodies") => selection.get("value")?.as_array()?,
+                _ => return None,
+            };
+            let [id] = ids.as_slice() else { return None };
+            id.as_str().map(str::to_owned)
+        })
+        .collect()
+}
+
+/// Whether the source explicitly selects no bodies.
 pub(super) fn holds_none(definition: &Value) -> bool {
     let bodies = definition.get("bodies").unwrap_or(&Value::Null);
     bodies.get("kind").and_then(Value::as_str) == Some("resolved")
@@ -466,32 +497,9 @@ fn import_history_body(
         // Input checkpoints may rename the sole live body without storing faces.
         // A chain of non-copying moves retains that body; bind its resolved input
         // identities only when each exact checkpoint proves a single-body model.
-        let aliases: Vec<String> = later_changes(feature, &[body], ctx)
-            .into_iter()
-            .take_while(|row| {
-                super::operation_kind(row) == Some("move_body")
-                    && super::operation(row)
-                        .get("copies")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0)
-                        == 0
-            })
-            .filter(|row| {
-                row.get("id").and_then(Value::as_str).is_some_and(|id| {
-                    ctx.states().and_then(|states| states.body_counts(id)) == Some((1, 1))
-                })
-            })
-            .filter_map(|row| {
-                let definition = super::operation(row);
-                let selection = definition.get("bodies")?;
-                let ids = match selection.get("kind").and_then(Value::as_str) {
-                    Some("bodies") => selection.get("value")?.as_array()?,
-                    _ => return None,
-                };
-                let [id] = ids.as_slice() else { return None };
-                id.as_str().map(str::to_owned)
-            })
-            .collect();
+        let aliases = move_aliases(later_changes(feature, &[body], ctx), |id| {
+            ctx.states().and_then(|states| states.body_counts(id))
+        });
         for alias in aliases {
             if !ctx.named_bodies.iter().any(|(id, _)| *id == alias) {
                 ctx.body_aliases.insert(alias.clone());
@@ -862,6 +870,14 @@ mod tests {
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
+    }
+
+    #[test]
+    fn move_aliases_stop_at_an_unproved_intermediate_checkpoint() {
+        let row = |id: &str| json!({"id":id,"definition":{"kind":"operation","value":{"kind":"move_body","value":{"copies":0,"bodies":{"kind":"bodies","value":[id]}}}}});
+        let rows = [row("first"), row("unknown"), row("last")];
+        let aliases = move_aliases(rows.iter(), |id| (id != "unknown").then_some((1, 1)));
+        assert_eq!(aliases, vec!["first"]);
     }
 
     #[test]

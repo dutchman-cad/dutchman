@@ -86,12 +86,7 @@ fn walk(
         let after = Position::After(member.clone());
         match member {
             Member::Feature(feature) => {
-                // Missing feature records are structural timeline slots, not input anchors.
-                let Some(is_bodyless) = bodyless.get(feature.as_str()) else {
-                    positions.insert(after.clone(), out.len());
-                    before = after;
-                    continue;
-                };
+                let is_bodyless = bodyless.get(feature.as_str()).copied().unwrap_or(false);
                 out.push((
                     feature.clone(),
                     before.clone(),
@@ -858,7 +853,7 @@ impl<'a> StateIndex<'a> {
             Ok(evaluation) => match self
                 .resolver
                 .borrow_mut()
-                .resolve(&evaluation.id, &ResourceLimits::desktop())
+                .resolve(&evaluation.id, &ResourceLimits::default())
             {
                 Err(reason) => format!(
                     "input evaluation {} could not resolve: {reason}",
@@ -1130,42 +1125,58 @@ fn selected_operation_records(operation: &Value, records: &Topology) -> Option<T
     ) {
         return None;
     }
-    fn seed_entity(entity: &Value, out: &mut BTreeSet<String>) {
+    fn seed_entity(entity: &Value, out: &mut BTreeSet<String>) -> Option<()> {
         if matches!(
             entity.get("kind").and_then(Value::as_str),
             Some("edge" | "face" | "body")
         ) {
             if let Some(id) = entity.get("value").and_then(Value::as_str) {
+                if !out.contains(id) && out.len() >= SAMPLED_EDGES {
+                    return None;
+                }
                 out.insert(id.to_owned());
             }
         }
+        Some(())
     }
-    fn seeds(value: &Value, out: &mut BTreeSet<String>) {
+    fn seeds(
+        value: &Value,
+        out: &mut BTreeSet<String>,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Option<()> {
+        if depth > 64 || *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
         match value {
             Value::Object(fields) => {
-                let entities = fields.get("resolved").and_then(Value::as_array);
-                if let Some(entities) = entities {
+                if let Some(entities) = fields.get("resolved").and_then(Value::as_array) {
+                    if entities.len() > SAMPLED_EDGES {
+                        return None;
+                    }
                     for entity in entities {
-                        seed_entity(entity, out);
+                        seed_entity(entity, out)?;
                     }
                 } else if let Some(target) = fields.get("target") {
-                    seed_entity(target, out);
+                    seed_entity(target, out)?;
                 }
                 for child in fields.values() {
-                    seeds(child, out);
+                    seeds(child, out, depth + 1, budget)?;
                 }
             }
             Value::Array(values) => {
                 for child in values {
-                    seeds(child, out);
+                    seeds(child, out, depth + 1, budget)?;
                 }
             }
             _ => {}
         }
+        Some(())
     }
     let mut edges = BTreeSet::new();
-    seeds(operation, &mut edges);
-    if edges.is_empty() || edges.len() > SAMPLED_EDGES {
+    seeds(operation, &mut edges, 0, &mut 200_000)?;
+    if edges.is_empty() {
         return None;
     }
     // Bound the temporary dependency index independently of the sampling limit.

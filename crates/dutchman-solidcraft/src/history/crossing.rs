@@ -2018,8 +2018,9 @@ pub(super) fn arrangement(entities: &[&Value]) -> Option<Vec<P2>> {
                 {
                     i
                 } else {
+                    let index = vertices.len();
                     vertices.push(p);
-                    vertices.len() - 1
+                    index
                 }
             };
             let a = vertex(at(piece, lo));
@@ -2081,7 +2082,11 @@ pub(super) fn arrangement(entities: &[&Value]) -> Option<Vec<P2>> {
             ring.extend(points.iter().copied().take(points.len().saturating_sub(1)));
             let exits = outgoing.get(*b)?;
             let index = exits.iter().position(|e| *e == (edge ^ 1))?;
-            edge = *exits.get((index + exits.len() - 1) % exits.len())?;
+            edge = *exits.get(if index == 0 {
+                exits.len().checked_sub(1)?
+            } else {
+                index.checked_sub(1)?
+            })?;
         }
         if signed_area(edges(&ring)) > EPS * EPS {
             rings.push(ring);
@@ -2162,8 +2167,9 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
                 {
                     index
                 } else {
+                    let index = points.len();
                     points.push(p);
-                    points.len() - 1
+                    index
                 }
             };
             let a = vertex(*pair.first()?);
@@ -2233,7 +2239,11 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
             let exits = outgoing.get(b)?;
             let reverse = edge ^ 1;
             let index = exits.iter().position(|candidate| *candidate == reverse)?;
-            edge = *exits.get((index + exits.len() - 1) % exits.len())?;
+            edge = *exits.get(if index == 0 {
+                exits.len().checked_sub(1)?
+            } else {
+                index.checked_sub(1)?
+            })?;
         }
         let area = edges(&ring).map(|(a, b)| determinant(a, b)).sum::<f64>();
         if area > EPS && connected.contains(&links.get(start)?.0) {

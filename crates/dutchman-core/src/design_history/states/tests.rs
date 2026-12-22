@@ -931,7 +931,7 @@ fn exact_input_position_survives_a_shared_traversal_boundary() {
 }
 
 #[test]
-fn missing_feature_members_preserve_the_previous_real_input() {
+fn missing_feature_members_refuse_without_structural_proof() {
     for position in [0, 1] {
         let mut ir = history(|earlier, _| vec![state(1, 1, earlier)]);
         let missing = serde_json::from_value(json!({
@@ -944,13 +944,8 @@ fn missing_feature_members_preserve_the_previous_real_input() {
             panic!("synthetic history must have an ordered container");
         };
         members.insert(position, missing);
-        let input = input_topology(&ir, &feature_id(2)).unwrap();
-        assert_eq!(input["input_after"], feature_id(1));
-        let baseline = history(|earlier, _| vec![state(1, 1, earlier)]);
-        assert_eq!(input, input_topology(&baseline, &feature_id(2)).unwrap());
         let design = crate::ir_wire::to_value(&ir).unwrap();
-        let plan = crate::design_history::Plan::new(&design["design"]).unwrap();
-        assert_eq!(plan.order.members, vec![feature_id(1), feature_id(2)]);
+        assert!(crate::design_history::Plan::new(&design["design"]).is_err());
     }
 }
 
@@ -1472,4 +1467,30 @@ fn current_base_boundary_survives_reverse_delta_chain() {
             assert!(warm.state.records().coedges.iter().any(|r| r.id == row.id));
         }
     }
+}
+
+#[test]
+fn selected_operation_seed_depth_and_count_are_bounded() {
+    let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    let body = ir.geometry.bodies.first().unwrap().id.as_str();
+    let selection = json!({"target":{"kind":"body","value":body}});
+    let operation = json!({"kind":"extrude","selection":selection});
+    assert!(super::selected_operation_records(&operation, &ir.geometry).is_some());
+    let mut nested = selection.clone();
+    for _ in 0..65 {
+        nested = json!({"nested":nested});
+    }
+    assert!(super::selected_operation_records(
+        &json!({"kind":"extrude","selection":nested}),
+        &ir.geometry
+    )
+    .is_none());
+    let seeds: Vec<_> = (0..=super::SAMPLED_EDGES)
+        .map(|n| json!({"kind":"body","value":format!("synthetic:body#{n}")}))
+        .collect();
+    assert!(super::selected_operation_records(
+        &json!({"kind":"extrude","resolved":seeds}),
+        &ir.geometry
+    )
+    .is_none());
 }

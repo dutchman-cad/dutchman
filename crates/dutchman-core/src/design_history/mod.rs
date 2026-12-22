@@ -803,10 +803,12 @@ impl<'a> Plan<'a> {
             .iter()
             .flat_map(|scope| scope.members.iter().cloned())
             .collect();
-        // Feature members without a feature record are structural timeline slots.
-        order.members.retain(|id| features.contains_key(id));
-        for scope in &mut order.scopes {
-            scope.members.retain(|id| features.contains_key(id));
+        for id in &order.members {
+            if !features.contains_key(id) {
+                return Err(format!(
+                    "the timeline names a feature that is not stated ({id})"
+                ));
+            }
         }
         sort_scopes(design, &features, &mut order)?;
         let several = order.scopes.len() > 1;
