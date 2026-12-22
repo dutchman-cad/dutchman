@@ -60,6 +60,8 @@ reported with a reason.
 Bodies now follow the component that stored them, and component placements read from saved
 local occurrence paths, so more designs open as placed parts with their own history. A local
 occurrence whose placement no stored path proves stays unplaced and is reported.
+When a joint supplies a missing holder pose from a placed descendant, the descendant keeps
+its world position while the holder is placed. Holders with stored poses keep those poses.
 The reader also retains Combine operations, partial Sweeps, path patterns, face-group edits,
 spheres, Emboss, and mesh conversions in neutral history. Features that still need an operand
 or form Dutchman does not map stay blocked, with the final shape preserved.
@@ -528,9 +530,10 @@ The mapper uses only cadmpeg's resolved plane, input face boundaries, and nested
 `history_bodies` (`produced_by` / `consumed_by`). It does not infer a splitting plane
 from final result bodies when the tool is native. Component slices carry history bodies
 with their producing or consuming feature, without mixing their topology into final geometry.
-They carry each kept feature's input and result states (`feature_input_topologies`,
-`feature_result_topologies`) the same way, though no other row points at them, so a component's
-features can still name a body by the feature that made or last wrote it.
+They carry the stored states of their own timeline (`design.evaluations`) the same way, though
+no other row points at them, so a component's features can still pick a face, edge, or body of an
+earlier step. Each state is restated over the bodies the component's steps change, read, or end
+with; the other components' geometry stays out of it.
 The current Fusion reader pin emits produced snapshots but does not populate `consumed_by`.
 A native target without a consumed body association remains a reported loss; consumed-body
 preservation and mapping are covered by synthetic tests against the current neutral model API.
@@ -1290,3 +1293,8 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+Repeated picks that resolve to the same body form one body operand. Different
+resolved bodies remain separate operands; picks with several possible identities
+remain unsupported. An exact stored input position takes precedence when several
+container boundaries share a timeline traversal position.

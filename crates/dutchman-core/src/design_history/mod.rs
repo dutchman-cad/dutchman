@@ -346,12 +346,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .filter(|id| outputs_index.has_current_input(id))
         .cloned()
         .collect();
-    plan.proven_joins = plan
-        .order
-        .members
-        .iter()
-        .filter_map(|id| outputs_index.unique_join(id).map(|body| (id.clone(), body)))
-        .collect();
+    plan.collect_join_proofs(&outputs_index);
     // Count consumers before resolving or cloning any stored input topology.
     plan.input_topology_limit_exceeded = plan
         .order
@@ -374,11 +369,37 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                     .get(id)
                     .and_then(|f| f.pointer("/definition/operation/kind"))
                     .and_then(Value::as_str)
-                    == Some("pattern")
+                    .is_some_and(|kind| matches!(kind, "pattern" | "transform_bodies"))
                 {
                     outputs_index.input_bodies(id)
                 } else {
-                    outputs_index.input_topology(id)
+                    let topology = outputs_index.input_topology(id)?;
+                    if let Some(operation) = plan
+                        .features
+                        .get(id)
+                        .and_then(|feature| feature.pointer("/definition/operation"))
+                        .filter(|operation| kind(operation) == Some("thread"))
+                    {
+                        // A nearby base snapshot is not the thread's captured input
+                        // face. Keep only states containing the selected identity.
+                        let picks = operation.pointer("/value/face/picks/value")?.as_array()?;
+                        let [pick] = picks.as_slice() else {
+                            return None;
+                        };
+                        let resolved = pick.get("resolved")?.as_array()?;
+                        let [face] = resolved.as_slice() else {
+                            return None;
+                        };
+                        if kind(face) != Some("face")
+                            || !topology
+                                .get("faces")?
+                                .as_array()?
+                                .contains(face.get("value")?)
+                        {
+                            return None;
+                        }
+                    }
+                    Some(topology)
                 }
             })
             .collect();
@@ -464,8 +485,10 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .collect();
     let mut out = Rows::default();
     plan.result_topologies = plan.order.members.iter().filter_map(|id| {
-        let mut bodies: Vec<String> = outputs_index.made_by(id).into_iter().map(|body| body.id).collect();
-        if bodies.is_empty() { bodies = outputs_index.identity_results(id); }
+        // An explicit tool result names this feature's result independently of the
+        // model checkpoint, which may contain unrelated or later sampled bodies.
+        let mut bodies = outputs_index.identity_results(id);
+        if bodies.is_empty() { bodies = outputs_index.made_by(id).into_iter().map(|body| body.id).collect(); }
         if bodies.is_empty() { return None; }
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
@@ -571,6 +594,38 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 Severity::Degraded,
                 text(record, "name").unwrap_or(id),
                 format!("reference sketch not supported yet: {reason}"),
+            ),
+        }
+    }
+    // 3D sketches no timeline row binds stay reference geometry the same way: a later feature
+    // may name their curves, and an owner whose own sketch has no stated plane still leaves them.
+    for record in json::rows(&design, "spatial_sketches") {
+        let Some(id) = text(record, "id") else {
+            continue;
+        };
+        if out
+            .spatial_sketches
+            .iter()
+            .any(|row| text(row, "id") == Some(id))
+        {
+            continue;
+        }
+        match spatial::project(&design, id) {
+            Ok((mut row, entities, constraints)) => {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("construction_notes");
+                    if let Some(profiles) = plan.spatial_profiles.sketches.get(id) {
+                        fields.insert("profiles".into(), json!(profiles));
+                    }
+                }
+                out.spatial_sketches.push(row);
+                out.spatial_entities.extend(entities);
+                out.spatial_constraints.extend(constraints);
+            }
+            Err(reason) => report.push(
+                Severity::Info,
+                text(record, "name").unwrap_or(id),
+                format!("reference 3D sketch not supported yet: {reason}"),
             ),
         }
     }
@@ -688,6 +743,21 @@ struct Plan {
 }
 
 impl Plan {
+    fn collect_join_proofs(&mut self, index: &states::StateIndex<'_>) {
+        self.proven_joins = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features
+                    .get(*id)
+                    .and_then(|feature| feature.pointer("/definition/operation/value/output"))
+                    .is_some_and(ops::reads_join_proof)
+            })
+            .filter_map(|id| index.unique_join(id).map(|body| (id.clone(), body)))
+            .collect();
+    }
+
     fn new(design: &Value) -> Result<Self, String> {
         let mut order = timeline::order(design)?;
         let features: BTreeMap<String, Value> = json::rows(design, "features")
@@ -773,32 +843,49 @@ impl Plan {
         })
     }
 
+    /// The feature the consumer's single stored input state follows, when it states one.
+    fn input_after(&self, id: &str) -> Option<&str> {
+        let mut states = self
+            .input_topologies
+            .iter()
+            .filter(|s| text(s, "input_of") == Some(id) && s.get("selection_at").is_none());
+        let first = states.next()?;
+        if states.next().is_some() {
+            return None;
+        }
+        json::state_input_after(first)
+    }
+
     /// Whether the feature's operation can pick faces or edges of its input state.
     fn reads_input_topology(&self, id: &str) -> bool {
         self.features
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"))
-            .and_then(kind)
-            .is_some_and(|kind| {
+            .is_some_and(|operation| {
                 matches!(
-                    kind,
-                    "datum"
-                        | "extrude"
-                        | "sweep"
-                        | "loft"
-                        | "revolve"
-                        | "hole"
-                        | "fillet"
-                        | "chamfer"
-                        | "shell"
-                        | "draft"
-                        | "offset"
-                        | "sheet_metal"
-                        | "move_faces"
-                        | "delete_faces"
-                        | "replace_faces"
-                        | "split"
-                        | "pattern"
+                    kind(operation),
+                    Some(
+                        "datum"
+                            | "extrude"
+                            | "sweep"
+                            | "helical_sweep"
+                            | "loft"
+                            | "revolve"
+                            | "hole"
+                            | "thread"
+                            | "fillet"
+                            | "chamfer"
+                            | "shell"
+                            | "draft"
+                            | "offset"
+                            | "sheet_metal"
+                            | "move_faces"
+                            | "delete_faces"
+                            | "replace_faces"
+                            | "split"
+                            | "pattern"
+                            | "transform_bodies"
+                    )
                 )
             })
     }

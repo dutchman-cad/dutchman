@@ -571,9 +571,9 @@ fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
     assert!(check(targets(&[body]), vec![state(json!([body, other]))])
         .unwrap_err()
         .contains("some input bodies"));
-    assert!(check(targets(&[body, body]), vec![state(json!([body]))])
-        .unwrap_err()
-        .contains("repeats"));
+    // Two picks of one body are one target.
+    let (repeated, _) = check(targets(&[body, body]), vec![state(json!([body]))]).unwrap();
+    assert_eq!(repeated, projected);
     assert!(
         check(targets(&[body, other]), vec![state(json!([body, body]))])
             .unwrap_err()

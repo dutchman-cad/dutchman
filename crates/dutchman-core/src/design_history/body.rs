@@ -115,6 +115,40 @@ pub(super) fn project(
                             } else { reason }
                         })?})
                     }
+                    Some("sketch") if label == "split_face" => {
+                        json!({"kind":"path","value":tool})
+                    }
+                    Some("path") if label == "split_face" => {
+                        let selection = payload(tool);
+                        let picks = selection
+                            .pointer("/picks/value")
+                            .and_then(Value::as_array)
+                            .filter(|picks| {
+                                picks.len() <= 1000
+                                    && selection.pointer("/at/kind").and_then(Value::as_str)
+                                        == Some("input")
+                                    && selection.pointer("/picks/kind").and_then(Value::as_str)
+                                        == Some("named")
+                            });
+                        let path = picks.and_then(|picks| picks.first()).and_then(|pick| {
+                            let target = pick.get("target")?;
+                            match kind(target)? {
+                                "sketch_entity" => {
+                                    let sketch = sketches.sketch_of(payload(target).as_str()?)?;
+                                    let curves: Option<Vec<_>> = picks?.iter().map(|pick| {
+                                        let target = pick.get("target")?;
+                                        let id = payload(target).as_str()?;
+                                        (kind(target) == Some("sketch_entity")
+                                            && pick.as_object().is_some_and(|fields| fields.len() == 1)).then_some(id)
+                                    }).collect();
+                                    Some(json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves?}}))
+                                }
+                                "native" => Some(json!({"kind":"native"})),
+                                _ => None,
+                            }
+                        }).unwrap_or_else(|| json!({"kind":"unresolved"}));
+                        json!({"kind":"path","value":path})
+                    }
                     Some("sketch") => {
                         let sketch = payload(tool)
                             .as_str()
@@ -174,7 +208,26 @@ pub(super) fn project(
                     .get("transformation")
                     .ok_or("its body transform is absent")?,
             )?;
-            let mut row = json!({"bodies":{"kind":"bodies","value":bodies},"copies":copies as u64,"translation":xyz(translation)});
+            let mut selection = json!({"kind":"bodies","value":bodies});
+            // A sole captured input can carry a local identity distinct from its
+            // producer's result. Keep that state binding for the body mapper.
+            if let Some(state) = plan.input_topologies.iter().find(|state| {
+                text(state, "input_of") == Some(feature)
+                    && state
+                        .get("bodies")
+                        .and_then(Value::as_array)
+                        .is_some_and(|held| {
+                            held.len() == 1
+                                && bodies.len() == 1
+                                && held.first().and_then(Value::as_str)
+                                    == bodies.first().map(String::as_str)
+                        })
+            }) {
+                selection =
+                    json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
+            }
+            let mut row =
+                json!({"bodies":selection,"copies":copies as u64,"translation":xyz(translation)});
             if let (Some(rotation), Some(fields)) = (rotation, row.as_object_mut()) {
                 fields.insert("rotation".into(), rotation);
             }
@@ -253,7 +306,12 @@ pub(super) fn historical(
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
-    let faces = named(selection, "face")?;
+    let faces = named_with_resolved_native(
+        selection,
+        "face",
+        false,
+        super::json::state_input_after(state),
+    )?;
     let held = state
         .get("faces")
         .and_then(Value::as_array)
@@ -318,9 +376,6 @@ pub(super) fn input_bodies(
     plan: &Plan,
 ) -> Result<Vec<String>, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
-    if value.get("at") != Some(&json!({"kind":"input"})) {
-        return Err("its body selection is not at its input state".into());
-    }
     let mut states = plan
         .input_topologies
         .iter()
@@ -328,6 +383,12 @@ pub(super) fn input_bodies(
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
+    }
+    if !value
+        .get("at")
+        .is_some_and(|at| super::json::at_input(at, super::json::state_input_after(state)))
+    {
+        return Err("its body selection is not at its input state".into());
     }
     let held = state
         .get("bodies")
@@ -413,9 +474,9 @@ pub(super) fn input_bodies(
         let body = body
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
             .ok_or(refusal)?;
-        if !bodies.insert(body.to_owned()) {
-            return Err("its body selection repeats a body".into());
-        }
+        // Different picks can resolve to the same input body. Membership above
+        // proves the identity before treating the operands as a set.
+        bodies.insert(body.to_owned());
     }
     Ok(bodies.into_iter().collect())
 }
@@ -424,12 +485,13 @@ pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
     named(value, "body")
 }
 fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
-    named_with_resolved_native(value, expected, false)
+    named_with_resolved_native(value, expected, false, None)
 }
 fn named_with_resolved_native(
     value: Option<&Value>,
     expected: &str,
     allow_native: bool,
+    input_after: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let value = value.ok_or("its body selection is missing")?;
     if value.as_object().is_none_or(|fields| {
@@ -439,40 +501,13 @@ fn named_with_resolved_native(
     }) {
         return Err("body selection options are not supported yet".into());
     }
-    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+    if !value
+        .get("at")
+        .is_some_and(|at| super::json::at_input(at, input_after))
         || value.get("native").is_some()
     {
         return Err("its body selection is not at its input state".into());
     }
-    // Preserve a plain-language duplicate reason even when the typed selection
-    // reader rejects repeated resolved identities before projection can inspect them.
-    if let Some(picks) = value
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .filter(|picks| picks.len() <= 10_000)
-    {
-        let mut seen = BTreeSet::new();
-        for pick in picks {
-            if let Some(resolved) = pick
-                .get("resolved")
-                .and_then(Value::as_array)
-                .filter(|rows| rows.len() == 1)
-            {
-                for target in resolved
-                    .iter()
-                    .filter(|target| kind(target) == Some(expected))
-                {
-                    if let Some(id) = payload(target).as_str() {
-                        if !seen.insert(id) {
-                            return Err("its body selection repeats a body".into());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
-        .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
     if value
         .get("at")
@@ -490,6 +525,11 @@ fn named_with_resolved_native(
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
+        // Validate each pick without letting duplicate resolved identities across
+        // picks obscure their otherwise identical meaning.
+        let single = json!({"at":value.get("at"),"picks":{"kind":"named","value":[pick]}});
+        let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(single)
+            .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
         let target = pick.get("target").ok_or("its body target is missing")?;
         // The source's own name for a pick and the geometry it witnesses sit beside the target.
         // They are provenance: the resolved identity alone binds the body.
@@ -520,10 +560,11 @@ fn named_with_resolved_native(
         }
         .filter(|id| !id.is_empty())
         .ok_or("its body identity is missing")?;
-        if !seen.insert(id) {
+        if seen.insert(id) {
+            out.push(id.to_owned());
+        } else if expected != "body" {
             return Err("its body selection repeats a body".into());
         }
-        out.push(id.to_owned());
     }
     Ok(out)
 }
@@ -612,7 +653,10 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .ok_or("its splitting tool kind is missing")?;
     let tool = match tool_kind {
         "body" => json!({"kind":"body","value":selection}),
+        // An unresolved native tool may be faces: keep it, so the writer names the native
+        // reference it cannot resolve instead of an opaque unsupported tool.
         "face" => json!({"kind":"faces","value":selection}),
+        "native" if label != "split_face" => json!({"kind":"faces","value":selection}),
         "feature_result" => {
             let planes = named(Some(selection), "feature_result")?;
             if planes.len() != 1 {
@@ -620,6 +664,10 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             }
             json!({"kind":"plane","value":{"plane":planes.first()}})
         }
+        "sketch_entity" | "edge" if label == "split_face" => {
+            json!({"kind":"path","value":selection})
+        }
+        "native" if label == "split_face" => json!({"kind":"path","value":selection}),
         "sketch" => {
             let sketches = named(Some(selection), "sketch")?;
             if sketches.len() != 1 {
@@ -833,7 +881,7 @@ fn combine_selection(
             Vec::new(),
         ));
     }
-    let bodies = named_with_resolved_native(Some(value), "body", true)
+    let bodies = named_with_resolved_native(Some(value), "body", true, None)
         .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();

@@ -306,3 +306,76 @@ fn a_pinned_selection_state_leaves_the_input_bodies_unambiguous() {
         .unwrap_err()
         .contains("ambiguous"));
 }
+
+#[test]
+fn split_face_normalization_preserves_sketch_tools() {
+    for (kind, ids) in [
+        ("sketch", vec!["test:model:sketch#1"]),
+        (
+            "sketch_entity",
+            vec!["test:model:sketch-entity#1", "test:model:sketch-entity#2"],
+        ),
+    ] {
+        let picks: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"target":{"kind":kind,"value":id}}))
+            .collect();
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+        let operation = json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+            "mode":{"kind":"by_tools","targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"entity","value":{}},"resolved":[{"kind":"face","value":"test:model:face#1"}]}]}},
+                "tools":{"kind":"geometry","tools":selection,"extend":{"kind":"extended"}},"method":{"kind":"intersect"}}}});
+        let row = normalize(&operation).unwrap();
+        assert_eq!(row["kind"], "split_face");
+        assert_eq!(
+            row["value"]["method"],
+            json!({"kind":"surface_intersection","extend":true})
+        );
+        if kind == "sketch" {
+            assert_eq!(
+                row["value"]["tool"],
+                json!({"kind":"sketch","value":ids[0]})
+            );
+        } else {
+            assert_eq!(
+                row["value"]["tool"],
+                json!({"kind":"path","value":selection})
+            );
+        }
+    }
+}
+
+#[test]
+fn repeated_resolved_body_picks_form_one_operand() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![
+        json!({"input_of":"consumer","bodies":["test:geometry:body#a","test:geometry:body#b"]}),
+    ];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#a"}]},
+        {"target":{"kind":"feature_result","value":"test:design:feature#2"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#a"}]},
+        {"target":{"kind":"feature_result","value":"test:design:feature#3"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#b"}]}
+    ]}});
+    assert_eq!(
+        named(Some(&selection), "body").unwrap(),
+        ["test:geometry:body#a", "test:geometry:body#b"]
+    );
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["test:geometry:body#a", "test:geometry:body#b"]
+    );
+    let mut ambiguous = selection.clone();
+    ambiguous["picks"]["value"][1]["resolved"] = json!([
+        {"kind":"body","value":"test:geometry:body#a"},{"kind":"body","value":"test:geometry:body#b"}]);
+    assert!(named(Some(&ambiguous), "body").is_err());
+    assert!(input_bodies(&ambiguous, "consumer", &plan).is_err());
+    let mut absent = selection;
+    absent["picks"]["value"][1]["resolved"] =
+        json!([{"kind":"body","value":"test:geometry:body#absent"}]);
+    assert!(input_bodies(&absent, "consumer", &plan).is_err());
+}

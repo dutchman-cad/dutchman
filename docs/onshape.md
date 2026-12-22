@@ -3,8 +3,11 @@
 Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
 design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
 legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
-Malformed containers and resource limits do not trigger that fallback. Unsupported individual
-features remain named native operations; they do not switch the entire bundle to the legacy reader.
+The fallback also applies when the codec reports incomplete rollback boundaries or an
+unsupported history operand: those histories need the established reader’s producer and
+required-control checks. The codec’s typed source history remains available for diagnosis
+and inspection while the fallback history drives conversion. Malformed containers and resource limits do not trigger that fallback.
+Unsupported individual features remain named native operations.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
 existing `.onshape-bundle` to convert it offline. **Assembly** links can be fetched,
@@ -34,7 +37,7 @@ access, and making a bundle (`dutchman onshape fetch` or the app) still happens 
 SolidCraft.
 
 If a bundle download is cut off, Dutchman names the missing or incomplete ZIP header
-or directory. A bundle without its manifest reports `manifest.json is missing`.
+or directory and keeps the bundle reader's diagnostic. A bundle without its manifest reports `manifest.json is missing`.
 Download the bundle again with `dutchman onshape fetch` using the same Part Studio
 link, then convert the new bundle.
 

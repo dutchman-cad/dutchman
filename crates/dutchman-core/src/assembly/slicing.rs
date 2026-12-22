@@ -142,6 +142,8 @@ pub(super) struct Index<'a> {
     /// History bodies by the feature that produces or consumes them. A slice keeping
     /// either feature carries the complete nested body with it.
     pub nests: BTreeMap<String, Vec<String>>,
+    /// The records of the stored history states, read when the first slice with a history asks.
+    states: std::sync::OnceLock<Result<super::stored_states::Index, String>>,
 }
 
 impl<'a> Index<'a> {
@@ -176,7 +178,16 @@ impl<'a> Index<'a> {
             children: BTreeMap::new(),
             bindings,
             nests: BTreeMap::new(),
+            states: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The stored history states of `ir`, the document this index was made from.
+    pub fn states(&self, ir: &cadmpeg_ir::CadIr) -> Result<&super::stored_states::Index, String> {
+        self.states
+            .get_or_init(|| super::stored_states::Index::new(ir))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     fn insert(&mut self, id: String, entry: Entry<'a>) {
@@ -189,6 +200,7 @@ impl<'a> Index<'a> {
             id: Option<String>,
             body: Option<String>,
             shell: Option<String>,
+            region: Option<String>,
             produced_by: Option<String>,
             consumed_by: Option<String>,
             input_of: Option<String>,
@@ -210,6 +222,7 @@ impl<'a> Index<'a> {
                     }
                     let parent = match arena {
                         "regions" => identity.body,
+                        "shells" => identity.region,
                         "faces" => identity.shell,
                         "feature_input_topologies" => identity.input_of,
                         "feature_result_topologies" => identity.output_of,
@@ -274,6 +287,7 @@ impl<'a> Index<'a> {
                     }
                     let parent = match arena.as_str() {
                         "regions" => row.get("body"),
+                        "shells" => row.get("region"),
                         "faces" => row.get("shell"),
                         "feature_input_topologies" => row.get("input_of"),
                         "feature_result_topologies" => row.get("output_of"),
