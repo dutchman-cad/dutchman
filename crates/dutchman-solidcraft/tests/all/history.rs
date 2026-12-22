@@ -5032,6 +5032,335 @@ fn solidcraft_drills_the_holes() {
     }
 }
 
+/// The outline of a synthetic 10 mm plate, as sketch curves in order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Plate {
+    /// Four sides and four 2 mm corner arcs.
+    Rounded,
+    /// One circle of radius 5.
+    Round,
+}
+
+impl Plate {
+    /// Each edge as a sketch curve: a line's ends, or an arc's center, radius and angles.
+    fn curves(self) -> Vec<Value> {
+        use std::f64::consts::FRAC_PI_2;
+        if self == Plate::Round {
+            let center = json!({"u": 5.0, "v": 5.0});
+            return vec![json!({"kind": "circle", "center": center, "radius": 5.0})];
+        }
+        let line = |a: [f64; 2], b: [f64; 2]| {
+            json!({"kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}})
+        };
+        let corner = |c: [f64; 2], quarter: f64| {
+            json!({"kind": "arc", "center": {"u": c[0], "v": c[1]}, "radius": 2.0,
+                "start_angle": quarter * FRAC_PI_2, "end_angle": (quarter + 1.0) * FRAC_PI_2})
+        };
+        vec![
+            line([2.0, 0.0], [8.0, 0.0]),
+            corner([8.0, 2.0], -1.0),
+            line([10.0, 2.0], [10.0, 8.0]),
+            corner([8.0, 8.0], 0.0),
+            line([8.0, 10.0], [2.0, 10.0]),
+            corner([2.0, 8.0], 1.0),
+            line([0.0, 8.0], [0.0, 2.0]),
+            corner([2.0, 2.0], 2.0),
+        ]
+    }
+
+    fn area(self) -> f64 {
+        use std::f64::consts::PI;
+        match self {
+            Plate::Rounded => 100.0 - (4.0 - PI) * 4.0,
+            Plate::Round => 25.0 * PI,
+        }
+    }
+}
+
+/// Gives a cube's face the plate's outline at height `z`, as final B-rep rows.
+fn outline_face(geometry: &mut Value, side: &str, z: f64, plate: Plate) {
+    let id = |kind: &str, n: usize| format!("synthetic:plate-{side}:{kind}#{n}");
+    let push = |geometry: &mut Value, arena: &str, row: Value| {
+        geometry[arena].as_array_mut().unwrap().push(row);
+    };
+    let face = format!("synthetic:cube:face#{side}");
+    let curves = plate.curves();
+    let mut coedges = Vec::new();
+    for (n, curve) in curves.iter().enumerate() {
+        let number = |value: &Value| value.as_f64().unwrap();
+        let point = |p: &Value| json!({"x": p["u"], "y": p["v"], "z": z});
+        let (carrier, range, ends) = if curve["kind"] == "line" {
+            let (a, b) = (&curve["start"], &curve["end"]);
+            let (dx, dy) = (
+                number(&b["u"]) - number(&a["u"]),
+                number(&b["v"]) - number(&a["v"]),
+            );
+            let length = dx.hypot(dy);
+            (
+                json!({"kind": "line", "origin": point(a),
+                    "direction": {"x": dx / length, "y": dy / length, "z": 0.0}}),
+                [0.0, length],
+                Some([point(a), point(b)]),
+            )
+        } else {
+            let center = &curve["center"];
+            let radius = number(&curve["radius"]);
+            let range = if curve["kind"] == "circle" {
+                [0.0, std::f64::consts::TAU]
+            } else {
+                [number(&curve["start_angle"]), number(&curve["end_angle"])]
+            };
+            let at = |angle: f64| {
+                json!({"x": number(&center["u"]) + radius * angle.cos(),
+                    "y": number(&center["v"]) + radius * angle.sin(), "z": z})
+            };
+            (
+                json!({"kind": "circle", "center": point(center),
+                    "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+                    "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "radius": radius}),
+                range,
+                (curve["kind"] == "arc").then(|| range.map(at)),
+            )
+        };
+        push(
+            geometry,
+            "curves",
+            json!({"id": id("curve", n), "geometry": {"kind": "solved", "value": carrier}}),
+        );
+        let mut edge = json!({"id": id("edge", n),
+            "carrier": {"curve": id("curve", n), "param_range": range}});
+        if let Some(ends) = ends {
+            for (end, position) in ends.into_iter().enumerate() {
+                let key = 2 * n + end;
+                push(
+                    geometry,
+                    "points",
+                    json!({"id": id("point", key), "position": position}),
+                );
+                push(
+                    geometry,
+                    "vertices",
+                    json!({"id": id("vertex", key), "point": id("point", key)}),
+                );
+            }
+            edge["ends"] = json!({"start": id("vertex", 2 * n), "end": id("vertex", 2 * n + 1)});
+        }
+        push(geometry, "edges", edge);
+        push(
+            geometry,
+            "coedges",
+            json!({"id": id("coedge", n), "edge": id("edge", n), "sense": "forward",
+                "owner_loop": id("loop", 0), "radial_next": id("coedge", n), "pcurves": []}),
+        );
+        coedges.push(id("coedge", n));
+    }
+    push(
+        geometry,
+        "loops",
+        json!({"id": id("loop", 0), "face": face,
+            "boundary": {"kind": "ring", "coedges": coedges, "vertex_uses": []}}),
+    );
+    geometry["faces"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == face.as_str())
+        .unwrap()["loops"] = json!({"kind": "unspecified", "loops": [id("loop", 0)]});
+}
+
+/// `holed_cube` with the plate's outline in its base sketch and on its two caps; `edit`
+/// changes the finished wire.
+fn holed_plate(
+    plate: Plate,
+    hole: impl FnOnce(&mut Value),
+    edit: impl FnOnce(&mut Value),
+) -> Model {
+    let mut model = holed_cube(4.0, hole);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    let curves = plate.curves();
+    m["sketch_constraints"] = json!([]);
+    let entities = m["sketch_entities"].as_array_mut().unwrap();
+    entities.retain(|row| row["sketch"] != SKETCH);
+    let mut profile = Vec::new();
+    for (key, curve) in (11..).zip(&curves) {
+        entities.push(entity(key, curve.clone()));
+        let id = format!("f3d:model:sketch-entity#{key}");
+        profile.push(json!({"entity": id, "reversed": false}));
+    }
+    m["sketches"][0]["profiles"] = json!([profile]);
+    outline_face(&mut wire["geometry"], "top", 10.0, plate);
+    outline_face(&mut wire["geometry"], "bottom", 0.0, plate);
+    edit(&mut wire);
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn holes_on_faces_with_circular_edges_map_like_those_on_straight_faces() {
+    let _integration_test = crate::parallel_test();
+    for plate in [Plate::Rounded, Plate::Round] {
+        for sign in [1.0, -1.0] {
+            let hole = mapped_hole(&holed_plate(plate, |hole| axis_hole(hole, sign), |_| {}))
+                .unwrap_or_else(|why| panic!("{plate:?}: {why}"));
+            // The same placement as on the plain cube: its entry point, drilled inward.
+            assert_eq!(hole["position"], json!([5.0, 5.0, 10.0]));
+            let toward: Vec<f64> = serde_json::from_value(hole["direction"].clone()).unwrap();
+            assert_eq!(toward, vec![0.0, 0.0, -1.0]);
+        }
+        // A sketch keeps the location while the far cap ends the hole.
+        let hole = mapped_hole(&holed_plate(plate, to_face_hole, |_| {}))
+            .unwrap_or_else(|why| panic!("{plate:?}: {why}"));
+        assert!(hole["points"]["sketch"].is_number(), "{hole}");
+        let to: Vec<f64> = serde_json::from_value(hole["to"].clone()).unwrap();
+        assert!(to[2].abs() < 1e-12, "{to:?}");
+        assert!((to[0] - 5.0).hypot(to[1] - 5.0) < 4.0, "{to:?}");
+    }
+}
+
+#[test]
+fn a_hole_beside_a_rounded_corner_is_not_on_the_face() {
+    let _integration_test = crate::parallel_test();
+    // Inside the square the corner arc is cut from, but outside the arc.
+    let model = holed_plate(
+        Plate::Rounded,
+        |hole| {
+            axis_hole(hole, 1.0);
+            hole["placements"] = json!([axis_through([9.8, 9.8, 6.0], [0.0, 0.0, 1.0])]);
+        },
+        |_| {},
+    );
+    let why = mapped_hole(&model).unwrap_err();
+    assert!(why.contains("misses its entry face"), "{why}");
+}
+
+#[test]
+fn a_hole_on_a_face_whose_arc_bulges_the_other_way_still_refuses() {
+    let _integration_test = crate::parallel_test();
+    // The sketch's corner arc keeps both ends but curves into the plate.
+    let model = holed_plate(
+        Plate::Rounded,
+        |hole| axis_hole(hole, 1.0),
+        |wire| {
+            let arc = wire["model"]["sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == "f3d:model:sketch-entity#14")
+                .unwrap();
+            arc["geometry"] = json!({"kind": "arc", "center": {"u": 10.0, "v": 10.0},
+                "radius": 2.0, "start_angle": -std::f64::consts::FRAC_PI_2,
+                "end_angle": -std::f64::consts::PI});
+        },
+    );
+    let why = mapped_hole(&model).unwrap_err();
+    assert!(why.contains("not proven to exist before the hole"), "{why}");
+}
+
+#[test]
+fn a_hole_on_a_face_with_a_spline_edge_names_the_curve_kind() {
+    let _integration_test = crate::parallel_test();
+    let model = holed_plate(
+        Plate::Rounded,
+        |hole| axis_hole(hole, 1.0),
+        |wire| {
+            let curve = wire["geometry"]["curves"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == "synthetic:plate-top:curve#3")
+                .unwrap();
+            let end = std::f64::consts::FRAC_PI_2;
+            curve["geometry"]["value"] = json!({"kind": "nurbs", "degree": 2, "periodic": false,
+                "knots": [0.0, 0.0, 0.0, end, end, end],
+                "poles": {"kind": "polynomial", "points": [
+                    {"x": 10.0, "y": 8.0, "z": 10.0}, {"x": 10.0, "y": 10.0, "z": 10.0},
+                    {"x": 8.0, "y": 10.0, "z": 10.0}]}});
+        },
+    );
+    let why = mapped_hole(&model).unwrap_err();
+    assert!(
+        why.contains("a face with an edge of curve kind nurbs is not mapped yet"),
+        "{why}"
+    );
+}
+
+#[test]
+fn holes_on_faces_with_circular_edges_keep_the_version_gate() {
+    let _integration_test = crate::parallel_test();
+    let model = holed_plate(Plate::Round, |hole| axis_hole(hole, 1.0), |_| {});
+    let why = mapped_hole_at_version(&model, Some("0.39.0")).unwrap_err();
+    assert!(
+        why.contains("circular boundaries need SolidCraft 0.40.0 or newer"),
+        "{why}"
+    );
+    assert!(mapped_hole_at_version(&model, Some("0.40.0")).is_ok());
+}
+
+#[test]
+fn a_sketch_hole_follows_the_plate_when_its_height_changes() {
+    let _integration_test = crate::parallel_test();
+    let bound = |wire: &mut Value| {
+        let source = height_parameter_model(1.0, true);
+        let source = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        wire["model"]["parameters"] = source["model"]["parameters"].clone();
+        wire["model"]["features"][1] = source["model"]["features"][1].clone();
+    };
+    // The sketch lies on the bottom cap and drills up to the end of the plate, so the
+    // hole has to grow with it.
+    let upward = |hole: &mut Value| hole["direction"]["z"] = json!(1.0);
+    let onto_bottom = |wire: &mut Value| {
+        let sketch = wire["model"]["sketches"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == HOLES)
+            .unwrap();
+        sketch["placement"]["frame"]["origin"]["z"] = json!(0.0);
+    };
+    let mut cube = holed_cube(4.0, upward);
+    let mut wire = dutchman_core::ir_wire::to_value(&cube.ir).unwrap();
+    bound(&mut wire);
+    onto_bottom(&mut wire);
+    cube.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let plate = |plate: Plate| {
+        holed_plate(plate, upward, |wire| {
+            bound(wire);
+            onto_bottom(wire);
+        })
+    };
+    for (model, area) in [
+        (cube, 100.0),
+        (plate(Plate::Rounded), Plate::Rounded.area()),
+        (plate(Plate::Round), Plate::Round.area()),
+    ] {
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("4 of 4 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(
+            document["features"][3]["points"]["sketch"],
+            document["features"][2]["id"]
+        );
+        assert_eq!(document["features"][1]["extent"]["distance"], "d1");
+        if let Some(cli) = solidcraft() {
+            let bytes = written(&model).0;
+            let section = area - std::f64::consts::PI * 4.0;
+            for height in [10.0, 20.0] {
+                let got = volumes(&cli, &with_param(&bytes, "Height", &format!("{height} mm")));
+                assert_eq!(got.len(), 1, "{got:?}");
+                let want = height * section;
+                assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+            }
+        }
+    }
+}
+
 /// A spatial placement takes its position from the feature, without a sketch.
 fn directed_hole(hole: &mut Value) {
     hole.as_object_mut().unwrap().remove("profile");

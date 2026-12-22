@@ -665,6 +665,15 @@ The new Split history body imports and input-face tools need SolidCraft 0.40 or 
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
 
+A hole can also start or end on a flat face that the source names in the finished part, when
+that face is an end of the extrusion just before the hole. Its outline may have straight
+edges, circular arcs, or be a full circle. Dutchman compares the outline with the extruded
+sketch edge by edge: line ends, and for arcs also the center, the radius, and the way they
+bulge. If no end matches, or both do, the hole stays blocked. The hole's position follows its
+sketch, or stays fixed when the source gives only a point or an axis, as on straight-edged
+faces. A face with any other kind of edge, such as a spline, is refused with that kind named.
+Faces with circular edges need a target of SolidCraft 0.40.0 or newer.
+
 A hole on a planar face can retain its history even when that face has a rounded corner or
 an earlier circular hole. Dutchman checks the source boundary and asks SolidCraft to prove
 that face exists before drilling. A placement inside an existing hole, outside the face,
