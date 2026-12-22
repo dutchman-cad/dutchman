@@ -1,2 +1,2 @@
 ### History
-- A cut through the whole part now rebuilds after joins, other cuts, holes, fillets, chamfers, patterns and mirrors, when the part has only one body. Before, it rebuilt only directly after the first extrusion.
+- A cut through the whole part now rebuilds after any step that keeps the part in one body, such as a join, a hole, a fillet, a pattern, or a mirror. Before, it rebuilt only directly after the first extrusion.
