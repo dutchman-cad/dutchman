@@ -3164,6 +3164,61 @@ fn non_origin_taper_neutral_planes_remain_refused() {
         .contains("neutral plane"));
 }
 
+/// The extrude row projected for a taper of 0.1 on a feature with the given id.
+fn tapered_row(id: &str, draft: Value) -> Value {
+    let mut op = extrude(1, Some(blind(3.0)), new_body());
+    op["value"]["draft"] = draft;
+    let mut tapered = feature(2, "Tapered", op);
+    tapered["id"] = json!(id);
+    let ir = design_only(
+        vec![
+            feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+            tapered,
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let rows = rows(&ir);
+    let row = rows.iter().find(|row| row["id"] == id).unwrap();
+    operation(row).clone()
+}
+
+#[test]
+fn an_onshape_taper_that_omits_inner_loops_leaves_the_proof_to_the_writer() {
+    let draft = json!({"end":lit(json!(0.1)),"neutral":"origin"});
+    let row = tapered_row("onshape:model:feature#Tapered", draft.clone());
+    assert_eq!(row["kind"], "extrude");
+    assert_eq!(row["value"]["inner_wire_taper"], "unstated");
+    assert_eq!(row["value"]["extent"]["side"]["draft"], -0.1);
+
+    let row = tapered_row(&feature_id(2), draft);
+    assert_eq!(row["kind"], "native");
+    assert!(row["value"]["projection_reason"]
+        .as_str()
+        .unwrap()
+        .contains("does not state how inner loops taper"));
+}
+
+#[test]
+fn each_remaining_taper_refusal_names_what_is_missing() {
+    for (draft, reason) in [
+        (
+            json!({"end":lit(json!(0.1)),"holes":{"kind":"with_region"}}),
+            "does not state a neutral plane",
+        ),
+        (
+            json!({"end":lit(json!(0.1)),"neutral":"origin",
+                "holes":{"kind":"angles","value":{"end":lit(json!(0.2))}}}),
+            "inner loops their own angles",
+        ),
+    ] {
+        let row = tapered_row("onshape:model:feature#Tapered", draft);
+        assert_eq!(row["kind"], "native");
+        let stated = row["value"]["projection_reason"].as_str().unwrap();
+        assert!(stated.contains(reason), "{stated}");
+    }
+}
+
 #[test]
 fn synthetic_history_scope_has_a_real_product_definition() {
     let ir = design_with_parameters(

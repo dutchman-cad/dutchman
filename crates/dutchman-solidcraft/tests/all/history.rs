@@ -28664,6 +28664,56 @@ fn multi_side_tapers_require_052_and_preserve_travel() {
 }
 
 #[test]
+fn a_taper_that_says_nothing_about_inner_loops_needs_a_profile_without_any() {
+    let _integration_test = crate::parallel_test();
+    let extent = json!({"kind": "one_sided", "side":
+        {"termination": {"kind": "blind", "length": 8.0}, "draft": -0.1}});
+    let base = cube_with_history(10.0, whole_sketch(), Some(extent));
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.52.0".parse().unwrap()));
+    for (inner, listed, written) in [
+        (false, false, true),
+        (true, true, false),
+        (true, false, false),
+    ] {
+        let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+        feature_row(&mut wire, "f3d:model:feature#2")["definition"]["value"]["value"]
+            ["inner_wire_taper"] = json!("unstated");
+        if inner {
+            wire["model"]["sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .push(circle(5, [5.0, 5.0], 2.0));
+        }
+        if listed {
+            wire["model"]["sketches"][0]["profiles"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!([{"entity": "f3d:model:sketch-entity#5", "reversed": false}]));
+        }
+        // Only an Onshape feature may leave its inner loops unstated.
+        let wire = wire
+            .to_string()
+            .replace("f3d:model:feature#2", "onshape:model:feature#2");
+        let model = cube_model(&serde_json::from_str(&wire).unwrap());
+        let (document, report) = convert(&model, &writer);
+        if written {
+            assert_eq!(
+                document["features"][1]["extent"]["taper"],
+                format!("{} deg", (-0.1_f64).to_degrees())
+            );
+        } else {
+            assert!(
+                history_line(&report).contains("not proven to have none"),
+                "{}",
+                history_line(&report)
+            );
+        }
+    }
+}
+
+#[test]
 fn drafted_same_side_spans_keep_their_refusal_on_052() {
     let _integration_test = crate::parallel_test();
     let model = cube_with_history(
