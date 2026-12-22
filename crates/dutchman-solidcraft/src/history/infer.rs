@@ -618,10 +618,9 @@ fn discover<T>(
 }
 
 /// The regions an unresolved native pick can name, as features selecting them: every choice of
-/// as many loop regions as the pick has selections (one or two), the whole sketch aside, which
-/// the first two readings already tried. `None` when the feature has no single unresolved
-/// sketch pick whose sketch's loops alone bound its regions; the reason when there are more
-/// regions than are measured.
+/// as many loop regions as the pick has selections (one or two). `None` when the feature has no
+/// single unresolved sketch pick whose sketch's loops alone bound its regions; the reason when
+/// there are more regions than are measured.
 fn regions(
     feature: &Value,
     ctx: &Context,

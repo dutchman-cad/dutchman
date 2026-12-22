@@ -134,11 +134,7 @@ impl Selections<'_> {
             .as_array()
             .filter(|p| !p.is_empty())
             .ok_or("a loft selection is empty")?;
-        if !path
-            && picks.iter().any(|pick| {
-                pick.get("resolved").is_some() || pick.get("target").and_then(kind) == Some("face")
-            })
-        {
+        if !path && picks.iter().any(|pick| pick.get("resolved").is_some()) {
             // A face section keeps its input membership proof; the replay proves the face.
             let held = json!({"at": selection.get("at"), "picks": selection.get("picks")});
             let mut row = (self.faces)(&held)?;

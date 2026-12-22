@@ -105,9 +105,18 @@ fn section_regions_retain_inner_loops_and_whole_sketches_keep_their_identity() {
         original["sections"][0]["value"],
         json!({"kind":"sketch","value":"test:design:sketch#2"})
     );
+    doc["design"]["sketch_entities"] =
+        json!([("outer", 5.), ("inner", 2.)].map(|(name, radius)| {
+            crate::design_history::tests::typed_region_carrier(
+                "test:design:sketch#1",
+                &format!("test:design:sketch-entity#{name}"),
+                "circle",
+                json!({"center":{"u":0.,"v":0.},"radius":radius}),
+            )
+        }));
     doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1",
-            "region":{"outer":[{"entity":"outer"}],"holes":[[{"entity":"inner"}]]}}}}]}});
+            "region":{"outer":[{"entity":"test:design:sketch-entity#outer"}],"holes":[[{"entity":"test:design:sketch-entity#inner"}]]}}}}]}});
     let row = operand(&doc).unwrap();
     assert_eq!(
         row["sections"][0]["value"],
@@ -120,13 +129,15 @@ fn section_regions_retain_inner_loops_and_whole_sketches_keep_their_identity() {
 fn face_sections_require_input_membership_and_preserve_the_checkpoint() {
     let doc = document();
     let mut plan = Plan::new(&doc["design"]).unwrap();
-    plan.input_topologies = vec![json!({"id":"checkpoint","input_of":"loft","faces":["cap"]})];
+    plan.input_topologies =
+        vec![json!({"id":"checkpoint","input_of":"loft","faces":["test:geometry:face#1"]})];
     let projected = Sketches::new(&doc["design"]);
     let sketches = BTreeMap::new();
     let entities = BTreeMap::new();
     let positions = BTreeMap::new();
     let faces = |selection: &Value| super::super::body::historical(Some(selection), "loft", &plan);
     let selections = Selections {
+        input_after: None,
         profile: &|_| Err("this document has no mapped profile".to_owned()),
         faces: &faces,
         projected: &projected,
@@ -135,25 +146,16 @@ fn face_sections_require_input_membership_and_preserve_the_checkpoint() {
         positions: &positions,
         consumer: 2,
     };
+    // The pick names its producer; the resolved identity names the input face.
     let mut pick = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
-        "target":{"kind":"face","value":"cap"}}]}});
+        "target":{"kind":"entity","value":{"kind":"generated","value":{
+            "kind":"face","feature":"test:design:feature#1","index":0}}},
+        "resolved":[{"kind":"face","value":"test:geometry:face#1"}]}]}});
     let section = selections.selection(&pick, false).unwrap();
     assert_eq!(section["kind"], "historical_faces");
     assert_eq!(section["value"]["state"], "checkpoint");
-    assert_eq!(section["value"]["faces"], json!(["cap"]));
-    pick["picks"]["value"][0]["target"]["value"] = json!("missing");
-    assert!(selections
-        .selection(&pick, false)
-        .unwrap_err()
-        .contains("input topology"));
-    // Producer targets use the newer base's resolved topology identities.
-    pick["picks"]["value"][0] = json!({
-        "target":{"kind":"entity","value":{"kind":"generated","value":{
-            "kind":"face","feature":"test:design:feature#1","index":0}}},
-        "resolved":[{"kind":"face","value":"cap"}]
-    });
-    assert_eq!(selections.selection(&pick, false).unwrap(), section);
-    pick["picks"]["value"][0]["resolved"][0]["value"] = json!("missing");
+    assert_eq!(section["value"]["faces"], json!(["test:geometry:face#1"]));
+    pick["picks"]["value"][0]["resolved"][0]["value"] = json!("test:geometry:face#2");
     assert!(selections
         .selection(&pick, false)
         .unwrap_err()

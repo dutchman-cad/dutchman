@@ -1446,6 +1446,85 @@ fn loft_sections_in_one_sketch_keep_their_selected_regions() {
     assert!(history_line(&report).contains("3 of 3 features rebuilt"));
 }
 
+/// A square tube lofted between two sketches: each section is the 10 mm square with a 4 mm
+/// square hole in its middle, picked as one region with an inner loop.
+fn holed_section_loft() -> Model {
+    let region = |sketch: &str| {
+        json!({"kind": "sketch_regions", "value": {"sketch": sketch,
+            "regions": [{"kind": "loops", "outer": 0, "holes": [1]}]}})
+    };
+    let mut wire = loft_wire_with_history(10.0, |definition| {
+        definition["sections"] = json!([region(SKETCH), region(TOP)]);
+    });
+    let m = &mut wire["model"];
+    for (index, first) in [(0_usize, 21), (1, 31)] {
+        let sketch = m["sketches"][index]["id"].clone();
+        let ring: Vec<Value> = (first..first + 4)
+            .map(|key| {
+                json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false})
+            })
+            .collect();
+        m["sketches"][index]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(ring));
+        for mut side in [
+            line(first, [3.0, 3.0], [7.0, 3.0]),
+            line(first + 1, [7.0, 3.0], [7.0, 7.0]),
+            line(first + 2, [7.0, 7.0], [3.0, 7.0]),
+            line(first + 3, [3.0, 7.0], [3.0, 3.0]),
+        ] {
+            side["sketch"] = sketch.clone();
+            m["sketch_entities"].as_array_mut().unwrap().push(side);
+        }
+    }
+    cube_model(&wire)
+}
+
+#[test]
+fn loft_sections_picked_as_regions_keep_their_holes() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &holed_section_loft(),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let loft = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "loft")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    // Curve ids count from one in each sketch: the hole follows the square's four lines.
+    let ids = |ring: &Value| {
+        let mut ids: Vec<String> = ring
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    for section in loft["sections"].as_array().unwrap() {
+        let profiles = &section["profiles"];
+        assert_eq!(profiles["type"], "whole_boundaries", "{profiles}");
+        let boundary = &profiles["profiles"][0];
+        assert_eq!(ids(&boundary["outer"]), ["l1", "l2", "l3", "l4"]);
+        assert_eq!(boundary["holes"].as_array().unwrap().len(), 1);
+        assert_eq!(ids(&boundary["holes"][0]), ["l5", "l6", "l7", "l8"]);
+    }
+}
+
+#[test]
+fn solidcraft_lofts_through_sections_with_holes() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let volume = volumes(&cli, &written(&holed_section_loft()).0);
+    assert_eq!(volume.len(), 1);
+    // The 10 mm cube less a 4 mm square hole through it.
+    assert!((volume[0] - 840.0).abs() < 1e-6, "{volume:?}");
+}
+
 #[test]
 fn solidcraft_lofts_to_resolved_point_ends() {
     let _integration_test = crate::parallel_test();
@@ -25284,6 +25363,8 @@ struct MeasuringEvaluator {
     missing_measurement: Option<(&'static str, &'static str)>,
     missing_only_second: bool,
     concentric: bool,
+    /// The source's cube is the profile bounded by both listed loops.
+    both_loops: bool,
     wrong_measurement: Option<(&'static str, f64)>,
 }
 
@@ -25309,6 +25390,20 @@ impl MeasuringEvaluator {
         })
     }
 
+    /// Whether the live extrude lists both loops by their curves, unlike the whole sketch.
+    fn lists_both(design: &[u8]) -> bool {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        document["features"].as_array().unwrap().iter().any(|f| {
+            let text = f["profiles"].to_string();
+            f["type"] == "extrude"
+                && f.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && text.contains("\"l1\"")
+                && text.contains("\"l5\"")
+        })
+    }
+
     fn body(min_x: f64) -> Value {
         json!({"volume_mm3": 1000.0, "area_mm2": 600.0, "faces": 6,
             "bbox": {"min": [min_x, 0, 0], "max": [min_x + 10.0, 10, 10]}})
@@ -25326,6 +25421,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
         let bodies = match Self::swept(design) {
             None => vec![Self::body(0.0)],
             Some(Some(true)) => vec![Self::body(0.0)],
+            Some(None) if self.both_loops && Self::lists_both(design) => vec![Self::body(0.0)],
             Some(Some(false)) if self.tie => vec![Self::body(0.0)],
             Some(Some(false)) => vec![Self::body(20.0)],
             Some(None) => vec![Self::body(0.0), Self::body(20.0)],
@@ -25468,6 +25564,53 @@ fn a_profile_region_is_inferred_when_only_one_candidate_measures_as_the_source()
         .losses()
         .iter()
         .any(|loss| loss.code.as_deref() == Some("history/profile-region-measured")));
+}
+
+/// Nested squares whose sketch lists no loops: the region between them takes every loop, yet
+/// it is not the whole sketch, which also fills the inner square.
+#[test]
+fn a_region_bounded_by_every_loop_of_its_sketch_is_measured_too() {
+    let _integration_test = crate::parallel_test();
+    let mut model = two_square_selection();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    m["sketches"][0]["profiles"] = json!([]);
+    m["sketch_entities"] = json!([
+        line(1, [0.0, 0.0], [10.0, 0.0]),
+        line(2, [10.0, 0.0], [10.0, 10.0]),
+        line(3, [10.0, 10.0], [0.0, 10.0]),
+        line(4, [0.0, 10.0], [0.0, 0.0]),
+        line(5, [3.0, 3.0], [7.0, 3.0]),
+        line(6, [7.0, 3.0], [7.0, 7.0]),
+        line(7, [7.0, 7.0], [3.0, 7.0]),
+        line(8, [3.0, 7.0], [3.0, 3.0]),
+    ]);
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    for (both_loops, mapped) in [(true, true), (false, false)] {
+        let host = std::sync::Arc::new(MeasuringEvaluator {
+            both_loops,
+            ..MeasuringEvaluator::default()
+        });
+        let (document, report) = convert(&model, &SolidCraftWriter::new().evaluator(host));
+        let extrude = &report.outcome().unwrap().features[1];
+        if mapped {
+            assert_eq!(
+                extrude.status,
+                dutchman_core::FeatureStatus::Mapped,
+                "{extrude:?}"
+            );
+            let inferred = extrude.inferred.unwrap();
+            assert_eq!((inferred.candidates, inferred.matches), (2, 1));
+            let loops = document["features"][1]["profiles"].to_string();
+            assert!(
+                loops.contains("\"l1\"") && loops.contains("\"l5\""),
+                "{loops}"
+            );
+        } else {
+            assert_eq!(extrude.status, dutchman_core::FeatureStatus::Blocked);
+            assert!(extrude.inferred.is_none());
+        }
+    }
 }
 
 #[test]
