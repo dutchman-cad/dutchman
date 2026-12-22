@@ -81,6 +81,8 @@ a specific reason under `onshape/history.not-supported`; no report field changes
 A source boundary that the bundle states only in part reports
 `onshape/history.evaluation-boundary-partial`; the features that depend on it keep their
 refusals, and later records still convert.
+A step that takes its outline from such a face stops with `its input topology states only part
+of the selected face's boundary`. An edge stored without a vertex is the whole circle or ellipse.
 Derived inserts add the history kind `design_reference`. A target below SolidCraft
 0.44 reports the Degraded map-stage loss `design/reference.frozen`: its derived bodies
 remain as a frozen import and following supported booleans stay editable. Unresolved or
