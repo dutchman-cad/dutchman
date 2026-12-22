@@ -6773,6 +6773,124 @@ fn solidcraft_replays_both_lobes_of_a_self_intersecting_profile() {
     assert!((volume - 500.0).abs() < 1e-6, "{volume}");
 }
 
+/// Four lines through `corners` in this order, extruded 10 mm, followed by `steps`. `joined`:
+/// named as cadmpeg's SolidWorks reader names lines it joined itself, in stored order.
+fn outline_history(corners: &[[f64; 2]], joined: bool, steps: &[Value]) -> Model {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    m["sketch_constraints"] = json!([]);
+    let keys = 1..=u32::try_from(corners.len()).unwrap();
+    m["sketch_entities"] = keys
+        .clone()
+        .zip(corners.iter().zip(corners.iter().cycle().skip(1)))
+        .map(|(key, (a, b))| line(key, *a, *b))
+        .collect();
+    m["sketches"][0]["profiles"] = json!([keys
+        .map(|key| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false}))
+        .collect::<Vec<_>>()]);
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .extend(steps.iter().cloned());
+    let mut text = wire.to_string();
+    if joined {
+        text = text.replace(
+            "f3d:model:sketch-entity#",
+            "sldprt:model:sketch-entity#compact:9:1:",
+        );
+    }
+    model.ir = dutchman_core::ir_wire::from_str(&text).unwrap();
+    model
+}
+
+/// A step after the block's extrude.
+fn later_step(definition: Value) -> Value {
+    json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Later", "suppressed": false,
+        "dependencies": ["f3d:model:feature#2"], "outputs": [], "source_properties": {},
+        "source_content": [], "definition": {"kind": "operation", "value": definition}})
+}
+
+const RECTANGLE: [[f64; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+const OUT_OF_ORDER: [[f64; 2]; 4] = [[0.0, 0.0], [10.0, 10.0], [0.0, 10.0], [10.0, 0.0]];
+
+#[test]
+fn a_rectangle_whose_corners_were_read_out_of_order_stops_whatever_follows() {
+    let round = later_step(json!({"kind": "fillet", "value": {"groups": [{
+        "edges": {"kind": "unresolved"}, "radius": {"kind": "constant", "radius": 1.0}}]}}));
+    let unread =
+        later_step(json!({"kind": "native", "value": {"kind": "Unread", "parameters": {}}}));
+    for steps in [vec![], vec![round], vec![unread]] {
+        let (document, report) = convert(
+            &outline_history(&OUT_OF_ORDER, true, &steps),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains("its corners were read in the wrong order"),
+            "{}",
+            history_line(&report)
+        );
+        assert!(
+            types(&document)
+                .iter()
+                .all(|(kind, _)| kind != "extrude" && kind != "sketch"),
+            "{:?}",
+            types(&document)
+        );
+    }
+}
+
+#[test]
+fn a_rectangle_joined_in_order_and_an_outline_that_touches_itself_stay() {
+    // The second outline comes back to the middle of its own bottom line.
+    let touching = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [5.0, 0.0],
+        [0.0, 10.0],
+    ];
+    for corners in [&RECTANGLE[..], &touching[..]] {
+        let (_, report) = convert(
+            &outline_history(corners, true, &[]),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn solidcraft_builds_an_outline_that_touches_itself() {
+    let Some(cli) = solidcraft() else { return };
+    let touching = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [5.0, 0.0],
+        [0.0, 10.0],
+    ];
+    let model = outline_history(&touching, true, &[]);
+    let volume: f64 = volumes(&cli, &written(&model).0).iter().sum();
+    assert!((volume - 500.0).abs() < 1e-6, "{volume}");
+}
+
+#[test]
+fn an_outline_drawn_crossed_keeps_its_step() {
+    let (_, report) = convert(
+        &outline_history(&OUT_OF_ORDER, false, &[]),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+}
+
 /// A native selection with a known sketch but no decoded region pick. Two nested
 /// circles identify one annulus; a third creates a separate material island.
 fn nested_native_profile(radii: &[f64]) -> Model {

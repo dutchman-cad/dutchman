@@ -1352,6 +1352,10 @@ const MAX_EDGES: usize = 16_384;
 const MAX_POINTS: usize = 2048;
 const EPS: f64 = 1e-8;
 
+/// How far from both of its ends, as a share of its length, a line must be met to be crossed
+/// there: nearer, the two only touch.
+const BETWEEN_ENDS: f64 = 1e-6;
+
 struct Segment<'a> {
     id: &'a str,
     a: P2,
@@ -1458,6 +1462,42 @@ pub(super) fn sampled_loop_ring(
 /// Whether a source loop has intersections beyond adjacent endpoints.
 pub(super) fn crossed_loop(members: &[Value], entities: &[&Value]) -> bool {
     polygon(members, entities).is_some_and(|ring| self_crossing(&ring))
+}
+
+/// How cadmpeg's SolidWorks reader names the curves of an outline it joins itself, point after
+/// point in the order the file stores the points. Curves the file states with their own ends
+/// are named otherwise.
+const JOINED_IN_STORED_ORDER: &str = ":sketch-entity#compact:";
+
+/// Whether lines the reader joined in stored order cross between their ends. A file can store
+/// the corners of a rectangle in another order than its outline runs, which turns the rectangle
+/// into a bow tie. Lines that only touch, an end on another line included, are left alone, and
+/// so are crossing lines whose ends the file states: those were drawn that way.
+pub(super) fn corners_out_of_order(entities: &[&Value]) -> bool {
+    let lines: Vec<(P2, P2)> = entities
+        .iter()
+        .filter(|entity| {
+            entity.get("construction").and_then(Value::as_bool) != Some(true)
+                && entity
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.contains(JOINED_IN_STORED_ORDER))
+        })
+        .filter_map(|entity| {
+            let geometry = entity.get("geometry")?;
+            (geometry.get("kind")?.as_str()? == "line").then_some(())?;
+            Some((
+                super::sketch::p2(geometry.get("start"))?,
+                super::sketch::p2(geometry.get("end"))?,
+            ))
+        })
+        .collect();
+    let between_ends = |t: f64| (BETWEEN_ENDS..=1.0 - BETWEEN_ENDS).contains(&t);
+    lines.iter().enumerate().any(|(index, &(a, b))| {
+        lines.iter().skip(index + 1).any(|&(c, d)| {
+            matches!(intersection(a, b, c, d), Ok(Some((t, s))) if between_ends(t) && between_ends(s))
+        })
+    })
 }
 
 /// Whether two closed rings cross or run along each other: some edge of one meets an edge of
