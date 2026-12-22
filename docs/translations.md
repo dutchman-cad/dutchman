@@ -164,7 +164,7 @@ runtime code, including dynamically selected `Text` values and macro arguments.
 
 Project counts and estimate explanations use the selected desktop language.
 
-Settings updates and Privacy follow the selected app language. Desktop screenshot
-helpers locate controls by stable keys, preserving their labels and help. English
+Settings, updates, and Privacy follow the selected app language. Desktop screenshot
+helpers locate controls by stable keys. Labels and help stay the same. English
 screenshot paths stay unchanged; isolated German runs write under `de/`. Combo
 controls and their choices have separate keys, and screenshot waits use app state.

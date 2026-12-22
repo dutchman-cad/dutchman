@@ -392,11 +392,10 @@ fn evidence_of(
 // Use the operating system's timezone database (including historical daylight saving).
 fn local_time(value: &str, locale: Locale) -> Option<String> {
     #[cfg(not(target_os = "windows"))]
-    let date_format = match locale {
-        Locale::En => "+%b %-d %H:%M",
-        #[cfg(test)]
-        Locale::Pending => "+%b %-d %H:%M",
-        Locale::De => "+%d.%m.%Y %H:%M",
+    let date_format = if matches!(locale, Locale::De) {
+        "+%d.%m.%Y %H:%M"
+    } else {
+        "+%b %-d %H:%M"
     };
     const LOCAL_TIME: &str = "show a time in local time";
     #[cfg(target_os = "windows")]
@@ -405,11 +404,10 @@ fn local_time(value: &str, locale: Locale) -> Option<String> {
         let mut command = dutchman_core::background_command("powershell.exe");
         command.env(
             "DUTCHMAN_DATE_FORMAT",
-            match locale {
-                Locale::En => "MMM d HH:mm",
-                #[cfg(test)]
-                Locale::Pending => "MMM d HH:mm",
-                Locale::De => "dd.MM.yyyy HH:mm",
+            if matches!(locale, Locale::De) {
+                "dd.MM.yyyy HH:mm"
+            } else {
+                "MMM d HH:mm"
             },
         );
         command.env("DUTCHMAN_DATE", value).args(["-NoProfile", "-Command", "$v=$env:DUTCHMAN_DATE; if ($v.StartsWith('@')) { $d=[DateTimeOffset]::FromUnixTimeSeconds([long]$v.Substring(1)) } else { $d=[DateTimeOffset]::Parse($v) }; $d.LocalDateTime.ToString($env:DUTCHMAN_DATE_FORMAT, [Globalization.CultureInfo]::InvariantCulture)"]);
@@ -429,11 +427,10 @@ fn local_time(value: &str, locale: Locale) -> Option<String> {
                 &value.replace('Z', "+0000"),
             ]);
         }
-        command.arg(match locale {
-            Locale::En => "+%b %e %H:%M",
-            #[cfg(test)]
-            Locale::Pending => "+%b %e %H:%M",
-            Locale::De => date_format,
+        command.arg(if matches!(locale, Locale::De) {
+            date_format
+        } else {
+            "+%b %e %H:%M"
         });
         dutchman_core::activity::output(&mut command, LOCAL_TIME).ok()?
     };
