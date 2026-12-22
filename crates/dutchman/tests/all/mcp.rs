@@ -942,6 +942,13 @@ fn every_tool_and_parameter_has_a_sentence_description() {
     fn check_parameters(schema: &Value, path: &str) {
         if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
             for (name, parameter) in properties {
+                // A rule such as "or dry_run is true" names a parameter described elsewhere.
+                let only_a_rule = parameter
+                    .as_object()
+                    .is_some_and(|fields| fields.len() == 1 && fields.contains_key("const"));
+                if only_a_rule {
+                    continue;
+                }
                 let path = format!("{path}.{name}");
                 assert_sentence(parameter, &path);
                 check_parameters(parameter, &path);

@@ -1343,20 +1343,17 @@ mod tests {
             for (name, values) in [
                 ("to", vec!["solidcraft", "freecad"]),
                 ("preset", vec!["fast", "standard", "full"]),
-                ("part_positions", vec!["smart", "last-shown", "first-placed"]),
+                (
+                    "part_positions",
+                    vec!["smart", "last-shown", "first-placed"],
+                ),
                 ("board_mask", vec!["conformal", "flat"]),
                 ("board_bodies", vec!["standard", "file", "none"]),
                 ("copper", vec!["outer", "all"]),
                 ("choice", vec!["bundle", "summary"]),
             ] {
                 if let Some(property) = schema["properties"].get(name) {
-                    assert_eq!(
-                        property["enum"],
-                        json!(values),
-                        "{}.{}",
-                        tool["name"],
-                        name
-                    );
+                    assert_eq!(property["enum"], json!(values), "{}.{}", tool["name"], name);
                 }
             }
         }
