@@ -1470,14 +1470,7 @@ fn saved_round_checked(
 }
 
 fn saved_round(feature: &Value, selection: &Value, ctx: &Context) -> Option<Round> {
-    let result = saved_round_checked(feature, selection, ctx);
-    if std::env::var("DUTCHMAN_HOLE_SUPPORT_PROBE").as_deref() == Ok("1") {
-        eprintln!(
-            "HOLE_SUPPORT_PROBE {}",
-            json!({"failed_check": result.as_ref().err()})
-        );
-    }
-    result.ok()
+    saved_round_checked(feature, selection, ctx).ok()
 }
 
 /// The whole cylinder a historical entry face is, when it is one; `None` for any other

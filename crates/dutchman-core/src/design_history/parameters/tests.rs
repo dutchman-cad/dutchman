@@ -682,10 +682,6 @@ fn fusion_member_dimensions_bind_unprefixed_stream_table_keys() {
         let design = json!({"parameters":rows});
         for (member, value) in members {
             let key = reference(member, 17);
-            eprintln!("dimension lookup: {key}");
-            for row in crate::design_history::json::rows(&design, "parameters") {
-                eprintln!("parameter table key: {}", row["id"]);
-            }
             assert_eq!(
                 bound(&design, &json!({"kind":"parameter","value":key}))
                     .unwrap()
@@ -738,10 +734,6 @@ fn fusion_dimension_matches_retained_native_parameter_record() {
         serde_json::to_value(typed).unwrap()
     };
     let row = make_row("left", "f3d:left@model:parameter#retained");
-    eprintln!(
-        "dimension lookup: {}\nparameter table: {}\nnative record: {}",
-        dimension["value"], row["id"], row["native_ref"]
-    );
     assert_eq!(fusion_native_parameter_key(&row), Some(canonical));
     let design = json!({"parameters": [row.clone(), make_row("right", "f3d:right@model:parameter#retained")]});
     assert_eq!(bound(&design, &dimension).unwrap().unwrap().value, 7.0);
