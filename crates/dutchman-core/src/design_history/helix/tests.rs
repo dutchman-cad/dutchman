@@ -311,11 +311,26 @@ fn flat_end_requires_off_and_zero() {
 }
 
 #[test]
-fn first_solid_join_needs_empty_input_and_readable_prefix() {
+fn first_solid_join_needs_no_earlier_body_and_a_readable_prefix() {
     let doc = document("pitch_height", "right");
     let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"join"},
         "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
     let mut plan = Plan::new(&doc["design"]).unwrap();
+    // Without a stored input state, the timeline alone proves that no body comes before.
+    plan.input_topologies.clear();
+    assert_eq!(
+        super::super::ops::scoped_op(&output, "coil", &plan).unwrap(),
+        "new_body"
+    );
+    for operation in ["extrude", "unread", "import"] {
+        let mut plan = Plan::new(&doc["design"]).unwrap();
+        plan.input_topologies.clear();
+        plan.features.insert(
+            "sketch-owner".into(),
+            json!({"definition":{"operation":{"kind":operation}}}),
+        );
+        assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
+    }
     plan.input_topologies = vec![json!({"input_of":"coil","bodies":[]})];
     assert_eq!(
         super::super::ops::scoped_op(&output, "coil", &plan).unwrap(),

@@ -635,8 +635,9 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
-/// Resolve a first-solid join only with an explicitly empty input state.
-/// The shared extrusion proof also rejects every earlier possible body producer.
+/// The operation of a helical sweep. A join with unread targets follows the extrusion rule:
+/// it makes a new body only when the timeline has no earlier possible body producer and no
+/// stored input state holds a body. A source without stored states has no empty state to show.
 pub(super) fn scoped_op(
     output: &Value,
     feature: &str,
@@ -648,15 +649,6 @@ pub(super) fn scoped_op(
     }
     if boolean.get("op").and_then(kind) != Some("join") {
         return Err("its helix target bodies are not supported yet for cut or intersect".into());
-    }
-    let mut inputs = plan
-        .input_topologies
-        .iter()
-        .filter(|state| text(state, "input_of") == Some(feature));
-    if !matches!((inputs.next(), inputs.next()), (Some(input), None)
-        if input.get("bodies").and_then(Value::as_array).is_some_and(Vec::is_empty))
-    {
-        return Err("its helix target bodies are not supported yet: an empty input body state is not proven".into());
     }
     extrude_op(output, feature, plan)
 }
