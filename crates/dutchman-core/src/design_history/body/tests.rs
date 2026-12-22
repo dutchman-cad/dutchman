@@ -345,3 +345,134 @@ fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
     let unstored = input_bodies(&maker, "consumer", &plan).unwrap_err();
     assert!(unstored.contains("without a stored result"), "{unstored}");
 }
+
+/// Producers `p0`, `p1`, ... in timeline order before `consumer`, none with a single known
+/// body; `windows` states what each can have made.
+fn unknown_producers(windows: &[&[&str]], held: &[&str]) -> Plan {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    for (at, bodies) in windows.iter().enumerate() {
+        let id = format!("p{at}");
+        plan.positions.insert(id.clone(), at);
+        plan.target_windows.insert(
+            id.clone(),
+            crate::design_history::states::BodyWindow {
+                bodies: bodies.iter().map(|body| (*body).to_owned()).collect(),
+                stored_after: id,
+            },
+        );
+    }
+    plan.positions.insert("consumer".into(), windows.len());
+    plan.positions.insert("later".into(), windows.len() + 1);
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer","bodies":held})];
+    plan
+}
+
+fn every_body(plan: &Plan, producers: &[&str]) -> Result<(), String> {
+    let picks: Vec<_> = producers
+        .iter()
+        .map(|id| json!({"target":{"kind":"feature_result","value":id}}))
+        .collect();
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+    crate::design_history::ops::all_input_bodies(&selection, "consumer", plan)
+}
+
+#[test]
+fn producers_that_cannot_be_told_apart_select_every_body_only_together() {
+    let two: &[&str] = &["a", "b"];
+    let plan = unknown_producers(&[two, two], two);
+    every_body(&plan, &["p0", "p1"]).unwrap();
+    // The bodies stay unassigned: a consumer of single bodies is still refused.
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":"p0"}},
+        {"target":{"kind":"feature_result","value":"p1"}}]}});
+    assert!(input_bodies(&selection, "consumer", &plan).is_err());
+
+    // The first pick gives way when the second can only take its body.
+    let mut narrow = unknown_producers(&[two, &["a"]], two);
+    every_body(&narrow, &["p0", "p1"]).unwrap();
+    narrow
+        .target_producers
+        .insert("p1".into(), vec!["a".into()]);
+    every_body(&narrow, &["p0", "p1"]).unwrap();
+
+    let refused = |plan: &Plan, producers: &[&str], reason: &str| {
+        let error = every_body(plan, producers).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    };
+    refused(&plan, &["p0"], "named by 1 features and its input holds 2");
+    refused(&plan, &["p0", "p0"], "names one feature twice");
+    refused(&plan, &["p0", "later"], "does not come earlier");
+    let same = unknown_producers(&[&["a"], &["a"]], two);
+    refused(&same, &["p0", "p1"], "cannot be matched one to one");
+    let three: &[&str] = &["a", "b", "c"];
+    let plan_of_three = unknown_producers(&[three, three, three], three);
+    refused(
+        &plan_of_three,
+        &["p0", "p1"],
+        "named by 2 features and its input holds 3",
+    );
+
+    let gone = unknown_producers(&[two, &["consumed"]], two);
+    refused(&gone, &["p0", "p1"], "consumed it");
+    let mut known_gone = unknown_producers(&[two, two], two);
+    known_gone
+        .target_producers
+        .insert("p1".into(), vec!["consumed".into()]);
+    refused(&known_gone, &["p0", "p1"], "consumed it");
+
+    let none = unknown_producers(&[two, &[]], two);
+    refused(&none, &["p0", "p1"], "made no new body");
+    let mut unstored = unknown_producers(&[two, two], two);
+    unstored.target_windows.remove("p1");
+    refused(&unstored, &["p0", "p1"], "without a stored result");
+    // A state stored only from the consumer on says nothing about the producer.
+    let mut late = unknown_producers(&[two, two], two);
+    if let Some(window) = late.target_windows.get_mut("p1") {
+        window.stored_after = "consumer".into();
+    }
+    refused(&late, &["p0", "p1"], "without a stored result");
+}
+
+#[test]
+fn a_producer_that_made_no_body_is_named_in_plain_words() {
+    let mut plan = unknown_producers(&[&[]], &["a"]);
+    plan.target_producers.insert("p0".into(), Vec::new());
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":"p0"}}]}});
+    let error = input_bodies(&selection, "consumer", &plan).unwrap_err();
+    assert!(error.contains("made no new body"), "{error}");
+}
+
+#[test]
+fn a_body_selection_may_state_the_record_that_lists_its_named_bodies() {
+    let mut selection = json!({"at":{"kind":"input"},"native":["record"],
+        "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body"}}]}});
+    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+    .unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer","bodies":["body"]})];
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["body"]
+    );
+
+    // The record never replaces a body that a pick leaves unnamed.
+    let mut unnamed = selection.clone();
+    unnamed["picks"]["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"target":{"kind":"native","value":{}}}));
+    assert!(input_bodies(&unnamed, "consumer", &plan).is_err());
+
+    for records in [json!(["record", "other"]), json!([" "]), json!("record")] {
+        selection["native"] = records;
+        let refused = input_bodies(&selection, "consumer", &plan).unwrap_err();
+        assert!(refused.contains("exactly one source record"), "{refused}");
+    }
+
+    let unread = json!({"at":{"kind":"input"},"native":["record"],"picks":{"kind":"unread"}});
+    let refused = input_bodies(&unread, "consumer", &plan).unwrap_err();
+    assert!(refused.contains("only a source record"), "{refused}");
+}

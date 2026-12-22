@@ -243,6 +243,14 @@ impl<'a> OutputIndex<'a> {
     }
 }
 
+/// The bodies a feature can have made when no stored state isolates it: those in the first
+/// stored state from its end on that the last stored state before it does not hold.
+pub(super) struct BodyWindow {
+    pub(super) bodies: Vec<String>,
+    /// The feature at whose end, or after whose end, that first state stands.
+    pub(super) stored_after: String,
+}
+
 /// Borrowed evaluation lookups. Keep source order within buckets, including duplicate ids:
 /// the former scans selected the first matching record.
 struct Evaluations<'a> {
@@ -736,6 +744,68 @@ impl<'a> StateIndex<'a> {
                 .filter(|id| !before.contains_key(id))
                 .collect(),
         )
+    }
+
+    /// The [`BodyWindow`] of each feature of `named` that a stored state follows, in one pass
+    /// over the timelines.
+    pub(super) fn body_windows(&self, named: &BTreeSet<&str>) -> BTreeMap<String, BodyWindow> {
+        let mut order: Vec<_> = self
+            .outputs
+            .places
+            .iter()
+            .filter_map(|(id, place)| {
+                Some((
+                    self.outputs.positions.get(&place.after)?,
+                    id.as_str(),
+                    place,
+                ))
+            })
+            .collect();
+        order.sort_unstable_by_key(|(rank, ..)| **rank);
+        let held = |scope: &DesignScope, position: &Position| -> Option<BTreeSet<String>> {
+            Some(bodies(self, scope, position)?.1.into_keys().collect())
+        };
+        let mut windows = BTreeMap::new();
+        let mut scope = None;
+        let mut last = None;
+        let mut pending: Vec<(&str, BTreeSet<String>)> = Vec::new();
+        let mut previous = "";
+        for (_, id, place) in order {
+            if scope != Some(&place.scope.definition) {
+                scope = Some(&place.scope.definition);
+                last = None;
+                pending.clear();
+            }
+            for (position, closer) in [(&place.before, previous), (&place.after, id)] {
+                if position == &place.after && named.contains(id) {
+                    let before = last
+                        .and_then(|at| held(place.scope, at))
+                        .unwrap_or_default();
+                    pending.push((id, before));
+                }
+                if self.evaluations.at(place.scope, position).is_none() {
+                    continue;
+                }
+                last = Some(position);
+                if pending.is_empty() {
+                    continue;
+                }
+                let Some(after) = held(place.scope, position) else {
+                    continue;
+                };
+                for (producer, before) in pending.drain(..) {
+                    windows.insert(
+                        producer.to_owned(),
+                        BodyWindow {
+                            bodies: after.difference(&before).cloned().collect(),
+                            stored_after: closer.to_owned(),
+                        },
+                    );
+                }
+            }
+            previous = id;
+        }
+        windows
     }
 
     /// Counts of the stored model bodies immediately before and after a feature.

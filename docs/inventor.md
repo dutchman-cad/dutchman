@@ -367,3 +367,7 @@ history. A fixed constraint on a 3D sketch with stored solved geometry is report
 as not supported yet and left out; its solved curve is retained. A fixed operand
 without stored solved geometry still stops that sketch. Replay and geometry
 verification continue to apply.
+
+bodies as well, a Boolean on only some of them stays refused. A Boolean or hole that names several
+features whose bodies cannot be told apart still maps when the names account for every input body
+(docs/history.md).

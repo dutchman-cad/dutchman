@@ -1033,3 +1033,60 @@ fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
     let own = refusal(&itself, Value::clone);
     assert!(own.contains("does not come earlier"), "{own}");
 }
+
+    assert!(
+        several.contains("named by 1 features and its input holds 2 bodies"),
+        "{several}"
+    );
+    let own = refusal(&itself, Value::clone);
+    assert!(own.contains("does not come earlier"), "{own}");
+}
+
+/// Two extrusions that each make a body, then one that `op` combines with both by naming the
+/// two features. States are stored only after the second and the third.
+fn both_named(op: &str) -> CadIr {
+    let targets = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":feature_id(1)},
+            "native":{"codec":"inventor","value":{"kind":"text","value":"synthetic"}}},
+        {"target":{"kind":"feature_result","value":feature_id(2)},
+            "native":{"codec":"inventor","value":{"kind":"text","value":"synthetic"}}}]}});
+    let ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Second", extrude(2, Some(blind(5.0)), new_body())),
+            feature(
+                3,
+                "Both",
+                extrude(
+                    3,
+                    Some(blind(2.0)),
+                    json!({"kind":"apply","op":{"kind":op},"targets":targets}),
+                ),
+            ),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    let records = both(&elsewhere(&ir));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 2, &records), state(2, 3, &records)]);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+#[test]
+fn a_boolean_that_names_the_features_of_every_input_body_is_projected() {
+    for op in ["join", "cut"] {
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project(&both_named(op), &mut report).unwrap();
+        let combined = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row.pointer("/definition/value/value/op") == Some(&json!(op)));
+        assert!(combined.is_some(), "{rows}{report:?}");
+    }
+}
