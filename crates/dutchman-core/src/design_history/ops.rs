@@ -142,6 +142,7 @@ pub(super) fn project(
             feature,
             &plan.input_topologies,
             plan.unevaluated.contains(feature),
+            sole_earlier_extrude(feature, plan),
             binder,
         ),
         Some("sheet_metal") => {
@@ -956,6 +957,41 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
 
 fn step_operation<'p>(id: &str, plan: &'p Plan) -> Option<&'p Value> {
     plan.features.get(id)?.pointer("/definition/operation")
+}
+
+/// The one extrude whose body a feature meets: the only step before it that builds geometry,
+/// making a new body. A later step that could move one of its faces rules it out too, as the
+/// source states a face's surface only as the design ends.
+fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<&'p str> {
+    let position = plan.positions.get(feature)?;
+    let mut producer = None;
+    for (id, at) in &plan.positions {
+        if id == feature {
+            continue;
+        }
+        let row = plan.features.get(id)?;
+        let operation = row.pointer("/definition/operation")?;
+        let kind = kind(operation)?;
+        if matches!(kind, "sketch" | "datum") || super::suppressed(row).ok()? == Some(true) {
+            continue;
+        }
+        if at > position {
+            if !matches!(kind, "hole" | "fillet" | "chamfer") {
+                return None;
+            }
+        } else if producer.is_none()
+            && kind == "extrude"
+            && operation
+                .pointer("/value/output/boolean/kind")
+                .and_then(Value::as_str)
+                == Some("new_body")
+        {
+            producer = Some(id.as_str());
+        } else {
+            return None;
+        }
+    }
+    producer
 }
 
 /// An unread join is unambiguous only before any possible body-producing feature.
@@ -4894,5 +4930,51 @@ mod timeline_body_tests {
         let mut part = plan(vec![block()]);
         part.split_out = true;
         assert!(!sole_body_without_state("hole", &part));
+    }
+}
+
+#[cfg(test)]
+mod sole_extrude_tests {
+    use super::*;
+
+    fn step(operation: Value) -> Value {
+        json!({"definition":{"operation":operation}})
+    }
+
+    fn extrude(boolean: &str) -> Value {
+        step(json!({"kind":"extrude","value":{"output":{"boolean":{"kind":boolean}}}}))
+    }
+
+    fn producer(steps: &[(&str, Value)]) -> Option<String> {
+        let mut plan = Plan::new(Box::leak(Box::new(json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))))
+        .unwrap();
+        for (at, (id, row)) in steps.iter().enumerate() {
+            plan.positions.insert((*id).to_owned(), at);
+            plan.features.insert((*id).to_owned(), row.clone());
+        }
+        sole_earlier_extrude("shell", &plan).map(str::to_owned)
+    }
+
+    #[test]
+    fn a_shell_meets_the_body_of_the_only_extrude_before_it() {
+        let block = ("block", extrude("new_body"));
+        let shell = ("shell", step(json!({"kind":"shell","value":{}})));
+        let sketch = ("sketch", step(json!({"kind":"sketch","value":{}})));
+        let hole = ("hole", step(json!({"kind":"hole","value":{}})));
+        let proven = [sketch, block.clone(), shell.clone(), hole.clone()];
+        assert_eq!(producer(&proven).as_deref(), Some("block"));
+        // A step between them may have changed the face.
+        assert_eq!(producer(&[block.clone(), hole, shell.clone()]), None);
+        // Two extrudes, or one that does not make the body.
+        let other = ("other", extrude("new_body"));
+        assert_eq!(producer(&[block.clone(), other, shell.clone()]), None);
+        assert_eq!(
+            producer(&[("block", extrude("apply")), shell.clone()]),
+            None
+        );
+        // A later step that may move a face leaves its surface unproven.
+        let moved = ("moved", step(json!({"kind":"move_faces","value":{}})));
+        assert_eq!(producer(&[block, shell, moved]), None);
     }
 }

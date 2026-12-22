@@ -1,0 +1,5 @@
+### History
+
+- A Creo shell that removes a face of the extrude before it is now rebuilt when the surface
+  the file states for the face fits exactly one of that extrude's faces. The report says the
+  face was found this way.

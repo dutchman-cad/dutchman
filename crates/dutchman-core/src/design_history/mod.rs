@@ -184,6 +184,8 @@ pub const CODE_PROJECTED: &str = "design-history/projected";
 pub const CODE_ONLY_BODY: &str = "design-history/target-body-inferred";
 /// A target body that the source leaves unread, taken from a timeline that holds only one.
 pub const CODE_INFERRED_TARGET: &str = CODE_ONLY_BODY;
+/// A removed face of a shell that no input state holds, found by its producer and surface.
+pub const CODE_PRODUCED_FACE: &str = "design-history/face-from-producer";
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
@@ -1449,6 +1451,18 @@ impl<'a> Plan<'a> {
         // names survive beside the resolved values.
         let evaluated = binder.evaluated();
         let bound = binder.take();
+        if built.as_ref().is_ok_and(|(row, _)| {
+            row.pointer("/value/removed_faces/kind")
+                .and_then(Value::as_str)
+                == Some("produced")
+        }) {
+            report.push_coded(
+                Severity::Info,
+                &header.name,
+                CODE_PRODUCED_FACE,
+                "the file stores no model before this step; Dutchman finds its removed face on the earlier extrude by the surface the file states for it",
+            );
+        }
         if built.is_ok() {
             header.bound = bound;
             if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {

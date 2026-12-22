@@ -338,6 +338,9 @@ a root that is not one timeline), so conversion keeps the final geometry.
 producer binding; timeline rows remain, but part identities and colors are unbound.
 `design-history/rolled-back` (Degraded) says the source rolled its history back and the
 rolled-back features are written as active features.
+`design-history/face-from-producer` (Info, subject the shell's name) says the file stores no
+model before that shell, so its removed face was found on the earlier extrude by the surface
+the file states for the face.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
 not state which entities of that sketch are construction geometry and they were read as
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema

@@ -26,6 +26,7 @@ const TURN: usize = 256;
 const PLANE: f64 = crate::tolerances::CAP_PLANE_MM;
 
 /// The sketch frame and the far end of the sweep, all in model space.
+#[derive(Clone, Copy)]
 pub(super) struct End {
     pub(super) origin: V3,
     pub(super) normal: V3,

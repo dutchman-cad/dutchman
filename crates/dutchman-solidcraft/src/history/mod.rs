@@ -39,6 +39,7 @@ mod open_region;
 pub(crate) mod params;
 mod pattern;
 mod primitive;
+mod produced;
 mod profile;
 mod reference;
 mod refusal;
@@ -1421,6 +1422,8 @@ pub(crate) struct Context<'a> {
     /// Whether exactly one feature of the timeline builds geometry, so the final model's
     /// faces at its end are its own.
     sole_builder: bool,
+    /// The blind new-body extrudes mapped so far, by CADIR feature id.
+    swept: BTreeMap<String, produced::Swept>,
     /// Set by the feature being mapped: its profile region was not proven against the source.
     profile_unverified: bool,
     profile_exact: bool,
@@ -1512,6 +1515,7 @@ impl<'a> Context<'a> {
             terminal_faces: Vec::new(),
             extra: Vec::new(),
             sole_builder: false,
+            swept: BTreeMap::new(),
             profile_unverified: false,
             profile_exact: false,
             cap_results: Default::default(),

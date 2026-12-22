@@ -23,7 +23,16 @@ fn operands(family: &str) -> Value {
 fn shell_keeps_removed_faces_and_wall_side() {
     let design = json!({});
     let binder = Binder::new(&design);
-    let (row, _) = project("shell", &operands("shell"), "f", &[state()], false, &binder).unwrap();
+    let (row, _) = project(
+        "shell",
+        &operands("shell"),
+        "f",
+        &[state()],
+        false,
+        None,
+        &binder,
+    )
+    .unwrap();
     assert_eq!(row["value"]["thickness"], 2.0);
     assert_eq!(row["value"]["outward"], false);
     assert_eq!(
@@ -41,6 +50,7 @@ fn offset_keeps_signed_distance_in_move_face_row() {
         "f",
         &[state()],
         false,
+        None,
         &binder,
     )
     .unwrap();
@@ -54,7 +64,16 @@ fn offset_keeps_signed_distance_in_move_face_row() {
 fn draft_keeps_neutral_face_and_angle() {
     let design = json!({});
     let binder = Binder::new(&design);
-    let (row, _) = project("draft", &operands("draft"), "f", &[state()], false, &binder).unwrap();
+    let (row, _) = project(
+        "draft",
+        &operands("draft"),
+        "f",
+        &[state()],
+        false,
+        None,
+        &binder,
+    )
+    .unwrap();
     assert_eq!(row["value"]["angle"], 0.1);
     assert_eq!(
         row["value"]["anchor"]["plane"]["value"]["faces"],
@@ -66,19 +85,29 @@ fn missing_or_ambiguous_input_never_uses_final_geometry() {
     let design = json!({});
     let binder = Binder::new(&design);
     for family in ["shell", "draft", "offset"] {
-        assert!(project(family, &operands(family), "f", &[], false, &binder).is_err());
+        assert!(project(family, &operands(family), "f", &[], false, None, &binder).is_err());
         assert!(project(
             family,
             &operands(family),
             "f",
             &[state(), state()],
             false,
+            None,
             &binder
         )
         .is_err());
         let mut missing = state();
         missing["faces"] = json!([]);
-        assert!(project(family, &operands(family), "f", &[missing], false, &binder).is_err());
+        assert!(project(
+            family,
+            &operands(family),
+            "f",
+            &[missing],
+            false,
+            None,
+            &binder
+        )
+        .is_err());
     }
 }
 #[test]
@@ -116,7 +145,7 @@ fn unsupported_laws_remain_refusals() {
         let mut op = operands(family);
         op[key] = value;
         assert!(
-            project(family, &op, "f", &[state()], false, &binder).is_err(),
+            project(family, &op, "f", &[state()], false, None, &binder).is_err(),
             "{family}/{key}"
         );
     }
@@ -159,6 +188,7 @@ fn independently_stated_pull_is_not_an_implicit_neutral_normal() {
         "f",
         &[state()],
         false,
+        None,
         &Binder::new(&json!({}))
     )
     .unwrap_err()
@@ -179,12 +209,22 @@ fn resolved_draft_faces_keep_input_membership_checks() {
         "f",
         &[state()],
         false,
+        None,
         &Binder::new(&json!({}))
     )
     .is_ok());
     let mut state = state();
     state["faces"] = json!([]);
-    assert!(project("draft", &op, "f", &[state], false, &Binder::new(&json!({}))).is_err());
+    assert!(project(
+        "draft",
+        &op,
+        "f",
+        &[state],
+        false,
+        None,
+        &Binder::new(&json!({}))
+    )
+    .is_err());
 }
 
 #[test]
@@ -193,7 +233,7 @@ fn symmetric_shell_keeps_the_whole_thickness_on_both_sides() {
     let binder = Binder::new(&design);
     let mut op = operands("shell");
     op["thickness"] = json!({"kind":"symmetric","value":{"kind":"literal","value":2.0}});
-    let (row, _) = project("shell", &op, "f", &[state()], false, &binder).unwrap();
+    let (row, _) = project("shell", &op, "f", &[state()], false, None, &binder).unwrap();
     assert_eq!(row["value"]["mode"], "both_sides");
     assert_eq!(row["value"]["thickness"], 2.0);
     assert!(row["value"].get("outward").is_none());
@@ -230,12 +270,23 @@ fn a_face_pick_may_state_its_source_record_beside_the_resolved_face() {
         recorded(json!({"witness":{"surface":surface}})),
     ] {
         for family in ["shell", "offset", "draft"] {
-            let expected = project(family, &operands(family), "f", &[state()], &binder).unwrap();
+            let expected = project(
+                family,
+                &operands(family),
+                "f",
+                &[state()],
+                false,
+                None,
+                &binder,
+            )
+            .unwrap();
             let row = project(
                 family,
                 &with_faces(family, &picked),
                 "f",
                 &[state()],
+                false,
+                None,
                 &binder,
             );
             assert_eq!(row.unwrap(), expected, "{family}");
@@ -269,6 +320,8 @@ fn a_source_record_alone_never_names_a_face() {
                 &with_faces(family, &picked),
                 "f",
                 std::slice::from_ref(&input),
+                false,
+                None,
                 &binder,
             )
             .unwrap_err();
@@ -286,6 +339,8 @@ fn a_source_record_alone_never_names_a_face() {
         &with_faces("shell", &twice),
         "f",
         &[state()],
+        false,
+        None,
         &binder,
     )
     .unwrap_err();
@@ -297,7 +352,7 @@ fn a_shell_body_pick_needs_its_resolved_input_body() {
     let binder = Binder::new(&design);
     let mut op = operands("shell");
     op["bodies"] = recorded(json!({"resolved":[{"kind":"body","value":"body"}]}));
-    let (row, _) = project("shell", &op, "f", &[state()], &binder).unwrap();
+    let (row, _) = project("shell", &op, "f", &[state()], false, None, &binder).unwrap();
     assert_eq!(
         row["value"]["bodies"],
         json!({"kind":"bodies","value":["body"]})
@@ -307,7 +362,7 @@ fn a_shell_body_pick_needs_its_resolved_input_body() {
         json!({"resolved":[{"kind":"body","value":"later"}]}),
     ] {
         op["bodies"] = recorded(unproven);
-        assert!(project("shell", &op, "f", &[state()], &binder).is_err());
+        assert!(project("shell", &op, "f", &[state()], false, None, &binder).is_err());
     }
 }
 
@@ -385,7 +440,16 @@ fn shell_proves_box_inside_outside_cylinder_two_removed_and_closed() {
         (false, 0, false),
     ] {
         let (state, op) = shell_geometry(cylinder, removed, outward);
-        let (row, _) = project("shell", &op, "f", &[state], &Binder::new(&json!({}))).unwrap();
+        let (row, _) = project(
+            "shell",
+            &op,
+            "f",
+            &[state],
+            false,
+            None,
+            &Binder::new(&json!({})),
+        )
+        .unwrap();
         assert_eq!(row["value"]["outward"], outward);
     }
 }
@@ -403,7 +467,16 @@ fn shell_refuses_neither_missing_partial_and_conflicting_walls() {
             2 => state["shell_complete"] = json!(false),
             _ => state["shell_result"]["face_geometry"][1]["reversed"] = json!(false),
         }
-        assert!(project("shell", &op, "f", &[state], &Binder::new(&json!({}))).is_err());
+        assert!(project(
+            "shell",
+            &op,
+            "f",
+            &[state],
+            false,
+            None,
+            &Binder::new(&json!({}))
+        )
+        .is_err());
     }
 }
 
@@ -419,6 +492,8 @@ fn shell_absent_side_can_be_proven_but_directional_rules_cannot() {
         &op,
         "f",
         &[state.clone()],
+        false,
+        None,
         &Binder::new(&json!({}))
     )
     .is_ok());
@@ -429,6 +504,8 @@ fn shell_absent_side_can_be_proven_but_directional_rules_cannot() {
             &op,
             "f",
             &[state.clone()],
+            false,
+            None,
             &Binder::new(&json!({}))
         )
         .is_err());
@@ -511,4 +588,67 @@ fn a_native_seed_without_a_resolved_face_is_refused() {
         .unwrap()
         .remove("resolved");
     assert!(selection_ids(&rule, "face", &state(), "f").is_err());
+}
+
+/// A shell of a face that only its producing extrude and its surface name.
+fn produced(change: impl FnOnce(&mut Value)) -> Result<(Value, Vec<String>), String> {
+    let mut op = operands("shell");
+    op["removed"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"face","feature":"block"}}},
+        "native":{"codec":"test","value":{"kind":"integers","value":[7]}},
+        "witness":{"surface":{"kind":"plane","origin":{"x":0.0,"y":0.0,"z":4.0},
+            "normal":{"x":0.0,"y":0.0,"z":1.0}}}}]}});
+    change(&mut op);
+    let design = json!({});
+    project(
+        "shell",
+        &op,
+        "f",
+        &[],
+        false,
+        Some("block"),
+        &Binder::new(&design),
+    )
+}
+
+#[test]
+fn a_face_named_by_its_extrude_keeps_its_stated_surface() {
+    let (row, dependencies) = produced(|_| {}).unwrap();
+    let faces = &row["value"]["removed_faces"];
+    assert_eq!(faces["kind"], "produced");
+    assert_eq!(faces["value"]["feature"], "block");
+    assert_eq!(faces["value"]["surfaces"][0]["origin"]["z"], 4.0);
+    assert_eq!(dependencies, ["block"]);
+}
+
+#[test]
+fn a_face_that_its_name_and_surface_do_not_settle_is_refused() {
+    let name = "/removed/picks/value/0/target/value/value";
+    for (pointer, value) in [
+        (format!("{name}/feature"), json!("other")),
+        (format!("{name}/kind"), json!("edge")),
+        ("/removed/at/kind".into(), json!("current")),
+        ("/removed/picks/kind".into(), json!("unread")),
+        ("/removed/picks/value/0/witness".into(), json!({})),
+        ("/thickness/value/side".into(), Value::Null),
+        ("/thickness/value/value".into(), Value::Null),
+    ] {
+        let result = produced(|op| *op.pointer_mut(&pointer).unwrap() = value.clone());
+        assert!(result.is_err(), "{pointer}");
+    }
+    let indexed = produced(|op| op.pointer_mut(name).unwrap()["index"] = json!(0));
+    assert!(indexed.is_err());
+    assert_eq!(
+        project(
+            "shell",
+            &operands("shell"),
+            "f",
+            &[],
+            false,
+            None,
+            &Binder::new(&json!({}))
+        )
+        .unwrap_err(),
+        "shell requires faces from its own input topology"
+    );
 }

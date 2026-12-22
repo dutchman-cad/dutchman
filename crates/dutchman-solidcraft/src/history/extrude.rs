@@ -852,6 +852,38 @@ pub(crate) fn map(
             fields.insert(BASE_FACE_RESULT.to_owned(), Value::Bool(true));
         }
     }
+    // A later step can name a face of this body that the source stores no model for.
+    if operation == "new_body" && !surface && !face_profile && thin.is_none() {
+        let selected = reference.and_then(|profile| {
+            let value = profile.get("value")?;
+            match profile.get("kind")?.as_str()? {
+                "sketch" => Some(None),
+                "sketch_profiles" => value
+                    .get("profiles")?
+                    .as_array()?
+                    .iter()
+                    .map(|index| index.as_u64().and_then(|i| usize::try_from(i).ok()))
+                    .collect::<Option<Vec<_>>>()
+                    .map(Some),
+                _ => None,
+            }
+        });
+        let source = feature.get("id").and_then(Value::as_str);
+        let ends = end.map(|end| (end, start_height)).or_else(|| {
+            symmetric_ends(definition, &extent, &sketch, start_height).filter(|_| !slanted_start)
+        });
+        if let (Some((end, base)), Some(loops), Some(source)) = (ends, selected, source) {
+            ctx.swept.insert(
+                source.to_owned(),
+                super::produced::Swept {
+                    end,
+                    base,
+                    sketch: sketch_id.clone(),
+                    loops,
+                },
+            );
+        }
+    }
     if let Some(thin) = thin {
         if let Some(fields) = out.as_object_mut() {
             fields.insert("thin".to_owned(), thin.thin);
@@ -1188,6 +1220,39 @@ fn end_of_sweep(
         height: start_height + travel * length,
         travel,
     })
+}
+
+/// Where a blind symmetric sweep of `definition` ends: its far end and the height of its
+/// near one, half its total length to each side of the start.
+fn symmetric_ends(
+    definition: &Value,
+    extent: &Map<String, Value>,
+    sketch: &super::sketch::Mapped,
+    start_height: f64,
+) -> Option<(super::cap::End, f64)> {
+    if extent.contains_key("taper") || extent.contains_key("draft") {
+        return None;
+    }
+    let side = definition.pointer("/extent/side")?;
+    if definition.pointer("/extent/kind")?.as_str()? != "symmetric"
+        || side.pointer("/termination/kind")?.as_str()? != "blind"
+        || number(side.get("draft")).is_some_and(|draft| draft != 0.0)
+    {
+        return None;
+    }
+    let half = number(side.pointer("/termination/length"))? / 2.0;
+    if half <= 0.0 {
+        return None;
+    }
+    let end = super::cap::End {
+        origin: sketch.origin,
+        normal: sketch.normal,
+        x: sketch.x_dir,
+        y: sketch.y_dir,
+        height: start_height + half,
+        travel: 1.0,
+    };
+    Some((end, start_height - half))
 }
 
 /// Whether the extrude runs along the sketch normal (`false`: against it).
@@ -1922,6 +1987,27 @@ mod tests {
 
     fn blind(length: f64) -> Value {
         json!({"termination": {"kind": "blind", "length": length}})
+    }
+
+    #[test]
+    fn a_symmetric_sweep_ends_half_its_length_to_each_side() {
+        let sketch = super::super::sketch::Mapped {
+            feature: 1,
+            normal: [0.0, 0.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, 1.0, 0.0],
+            point_displacement: 0.0,
+            points: Vec::new(),
+            shapes: std::collections::BTreeMap::new(),
+        };
+        let definition = json!({"extent": {"kind": "symmetric", "side": blind(8.0)}});
+        let (end, base) =
+            symmetric_ends(&definition, &Map::new(), &sketch, 1.0).expect("a blind span");
+        assert_eq!((base, end.height), (-3.0, 5.0));
+        let through = json!({"extent": {"kind": "symmetric",
+            "side": {"termination": {"kind": "through_all"}}}});
+        assert!(symmetric_ends(&through, &Map::new(), &sketch, 0.0).is_none());
     }
 
     #[test]
