@@ -1913,7 +1913,7 @@ dependencies = [
 [[package]]
 name = "dutchman-pilot"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/dutchman-cad/pilot?rev=a91cadeeaadf22b343e936c38f9dd4fc007dcfc3#a91cadeeaadf22b343e936c38f9dd4fc007dcfc3"
+source = "git+https://github.com/dutchman-cad/pilot?rev=1b2da260230ebf5f588bb10891a4fdb793ec8baf#1b2da260230ebf5f588bb10891a4fdb793ec8baf"
 dependencies = [
  "clap",
  "serde",

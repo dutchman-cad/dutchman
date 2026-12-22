@@ -20,7 +20,7 @@ dutchman-dxf = { path = "crates/dutchman-dxf", version = "0.6.2" }
 dutchman-freecad = { path = "crates/dutchman-freecad", version = "0.6.2", default-features = false }
 dutchman-solidworks = { path = "crates/dutchman-solidworks", version = "0.6.2" }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
-dutchman-pilot = { git = "https://github.com/dutchman-cad/pilot", rev = "a91cadeeaadf22b343e936c38f9dd4fc007dcfc3" }
+dutchman-pilot = { git = "https://github.com/dutchman-cad/pilot", rev = "1b2da260230ebf5f588bb10891a4fdb793ec8baf" }
 aho-corasick = "1.1"
 # cadmpeg main 8763b86798 plus one validation fix, on our fork. Move back to cadmpeg main when
 # the fix is merged there (dutchman issue 1942).
