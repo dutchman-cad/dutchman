@@ -3277,3 +3277,9 @@ its reason; no report schema fields change.
 The `history/extrude-start-profile` informational loss code reports a translated
 fixed profile helper sketch. Source sketch constraints are not copied. Internal
 source result samples are removed before rendering and are not document fields.
+When an unread Boolean target is inferred from the only body existing at that
+point in history, `losses[]` includes an `Info` note with code
+`design-history/target-body-inferred`, the feature name in `subject`, and the
+inference explanation in `message`. This uses existing report fields; the schema
+is unchanged. A first join that starts an empty part and refused ambiguous targets
+do not receive this note.

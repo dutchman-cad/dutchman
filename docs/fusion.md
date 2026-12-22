@@ -1363,3 +1363,8 @@ Displaced extrusion starts can use sampled edges from the stored state immediate
 the extrusion, including a checkpoint separated from it by sketches or datums. A state
 after another body-changing feature cannot prove the extrusion result; missing or stale
 checkpoints keep the original geometry with a named reason.
+A join, cut or intersect can name one target body whose reference can't be identified. When the
+file stores no state before that step, and the timeline proves that exactly one body exists there,
+that body is the target. The report says so with the Info code `design-history/target-body-inferred`.
+Two such targets, a second body, or a step with an unknown effect on the body count keep the
+original geometry. Replay verification still applies.
