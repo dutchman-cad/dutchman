@@ -135,7 +135,7 @@ fn normalize(
     if placement
         .get("resolved_in")
         .and_then(Value::as_object)
-        .is_none_or(|m| !m.is_empty())
+        .is_none_or(|m| m.keys().any(|key| key != "fcstd:Tolerance"))
     {
         return Err("helix placement configurations are not supported yet".into());
     }
@@ -237,7 +237,8 @@ pub(super) fn readable(operation: &Value) -> Result<(), String> {
         .map_err(|e| format!("the helical construction is not completely readable: {e}"))?;
     // The source's option map is not read: the rebuilt coil is checked against the
     // source geometry afterwards, and a rebuild that differs is not kept. Only an object
-    // map is accepted; the source settings still have to be empty.
+    // map is accepted; the source settings still have to be empty, except FreeCAD's
+    // tolerance for the helix, which only sets how finely the source approximates its curve.
     if operation
         .get("native_options")
         .and_then(Value::as_object)
@@ -248,7 +249,7 @@ pub(super) fn readable(operation: &Value) -> Result<(), String> {
     if operation
         .get("source_settings")
         .and_then(Value::as_object)
-        .is_none_or(|m| !m.is_empty())
+        .is_none_or(|m| m.keys().any(|key| key != "fcstd:Tolerance"))
     {
         return Err("helix source_settings are not supported yet".into());
     }

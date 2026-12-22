@@ -225,6 +225,8 @@ impl Assembly {
 /// placements in the world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Joint {
+    /// Assigns an as-built group frame without moving descendants.
+    pub as_built_group: bool,
     /// The first side: the indices of the placements leading to it, from the top assembly's
     /// [`Assembly::placements`] down through each sub-assembly's; empty for the top assembly
     /// itself, which stays fixed.
@@ -322,7 +324,7 @@ pub struct Placement {
     pub name: Option<String>,
     /// Which of [`Assembly::parts`] it places.
     pub part: usize,
-    /// Its placement in the assembly: a rigid transform, row-major 3 × 4, in millimetres.
+    /// Its placement in the assembly: a rigid transform, row-major 3 × 4, in millimeters.
     pub transform: [[f64; 4]; 3],
     /// Whether the source hides it: the occurrence is hidden or suppressed, or every body of
     /// the part it places is hidden. It is placed all the same, and the writer keeps it hidden.
@@ -437,7 +439,7 @@ fn note_suppressed(suppressed: &[String], report: &mut Report) {
         Severity::Info,
         "suppressed components",
         format!(
-            "{} component(s) the source suppresses are placed hidden, at their position ({}{}); \
+            "{} {word_component} the source suppresses {verb_component} placed hidden, at their position ({}{}); \
              show them in SolidCraft to use them",
             suppressed.len(),
             shown.join(", "),
@@ -445,8 +447,9 @@ fn note_suppressed(suppressed: &[String], report: &mut Report) {
                 ", ..."
             } else {
                 ""
-            }
-        ),
+            },
+                word_component = if suppressed.len() == 1 { "component" } else { "components" },
+                verb_component = if suppressed.len() == 1 { "is" } else { "are" }),
     );
 }
 
@@ -1426,7 +1429,7 @@ fn local_components_in_document(
             Severity::Degraded,
             "components",
             format!(
-                "cadmpeg does not say which bodies belong to {} component(s) ({}{}); they stay \
+                "cadmpeg does not say which bodies belong to {} {word_component} ({}{}); they stay \
                  as named empty components and any bodies of theirs are placed with the \
                  design's own, at their stored position",
                 names.len(),
@@ -1435,8 +1438,8 @@ fn local_components_in_document(
                     ", ..."
                 } else {
                     ""
-                }
-            ),
+                },
+                word_component = if names.len() == 1 { "component" } else { "components" }),
         );
     }
     let mut parts = std::mem::take(&mut tree.parts);
@@ -2042,8 +2045,8 @@ fn place_by_joints(assembly: &mut Assembly, posed: &BTreeSet<Vec<usize>>) -> Vec
     place_by_joints_with(assembly, posed, &BTreeSet::new(), &BTreeSet::new())
 }
 
-/// Rebase the connector along with its endpoint when an identity organiser is the
-/// movable island. Otherwise a leaf-local frame would be applied to the organiser.
+/// Rebase the connector along with its endpoint when an identity organizer is the
+/// movable island. Otherwise a leaf-local frame would be applied to the organizer.
 fn lift_identity_joint_side(
     assembly: &Assembly,
     path: &mut Vec<usize>,
@@ -2078,7 +2081,7 @@ fn lift_identity_joint_side(
 /// group reaches no anchor, prefer a non-identity stored world pose over an
 /// identity partner, then the outermost occurrence, with B first on a tie.
 ///
-/// Identity organisers carry only connected children. A rejected organiser can
+/// Identity organizers carry only connected children. A rejected organizer can
 /// contain a smaller holder that should travel as a whole; an origin body can
 /// also identify a holder when no outside joint independently places its children.
 /// Internal joints solve before outer joints, and hold their parts relative to
@@ -2329,12 +2332,19 @@ fn place_by_joints_with(
             placed_in(&fixed, &joint.b, &scope),
         );
         // Never move an occurrence that holds a placed one: check the joint instead.
-        let (a_fixed, b_fixed) =
-            if (a_fixed && !b_fixed && b_holds_a) || (b_fixed && !a_fixed && a_holds_b) {
-                (true, true)
-            } else {
-                (a_fixed, b_fixed)
-            };
+        // A stand-in identity is not an anchor. A placed descendant can supply
+        // its missing holder pose, provided that descendant stays in world space.
+        let recover_a = a_holds_b && unstored.contains(&joint.a) && b_fixed;
+        let recover_b = b_holds_a && unstored.contains(&joint.b) && a_fixed;
+        let (a_fixed, b_fixed) = if recover_a {
+            (false, true)
+        } else if recover_b {
+            (true, false)
+        } else if (a_fixed && !b_fixed && b_holds_a) || (b_fixed && !a_fixed && a_holds_b) {
+            (true, true)
+        } else {
+            (a_fixed, b_fixed)
+        };
         // A pending outer joint may place, from something placed already (a part joined to
         // the origin, say), the part this joint would move or a part inside it. That joint
         // places the part where it goes: this joint then only checks a part it would move, and
@@ -2367,7 +2377,26 @@ fn place_by_joints_with(
         } else {
             (a_fixed, b_fixed)
         };
-        let stay: Vec<Vec<usize>> = placed_by_outer.iter().chain(world_posed).cloned().collect();
+        let mut stay: Vec<Vec<usize>> =
+            placed_by_outer.iter().chain(world_posed).cloned().collect();
+        if joint.as_built_group {
+            // Only immediate children need compensation: their subtrees follow them.
+            for path in [&joint.a, &joint.b] {
+                if let Some(inner) = assembly_at(assembly, path) {
+                    stay.extend((0..inner.placements.len()).map(|index| {
+                        let mut child = path.clone();
+                        child.push(index);
+                        child
+                    }));
+                }
+            }
+        }
+        if recover_a {
+            stay.push(joint.b.clone());
+        }
+        if recover_b {
+            stay.push(joint.a.clone());
+        }
         match (a_fixed, b_fixed) {
             (true, true) => {
                 let b_frame = compose(&b, &joint.frame_b);
@@ -2451,7 +2480,7 @@ fn place_by_joints_with(
 /// joint names, so it is moved only when internal joints or file poses bind that rest to the part, and when
 /// the joints that reach into it agree on where it goes. Parts nothing binds stay where the
 /// file puts them; and when each of many joints (a part to the origin, say) asks for a place
-/// of its own, the holder is only an organiser of parts that each joint places, and moving it
+/// of its own, the holder is only an organizer of parts that each joint places, and moving it
 /// for the first would carry the rest away from their joints.
 fn keep_holders_the_joints_agree_on(
     assembly: &Assembly,
@@ -2556,7 +2585,7 @@ fn keep_holders_the_joints_agree_on(
             joint.b.clone_from(&exact.b);
         }
     }
-    // A rejected outer organiser may still contain a smaller connected assembly.
+    // A rejected outer organizer may still contain a smaller connected assembly.
     // Also admit a non-identity holder when its origin body is the only connector
     // through which outside joints reach it.
     for (index, joint) in joints.iter_mut().enumerate() {
@@ -2650,7 +2679,7 @@ fn holder_requests_agree(assembly: &Assembly, holder: &[usize]) -> bool {
 }
 
 /// A holder's children must all belong to the joined group. An unrelated internal
-/// joint does not bind the rest of an organiser to the connector part.
+/// joint does not bind the rest of an organizer to the connector part.
 fn holder_is_bound(
     assembly: &Assembly,
     posed: &BTreeSet<Vec<usize>>,
@@ -3259,6 +3288,7 @@ fn joint(
         // the design as a paired joint to the root, with frames that preserve its placement.
         return Ok((
             Joint {
+                as_built_group: false,
                 a: Vec::new(),
                 b: located.path,
                 frame_a: world,
@@ -3422,6 +3452,10 @@ fn joint(
     };
     Ok((
         Joint {
+            as_built_group: row
+                .get("as_built_group")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             a,
             b,
             frame_a,
@@ -4656,6 +4690,7 @@ fn typed_part(
         .cloned()
         .collect();
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
+    crate::ir_retain::drop_unowned_shells(&mut ir.geometry);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
     history_slice::retain(
         &mut ir.design,
@@ -4665,8 +4700,6 @@ fn typed_part(
         definition,
     )?;
     let _ = slices;
-    // Evaluations have their own identities. Compose results for retained design
-    // features before slicing their geometry; their base may live outside this part.
     let picks: Vec<String> = ir
         .design
         .features
@@ -6413,6 +6446,67 @@ mod tests {
         json!({"kind": "sketch_profiles", "value": {"sketch": "synthetic:model:sketch#layout", "profiles": [0]}})
     }
 
+    /// A second component's sketch drawn on a face of the first component's body reaches that
+    /// face, its shell and its region, but not the body. The slice must not carry that shell
+    /// along: a STEP restatement of the part counts a shell with no body as one more body.
+    #[test]
+    fn a_slice_drops_the_shell_of_a_body_another_component_owns() {
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let block_body = wire["geometry"]["bodies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let face = wire["geometry"]["faces"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut ring = wire["geometry"]["bodies"][0].clone();
+        ring["id"] = json!("synthetic:test:body#ring");
+        wire["geometry"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(ring);
+        wire["model"]["product_definitions"] = json!([
+            {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [block_body], "bom_properties": {}},
+            {"id": "f3d:model:component#ring", "kind": "part", "label": "Ring", "bodies": ["synthetic:test:body#ring"], "bom_properties": {}},
+        ]);
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..model
+        };
+        let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
+        // The sketch is only a row of the slicing document: the typed model has no such field.
+        document["model"]["product_definitions"][1]["sketches"] =
+            json!(["synthetic:test:sketch#on-block"]);
+        document["model"]["sketches"] =
+            json!([{"id": "synthetic:test:sketch#on-block", "face": face}]);
+        let ring = only(
+            &model,
+            &document,
+            &["synthetic:test:body#ring"],
+            HistoryOwner::Unknown,
+            "Ring".to_owned(),
+        )
+        .unwrap();
+        let geometry = &ring.ir.geometry;
+        assert_eq!(geometry.bodies.len(), 1);
+        assert!(geometry.regions.is_empty(), "{:?}", geometry.regions);
+        assert!(geometry.shells.is_empty());
+        assert!(geometry.faces.is_empty());
+        assert!(geometry.loops.is_empty());
+        assert!(geometry.coedges.is_empty());
+        let block = only(
+            &model,
+            &document,
+            &[block_body.as_str()],
+            HistoryOwner::Unknown,
+            "Block".to_owned(),
+        )
+        .unwrap();
+        assert_eq!(block.ir.geometry.faces.len(), 6);
+    }
+
     fn slice_repeated_sketch(model: &Model) -> Model {
         let wire = placed_document(model);
         only(
@@ -7469,6 +7563,50 @@ mod tests {
     }
 
     #[test]
+    fn joints_recover_an_unstored_holder_from_a_placed_descendant() {
+        for reverse in [false, true] {
+            let model = nested(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 0.0),
+                    placed(1, "block", inside(0), 24.0),
+                ])),
+            );
+            let mut assembly = local_components(&model).unwrap().unwrap().0;
+            let (a, b) = if reverse {
+                (vec![0, 0], vec![0])
+            } else {
+                (vec![0], vec![0, 0])
+            };
+            assembly.joints = vec![Joint {
+                as_built_group: false,
+                a,
+                b,
+                frame_a: IDENTITY,
+                frame_b: IDENTITY,
+                motion: Motion::Rigid,
+                flip: true,
+                suppressed: false,
+            }];
+            assembly.remember_placements();
+            let notes = place_by_joints_with(
+                &mut assembly,
+                &BTreeSet::from([vec![0, 0]]),
+                &BTreeSet::from([vec![0, 0]]),
+                &BTreeSet::from([vec![0]]),
+            );
+            assert!(notes.is_empty(), "{notes:?}");
+            for path in [vec![0], vec![0, 0]] {
+                assert!(near(
+                    &world_at(&assembly, &path).unwrap(),
+                    &at([24.0, 0.0, 0.0], 0.0)
+                ));
+            }
+            assert!(!assembly.joints[0].suppressed);
+        }
+    }
+
+    #[test]
     fn a_copy_held_by_its_own_joint_is_not_held_again_through_a_part_inside_it() {
         // A rigid group holding a frame placed twice, and a block inside that frame, to the
         // design: the frame's own joint holds it, and the block's joint, which could only hold
@@ -7647,6 +7785,7 @@ mod tests {
                 );
                 let mut assembly = local_components(&model).unwrap().unwrap().0;
                 let mut joint = Joint {
+                    as_built_group: false,
                     a: vec![0, 0],
                     b: vec![0, 1],
                     frame_a: at([7.0, 0.0, 0.0], 0.0),
@@ -7820,9 +7959,9 @@ mod tests {
     }
 
     #[test]
-    fn a_joint_carries_a_connected_holder_below_an_identity_organiser() {
+    fn a_joint_carries_a_connected_holder_below_an_identity_organizer() {
         // The inner holder has a stored local pose. Its two blocks are connected;
-        // the other block under the organiser has no connection to that holder.
+        // the other block under the organizer has no connection to that holder.
         let model = with_mid(nested(
             false,
             Some(json!([
@@ -7836,6 +7975,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            as_built_group: false,
             a,
             b,
             frame_a,
@@ -7885,6 +8025,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            as_built_group: false,
             a: vec![0, 0, 0],
             b: vec![1],
             frame_a: at([-50.0, 0.0, 0.0], 0.0),
@@ -7914,7 +8055,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unrelated_internal_joint_does_not_bind_an_identity_organiser() {
+    fn an_unrelated_internal_joint_does_not_bind_an_identity_organizer() {
         let model = nested(
             false,
             Some(json!([
@@ -7927,6 +8068,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            as_built_group: false,
             a,
             b,
             frame_a,
@@ -7972,6 +8114,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let to_root = |part, x| Joint {
+            as_built_group: false,
             a: vec![],
             b: part,
             frame_a: at([x, 0.0, 0.0], 0.0),
@@ -8017,6 +8160,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            as_built_group: false,
             a: vec![0, 0],
             b: vec![1],
             frame_a: IDENTITY,
@@ -8059,6 +8203,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                as_built_group: false,
                 a: vec![0],
                 b: vec![1],
                 frame_a: IDENTITY,
@@ -8125,6 +8270,7 @@ mod tests {
             };
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                as_built_group: false,
                 a: vec![1],
                 b: vec![0],
                 frame_a: IDENTITY,
@@ -8165,6 +8311,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let to_root = |part, x| Joint {
+                as_built_group: false,
                 a: vec![],
                 b: part,
                 frame_a: at([x, 0.0, 0.0], 0.0),
@@ -8209,6 +8356,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let rigid = |a, b, frame_a| Joint {
+                as_built_group: false,
                 a,
                 b,
                 frame_a,
@@ -8364,7 +8512,7 @@ mod tests {
     #[test]
     fn joints_that_place_the_parts_of_a_holder_apart_do_not_move_the_holder() {
         // An identity holder whose two blocks are each joined to the origin at a place of its
-        // own: the holder is an organiser, so each joint places its block and the holder stays.
+        // own: the holder is an organizer, so each joint places its block and the holder stays.
         let mut holder = placed(0, "frame", root(), 0.0);
         holder["native_ref"] = json!("f3d:xref:reference#0");
         let model = nested(
@@ -8530,6 +8678,37 @@ mod tests {
     fn posed_child(mut row: Value, native: &str) -> Value {
         row["native_ref"] = json!(native);
         row
+    }
+
+    #[test]
+    fn as_built_rigid_group_reframes_holder_without_moving_descendants() {
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 2.0),
+                placed(1, "mid", inside(0), 5.0),
+                placed(2, "block", inside(1), 3.0),
+            ])),
+        );
+        let mut assembly = local_components(&model).unwrap().unwrap().0;
+        let child = world_at(&assembly, &[0, 0]).unwrap();
+        let descendant = world_at(&assembly, &[0, 0, 0]).unwrap();
+        let frame = at([17.0, 11.0, 4.0], 0.7);
+        assembly.joints = vec![Joint {
+            as_built_group: true,
+            a: vec![],
+            b: vec![0],
+            frame_a: frame,
+            frame_b: IDENTITY,
+            suppressed: false,
+            motion: Motion::Rigid,
+            flip: true,
+        }];
+        let notes = place_by_joints(&mut assembly, &BTreeSet::new());
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(near(&world_at(&assembly, &[0]).unwrap(), &frame));
+        assert!(near(&world_at(&assembly, &[0, 0]).unwrap(), &child));
+        assert!(near(&world_at(&assembly, &[0, 0, 0]).unwrap(), &descendant));
     }
 
     #[test]

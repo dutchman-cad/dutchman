@@ -1,7 +1,7 @@
 //! Readers of the design layer's JSON wire form.
 //!
 //! A tagged value is `{"kind": name, "value": payload}`; a unit variant has no payload. A
-//! dimension is a tagged literal or a parameter binding. Lengths are millimetres and angles
+//! dimension is a tagged literal or a parameter binding. Lengths are millimeters and angles
 //! radians, as in the legacy rows.
 
 use serde_json::{json, Value};
@@ -28,6 +28,20 @@ pub(super) fn kind(value: &Value) -> Option<&str> {
 /// The payload of a tagged value, null for a unit variant.
 pub(super) fn payload(value: &Value) -> &Value {
     value.get("value").unwrap_or(&Value::Null)
+}
+
+/// Whether a selection anchor is the consumer's input state: `input`, or the state right after
+/// `input_after`, the feature the stored input state follows. Any other anchor is not.
+pub(super) fn at_input(at: &Value, input_after: Option<&str>) -> bool {
+    at == &json!({"kind":"input"})
+        || input_after.is_some_and(|feature| {
+            at == &json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature}}})
+        })
+}
+
+/// The feature a stored input state follows, when it states one.
+pub(super) fn state_input_after(state: &Value) -> Option<&str> {
+    state.get("input_after").and_then(Value::as_str)
 }
 
 /// The kind and id of a container member.

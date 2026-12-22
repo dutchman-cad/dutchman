@@ -37,7 +37,8 @@ pub fn state_after(model: &Model, feature: &str) -> Result<Option<Model>, String
     }
     let state = model
         .ir
-        .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
+        .evaluation_resolver()
+        .resolve(&evaluation.id, &ResourceLimits::default())
         .map_err(|error| error.to_string())?;
     if !state.poses().is_empty() {
         return Err("its stored result moves component placements".to_owned());
@@ -115,10 +116,11 @@ pub(crate) fn carry(
             continue;
         }
         let mut carried = evaluation.clone();
-        if let (EvaluationStatus::Current, Some(content)) =
-            (evaluation.status, &mut carried.content)
-        {
-            match source.resolved_evaluation_state(&evaluation.id, &ResourceLimits::default()) {
+        if let (EvaluationStatus::Current, Some(content)) = (evaluation.status, &mut carried.content) {
+            match source
+                .evaluation_resolver()
+                .resolve(&evaluation.id, &ResourceLimits::default())
+            {
                 Ok(state) => {
                     let mut whole = holding(source, String::new());
                     whole.ir.geometry.clone_from(state.records());

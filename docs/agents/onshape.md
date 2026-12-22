@@ -36,7 +36,7 @@ docs work (#897) are Dutchman's.
    beside them. Never commit a bundle fetched from a real document unless its owner published it
    under CC0.
 6. **Spend few API calls.** Onshape counts API calls per year (2,500 on Free and Standard). Test
-   fetch code against the mock HTTP client in `crates/dutchman/tests/onshape.rs`; fetch from Onshape
+   fetch code against the mock HTTP client in `crates/dutchman/tests/all/onshape.rs`; fetch from Onshape
    only for a final check, and put the number of calls spent in the pull request.
 7. **Open the pull request.** Docs for the change (`docs/onshape.md`), a `changelog.d/` fragment,
    "Part of #891" and "Closes #N" in the description.
@@ -105,7 +105,7 @@ field. Whole-boundary projection recovers traversal from connected geometry and
 hole membership; direction flags belong only to the projected model view.
 
 Synthetic snapshot responses must include the tables emitted by `snapshot.fs`:
-`entityIds`, `entities`, `createdBy`, `variables`, and `sketchPlanes`, along with
+`entityIds`, `entities`, `featureCreations`, `variables`, and `sketchPlanes`, along with
 `schemaVersion`. Empty tables are explicit; missing tables test snapshot refusal.
 Keep these mocks on public offline conversion, including incomplete-plane cases.
 
@@ -145,3 +145,9 @@ Shared writer loft fixtures can state a direct region reference or wrap it as a
 profile (optionally planar). Preserve the reference tag while translating both
 forms: selected regions must not become whole-sketch picks. Native sweep refusal
 tests assert the typed selection diagnostic, retaining the blocked-feature checks.
+
+Established-reader replay fixtures call `read_onshape_in_tree` explicitly: a successful
+codec read may retain native variable operations or omit historical hole topology.
+Public-route admission tests remain separate. Typed thin-wall writer fixtures translate
+edited model rows into a complete design timeline and discard the native history cache
+before changing the typed output; a lone extrusion row is not a complete sketch history.
