@@ -665,7 +665,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
                 return Err(if by_plane {
                     "its \"Extend Splitting Tool\" setting is not supported yet: it is not simply on or off; set it to one of the two in Fusion and convert again"
                 } else {
-                    "splitting by anything but a plane with an \"Extend Splitting Tool\" setting is not supported yet; split by a construction plane in Fusion and convert again"
+                    "an \"Extend Splitting Tool\" setting stated apart from a splitting tool that is not a plane is not supported yet; split by a construction plane in Fusion and convert again"
                 }
                 .into());
             }
@@ -807,9 +807,30 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             );
         }
     } else if extend {
-        return Err("body split extension is not supported yet".into());
+        match tool_kind {
+            // An extended flat face cuts along its whole plane, so the writer splits by it.
+            "face" | "native" => {
+                if let Some(fields) = mapped.as_object_mut() {
+                    fields.insert("extend".into(), json!(true));
+                }
+            }
+            // A datum plane has no end, so extending it changes nothing.
+            "feature_result" => {}
+            "body" => return Err(extension_refused("a surface body")),
+            "sketch" => return Err(extension_refused("sketch curves")),
+            _ => return Err(extension_refused("this tool")),
+        }
+        // As for a plane tool: a trim states no kept pieces.
+        if pieces.is_none() {
+            return Err("which pieces its split keeps is not read".into());
+        }
     }
     Ok(json!({"kind":label,"value":mapped}))
+}
+
+/// Why a body split by `tool` with "Extend Splitting Tool" on stops.
+fn extension_refused(tool: &str) -> String {
+    format!("splitting a body by {tool} with \"Extend Splitting Tool\" on is not supported yet, only by planes and flat faces; the final shape is kept")
 }
 
 /// Fusion's "Extend Splitting Tool", as cadmpeg names it.

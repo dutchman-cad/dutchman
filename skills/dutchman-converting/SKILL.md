@@ -900,11 +900,14 @@ Fusion Split Body keeps editable history when its tool is one whole construction
 plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
 no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
 source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
-too: their plane extends through the target body. In Fusion this needs "Extend Splitting Tool"
-off, and SolidCraft has to confirm the history unless two stored pieces with flat sides show that
-the faces reach across the body. With the setting on, a split by anything but a plane stops with a named
-reason for now, and so does a split by a surface body or a sketch, a trim, or a split whose kept
-pieces the source doesn't state. Curved or noncoplanar tools, incomplete input selections, and
+too: their plane extends through the target body. With "Extend Splitting Tool"
+off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
+the faces reach across the body. With the setting on, a Split Body by flat
+faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
+it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
+as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
+body or a sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
+yet. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original
 geometry.
 A body kept only earlier in the timeline is imported from the source's history body before

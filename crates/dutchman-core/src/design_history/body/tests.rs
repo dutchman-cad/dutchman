@@ -270,7 +270,7 @@ fn a_split_that_states_anything_else_is_refused_by_name() {
     let why = refusal(&|split| split["mode"]["method"] = method.clone());
     assert!(why.contains("split method"), "{why}");
 
-    // Other tools end somewhere, so the same setting would change their result.
+    // cadmpeg states the setting of any other tool beside the tool, never here.
     let mut operation = split_by_a_face("body", "bodies", "off");
     operation["value"]["source_settings"] =
         fusion_split("body", "bodies", datum_target(), true)["value"]["source_settings"].clone();
@@ -338,12 +338,6 @@ fn every_tool_may_keep_all_pieces_and_a_body_split_needs_no_method() {
         );
     }
 
-    // An extended tool can cut a body where the tool itself ends before.
-    let extended = split_by_a_face("body", "bodies", "extended");
-    assert_eq!(
-        normalize(&extended).unwrap_err(),
-        "body split extension is not supported yet"
-    );
     let mut unread = split_by_a_face("body", "bodies", "off");
     unread["value"]["mode"]["tools"]
         .as_object_mut()
@@ -364,6 +358,47 @@ fn every_tool_may_keep_all_pieces_and_a_body_split_needs_no_method() {
     for operation in [faces, projected] {
         assert!(normalize(&operation).unwrap_err().contains("split method"));
     }
+}
+
+#[test]
+fn an_extended_tool_of_a_body_split_is_a_face_or_a_plane() {
+    let row = normalize(&split_by_a_face("body", "bodies", "extended")).unwrap();
+    assert_eq!(row["value"]["extend"], true);
+    let off = normalize(&split_by_a_face("body", "bodies", "off")).unwrap();
+    assert!(off["value"].get("extend").is_none());
+
+    let picking = |target: Value| {
+        let mut operation = split_by_a_face("body", "bodies", "extended");
+        operation["value"]["mode"]["tools"]["tools"]["picks"]["value"] =
+            json!([{"target": target}]);
+        normalize(&operation)
+    };
+    // A datum plane has no end.
+    let row =
+        picking(json!({"kind":"feature_result","value":"test:design:feature#plane"})).unwrap();
+    assert_eq!(row["value"]["tool"]["kind"], "plane");
+    assert!(row["value"].get("extend").is_none());
+    let sketch = picking(json!({"kind":"sketch","value":"test:model:sketch#1"})).unwrap_err();
+    assert!(sketch.contains("by sketch curves"), "{sketch}");
+    let mut surface = split_by_a_face("body", "bodies", "extended");
+    surface["value"]["mode"]["tools"]["tools"]["picks"]["value"] = json!([{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:tool#1"}]}]);
+    let surface = normalize(&surface).unwrap_err();
+    assert!(surface.contains("by a surface body"), "{surface}");
+    for why in [sketch, surface] {
+        assert!(why.contains("the final shape is kept"), "{why}");
+    }
+
+    // With a method but no kept pieces, as for a plane tool, the kept side is not known.
+    let mut unstated = split_by_a_face("body", "bodies", "extended");
+    let mode = unstated["value"]["mode"].as_object_mut().unwrap();
+    mode.remove("kept");
+    mode.insert("method".into(), json!({"kind":"intersect"}));
+    assert_eq!(
+        normalize(&unstated).unwrap_err(),
+        "which pieces its split keeps is not read"
+    );
 }
 
 #[test]

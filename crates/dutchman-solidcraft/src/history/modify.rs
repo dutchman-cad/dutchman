@@ -1321,6 +1321,8 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         })
         .unwrap_or_else(|| target.clone());
     let tool = definition.get("tool").unwrap_or(&Value::Null);
+    // The source states this only for a face tool whose "Extend Splitting Tool" is on.
+    let extend = definition.get("extend").and_then(Value::as_bool) == Some(true);
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
         Some("plane") => plane_tool(tool, ctx, "splitting plane")?,
         Some("faces") => face_tool(
@@ -1328,7 +1330,14 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
             tool.get("value").unwrap_or(&Value::Null),
             ctx,
             "a body",
-        )?,
+        )
+        .map_err(|why| {
+            if extend {
+                format!("{why}; with \"Extend Splitting Tool\" on, only flat faces on one plane are supported; the final shape is kept")
+            } else {
+                why
+            }
+        })?,
         _ => return Err("its splitting tool is not resolved".to_owned()),
     };
     let mut outputs: Vec<String> = source
@@ -1406,16 +1415,16 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         (kept, cut, normal)
     };
     let plane = plane(origin, normal)?;
-    // A face cuts only as far as it reaches, and its plane cuts the whole body. Two unchanged
-    // pieces with flat sides, one on each side of the plane, show that both cut alike; otherwise
-    // SolidCraft has to confirm the result.
+    // An extended flat face cuts along its whole plane. One that is not extended cuts only as
+    // far as it reaches: two unchanged pieces with flat sides, one on each side of the plane,
+    // show that it cut as the plane does; otherwise SolidCraft has to confirm the result.
     let by_faces = tool.get("kind").and_then(Value::as_str) == Some("faces");
     let apart = pieces == 2
         && made == 2
         && kept.is_some()
         && cut.is_some()
         && outputs.iter().all(|body| flat_sided(ctx, body));
-    if all && by_faces && !apart {
+    if all && by_faces && !extend && !apart {
         ctx.topological_replay_required = true;
     }
     // Only one piece can be named, so which it is has to be sure.
@@ -1856,6 +1865,80 @@ mod tests {
         // A plane has no end, and a source that states no pieces keeps its outcome.
         assert!(!replay("plane", json!("all"), across));
         assert!(!replay("faces", Value::Null, across));
+    }
+
+    #[test]
+    fn an_extended_flat_face_splits_along_its_plane_whatever_the_pieces() {
+        let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        // A square tool face on x = 15 that ends at y = 10; the pieces reach y = 30.
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let edges: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(n, (a, b))| {
+                json!({"edge": format!("e{n}"), "faces": ["tool"], "supports": [],
+                    "start": at(15.0, a.0, a.1), "end": at(15.0, b.0, b.1),
+                    "interior": at(15.0, (a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
+                    "tangent": at(0.0, (b.0 - a.0) / 10.0, (b.1 - a.1) / 10.0)})
+            })
+            .collect();
+        let geometry = |kind: &str| json!({"id": kind, "geometry": {"value": {"kind": kind}}});
+        // Each result body has one face of the kind `side` and two vertices, at its X ends.
+        let split_with = |pieces: &[(&str, [f64; 2])], side: &str, extend: bool| {
+            let mut model = json!({"bodies": [], "regions": [], "vertices": [], "points": [],
+                "faces": [{"id": "flat", "surface": "plane"}, {"id": "round", "surface": "cylinder"}],
+                "surfaces": [geometry("plane"), geometry("cylinder")],
+                "feature_input_topologies": [{"id": "s", "input_of": "split",
+                    "faces": ["tool"], "edge_geometry": edges}]});
+            for (id, ends) in pieces {
+                let mut held = vec![json!(side)];
+                for (n, x) in ends.iter().enumerate() {
+                    let (vertex, point) = (format!("{id}-v{n}"), format!("{id}-p{n}"));
+                    for (arena, row) in [
+                        ("vertices", json!({"id": vertex, "point": point})),
+                        (
+                            "points",
+                            json!({"id": point, "position": at(*x, 30.0, 0.0)}),
+                        ),
+                    ] {
+                        model[arena].as_array_mut().unwrap().push(row);
+                    }
+                    held.push(json!(vertex));
+                }
+                let row = json!({"id": id, "name": id, "regions": held});
+                model["bodies"].as_array_mut().unwrap().push(row);
+            }
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_40_0;
+            ctx.named_bodies.push(("before".into(), "Base".into()));
+            let definition = json!({"pieces": "all", "extend": extend,
+                "targets": {"kind": "bodies", "value": ["before"]},
+                "tool": {"kind": "faces", "value": {"kind": "historical",
+                    "value": {"state": "s", "faces": ["tool"]}}}});
+            let outputs: Vec<&str> = pieces.iter().map(|(id, _)| *id).collect();
+            let source = json!({"id": "split", "outputs": outputs});
+            let out = split(&source, &definition, &mut ctx).unwrap();
+            assert_eq!(out["plane"]["plane"]["origin"][0], json!(15.0));
+            ctx.topological_replay_required
+        };
+        // The face ends short of two plain pieces.
+        let two = [("front", [15.0, 20.0]), ("behind", [10.0, 15.0])];
+        assert!(!split_with(&two, "flat", true));
+        // Two posts cut off a base: three pieces.
+        let posts = [
+            ("left", [15.0, 20.0]),
+            ("right", [15.0, 25.0]),
+            ("base", [10.0, 15.0]),
+        ];
+        assert!(!split_with(&posts, "flat", true));
+        // A curved piece, and one the plane leaves on both sides of itself.
+        assert!(!split_with(&two, "round", true));
+        let across = [("front", [15.0, 20.0]), ("behind", [10.0, 20.0])];
+        assert!(!split_with(&across, "flat", true));
+        // Not extended, the face may have cut less than its plane: SolidCraft has to confirm.
+        assert!(split_with(&across, "flat", false));
+        assert!(split_with(&posts, "flat", false));
     }
 
     #[test]

@@ -16628,6 +16628,89 @@ fn a_fusion_face_split_by_a_construction_plane_keeps_its_history() {
     assert_eq!(splits[0]["faces"].as_array().unwrap().len(), 1);
 }
 
+/// A box split at x = 15 by a face of a second box, with the tool extended, keeps "Base" on
+/// the far side.
+fn assert_extended_split_at_15(file: &str, tool: f64) {
+    let splits = fusion_splits(
+        file,
+        "split",
+        &[
+            (Some("Base"), 7500.0, 15.0),
+            (None, 4500.0, 0.0),
+            (Some("Tool"), tool, 15.0),
+        ],
+        6,
+    );
+    assert_split_of(&splits[0], "Base");
+    let (origin, normal) = split_plane(&splits[0]);
+    assert!((origin[0] - 15.0).abs() < 1e-9, "{origin:?}");
+    assert!((normal[0] - 1.0).abs() < 1e-9, "{normal:?}");
+}
+
+#[test]
+fn a_fusion_body_split_by_an_extended_face_that_reaches_past_it_keeps_its_history() {
+    let _integration_test = crate::parallel_test();
+    assert_extended_split_at_15("fusion_split_extended_reaches.f3d", 8000.0);
+}
+
+#[test]
+fn a_fusion_body_split_by_an_extended_face_that_is_too_short_keeps_its_history() {
+    let _integration_test = crate::parallel_test();
+    assert_extended_split_at_15("fusion_split_extended_short.f3d", 4000.0);
+}
+
+#[test]
+fn a_fusion_split_by_an_extended_face_over_one_post_cuts_both() {
+    let _integration_test = crate::parallel_test();
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/fusion_split_extended_two_posts.f3d");
+    let mut report = Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::FusionArchive, &input, &mut report).unwrap();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0));
+    let (document, report) = convert_reporting(&model, &writer, report);
+    let splits: Vec<&Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "split")
+        .collect();
+    assert_eq!(splits.len(), 1, "{}", history_line(&report));
+    let (origin, normal) = split_plane(splits[0]);
+    assert!((origin[2] - 20.0).abs() < 1e-9, "{origin:?}");
+    assert!((normal[2].abs() - 1.0).abs() < 1e-9, "{normal:?}");
+    if let Some(cli) = two_sided_split_cli() {
+        let checked = writer.verification(Verification::With(cli.clone()));
+        let (bytes, report) = written_with(&model, &checked);
+        assert_eq!(
+            report.outcome().unwrap().check,
+            Check::Verified,
+            "{}",
+            history_line(&report)
+        );
+        let result = evaluated(&cli, &bytes);
+        let got = result["bodies"].as_array().unwrap();
+        assert_eq!(got.len(), 4, "{result}");
+        // Both posts, the plate, and the tool box, by volume and lowest X.
+        for (volume, low) in [
+            (1000.0, 5.0),
+            (1000.0, 30.0),
+            (14000.0, 0.0),
+            (4000.0, -5.0),
+        ] {
+            let near = |value: &Value, want: f64| (value.as_f64().unwrap() - want).abs() < 1e-3;
+            assert!(
+                got.iter()
+                    .any(|body| near(&body["volume_mm3"], volume)
+                        && near(&body["bbox"]["min"][0], low)),
+                "{volume} mm³ at {low}: {result}"
+            );
+        }
+    }
+}
+
 /// The split cube whose tool is one face of the input topology: a square on the plane x = 5
 /// (`lift` raises one corner off it, so the face is not flat), or `selection` instead.
 fn split_by_face(lift: f64, selection: Option<Value>) -> Model {
