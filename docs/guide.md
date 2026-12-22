@@ -998,6 +998,11 @@ point-to-point motion, and copied body result identities remain blockers. Bodies
 available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
 
+An axial historical cylinder end may be reported as a blind distance from a matching
+stored result cap. This preserves the recorded depth rather than retaining the curved
+face dependency. Missing or ambiguous cap evidence keeps the named refusal; both the
+input cylinder and the reduced result require replay verification (see [History](history.md)).
+
 [Feature history and the SolidCraft check](history.md)
 
 Cosmetic thread conflicts name the designation's nominal diameter and pitch alongside the
