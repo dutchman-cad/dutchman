@@ -164,7 +164,8 @@ pub(crate) fn running_file(
         Stage::Map => Text::ProgressStageBuilding,
         Stage::Write => Text::ProgressStageWriting,
     };
-    let mut line = format!("{name}: {}", i18n::text(locale, stage));
+    let colon = i18n::colon(locale);
+    let mut line = format!("{name}{colon}{}", i18n::text(locale, stage));
     if others == 1 {
         line = i18n::format(locale, Text::ProgressOtherFile, &[("line", &line)]);
     } else if others > 1 {
