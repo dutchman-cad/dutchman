@@ -3269,3 +3269,7 @@ Fragment split-count failures use the existing feature `reason` field. The reaso
 names the sketch and the curve's one-based position in its decoded entity list,
 then states the expected and found split-point counts. Internal curve identifiers
 and archive paths are omitted. No report fields are added.
+
+Assembly feature totals retain projected source steps that no part reports. These steps
+have `status: "blocked"`, no output ids, and a reason explaining that part ownership
+or output could not be proven. Their presence prevents a complete-history verdict.
