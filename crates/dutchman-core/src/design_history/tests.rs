@@ -4483,10 +4483,12 @@ fn a_native_region_profile_uses_its_explicit_earlier_sketch_boundary() {
     let (projected, written) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
     assert_eq!(written.unprojected, 0);
     let profile = &operation(&projected["features"][1])["value"]["profile"]["value"];
-    // A whole loop without holes is that profile of the sketch, as for a direct region pick.
-    assert_eq!(profile["kind"], "sketch_profiles");
+    assert_eq!(profile["kind"], "sketch_regions");
     assert_eq!(profile["value"]["sketch"], sketch_id(1));
-    assert_eq!(profile["value"]["profiles"], json!([0]));
+    assert_eq!(profile["value"]["regions"].as_array().unwrap().len(), 1);
+    let region = &profile["value"]["regions"][0];
+    assert_eq!(region["kind"], "trimmed");
+    assert_eq!(region["outer_boundary"].as_array().unwrap().len(), 4);
     assert_eq!(
         projected["features"][1]["dependencies"],
         json!([feature_id(1)])
@@ -4581,4 +4583,96 @@ fn a_native_region_can_carry_a_complete_reference_sketch() {
         projected["features"][1]["dependencies"],
         json!([projected["features"][0]["id"]])
     );
+}
+
+#[test]
+fn a_native_resolution_leaves_the_sketch_profile_list_to_its_other_consumers() {
+    let ir = design_only(
+        vec![
+            feature(1, "Layout", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Ring", extrude(1, Some(blind(2.0)), new_body())),
+            feature(3, "Pin", extrude(1, Some(blind(3.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    let circle = |id: &str, radius: f64| {
+        json!({"id":id,"sketch":sketch_id(1),"construction":false,"definition":{"kind":"free",
+            "value":{"kind":"circle","value":{"center":{"u":0.0,"v":0.0},"radius":radius}}}})
+    };
+    design["sketch_entities"] = json!([circle("outer", 5.0), circle("inner", 2.0)]);
+    let whole = super::project_design(&ir, &design, &mut Report::default())
+        .unwrap()
+        .0;
+    assert_eq!(
+        whole["sketches"][0]["profiles"].as_array().unwrap().len(),
+        2
+    );
+    design["features"][2]["definition"]["operation"]["value"]["profile"] = json!({
+        "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native"},"resolved":[{"kind":"sketch_region",
+                "value":{"sketch":sketch_id(1),
+                    "region":{"outer":[{"entity":"inner"}],"holes":[]}}}]}]}});
+    let (projected, written) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    assert_eq!(
+        projected["sketches"][0]["profiles"],
+        whole["sketches"][0]["profiles"]
+    );
+}
+
+#[test]
+fn a_sketch_feature_naming_no_stated_sketch_says_it_cannot_be_read() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Layout",
+            json!({"kind":"sketch","value":sketch_id(1)}),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["features"][0]["definition"]["operation"]["value"] = json!(sketch_id(9));
+    let mut report = Report::default();
+    super::project_design(&ir, &design, &mut report).unwrap();
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("reading this sketch reference")));
+}
+
+#[test]
+fn a_curve_reference_back_to_a_component_does_not_decline_both_histories() {
+    let mut picked = extrude(1, Some(blind(1.0)), new_body());
+    picked["value"]["profile"]["picks"]["value"] = json!([{"target":{
+        "kind":"sketch_entity","value":"test:design:sketch-entity#10"}}]);
+    let ir = two_scopes(
+        vec![
+            feature(1, "Block", extrude(2, Some(blind(5.0)), new_body())),
+            feature(2, "Layout", picked),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        &[2],
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    assert!(super::project_design(&ir, &design, &mut Report::default()).is_some());
+}
+
+#[test]
+fn an_owned_sketch_stays_with_the_history_of_its_owner() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(2.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["sketches"][0]["component"] = json!("test:design:product-definition#9");
+    let (projected, _) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+    assert_eq!(owner(&projected["features"][0]), None);
 }

@@ -2201,6 +2201,8 @@ use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also selec
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
 
+## Profile sketch references
+
 Profile sketch references prefer exact identities, then a unique match after decoding one
 percent-encoding layer or removing a member qualifier. Two different member qualifiers never
 match each other. A complete reference sketch outside the timeline is carried once, before the

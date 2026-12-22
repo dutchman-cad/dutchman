@@ -871,6 +871,7 @@ impl Plan {
         // linked reference). Carry its stated content once, immediately before the
         // first consumer. Existing timeline carriers retain their input-state checks.
         let mut borrowed = BTreeSet::new();
+        let mut incomplete = BTreeSet::new();
         for consumer in &order.members {
             let Some(operation) = features
                 .get(consumer)
@@ -915,7 +916,7 @@ impl Plan {
                         _ => None,
                     };
                     let Some(sketch) = sketch else { continue };
-                    if sketch_features.contains_key(sketch) {
+                    if sketch_features.contains_key(sketch) || incomplete.contains(sketch) {
                         continue;
                     }
                     let complete = sketch_index.build(sketch).is_ok_and(|(row, entities, _)| {
@@ -924,6 +925,7 @@ impl Plan {
                             && sketch::unsolved_entities(&sketch_index, sketch).is_empty()
                     });
                     if !complete {
+                        incomplete.insert(sketch);
                         continue;
                     }
                     sketch_features.insert(sketch.to_owned(), synthetic(consumer, sketch));
@@ -1106,6 +1108,7 @@ impl Plan {
                     native_ref: None,
                     bound: Vec::new(),
                     owner: json::rows(&self.design, "sketches")
+                        .filter(|_| self.borrowed.contains(sketch))
                         .find(|row| text(row, "id") == Some(sketch))
                         .and_then(|row| {
                             text(row, "component").map(str::to_owned).or_else(|| {
@@ -1236,7 +1239,7 @@ impl Plan {
             }
             return;
         }
-        if let Some(sketch) = sketch_of(feature).and_then(|s| sketches.resolve(s)) {
+        if let Some(sketch) = sketch_of(feature).map(|s| sketches.resolve(s).unwrap_or(s)) {
             let built = match refusal {
                 Some(reason) => Err(reason),
                 None => {
