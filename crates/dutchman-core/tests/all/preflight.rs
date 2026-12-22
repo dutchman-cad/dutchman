@@ -36,6 +36,8 @@ fn fixtures_use_only_input_and_build_facts() {
         "freecad-1.1.4-N04/N04a.FCStd",
         "freecad-1.1.4-N04/N04b.FCStd",
         "freecad-1.1.4-P04/P04a.FCStd",
+        "fusion_sketch_3d_fixed.f3d",
+        "fusion_sketch_on_cylinder.f3d",
         "generated_unit_cube.f3d",
         "local_cubes.sldasm",
         "nested_cubes.sldasm",

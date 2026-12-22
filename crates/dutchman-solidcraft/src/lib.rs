@@ -626,6 +626,7 @@ impl SolidCraftWriter {
             )
         };
         self.plan_blends(&mut mapping);
+        mapping.withdraw_notes(&mut history_report);
         output_links::not_written(&mut mapping.features);
         let undecoded = no_decoded_history(&mapping.features);
         match mapping.result {
@@ -2798,6 +2799,7 @@ impl SolidCraftWriter {
                 None
             };
 
+            mapping.withdraw_notes(&mut history_report);
             report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
             let flat = |reason: String| Outcome {

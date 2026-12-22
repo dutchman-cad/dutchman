@@ -160,14 +160,12 @@ pub(crate) fn map(
         } else {
             "them; they do"
         };
-        report.push(
-            Severity::Info,
-            subject.clone(),
-            format!(
-                "{frozen} 3D sketch {what} made from model geometry kept where the source last \
-                 solved {after} not follow model changes"
-            ),
+        let note = format!(
+            "{frozen} 3D sketch {what} made from model geometry kept where the source last \
+             solved {after} not follow model changes"
         );
+        report.push(Severity::Info, subject.clone(), note.clone());
+        ctx.frozen_notes.insert(id, (subject.clone(), note));
     }
     if builder.splines > 0 {
         report.push(
@@ -312,6 +310,12 @@ fn entity_geometry(entity: &str, geometry: &Value, builder: &mut Builder) -> Res
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
             return Err(format!("source geometry \"{native}\" has no neutral form"));
+        }
+        "not_carried" => {
+            let why = geometry.get("why").and_then(Value::as_str);
+            return Err(why
+                .unwrap_or("its geometry is not supported yet")
+                .to_owned());
         }
         other => {
             return Err(format!(
