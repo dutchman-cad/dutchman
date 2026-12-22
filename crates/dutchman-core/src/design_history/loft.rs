@@ -169,9 +169,9 @@ impl Selections<'_> {
                 if picks.iter().any(|p| {
                     p.pointer("/target/value/region/holes")
                         .and_then(Value::as_array)
-                        .is_none()
+                        .is_none_or(|holes| !holes.is_empty())
                 }) {
-                    return Err("a loft region does not state which inner loops are holes; this selection is not supported yet".into());
+                    return Err("loft regions with holes are not supported yet".into());
                 }
                 if picks.iter().any(|p| {
                     p.pointer("/target/kind").and_then(Value::as_str) != Some("sketch_region")

@@ -764,22 +764,6 @@ impl<'a> StateIndex<'a> {
         evaluation.is_some_and(|evaluation| self.resolve(evaluation).is_some())
     }
 
-    /// The unique current state at the boundary immediately before a feature.
-    pub fn before(&self, feature: &str) -> Option<Topology> {
-        let place = self.outputs.places.get(feature)?;
-        let evaluation = self
-            .pinned_evaluations
-            .get(&place.before)
-            .copied()
-            .flatten()?;
-        if evaluation.scope != place.scope.definition
-            || evaluation.configuration != place.scope.active_configuration
-        {
-            return None;
-        }
-        Some(self.resolve(evaluation)?.records.as_ref().clone())
-    }
-
     /// The exact stored input evaluation projected to selection topology.
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)

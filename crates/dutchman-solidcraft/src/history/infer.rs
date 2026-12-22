@@ -663,7 +663,23 @@ fn regions(
         Err(why) => return Some(Err(why)),
     };
     let mut features = Vec::new();
-    for taken in region_boundaries(&loops, choices) {
+    let mut seen: Vec<Vec<usize>> = Vec::new();
+    for choice in choices {
+        // Under even-odd nesting a union of regions is the loops in an odd number of them.
+        let mut taken: Vec<usize> = Vec::new();
+        for region in choice.iter().filter_map(|&index| loops.get(index)) {
+            for &member in region {
+                if let Some(at) = taken.iter().position(|&loop_index| loop_index == member) {
+                    taken.remove(at);
+                } else {
+                    taken.push(member);
+                }
+            }
+        }
+        taken.sort_unstable();
+        if taken.is_empty() || taken.len() == count || seen.contains(&taken) {
+            continue;
+        }
         let mut candidate = feature.clone();
         let slot = candidate.pointer_mut(path)?;
         *slot = if let Some(recovered) = &recovered {
@@ -680,36 +696,10 @@ fn regions(
         } else {
             json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": taken}})
         };
+        seen.push(taken);
         features.push(candidate);
     }
     (!features.is_empty()).then_some(Ok(features))
-}
-
-// Select the boundary of a union under even-odd nesting, retaining complete
-// boundaries as distinct candidates from a whole-sketch selection.
-fn region_boundaries(loops: &[Vec<usize>], choices: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
-    let mut seen: Vec<Vec<usize>> = Vec::new();
-    for choice in choices {
-        // Under even-odd nesting a union of regions is the loops in an odd number of them.
-        let mut taken: Vec<usize> = Vec::new();
-        for region in choice.iter().filter_map(|&index| loops.get(index)) {
-            for &member in region {
-                if let Some(at) = taken.iter().position(|&loop_index| loop_index == member) {
-                    taken.remove(at);
-                } else {
-                    taken.push(member);
-                }
-            }
-        }
-        taken.sort_unstable();
-        // A complete boundary can select an annulus while the whole sketch
-        // also includes its inner disc. Measure both under the same source checks.
-        if taken.is_empty() || seen.contains(&taken) {
-            continue;
-        }
-        seen.push(taken);
-    }
-    seen
 }
 
 /// Every choice of `picks` (one or two) of `count` regions, or the reason when there are more
@@ -1221,21 +1211,6 @@ mod tests {
                 assert_eq!(result, Some(Err(work.reason())));
             }
         }
-    }
-
-    #[test]
-    fn annulus_inference_keeps_the_complete_boundary_and_the_inner_disc() {
-        // Two nested loops bound two different material regions.
-        let loops = vec![vec![0, 1], vec![1]];
-        assert_eq!(
-            super::region_boundaries(&loops, choices(2, 1).unwrap()),
-            vec![vec![0, 1], vec![1]]
-        );
-        // Selecting both material regions cancels the shared hole boundary.
-        assert_eq!(
-            super::region_boundaries(&loops, choices(2, 2).unwrap()),
-            vec![vec![0]]
-        );
     }
 
     #[test]
