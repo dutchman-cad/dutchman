@@ -64,7 +64,12 @@ fn row(feature: &Value) -> Result<Datum, String> {
         ) && (value
             == &json!({"kind":"bool","value":{"kind":"literal","value":true}})
             || value == &json!({"kind":"bool","value":{"kind":"literal","value":false}}));
-        if !provenance && !plane_link && !inventor_display {
+        let plane_method = key == "solidedge:plane-construction-kind"
+            && datum.pointer("/element/kind").and_then(Value::as_str) == Some("plane")
+            && datum
+                .pointer("/element/value/resolved")
+                .is_some_and(|v| !v.is_null());
+        if !provenance && !plane_link && !inventor_display && !plane_method {
             return Err(format!("datum native option {key} is not supported yet"));
         }
     }
@@ -434,6 +439,20 @@ pub(super) mod tests {
         };
         json!({"id":"p","name":"Offset","definition":{"operation":{"kind":"datum","value":{
             "element":{"kind":element,"value":value},"native_options":{},"source_settings":{}}}}})
+    }
+
+    #[test]
+    fn resolved_plane_keeps_placement_with_native_method() {
+        let mut wire = feature("plane", plane());
+        wire["definition"]["operation"]["value"]["native_options"] = json!({
+            "solidedge:plane-construction-kind":{"kind":"integer","value":{"kind":"literal","value":3}}
+        });
+        assert_eq!(
+            project(&wire).unwrap()["value"]["frame"]["origin"]["z"],
+            4.0
+        );
+        wire["definition"]["operation"]["value"]["element"]["value"]["resolved"] = Value::Null;
+        assert!(project(&wire).is_err());
     }
 
     fn plane() -> Value {

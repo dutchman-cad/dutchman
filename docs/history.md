@@ -1004,3 +1004,10 @@ Extrudes require blind, symmetric, or through-all limits. Intersections, thin ou
 sheet outputs, tapers, next limits, face limits, mixed selections, and sketches on
 different planes retain the original geometry with a reason. This is shared
 history projection and does not add native selection decoding.
+
+A plane limit with a complete resolved frame can use that frame even when it also
+records construction inputs or placement steps. The report then carries the Info code
+`design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.
+Configuration overrides still stop
+mapping. A resolved datum plane keeps its placement when a native option only names
+its construction method; the report notes that method.
