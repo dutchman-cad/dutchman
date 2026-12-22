@@ -751,18 +751,59 @@ fn map_split(
     Ok(b)
 }
 
-/// With just one body producer and no intervening operation, Through All cuts that
-/// body's geometry regardless of whether the source supplied a persistent body name.
+/// Prove that every written solid operation acts on the sole original seed.
+/// Datums are resolved separately and add no written timeline feature.
 fn sole_unnamed_seed(preceding: &[Value]) -> bool {
-    let mut producers = preceding
-        .iter()
-        .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"));
-    let Some(seed) = producers.next() else {
-        return false;
-    };
-    producers.next().is_none()
-        && seed.get("type").and_then(Value::as_str) == Some("extrude")
-        && seed.get("operation").and_then(Value::as_str) == Some("new_body")
+    let mut seeded = false;
+    for (index, feature) in preceding.iter().enumerate() {
+        match feature.get("type").and_then(Value::as_str) {
+            Some("sketch") => continue,
+            Some("extrude" | "revolve") => match feature.get("operation").and_then(Value::as_str) {
+                Some("new_body") if !seeded => seeded = true,
+                Some("join" | "cut" | "intersect") if seeded => {}
+                _ => return false,
+            },
+            Some("hole" | "fillet" | "chamfer") if seeded => {}
+            Some("pattern" | "mirror") if seeded => {
+                // Body patterns and patterns of a new-body feature add bodies.
+                if feature.get("bodies").is_some() {
+                    return false;
+                }
+                let Some(seeds) = feature.get("features").and_then(Value::as_array) else {
+                    return false;
+                };
+                if seeds.is_empty()
+                    || !seeds.iter().all(|seed| {
+                        let Some(name) = seed.as_str() else {
+                            return false;
+                        };
+                        let mut matches = preceding.iter().take(index).filter(|candidate| {
+                            candidate.get("name").and_then(Value::as_str) == Some(name)
+                        });
+                        let Some(candidate) = matches.next() else {
+                            return false;
+                        };
+                        matches.next().is_none() && repeat_preserves_body(candidate)
+                    })
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    seeded
+}
+
+fn repeat_preserves_body(feature: &Value) -> bool {
+    match feature.get("type").and_then(Value::as_str) {
+        Some("hole") => true,
+        Some("extrude" | "revolve") => matches!(
+            feature.get("operation").and_then(Value::as_str),
+            Some("join" | "cut")
+        ),
+        _ => false,
+    }
 }
 
 fn coincident_face_start(definition: &Value) -> bool {
@@ -1379,13 +1420,57 @@ mod tests {
     }
 
     #[test]
-    fn unnamed_seed_requires_one_unmodified_body_producer() {
-        let seed = json!({"type":"extrude", "operation":"new_body"});
-        let sketch = json!({"type":"sketch"});
-        assert!(sole_unnamed_seed(&[sketch.clone(), seed.clone(), sketch]));
-        assert!(!sole_unnamed_seed(&[]));
+    fn unnamed_seed_accepts_only_body_preserving_histories() {
+        let seed = json!({"type":"extrude", "operation":"new_body", "name":"Seed"});
+        let join = json!({"type":"extrude", "operation":"join", "name":"Join"});
+        let cut = json!({"type":"extrude", "operation":"cut", "name":"Cut"});
+        assert!(sole_unnamed_seed(&[
+            seed.clone(),
+            join.clone(),
+            cut.clone()
+        ]));
+        for kind in ["pattern", "mirror"] {
+            let repeat = json!({"type":kind, "features":["Cut"]});
+            assert!(sole_unnamed_seed(&[
+                seed.clone(),
+                cut.clone(),
+                repeat,
+                cut.clone()
+            ]));
+            assert!(!sole_unnamed_seed(&[
+                seed.clone(),
+                json!({"type":kind, "features":["Seed"]})
+            ]));
+            assert!(!sole_unnamed_seed(&[
+                seed.clone(),
+                cut.clone(),
+                json!({"type":kind, "features":["Cut"], "bodies":["Body"]})
+            ]));
+        }
+        for kind in ["fillet", "chamfer", "hole", "sketch"] {
+            assert!(sole_unnamed_seed(&[
+                seed.clone(),
+                json!({"type":kind}),
+                cut.clone()
+            ]));
+        }
+        assert!(sole_unnamed_seed(&[
+            json!({"type":"revolve", "operation":"new_body"}),
+            join.clone()
+        ]));
+        assert!(!sole_unnamed_seed(&[join, seed.clone()]));
         assert!(!sole_unnamed_seed(&[seed.clone(), seed.clone()]));
-        assert!(!sole_unnamed_seed(&[seed, json!({"type":"remove"})]));
+        for kind in [
+            "unknown",
+            "remove",
+            "move",
+            "copy",
+            "import",
+            "surface_extrude",
+        ] {
+            assert!(!sole_unnamed_seed(&[seed.clone(), json!({"type":kind})]));
+        }
+        assert!(!sole_unnamed_seed(&[]));
     }
 
     #[test]
