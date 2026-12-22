@@ -56,7 +56,7 @@ fn extrude(n: usize) -> Value {
 
 /// A cube at the origin, a second one whose sketch puts it at x = 50 mm, and a step Dutchman
 /// doesn't map. The design stores the second cube at `stored`.
-fn design(stored: f64) -> Model {
+fn design(stored: f64, states: &[usize]) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
     let mut model =
@@ -136,10 +136,17 @@ fn design(stored: f64) -> Model {
     ]);
     design["sketches"] = json!(sketches);
     design["sketch_entities"] = json!(entities);
-    design["evaluations"] = json!([
-        state(1, &first, json!({"kind": "empty"})),
-        state(2, &nothing, json!({"kind": "current", "value": at(3)})),
-    ]);
+    design["evaluations"] = [
+        (1, state(1, &first, json!({"kind": "empty"}))),
+        (
+            2,
+            state(2, &nothing, json!({"kind": "current", "value": at(3)})),
+        ),
+    ]
+    .into_iter()
+    .filter(|(n, _)| states.contains(n))
+    .map(|(_, state)| state)
+    .collect();
     let source = model.ir.source.clone();
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model.ir.source = source;
@@ -190,7 +197,7 @@ impl SolidCraftEvaluator for Cubes {
 fn converted(stored: f64, writer: &SolidCraftWriter) -> (Vec<String>, Option<String>) {
     let mut report = Report::default();
     writer
-        .write(&design(stored), &mut Vec::new(), &mut report)
+        .write(&design(stored, &[1, 2]), &mut Vec::new(), &mut report)
         .unwrap();
     let outcome = report.outcome().unwrap();
     let named = |name: &str| {
@@ -222,6 +229,32 @@ fn assert_displaced_step_stops(writer: impl Fn(f64) -> SolidCraftWriter) {
             && why.contains("box is 50.0 mm off"),
         "{why}"
     );
+}
+
+#[test]
+fn only_a_step_that_was_compared_loses_its_unchecked_mark() {
+    let _integration_test = crate::parallel_test();
+    for (states, marked) in [
+        (&[1, 2][..], &[][..]),
+        (&[1], &["Second"]),
+        (&[2], &["First"]),
+        (&[], &["First", "Second"]),
+    ] {
+        let mut report = Report::default();
+        SolidCraftWriter::new()
+            .evaluator(Arc::new(Cubes { stored: 50.0 }))
+            .write(&design(50.0, states), &mut Vec::new(), &mut report)
+            .unwrap();
+        let unchecked: Vec<&str> = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .filter(|feature| feature.body_unchecked)
+            .filter_map(|feature| feature.name.as_deref())
+            .collect();
+        assert_eq!(unchecked, marked, "states after {states:?}");
+    }
 }
 
 #[test]

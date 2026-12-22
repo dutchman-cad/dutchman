@@ -870,3 +870,30 @@ fn a_result_agrees_with_a_stored_state_in_box_volume_and_number() {
     assert!(!agrees(&[lighter]));
     assert!(!agrees(&[cube, cube]));
 }
+
+#[test]
+fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
+    let history = history::History {
+        features: [1, 2, 3].map(|id| json!({"id": id})).into(),
+        // The fourth feature was cut off.
+        sources: [(1, 10), (2, 11), (3, 12), (4, 13)].into(),
+        ..Default::default()
+    };
+    let walk = StateWalk {
+        stop: None,
+        confirmed: [10, 13].into(),
+        unsure: vec![(12, "Mirror".to_owned()), (13, "Cut off".to_owned())],
+    };
+    for (walk, end, confirmed) in [
+        (Some(&walk), false, vec![10]),
+        // The bodies at the end agree: only the step that differs from its own state is left.
+        (Some(&walk), true, vec![10, 11]),
+        (None, true, vec![10, 11, 12]),
+        (None, false, vec![]),
+    ] {
+        let compared = Compared::of(&history, walk, end);
+        assert_eq!(compared.confirmed, confirmed.into_iter().collect());
+        let unsure: &[&str] = if walk.is_some() { &["Mirror"] } else { &[] };
+        assert_eq!(compared.unsure, unsure);
+    }
+}

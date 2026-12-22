@@ -183,7 +183,8 @@ A step that differs stops the history after the last step that was compared and 
 When only the whole replay differs, the history stops after the last confirmed step.
 A later step that agrees doesn't excuse it: a wrong depth can be trimmed away and still be wrong.
 Fusion can store a pattern, a mirror, or an import of several bodies without its last changes, so
-a difference there counts only if the next step compared differs too. A stored volume whose own
+a difference there counts only if the next step compared differs too. Otherwise the step stays,
+marked `body_unchecked`, and the reason states the measured difference. A stored volume whose own
 error is above 1e-4 can show a difference but can't confirm a shape.
 
 The stored states of a design are measured once, the first time a partial history or an

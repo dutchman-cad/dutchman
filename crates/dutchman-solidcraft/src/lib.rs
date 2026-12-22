@@ -1238,8 +1238,8 @@ impl SolidCraftWriter {
         }
     }
 
-    /// Keeps the prefix before SolidCraft's first error or a measured geometry difference.
-    /// Replaying successfully cannot establish that a differing body is correct.
+    /// Keeps the prefix before SolidCraft's first error or a measured geometry difference,
+    /// and says which kept features nothing compared with the source.
     fn partial(
         &self,
         model: &Model,
@@ -1248,6 +1248,49 @@ impl SolidCraftWriter {
         why: Option<String>,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<Check, Error> {
+        let mut compared = Compared::default();
+        let check =
+            self.partial_prefix(model, mapping, step, why, report, progress, &mut compared)?;
+        let Check::Partial(message) = check else {
+            return Ok(check);
+        };
+        let unchecked = history::mark_unchecked(mapping, &compared.confirmed);
+        let message = compared.unsure.iter().fold(message, |message, why| {
+            format!(
+                "{message}; {why}, but the state the source stores there can lack its last changes"
+            )
+        });
+        Ok(Check::Partial(match unchecked {
+            // Said only here: a count of 0 without a comparison proves nothing.
+            0 if !compared.confirmed.is_empty() => format!(
+                "{message}; the bodies they make match the ones the original stores at that point"
+            ),
+            0 => message,
+            1 => format!(
+                "{message}; the position and shape of 1 rebuilt feature could not be confirmed \
+                 against the original"
+            ),
+            n => format!(
+                "{message}; the position and shape of {n} rebuilt features could not be \
+                 confirmed against the original"
+            ),
+        }))
+    }
+
+    /// [`Self::partial`]'s check. `compared` takes the source rows whose bodies were measured
+    /// against the source's: each step that matches the state stored after it, and all kept ones
+    /// when every body they make matches the ones stored at that point. Replaying successfully cannot establish that a differing body is correct.
+    #[allow(clippy::too_many_arguments)]
+    fn partial_prefix(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        why: Option<String>,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        compared: &mut Compared,
     ) -> Result<Check, Error> {
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
         let mut checkpoint_verified = false;
@@ -1394,6 +1437,14 @@ impl SolidCraftWriter {
                     // A whole-sketch profile of several stays only when the source's bodies
                     // at this point are known and the replay holds them.
                     let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
+                    // A body without a center or box was not compared: that proves nothing.
+                    let measured = confirmed
+                        && stored.is_some_and(|stored| !stored.is_empty())
+                        && bodies.as_ref().is_some_and(|bodies| {
+                            bodies
+                                .iter()
+                                .all(|body| body.center.is_some() && body.size.is_some())
+                        });
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material.
@@ -1478,6 +1529,9 @@ impl SolidCraftWriter {
                         history.replayed_bodies = names;
                         history.rest_from = rest;
                     }
+                    if let Ok(history) = &mapping.result {
+                        *compared = Compared::of(history, walked.as_ref(), measured);
+                    }
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
@@ -1539,6 +1593,18 @@ impl SolidCraftWriter {
             row.and_then(|row| history.stored_states.get(row))
                 .is_some_and(|stored| stored.may_be_short)
         };
+        walk.unsure = steps
+            .iter()
+            .zip(&agreements)
+            .enumerate()
+            .filter(|(at, _)| short(*at))
+            .filter_map(|(_, ((id, row), agreement))| match agreement {
+                Agreement::Differs(why) => {
+                    Some((*row, format!("{}: {why}", step_name(history, *id))))
+                }
+                _ => None,
+            })
+            .collect();
         let Some(cut) = verify::states::cut(&agreements, short, import) else {
             return walk;
         };
@@ -2347,7 +2413,48 @@ struct StateWalk {
     stop: Option<(usize, String)>,
     /// The source rows after which every stored body agreed in place and in shape. A step that
     /// was merely compared without conflict confirms nothing.
-    confirmed: std::collections::BTreeSet<usize>,
+    confirmed: history::Confirmed,
+    /// The source rows whose step differs from a stored state that may be short of the step's
+    /// last changes, and how. Such a difference confirms nothing.
+    unsure: Vec<(usize, String)>,
+}
+
+/// What the check of a partial history found out about the steps it keeps.
+#[derive(Debug, Default)]
+struct Compared {
+    /// The kept source rows whose bodies match the source's.
+    confirmed: history::Confirmed,
+    /// The differences found at kept steps whose stored state may be short.
+    unsure: Vec<String>,
+}
+
+impl Compared {
+    /// What `walk` says about the steps `history` keeps. `end`: every body they make matches the
+    /// ones the source stores where the history stops, which confirms all of them but those that
+    /// differ from their own state.
+    fn of(history: &history::History, walk: Option<&StateWalk>, end: bool) -> Self {
+        // `sources` still lists the features that were cut off.
+        let kept: history::Confirmed = history
+            .features
+            .iter()
+            .filter_map(|feature| history.sources.get(&feature.get("id")?.as_u64()?).copied())
+            .collect();
+        let unsure: Vec<&(usize, String)> = walk
+            .iter()
+            .flat_map(|walk| &walk.unsure)
+            .filter(|(row, _)| kept.contains(row))
+            .collect();
+        let confirmed = kept
+            .iter()
+            .filter(|row| end || walk.is_some_and(|walk| walk.confirmed.contains(row)))
+            .filter(|row| unsure.iter().all(|(differs, _)| differs != *row))
+            .copied()
+            .collect();
+        Self {
+            confirmed,
+            unsure: unsure.into_iter().map(|(_, why)| why.clone()).collect(),
+        }
+    }
 }
 
 /// What a feature's result proves when only the design's own states record it. `agrees` compares
