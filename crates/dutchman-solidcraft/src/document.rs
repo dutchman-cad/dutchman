@@ -965,6 +965,31 @@ mod history_tests {
     }
 
     #[test]
+    fn hole_location_sketch_stays_before_its_consumer_when_later_history_stops() {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        stopped.features = vec![
+            json!({"id":1,"type":"sketch","name":"Locations"}),
+            json!({"id":2,"type":"hole","points":{"sketch":1,"ids":["p"]}}),
+            json!({"id":3,"type":"sketch","name":"Unused"}),
+        ];
+        stopped.next_id = 4;
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_60_0,
+            false,
+        );
+        let features = doc["features"].as_array().unwrap();
+        assert_eq!(features[0]["id"], 1);
+        assert_eq!(features[1]["id"], 2);
+        assert_eq!(features.last().unwrap()["id"], 3);
+        assert_eq!(doc["timeline_groups"][0]["features"], json!([3]));
+    }
+
+    #[test]
     fn sketches_of_features_the_import_holds_go_in_one_folder_after_it() {
         let model = crate::testing::cube();
         let mut stopped = history();
