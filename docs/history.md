@@ -971,3 +971,11 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+An extrusion along the axis of its selected terminal cylinder can retain an exact
+length when a unique body captured immediately after the step proves one new cap
+plane perpendicular to travel. That plane must also agree with a stored input
+plane or a stated distance. The length is measured from the extrusion's start,
+including a sketch-plane offset. Cylinder rim heights alone never establish an
+end. Missing captures, multiple cap heights, and unclassified new curved or
+slanted faces remain unsupported.
