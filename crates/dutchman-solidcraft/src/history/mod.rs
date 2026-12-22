@@ -138,13 +138,17 @@ pub(crate) struct History {
 pub(crate) enum Growth {
     /// It changes no geometry (a sketch, a datum plane, a suppressed feature).
     Inert,
-    /// It only removes material: a cut, an intersection.
+    /// It only removes material: a cut, an intersection, a hole.
     Removes,
     /// A fillet or chamfer: it rounds or fills edges, and stays inside the box of the body
     /// it rounds. Its volume change is not bounded here.
     Rounds,
-    /// It may build material beyond the earlier bodies, or this is not known.
+    /// It may build material beyond the earlier bodies but leaves them in place, or the source
+    /// feature was not read.
     Builds,
+    /// It may move, split, consume, or delete an earlier body, so the final shape does not say
+    /// where that body was.
+    Displaces,
 }
 
 /// Suppresses every feature of `features` that builds or changes a body, leaving sketches,
@@ -194,6 +198,7 @@ fn growth_of(feature: &Value) -> Growth {
     }
     match kind.as_str() {
         "fillet" | "chamfer" => Growth::Rounds,
+        "hole" => Growth::Removes,
         "extrude" | "revolve"
             if matches!(
                 operation(feature).get("op").and_then(Value::as_str),
@@ -202,8 +207,43 @@ fn growth_of(feature: &Value) -> Growth {
         {
             Growth::Removes
         }
-        _ => Growth::Builds,
+        "native" if native_name_displaces(feature) => Growth::Displaces,
+        "native" | "unresolved" | "unknown" | "extrude" | "revolve" | "sweep" | "helical_sweep"
+        | "loft" | "coil" | "shell" | "draft" | "pattern" | "primitive" | "block" | "sphere"
+        | "torus" => Growth::Builds,
+        sheet
+            if sheet.starts_with("sheet_metal")
+                && (sheet.ends_with("flange") || sheet.ends_with("plate")) =>
+        {
+            Growth::Builds
+        }
+        _ => Growth::Displaces,
     }
+}
+
+/// Whether the record class of a native operation names an edit that can take an earlier body
+/// away from its place. The class is the source's own operation name, not the editable one.
+fn native_name_displaces(feature: &Value) -> bool {
+    let class = operation(feature)
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    [
+        "move",
+        "transform",
+        "align",
+        "split",
+        "delete",
+        "remove",
+        "combine",
+        "boolean",
+        "intersect",
+        "mirror",
+        "scale",
+    ]
+    .iter()
+    .any(|word| class.contains(word))
 }
 
 /// The bodies the source stores right after `feature`, to compare its replay with. A base
@@ -318,6 +358,28 @@ impl History {
     /// material, `Some(false)` when some round edges. `None` when a later feature may build,
     /// when nothing builds a body in this history, or when no feature follows.
     pub(crate) fn unreachable_prefix(&self) -> Option<bool> {
+        let after = self.growth_after()?;
+        if after
+            .iter()
+            .any(|g| matches!(g, Growth::Builds | Growth::Displaces))
+            || after.iter().all(|g| *g == Growth::Inert)
+        {
+            return None;
+        }
+        Some(!after.contains(&Growth::Rounds))
+    }
+
+    /// Whether the final shape can still refute this history though a later feature may build
+    /// or was not read: none of them is known to take a body away from its place, so some of
+    /// each kept body's surroundings must still be there. It can never confirm the history.
+    pub(crate) fn refutable_prefix(&self) -> bool {
+        self.growth_after().is_some_and(|after| {
+            after.contains(&Growth::Builds) && !after.contains(&Growth::Displaces)
+        })
+    }
+
+    /// What the source features after this history's last body-building feature do.
+    fn growth_after(&self) -> Option<&[Growth]> {
         let last = self
             .features
             .iter()
@@ -325,11 +387,7 @@ impl History {
             .filter_map(|feature| self.sources.get(&feature.get("id")?.as_u64()?))
             .max()
             .copied()?;
-        let after = self.growth.get(last.checked_add(1)?..)?;
-        if after.contains(&Growth::Builds) || after.iter().all(|g| *g == Growth::Inert) {
-            return None;
-        }
-        Some(!after.contains(&Growth::Rounds))
+        self.growth.get(last.checked_add(1)?..)
     }
 
     /// Where the source stores the bodies at the point this history ends, when its last
@@ -3548,6 +3606,33 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_later_feature_leaves_a_prefix_refutable_unless_one_may_move_it() {
+        let mut history = History {
+            features: vec![
+                json!({"id": 1, "type": "sketch"}),
+                json!({"id": 2, "type": "extrude"}),
+                json!({"id": 3, "type": "hole"}),
+            ],
+            sources: [(1, 0), (2, 1), (3, 2)].into(),
+            ..History::default()
+        };
+        let kept = [Growth::Inert, Growth::Builds, Growth::Removes];
+        for (after, unreachable, refutable) in [
+            // The unread hole after kept holes: the kept body is compared as before a cut.
+            (vec![Growth::Removes], Some(true), false),
+            (vec![Growth::Removes, Growth::Builds], None, true),
+            (vec![Growth::Builds, Growth::Displaces], None, false),
+            (vec![Growth::Removes, Growth::Displaces], None, false),
+            (vec![Growth::Inert], None, false),
+            (vec![], None, false),
+        ] {
+            history.growth = kept.iter().chain(&after).copied().collect();
+            assert_eq!(history.unreachable_prefix(), unreachable, "{after:?}");
+            assert_eq!(history.refutable_prefix(), refutable, "{after:?}");
+        }
+    }
+
+    #[test]
     fn source_features_are_classed_by_what_they_can_do_to_the_bodies_before_them() {
         let with_op = |kind: &str, op: &str| json!({"definition": {"kind": "operation", "value": {"kind": kind, "value": {"op": op}}}});
         assert_eq!(growth_of(&with_op("fillet", "")), Growth::Rounds);
@@ -3556,6 +3641,20 @@ mod tests {
         assert_eq!(growth_of(&with_op("revolve", "intersect")), Growth::Removes);
         assert_eq!(growth_of(&with_op("sweep", "cut")), Growth::Builds);
         assert_eq!(growth_of(&with_op("sketch", "")), Growth::Inert);
+        assert_eq!(growth_of(&with_op("hole", "")), Growth::Removes);
+        for unread in ["native", "unresolved", "shell", "sheet_metal_edge_flange"] {
+            assert_eq!(growth_of(&with_op(unread, "")), Growth::Builds, "{unread}");
+        }
+        for moving in ["move_body", "delete_body", "combine", "split_body"] {
+            assert_eq!(
+                growth_of(&with_op(moving, "")),
+                Growth::Displaces,
+                "{moving}"
+            );
+        }
+        let native = |class: &str| json!({"definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": class}}}});
+        assert_eq!(growth_of(&native("MoveBodies")), Growth::Displaces);
+        assert_eq!(growth_of(&native("Protrusion")), Growth::Builds);
         let mut suppressed = with_op("extrude", "join");
         suppressed["suppressed"] = json!(true);
         assert_eq!(growth_of(&suppressed), Growth::Inert);

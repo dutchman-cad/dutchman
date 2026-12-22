@@ -26293,6 +26293,146 @@ fn checkpoint_backoff_stops_at_an_unmeasured_checkpoint_but_allows_an_extra_body
     }
 }
 
+/// Evaluates the live extrude as a 10 mm wide block from `kept.0` to `kept.1` along Z and the
+/// original as one from `source.0` to `source.1`.
+#[derive(Debug)]
+struct PlacedEvaluator {
+    kept: (f64, f64),
+    source: (f64, f64),
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for PlacedEvaluator {
+    fn evaluate(&self, design: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let live = document["features"].as_array().unwrap().iter().any(|f| {
+            f["type"] == "extrude" && f.get("suppressed").and_then(Value::as_bool) != Some(true)
+        });
+        let (low, high) = if live { self.kept } else { self.source };
+        let height = high - low;
+        Ok(json!({"bodies": [{"volume_mm3": 100.0 * height,
+            "area_mm2": 200.0 + 40.0 * height, "faces": 6,
+            "bbox": {"min": [0, 0, low], "max": [10, 10, high]}}],
+            "timeline": [], "total": {"faces": 6}}))
+    }
+
+    fn run(
+        &self,
+        _: &[u8],
+        _: &[Value],
+        _: std::time::Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        Err("no rebuilt edges in this evaluator".to_owned())
+    }
+}
+
+/// The example cube followed by one feature of `kind` that this writer cannot rebuild.
+fn cube_then_unread(kind: &str, class: &str) -> Model {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+        "id": "f3d:model:feature#3", "ordinal": 2, "name": "Unread step", "suppressed": false,
+        "dependencies": ["f3d:model:feature#2"], "outputs": [],
+        "definition": {"kind": "operation", "value": {"kind": kind,
+            "value": {"kind": class, "parameters": {}}}},
+        "source_properties": {}, "source_content": []}));
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn an_extrude_in_another_place_is_not_kept_before_a_feature_that_was_not_read() {
+    let up = (0.0, 10.0);
+    let hole = holed_cube(4.0, |hole| {
+        hole["profile"] = json!({"kind": "native", "value": "unread points"});
+    });
+    for (model, kept, source, stays, name) in [
+        // The extrude ran to the wrong side of its sketch.
+        (
+            cube_then_unread("native", "Blocker"),
+            up,
+            (-10.0, 0.0),
+            false,
+            "wrong side",
+        ),
+        (hole.clone(), up, (-10.0, 0.0), false, "wrong side, hole"),
+        // In place, with and without material the unread feature added on both sides.
+        (
+            cube_then_unread("native", "Blocker"),
+            up,
+            up,
+            true,
+            "in place",
+        ),
+        (hole, up, up, true, "in place, hole"),
+        (
+            cube_then_unread("native", "Blocker"),
+            up,
+            (-5.0, 15.0),
+            true,
+            "extended",
+        ),
+        (
+            cube_then_unread("native", "Blocker"),
+            up,
+            (0.0, 4.0),
+            true,
+            "trimmed",
+        ),
+        // Not detected: a body 2 mm off its place still overlaps the final shape, and an unread
+        // feature could explain the difference.
+        (
+            cube_then_unread("native", "Blocker"),
+            (2.0, 12.0),
+            up,
+            true,
+            "2 mm off",
+        ),
+        // A later feature moved the body, so the final shape says nothing about this place.
+        (
+            cube_then_unread("native", "MoveBodies"),
+            up,
+            (-10.0, 0.0),
+            true,
+            "moved",
+        ),
+    ] {
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(PlacedEvaluator { kept, source }));
+        let (document, report) = convert(&model, &writer);
+        let kept_extrude = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "extrude");
+        assert_eq!(kept_extrude, stays, "{name}: {report:?}");
+        let row = &report.outcome().unwrap().features[1];
+        if stays {
+            assert_eq!(
+                row.status,
+                dutchman_core::FeatureStatus::Mapped,
+                "{name}: {report:?}"
+            );
+        } else {
+            assert_eq!(
+                row.status,
+                dutchman_core::FeatureStatus::Blocked,
+                "{name}: {report:?}"
+            );
+            let reason = row.reason.as_deref().unwrap();
+            assert!(
+                reason.contains("replay differs") && reason.contains("along Z"),
+                "{name}: {reason}"
+            );
+        }
+    }
+}
+
 #[test]
 fn checkpoint_backoff_still_rejects_a_prefix_inside_the_final_shape() {
     let model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
