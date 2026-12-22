@@ -989,3 +989,13 @@ differ. If the input state lacks the geometry to compare them, or the pick names
 something else, such as a sketch point, it stays as it was for its reader. Unresolved resolutions, qualified
 picks, missing members, and ambiguous matches retain their refusal. Missing input
 topology retains operation types and dimensions for the history mapper to report.
+
+Inventor attached-plate and attached-bend native options are accepted only when
+they exactly repeat their typed operands. Attachment-edge comparisons include
+selection order, native provenance, and witnesses. The attachment label must
+match the single native attachment label; paired-plate, relief dimensions, and
+transition radius must match their corresponding typed fields. Missing typed
+counterparts and differing options stop history with the option's name. This
+check does not establish edge identity or bend equivalence: all existing input
+edge, construction, target-version, replay, and geometry checks still apply.
+Native `inventor:SheetMetalCorner` operations remain unsupported.

@@ -341,3 +341,13 @@ mapping for extrusion and base-flange edges. The generating sketch entity and
 edge role must resolve, and exactly one edge must pass the existing proof on the
 replayed input body. Opaque names, unsupported roles, and qualified picks remain
 unsupported; geometry verification still applies.
+
+Inventor attached-plate and attached-bend native options are accepted only when
+they exactly repeat their typed operands. Attachment-edge comparisons include
+selection order, native provenance, and witnesses. The attachment label must
+match the single native attachment label; paired-plate, relief dimensions, and
+transition radius must match their corresponding typed fields. Missing typed
+counterparts and differing options stop history with the option's name. This
+check does not establish edge identity or bend equivalence: all existing input
+edge, construction, target-version, replay, and geometry checks still apply.
+Native `inventor:SheetMetalCorner` operations remain unsupported.
