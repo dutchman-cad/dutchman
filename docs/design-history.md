@@ -342,3 +342,10 @@ already included in its resolved frame. Unread operands, assembly participants,
 configured placements, and placements without a complete finite rigid frame are
 not supported yet. Existing datum construction steps remain part of the datum's
 resolved value and are not replayed on that value.
+
+Input profile picks with a surface witness use the stored topology immediately before
+that step. A witness must identify exactly one face; the writer still proves its
+complete boundary and matches it against the replayed input body. Mixed face and
+sketch picks are refused as a complete selection. A feature reference used as a
+sketch must carry exactly one sketch. Existing feature-result sweep operands retain
+their producer identity and the writer's existing proof.
