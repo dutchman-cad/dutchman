@@ -477,7 +477,7 @@ pub fn with_neighbours(
         own_part: assembly
             .own_part
             .and_then(|part| moved.get(part).copied().flatten()),
-        parts,
+        parts: parts.into(),
         definitions,
         identities,
         placements,

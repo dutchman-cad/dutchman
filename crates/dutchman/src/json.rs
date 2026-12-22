@@ -3219,7 +3219,7 @@ mod compact_loss_tests {
         fn assembly(parts: Vec<Model>) -> Assembly {
             Assembly {
                 own_part: None,
-                parts,
+                parts: parts.into(),
                 definitions: Vec::new(),
                 identities: Vec::new(),
                 placements: Vec::new(),
