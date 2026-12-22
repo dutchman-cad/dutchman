@@ -641,6 +641,12 @@ carries no feature history". When the file does hold a timeline but cadmpeg coul
 example a sheet-metal settings record it could not read), the report says so instead: the feature
 timeline is in the file, but cadmpeg could not decode it, followed by what it could not read.
 
+One parameter whose expression fails cadmpeg's checks does not cost the design its history. The
+parameter keeps its stored value without the expression, and the Degraded loss
+`history/parameter-expression-kept-as-value` names it. If a component's history cannot be separated
+from the design, its geometry is written alone, and the Degraded loss
+`history/component-slice-refused` names the component and the reason.
+
 ## Trimmed and unresolved profile regions
 
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile

@@ -131,6 +131,16 @@ pub(super) struct Entry<'a> {
     pub row: Row<'a>,
 }
 
+/// A component whose history could not be sliced out of the design. Ordered by name for the report.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Refused {
+    /// The component's name, as the report shows it.
+    pub name: String,
+    /// What tells components of the same name apart.
+    pub id: String,
+    pub why: String,
+}
+
 pub(super) struct Index<'a> {
     pub document: &'a Value,
     pub rows: BTreeMap<String, Entry<'a>>,
@@ -146,7 +156,7 @@ pub(super) struct Index<'a> {
     states: std::sync::OnceLock<Result<super::stored_states::Index, String>>,
     /// The components whose history could not be sliced out and which came across as geometry
     /// alone, each with why. Slicing runs on several threads, so the list is shared.
-    pub refused: std::sync::Mutex<Vec<(String, String)>>,
+    pub refused: std::sync::Mutex<Vec<Refused>>,
 }
 
 impl<'a> Index<'a> {

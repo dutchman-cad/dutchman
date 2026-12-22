@@ -4207,18 +4207,14 @@ fn inserted_designs<'a>(occurrences: &[&'a Value]) -> BTreeMap<&'a str, &'a str>
 
 /// Says which components came across as geometry alone because their history could not be
 /// sliced out of the design, and why: a component's history is never left out silently.
-fn note_refused_histories(mut refused: Vec<(String, String)>, report: &mut Report) {
+fn note_refused_histories(mut refused: Vec<slicing::Refused>, report: &mut Report) {
     if refused.is_empty() {
         return;
     }
     refused.sort();
-    refused.dedup();
-    let shown: Vec<&str> = refused
-        .iter()
-        .take(3)
-        .map(|(whose, _)| whose.as_str())
-        .collect();
-    let first = refused.first().map_or("", |(_, why)| why.as_str());
+    refused.dedup_by(|a, b| a.id == b.id);
+    let shown: Vec<&str> = refused.iter().take(3).map(|r| r.name.as_str()).collect();
+    let first = refused.first().map_or("", |r| r.why.as_str());
     report.push_coded(
         Severity::Degraded,
         "components",
@@ -4286,13 +4282,17 @@ fn only_indexed(
     match slice(model, slices, bodies, owner, name.clone(), true) {
         Ok(part) => Ok(part),
         Err(why) => {
-            let whose = match owner {
-                HistoryOwner::Definition(id) => id.to_owned(),
-                HistoryOwner::Root => "the design's own bodies".to_owned(),
-                HistoryOwner::Unknown => name.clone(),
+            let (id, shown) = match owner {
+                HistoryOwner::Definition(id) => (id.to_owned(), name.clone()),
+                HistoryOwner::Root => (String::new(), "the design's own bodies".to_owned()),
+                HistoryOwner::Unknown => (name.clone(), name.clone()),
             };
             if let Ok(mut refused) = slices.refused.lock() {
-                refused.push((whose, why));
+                refused.push(slicing::Refused {
+                    name: shown,
+                    id,
+                    why,
+                });
             }
             slice(model, slices, bodies, owner, name, false)
         }
