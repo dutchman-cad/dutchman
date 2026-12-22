@@ -12,10 +12,12 @@ feature history to bring over”. A part made only of stored geometry is geometr
 history, with no flattened-history warning.
 
 A Fusion Base Feature holding several bodies becomes one Import at its timeline
-position when every body has a distinct, proven stored state. Later features can
-select each output, including through its historical body id. Missing or shared
-states, conflicting topology ids, and outputs without a unique imported shape
-retain a named refusal; no subset is imported. Single-body rules are unchanged.
+position when every body has a distinct, proven stored state, and later features
+can select each body. When the source stores no state of any of them, the bodies
+are imported as the design ends, under the same rules as one body. States of only
+some of them, conflicting topology ids, a body that would import open or without
+some faces, and bodies without one imported shape each are refused by name; no
+subset is imported.
 
 - When every feature in a design's history maps onto SolidCraft, the SolidCraft design keeps
   that history, editable, with the original geometry kept beside it. If `solidcraft-cli` is

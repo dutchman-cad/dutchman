@@ -33564,8 +33564,31 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
     );
 }
 
-/// Several independent copies of the synthetic cube, with historical ids distinct
-/// from their final ids. No external design is used.
+/// Doubles, triples and so on every length under `value`, then moves it along X.
+fn resize(value: &mut Value, scale: f64, shift: f64) {
+    match value {
+        Value::Object(fields) => {
+            for (key, child) in fields {
+                if key == "origin" || key == "position" {
+                    for (axis, moved) in [("x", shift), ("y", 0.0), ("z", 0.0)] {
+                        child[axis] = json!(child[axis].as_f64().unwrap() * scale + moved);
+                    }
+                } else if key == "param_range" {
+                    for end in child.as_array_mut().unwrap() {
+                        *end = json!(end.as_f64().unwrap() * scale);
+                    }
+                } else {
+                    resize(child, scale, shift);
+                }
+            }
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(|row| resize(row, scale, shift)),
+        _ => {}
+    }
+}
+
+/// Several synthetic cubes, each its own size at its own place and named `Cube 1`, `Cube 2`
+/// and so on, with their stored states. No external design is used.
 fn several_stored_base_bodies(count: usize) -> (Model, Value) {
     let (model, original) = based_cube_changed_later_fixture(true);
     let mut wire = original.clone();
@@ -33584,7 +33607,11 @@ fn several_stored_base_bodies(count: usize) -> (Model, Value) {
         };
         let final_prefix = format!("synthetic:output{i}:");
         let stored_prefix = format!("synthetic:stored{i}:");
-        let geometry = rename(&original["geometry"], "synthetic:cube:", &final_prefix);
+        let (scale, shift) = (i as f64 + 1.0, i as f64 * 100.0);
+        let name = json!(format!("Cube {}", i + 1));
+        let mut geometry = rename(&original["geometry"], "synthetic:cube:", &final_prefix);
+        resize(&mut geometry, scale, shift);
+        geometry["bodies"][0]["name"] = name.clone();
         for (arena, rows) in geometry.as_object().unwrap() {
             wire["geometry"][arena]
                 .as_array_mut()
@@ -33598,6 +33625,8 @@ fn several_stored_base_bodies(count: usize) -> (Model, Value) {
             "synthetic:nest:",
             &stored_prefix,
         );
+        resize(&mut nest["topology"], scale, shift);
+        nest["topology"]["body"]["name"] = name;
         nest["id"] = json!(format!("synthetic:capture#body{i}"));
         nest["state_of"] = body;
         wire["model"]["history_bodies"]
@@ -33611,21 +33640,133 @@ fn several_stored_base_bodies(count: usize) -> (Model, Value) {
     (model, wire)
 }
 
+/// The bounds of each solid of `step`, in the order the file holds them.
+fn solid_bounds(step: &str) -> Vec<[[f64; 3]; 2]> {
+    let rows: Vec<(u64, &str)> = step
+        .lines()
+        .filter_map(|line| {
+            let (id, definition) = line.split_once('=')?;
+            let id = id.trim().strip_prefix('#')?.parse().ok()?;
+            Some((id, definition.trim_start()))
+        })
+        .collect();
+    let by_id: std::collections::HashMap<_, _> = rows.iter().copied().collect();
+    rows.iter()
+        .filter(|(_, definition)| definition.starts_with("MANIFOLD_SOLID_BREP("))
+        .map(|(id, _)| {
+            let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+            let mut seen = std::collections::HashSet::new();
+            let mut queue = vec![*id];
+            while let Some(id) = queue.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                let definition = by_id[&id];
+                if definition.starts_with("CARTESIAN_POINT(") {
+                    let (_, list) = definition.rsplit_once('(').unwrap();
+                    let at: Vec<f64> = list
+                        .split(')')
+                        .next()
+                        .unwrap()
+                        .split(',')
+                        .map(|number| number.trim().parse().unwrap())
+                        .collect();
+                    // A curve on a surface has points of two coordinates.
+                    if at.len() == 3 {
+                        for (axis, value) in at.into_iter().enumerate() {
+                            bounds[0][axis] = bounds[0][axis].min(value);
+                            bounds[1][axis] = bounds[1][axis].max(value);
+                        }
+                    }
+                }
+                queue.extend(definition.split('#').skip(1).filter_map(|part| {
+                    part.split(|c: char| !c.is_ascii_digit())
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                }));
+            }
+            bounds
+        })
+        .collect()
+}
+
+/// Converts `wire` and checks that the base feature's import names `cubes` in that order, each
+/// name on the solid of its own cube.
+fn assert_base_names_its_cubes(mut model: Model, wire: &Value, cubes: &[usize]) -> (Value, Report) {
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(&model, &writer);
+    let base = &document["features"][0];
+    assert_eq!(base["type"], "import", "{report:?}");
+    let names: Vec<String> = cubes.iter().map(|i| format!("Cube {}", i + 1)).collect();
+    assert_eq!(base["body_names"], json!(names), "{report:?}");
+    let (bytes, _) = written_with(&model, &writer);
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut step = String::new();
+    archive
+        .by_name(base["step_blob"].as_str().unwrap())
+        .unwrap()
+        .read_to_string(&mut step)
+        .unwrap();
+    let expected: Vec<_> = cubes
+        .iter()
+        .map(|&i| {
+            let (low, size) = (i as f64 * 100.0, (i as f64 + 1.0) * 10.0);
+            [[low, 0.0, 0.0], [low + size, size, size]]
+        })
+        .collect();
+    assert_eq!(solid_bounds(&step), expected, "{step}");
+    (document, report)
+}
+
 #[test]
 fn a_base_imports_two_or_three_stored_bodies_and_names_every_output() {
     let _integration_test = crate::parallel_test();
     for count in [2, 3] {
-        let (mut model, wire) = several_stored_base_bodies(count);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-        let (document, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
-        let base = &document["features"][0];
-        assert_eq!(base["type"], "import", "{report:?}");
-        assert_eq!(base["body_names"].as_array().unwrap().len(), count);
+        let (model, wire) = several_stored_base_bodies(count);
+        let cubes: Vec<_> = (0..count).collect();
+        let (_, report) = assert_base_names_its_cubes(model, &wire, &cubes);
         assert!(!report.outcome().unwrap().features[0].final_body);
     }
+}
+
+#[test]
+fn a_base_of_several_bodies_with_no_stored_state_imports_the_final_bodies() {
+    let _integration_test = crate::parallel_test();
+    let (model, mut wire) = several_stored_base_bodies(2);
+    wire["model"]["history_bodies"] = json!([]);
+    let (_, report) = assert_base_names_its_cubes(model, &wire, &[0, 1]);
+    assert_eq!(
+        report.outcome().unwrap().features[0].status,
+        dutchman_core::FeatureStatus::Mapped
+    );
+}
+
+#[test]
+fn a_base_refuses_a_stored_body_that_would_import_open() {
+    let _integration_test = crate::parallel_test();
+    let (mut model, mut wire) = several_stored_base_bodies(2);
+    let sense = &mut wire["model"]["history_bodies"][1]["topology"]["coedges"][0]["sense"];
+    *sense = json!(if *sense == "forward" {
+        "reversed"
+    } else {
+        "forward"
+    });
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = &report.outcome().unwrap().features[0];
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Blocked);
+    assert!(
+        base.reason
+            .as_deref()
+            .unwrap()
+            .contains("open as a surface"),
+        "{base:?}"
+    );
 }
 
 #[test]
@@ -33656,36 +33797,61 @@ fn a_base_refuses_missing_or_shared_stored_body_states_without_partial_import() 
     }
 }
 
-#[test]
-fn a_later_move_can_select_the_second_stored_base_body() {
-    let _integration_test = crate::parallel_test();
-    let (mut model, mut wire) = several_stored_base_bodies(2);
-    let second = wire["geometry"]["bodies"][1]["id"].clone();
+/// Adds a move of `bodies` after the base feature.
+fn push_move(wire: &mut Value, bodies: &[Value]) {
     let mut motion = body_move([2.0, 0.0, 0.0], None);
-    motion["value"]["bodies"] = json!({"kind":"resolved","value":{"bodies":[second]}});
+    motion["value"]["bodies"] = json!({"kind":"resolved","value":{"bodies":bodies}});
     wire["model"]["features"]
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "id":"synthetic:feature#move", "ordinal": 2, "name":"Move second",
+            "id":"synthetic:feature#move", "ordinal": 2, "name":"Move",
             "suppressed":false, "definition":{"kind":"operation","value":motion},
-            "dependencies":[], "outputs":[second], "source_properties":{}, "source_content":[]
+            "dependencies":[], "outputs":bodies, "source_properties":{}, "source_content":[]
         }));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    let (_, report) = convert(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
-    let motion = report
-        .outcome()
+}
+
+#[test]
+fn a_later_move_of_the_second_stored_base_body_moves_that_body() {
+    let _integration_test = crate::parallel_test();
+    let (model, mut wire) = several_stored_base_bodies(2);
+    let second = wire["geometry"]["bodies"][1]["id"].clone();
+    push_move(&mut wire, &[second]);
+    let (document, report) = assert_base_names_its_cubes(model, &wire, &[0, 1]);
+    let motion = document["features"]
+        .as_array()
         .unwrap()
-        .features
         .iter()
-        .find(|feature| feature.name.as_deref() == Some("Move second"))
-        .unwrap();
-    assert_eq!(
-        motion.status,
-        dutchman_core::FeatureStatus::Mapped,
-        "{motion:?}"
-    );
+        .find(|feature| feature["type"] == "move")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert_eq!(motion["bodies"], json!(["Cube 2"]));
+}
+
+#[test]
+fn bodies_of_one_stored_state_keep_the_order_the_base_feature_selects_them_in() {
+    let _integration_test = crate::parallel_test();
+    let (model, mut wire) = several_stored_base_bodies(2);
+    let mut bodies: Vec<Value> = wire["geometry"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| body["id"].clone())
+        .collect();
+    bodies.reverse();
+    wire["model"]["features"][0]["definition"]["value"]["value"]["bodies"]["value"]["bodies"] =
+        json!(bodies);
+    // One state before the move holds both bodies.
+    for nest in wire["model"]["history_bodies"].as_array_mut().unwrap() {
+        nest.as_object_mut().unwrap().remove("produced_by");
+        nest["consumed_by"] = json!("synthetic:feature#move");
+    }
+    push_move(&mut wire, &bodies);
+    let (document, report) = assert_base_names_its_cubes(model, &wire, &[1, 0]);
+    let motion = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "move")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert_eq!(motion["bodies"], json!(["Cube 2", "Cube 1"]));
 }

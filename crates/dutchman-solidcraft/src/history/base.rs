@@ -10,7 +10,7 @@
 //! holding the final body. Any other later change (a move, a blend, a deleted face) would apply
 //! twice, so such a base feature is refused, naming the feature that changes its body.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -61,10 +61,21 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     if ids.len() > 1 {
-        let nests = ids.iter().map(|body| history_body(feature, &[*body], ctx))
+        let found = stored_bodies(feature, &ids, ctx);
+        // No state of any of them is missing evidence: the final bodies are imported, with
+        // the same checks as one body. States of only some are never mixed with the others.
+        if found.iter().all(|body| matches!(body, Stored::Missing)) {
+            return place(feature, &ids, ctx);
+        }
+        let nests = found
+            .into_iter()
+            .map(|body| match body {
+                Stored::Proven(nest) => Some(nest),
+                Stored::Missing | Stored::Conflicting => None,
+            })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| format!("its {} bodies do not all have a unique stored state; importing part of a base feature is not supported yet", ids.len()))?;
-        return import_history_bodies(feature, &ids, &nests, ctx);
+        return import_history_bodies(feature, &nests, ctx);
     }
     if let (Some(nest), [body]) = (history_body(feature, &ids, ctx), ids.as_slice()) {
         return import_history_body(feature, body, &nest, ctx);
@@ -347,31 +358,80 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     import(feature, &ids, ctx)
 }
 
-/// The body a base feature of one body made, as it stood when the base feature ended: the
-/// stored state after the feature, or the input of the first later feature that changes the
-/// body. Called independently for each selected body; none when the source keeps
-/// no unique matching state.
+/// What the source's stored states say about one body of a base feature.
+enum Stored {
+    Proven(StoredBody),
+    /// No state shows this body as the base feature made it.
+    Missing,
+    /// Several states could be it.
+    Conflicting,
+}
+
+/// The body a base feature of one body made, as it stood when the base feature ended. None for
+/// several bodies, or when the source keeps none or more than one.
 fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
-    let [body] = ids else {
+    let [_] = ids else {
         return None;
     };
-    let id = feature.get("id")?.as_str()?;
-    let states = ctx.states()?;
-    // Producer evidence, including ambiguity, takes precedence over any fallback. A state
-    // that belongs to another final body is no evidence for this one.
-    let made = states.made_by(id);
-    if !made.is_empty() {
-        let own = |nests: Vec<StoredBody>| {
-            unique(
-                nests
-                    .into_iter()
-                    .filter(|nest| nest.state_of.as_deref().is_none_or(|of| of == *body)),
-            )
-        };
-        return own(states.made_by_tool(id)).or_else(|| own(made));
+    match stored_bodies(feature, ids, ctx).pop() {
+        Some(Stored::Proven(nest)) => Some(nest),
+        _ => None,
     }
+}
+
+/// Each body of `ids` as it stood when the base feature ended: the stored state after the
+/// feature, or the input of the first later feature that changes the body.
+fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
+    let id = feature.get("id").and_then(Value::as_str);
+    let Some((id, states)) = id.zip(ctx.states()) else {
+        return ids.iter().map(|_| Stored::Missing).collect();
+    };
+    // Producer evidence, including ambiguity, takes precedence over any fallback.
+    let made = states.made_by(id);
+    if made.is_empty() {
+        return ids
+            .iter()
+            .map(|body| {
+                captured_input(feature, id, body, ctx).map_or(Stored::Missing, Stored::Proven)
+            })
+            .collect();
+    }
+    let tool = states.made_by_tool(id);
+    let alone = ids.len() == 1;
+    ids.iter()
+        .map(|body| {
+            // A state that belongs to another final body is no evidence for this one. Among
+            // several bodies, neither is a state of no final body under another id: it could
+            // be any of theirs.
+            let own = |nests: &[StoredBody]| {
+                let mut own = nests.iter().filter(|nest| {
+                    if alone {
+                        nest.state_of.as_deref().is_none_or(|of| of == *body)
+                    } else {
+                        nest.id == *body
+                    }
+                });
+                match (own.next(), own.next()) {
+                    (Some(nest), None) => Stored::Proven(nest.clone()),
+                    (None, _) => Stored::Missing,
+                    _ => Stored::Conflicting,
+                }
+            };
+            match own(&tool) {
+                Stored::Proven(nest) => Stored::Proven(nest),
+                Stored::Missing | Stored::Conflicting => own(&made),
+            }
+        })
+        .collect()
+}
+
+/// `body` as the first later feature that changes it took it, when every feature between the
+/// base feature `id` and that one only reads it.
+fn captured_input(feature: &Value, id: &str, body: &str, ctx: &Context) -> Option<StoredBody> {
+    let states = ctx.states()?;
+    let ids = [body];
     let base_at = feature.get("ordinal")?.as_u64()?;
-    let changes = later_changes(feature, ids, ctx);
+    let changes = later_changes(feature, &ids, ctx);
     let first = changes.first()?;
     let consumer = first.get("id")?.as_str()?;
     let consumer_at = first.get("ordinal")?.as_u64()?;
@@ -382,7 +442,7 @@ fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBo
                 .get("ordinal")
                 .and_then(Value::as_u64)
                 .is_none_or(|at| at > base_at && at < consumer_at)
-            && !reads_only(row, ids)
+            && !reads_only(row, &ids)
             && !matches!(
                 super::operation_kind(row),
                 Some("sketch" | "datum_plane" | "datum_axis" | "datum_point")
@@ -492,42 +552,72 @@ fn merge_records(
     Ok(())
 }
 
-/// Import all proven outputs together, naming them in the actual STEP region order.
+/// Import all proven outputs together, naming them in the actual STEP region order. Each
+/// nest's id is the id of the body it is a state of.
 fn import_history_bodies(
     feature: &Value,
-    ids: &[&str],
     nests: &[StoredBody],
     ctx: &mut Context,
 ) -> Result<Value, String> {
-    let distinct: BTreeSet<_> = nests.iter().map(|nest| nest.id.as_str()).collect();
-    if ids.len() != nests.len() || distinct.len() != nests.len() {
-        return Err(format!("its {} bodies do not have distinct stored states; a partial import is not supported yet", ids.len()));
-    }
-    let source = ctx.source.ok_or("its source geometry is not available")?;
-    let mut records = serde_json::Map::new();
-    let mut indexes = HashMap::new();
-    for nest in nests {
-        let part = nested_model(source, nest, "Base Feature", ctx)?;
-        let part =
-            dutchman_core::with_bodies(&part, &[nest.id.as_str()], "Base Feature".to_owned())
-                .map_err(|why| why.to_string())?;
-        merge_records(
-            &mut records,
-            &mut indexes,
-            serde_json::to_value(&part.ir.geometry).map_err(|why| why.to_string())?,
-        )?;
-    }
-    let mut part = source.clone();
-    part.ir.geometry =
-        serde_json::from_value(Value::Object(records)).map_err(|why| why.to_string())?;
-    let text = step::restate(&part, &mut Report::default()).map_err(|why| why.to_string())?;
-    // STEP emits solid/sheet regions in arena order. Require one emitted region per
-    // stored body so aliases never silently select a fragment or a different output.
     let positions: HashMap<_, _> = nests
         .iter()
         .enumerate()
         .map(|(i, nest)| (nest.id.as_str(), i))
         .collect();
+    if positions.len() != nests.len() {
+        return Err(format!("its {} bodies do not have distinct stored states; a partial import is not supported yet", nests.len()));
+    }
+    let source = ctx.source.ok_or("its source geometry is not available")?;
+    // The bodies of one stored state are cut from it together, so it is read once.
+    let mut checkpoints: Vec<Vec<&StoredBody>> = Vec::new();
+    let mut checkpoint_of = HashMap::new();
+    for nest in nests {
+        let at = *checkpoint_of
+            .entry(nest.evaluation.as_str())
+            .or_insert_with(|| {
+                checkpoints.push(Vec::new());
+                checkpoints.len() - 1
+            });
+        if let Some(held) = checkpoints.get_mut(at) {
+            held.push(nest);
+        }
+    }
+    let mut records = serde_json::Map::new();
+    let mut indexes = HashMap::new();
+    for held in &checkpoints {
+        let Some(first) = held.first() else {
+            continue;
+        };
+        let part = nested_model(source, first, "Base Feature", ctx)?;
+        let held: Vec<&str> = held.iter().map(|nest| nest.id.as_str()).collect();
+        let part = dutchman_core::with_bodies(&part, &held, "Base Feature".to_owned())
+            .map_err(|why| why.to_string())?;
+        merge_records(
+            &mut records,
+            &mut indexes,
+            serde_json::to_value(&part.ir.geometry).map_err(|why| why.to_string())?,
+        )
+        .map_err(|why| format!("its {} bodies cannot be combined: {why}", nests.len()))?;
+    }
+    let mut part = source.clone();
+    part.ir.geometry =
+        serde_json::from_value(Value::Object(records)).map_err(|why| why.to_string())?;
+    // The order the base feature selects them in, whichever state held each.
+    part.ir
+        .geometry
+        .bodies
+        .sort_by_key(|body| positions.get(body.id.as_str()).copied());
+    part.ir
+        .geometry
+        .regions
+        .sort_by_key(|region| positions.get(region.body.as_str()).copied());
+    let mut losses = Report::default();
+    let text = step::restate(&part, &mut losses).map_err(|why| why.to_string())?;
+    if step::opened_or_left_out(&text, &losses) {
+        return Err(format!("its {} stored bodies do not all write as STEP whole: a solid would open as a surface or faces would be left out; importing them is not supported yet", nests.len()));
+    }
+    // STEP emits solid/sheet regions in arena order. Require one emitted region per
+    // stored body so names never silently select a fragment or a different output.
     let mut order = Vec::new();
     for region in &part.ir.geometry.regions {
         let row = serde_json::to_value(region).map_err(|why| why.to_string())?;
@@ -554,20 +644,14 @@ fn import_history_bodies(
     {
         return Err(format!("its {} stored bodies cannot each be matched to one imported shape; naming them is not supported yet", nests.len()));
     }
+    let mut taken = Names::of(ctx);
     let mut names = Vec::new();
     for position in order {
         let nest = nests
             .get(position)
             .ok_or("its stored body order is unavailable")?;
-        let body = ids
-            .get(position)
-            .ok_or("its output body order is unavailable")?;
-        let name = unique_name(nest, ctx);
-        ctx.named_bodies.push(((*body).to_owned(), name.clone()));
-        if nest.id != *body {
-            ctx.body_aliases.insert(nest.id.clone());
-            ctx.named_bodies.push((nest.id.clone(), name.clone()));
-        }
+        let name = taken.claim(base_name(nest));
+        ctx.named_bodies.push((nest.id.clone(), name.clone()));
         names.push(name);
     }
     let id = ctx.id();
@@ -610,22 +694,53 @@ fn nested_model(
     })
 }
 
-/// The name a history body is imported under: its own, or `Body`, made unique among the bodies
-/// already named.
-fn unique_name(nest: &StoredBody, ctx: &Context) -> String {
-    let base = nest
-        .name
+/// The body names taken, and the next suffix to try for each name claimed.
+#[derive(Default)]
+struct Names {
+    taken: HashSet<String>,
+    next: HashMap<String, usize>,
+}
+
+impl Names {
+    fn of(ctx: &Context) -> Self {
+        Self {
+            taken: ctx
+                .named_bodies
+                .iter()
+                .map(|(_, name)| name.clone())
+                .collect(),
+            next: HashMap::new(),
+        }
+    }
+
+    /// `base`, or the first free `base (n)`; it is taken from now on.
+    fn claim(&mut self, base: &str) -> String {
+        let n = self.next.entry(base.to_owned()).or_insert(1);
+        loop {
+            let name = if *n == 1 {
+                base.to_owned()
+            } else {
+                format!("{base} ({n})")
+            };
+            *n += 1;
+            if self.taken.insert(name.clone()) {
+                return name;
+            }
+        }
+    }
+}
+
+/// A history body's own name, or `Body`.
+fn base_name(nest: &StoredBody) -> &str {
+    nest.name
         .as_deref()
         .filter(|body| !body.trim().is_empty())
         .unwrap_or("Body")
-        .to_owned();
-    let mut body = base.clone();
-    let mut n = 2;
-    while ctx.named_bodies.iter().any(|(_, known)| *known == body) {
-        body = format!("{base} ({n})");
-        n += 1;
-    }
-    body
+}
+
+/// The name a history body is imported under, made unique among the bodies already named.
+fn unique_name(nest: &StoredBody, ctx: &Context) -> String {
+    Names::of(ctx).claim(base_name(nest))
 }
 
 fn import_produced(feature: &Value, nest: &StoredBody, ctx: &mut Context) -> Result<Value, String> {
@@ -956,6 +1071,19 @@ pub(crate) fn store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claimed_names_take_the_first_free_suffix() {
+        let mut names = Names::default();
+        names.taken.insert("Body (2)".to_owned());
+        let claimed: Vec<_> = ["Body", "Body", "Body (3)", "Body", "Lid"]
+            .map(|base| names.claim(base))
+            .into();
+        assert_eq!(
+            claimed,
+            ["Body", "Body (3)", "Body (3) (2)", "Body (4)", "Lid"]
+        );
+    }
 
     #[test]
     fn stored_record_merge_is_indexed_and_keeps_anonymous_rows() {
