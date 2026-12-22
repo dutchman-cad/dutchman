@@ -367,9 +367,11 @@ fn dimension_command(job: &DimensionJob) -> Value {
             map.insert("override_text".to_owned(), json!(text));
         }
         if let Some((upper, lower)) = dimension.tolerance {
+            // SolidCraft takes how far above and below the value, both as positive numbers
+            // for limits on either side; `0.0 - lower` keeps a zero from reading "-0".
             map.insert(
                 "tolerance".to_owned(),
-                json!({"upper": upper, "lower": lower}),
+                json!({"plus": upper, "minus": 0.0 - lower}),
             );
         }
         if dimension.exact {
@@ -404,16 +406,19 @@ fn misread(reply: Option<&Value>, expected: f64) -> Option<String> {
     }
 }
 
-/// Changes a refused job to try next, or says there is nothing else to try.
-fn retry(job: &mut DimensionJob) -> bool {
+/// Changes a refused job to try next, or says there is nothing else to try: another pick
+/// when `why` says this one is not inside one circle, or SolidCraft's own place when it
+/// says the source's is out of reach. No other refusal is cured by trying again.
+fn retry(job: &mut DimensionJob, why: &str) -> bool {
     let picks = match &job.plan.measure {
         Measure::Radial { picks, .. } => picks.len(),
         Measure::Linear { .. } => 1,
     };
-    if job.pick + 1 < picks {
+    let missed =
+        why.contains("give a point inside one edge") || why.contains("isn't a circle or an arc");
+    if missed && job.pick + 1 < picks {
         job.pick += 1;
-    } else if job.placed && job.plan.text_mm.is_some() {
-        job.pick = 0;
+    } else if why.contains("its text's place") && job.placed && job.plan.text_mm.is_some() {
         job.placed = false;
     } else {
         return false;
@@ -461,7 +466,8 @@ fn record_ids(result: &Value, steps: &[(usize, usize)], ids: &mut [Option<String
 /// replacing it. Views of a projection group are projected from their parent view, with their
 /// own scale set when it differs from the parent's; a view SolidCraft will not project is
 /// written as a base view, and one it refuses altogether is left out. Both are named in the
-/// result. Free text notes are added last; a note SolidCraft refuses is left out and named.
+/// result. Free text notes come next and dimensions last; one SolidCraft refuses is left
+/// out and named.
 pub fn add(
     cli: &Path,
     design: &Path,
@@ -583,8 +589,60 @@ pub fn add(
                 }
             }
         }
-        // Dimensions are added to the written views, and each is kept only when SolidCraft
-        // reads the source's value on it.
+        // A note SolidCraft refuses is left out and the rest are written.
+        let describe_note = |(s, n): (usize, usize)| {
+            (
+                plan.sheets
+                    .get(s)
+                    .and_then(|sheet| sheet.notes.get(n))
+                    .map(|note| note.name.clone())
+                    .unwrap_or_default(),
+                names.get(s).cloned().unwrap_or_default(),
+            )
+        };
+        let mut skip: Vec<(usize, usize)> = Vec::new();
+        let mut notes_refused = Vec::new();
+        for _ in 0..=40 {
+            let (script, steps) = note_script(plan, &names, &drawing, &skip);
+            if steps.is_empty() {
+                break;
+            }
+            let outcome =
+                crate::verify::run_and_save(cli, deadline, dir.path(), last, &noted, &script)
+                    .map(|result| failure(&result));
+            let (step, why) = match outcome {
+                Ok(None) => {
+                    last = noted.as_path();
+                    break;
+                }
+                Ok(Some((step, why))) => (step, why),
+                Err(why) => (None, why),
+            };
+            let failed = step.and_then(|step| steps.iter().find(|(s, _)| *s == step));
+            // When no note step failed, none of them can be written.
+            for (_, note) in steps.iter().filter(|s| failed.is_none_or(|f| f == *s)) {
+                skip.push(*note);
+                let (note, sheet) = describe_note(*note);
+                notes_refused.push((note, sheet, why.clone()));
+            }
+        }
+        let total: usize = plan.sheets.iter().map(|s| s.notes.len()).sum();
+        if last != noted.as_path() && skip.len() < total {
+            for (s, sheet) in plan.sheets.iter().enumerate() {
+                for n in 0..sheet.notes.len() {
+                    if !skip.contains(&(s, n)) {
+                        let (note, sheet) = describe_note((s, n));
+                        notes_refused.push((
+                            note,
+                            sheet,
+                            "SolidCraft refused too many notes of the drawing".to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+        // Dimensions are added to the written views last, so that running out of time on them
+        // loses nothing else, and each is kept only when SolidCraft reads the source's value.
         let mut dimensions = Vec::new();
         let mut dimensions_refused = Vec::new();
         let mut dimensions_mismatched = Vec::new();
@@ -644,7 +702,10 @@ pub fn add(
                     .filter(|index| *index < dimensions.len());
                 match failed {
                     Some(index) => {
-                        if !dimensions.get_mut(index).is_some_and(retry) {
+                        if !dimensions
+                            .get_mut(index)
+                            .is_some_and(|job| retry(job, &why))
+                        {
                             let job = dimensions.remove(index);
                             dimensions_refused.push(describe_dimension(&job, why));
                         }
@@ -682,58 +743,6 @@ pub fn add(
                 (name, sheet)
             })
             .collect();
-        // Notes go on last; a note SolidCraft refuses is left out and the rest are written.
-        let describe_note = |(s, n): (usize, usize)| {
-            (
-                plan.sheets
-                    .get(s)
-                    .and_then(|sheet| sheet.notes.get(n))
-                    .map(|note| note.name.clone())
-                    .unwrap_or_default(),
-                names.get(s).cloned().unwrap_or_default(),
-            )
-        };
-        let mut skip: Vec<(usize, usize)> = Vec::new();
-        let mut notes_refused = Vec::new();
-        for _ in 0..=40 {
-            let (script, steps) = note_script(plan, &names, &drawing, &skip);
-            if steps.is_empty() {
-                break;
-            }
-            let outcome =
-                crate::verify::run_and_save(cli, deadline, dir.path(), last, &noted, &script)
-                    .map(|result| failure(&result));
-            let (step, why) = match outcome {
-                Ok(None) => {
-                    last = noted.as_path();
-                    break;
-                }
-                Ok(Some((step, why))) => (step, why),
-                Err(why) => (None, why),
-            };
-            let failed = step.and_then(|step| steps.iter().find(|(s, _)| *s == step));
-            // When no note step failed, none of them can be written.
-            for (_, note) in steps.iter().filter(|s| failed.is_none_or(|f| f == *s)) {
-                skip.push(*note);
-                let (note, sheet) = describe_note(*note);
-                notes_refused.push((note, sheet, why.clone()));
-            }
-        }
-        let total: usize = plan.sheets.iter().map(|s| s.notes.len()).sum();
-        if last != noted.as_path() && skip.len() < total {
-            for (s, sheet) in plan.sheets.iter().enumerate() {
-                for n in 0..sheet.notes.len() {
-                    if !skip.contains(&(s, n)) {
-                        let (note, sheet) = describe_note((s, n));
-                        notes_refused.push((
-                            note,
-                            sheet,
-                            "SolidCraft refused too many notes of the drawing".to_owned(),
-                        ));
-                    }
-                }
-            }
-        }
         let (format, sheets, views) = inspect(last)?;
         let notes = drawing_value(last)?
             .get("notes")
@@ -1014,7 +1023,7 @@ mod tests {
     }
 
     #[test]
-    fn dimensions_carry_their_text_and_try_each_pick_before_their_place() {
+    fn dimensions_carry_their_text_and_retry_only_what_another_try_can_cure() {
         let plan = DimensionPlan {
             name: "Hole".to_owned(),
             view: 0,
@@ -1043,18 +1052,21 @@ mod tests {
                 "view": "v",
                 "kind": {"radial": {"edge": [4.0, 0.0, 0.0], "diameter": true}},
                 "text_to_mm": [90.0, 40.0], "decimals": 0, "override_text": "2x {value}",
-                "tolerance": {"upper": 0.1, "lower": -0.2},
+                "tolerance": {"plus": 0.1, "minus": 0.2},
             })
         );
-        assert!(retry(&mut job));
+        let missed = "[4, 0, 0] is on 3 edges: give a point inside one edge, or its body and index";
+        assert!(!retry(&mut job, "no corner at [4, 0, 0]"));
+        assert!(retry(&mut job, missed));
         assert_eq!((job.pick, job.placed), (1, true));
-        assert!(retry(&mut job));
-        assert_eq!((job.pick, job.placed), (0, false));
+        assert!(!retry(&mut job, missed));
+        let far = "its offset and its text's place are at most 5000 mm on paper";
+        assert!(retry(&mut job, far));
+        assert_eq!((job.pick, job.placed), (1, false));
         assert!(dimension_command(&job)["params"]
             .get("text_to_mm")
             .is_none());
-        assert!(retry(&mut job));
-        assert!(!retry(&mut job));
+        assert!(!retry(&mut job, far));
     }
 
     #[test]

@@ -13,6 +13,7 @@ use cadmpeg_ir::pmi::{
     DimensionDisplay, MeasuredAlong, MeasuredIn, PmiAnnotation, PmiDefinition, PmiDimension,
     PmiDimensionKind, PmiTarget, Presentation,
 };
+use cadmpeg_ir::transform::Transform;
 use cadmpeg_ir::CadIr;
 
 use super::{code, cross, dot, unit, Arena, Located, CAP_PER_EM, MAX_OBJECTS};
@@ -23,6 +24,19 @@ const TOLERANCE_MM: f64 = 1e-6;
 /// The angles, in degrees from the paper's right, at which a circle is picked. A pick on a
 /// circle must lie on no other edge, so several are offered; none is a likely seam or corner.
 const PICK_DEGREES: [f64; 5] = [37.0, 127.0, 217.0, 307.0, 73.0];
+/// The most dimensions written into one drawing.
+pub(super) const MAX_DIMENSIONS: usize = 100;
+
+// Why the edges a view shows cannot be matched against.
+const TOO_MANY_EDGES: &str =
+    "the model has too many edges to match dimensions against; the dimension was left out";
+const PLACED_BODY: &str = "the model has a body placed away from its own origin, and no dimension of such a model is written yet; it was left out";
+const PLACED_OBJECT: &str = "an object this dimension's view shows is placed, or copied to another place, by a part or an assembly, which is not supported yet; it was left out";
+const CURVED_EDGES: &str = "an object this dimension's view shows has an arc, a spline, or another edge that is neither straight nor a full circle, which is not supported yet; it was left out";
+const EDGE_ON_CIRCLE: &str = "this dimension's view shows a circle edge-on or at a slant, which is not supported yet; it was left out";
+const NOT_FOUND: &str = "the edges of the objects this dimension's view shows were not found in the model; it was left out";
+const NO_DIRECTION: &str =
+    "the file does not say which way this dimension's view looks; it was left out";
 
 /// The direction a linear dimension measures along on the paper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +127,65 @@ pub(super) struct Shapes {
     objects: BTreeMap<String, Object>,
     /// The source object each design feature comes from.
     features: BTreeMap<String, String>,
+    /// The objects a part or an assembly places away from where their edges are.
+    moved: BTreeSet<String>,
+    /// Why no edge of the model is read.
+    unread: Option<&'static str>,
+}
+
+fn is_identity(transform: Transform) -> bool {
+    let identity = Transform::identity().affine_rows();
+    transform
+        .affine_rows()
+        .iter()
+        .flatten()
+        .zip(identity.iter().flatten())
+        .all(|(a, b)| (a - b).abs() <= 1e-9)
+}
+
+/// The objects placed, or copied, somewhere other than where their edges are stored: those
+/// an occurrence places by anything but the identity, and everything those hold.
+fn moved(ir: &CadIr) -> BTreeSet<String> {
+    let definitions: BTreeMap<_, _> = ir
+        .model
+        .product_definitions
+        .iter()
+        .map(|d| (d.id.as_str(), d))
+        .collect();
+    let occurrences: BTreeMap<_, _> = ir
+        .model
+        .occurrences
+        .iter()
+        .map(|o| (o.id.as_str(), o))
+        .collect();
+    let mut queue: Vec<_> = ir
+        .model
+        .occurrences
+        .iter()
+        .filter(|o| !o.transform.is_some_and(is_identity))
+        .map(|o| o.prototype.as_str())
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut objects = BTreeSet::new();
+    while let Some(id) = queue.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(definition) = definitions.get(id) else {
+            continue;
+        };
+        if let Some(object) = &definition.native_ref {
+            objects.insert(tail(object.as_str()).to_owned());
+        }
+        queue.extend(
+            definition
+                .occurrences
+                .iter()
+                .filter_map(|o| occurrences.get(o.as_str()))
+                .map(|o| o.prototype.as_str()),
+        );
+    }
+    objects
 }
 
 /// The object a source identity names.
@@ -125,10 +198,20 @@ impl Shapes {
     /// drawing reads, has none, so no dimension is matched against it.
     pub(super) fn of(ir: &CadIr) -> Self {
         let geometry = &ir.geometry;
-        let mut shapes = Shapes::default();
-        if geometry.edges.len() > MAX_OBJECTS
-            || geometry.bodies.iter().any(|body| body.transform.is_some())
+        let mut shapes = Shapes {
+            moved: moved(ir),
+            ..Shapes::default()
+        };
+        if geometry.edges.len() > MAX_OBJECTS {
+            shapes.unread = Some(TOO_MANY_EDGES);
+        } else if geometry
+            .bodies
+            .iter()
+            .any(|body| body.transform.is_some_and(|t| !is_identity(t)))
         {
+            shapes.unread = Some(PLACED_BODY);
+        }
+        if shapes.unread.is_some() {
             return shapes;
         }
         for feature in &ir.design.features {
@@ -207,10 +290,14 @@ impl Shapes {
     }
 
     /// The objects a view shows: its own list, or its projection group's when it has none.
-    fn shown(&self, view: &Drawing, group: Option<&Drawing>) -> Option<Vec<&Object>> {
+    /// The error says why their edges cannot be matched against.
+    fn shown(&self, view: &Drawing, group: Option<&Drawing>) -> Result<Vec<&Object>, &'static str> {
+        if let Some(why) = self.unread {
+            return Err(why);
+        }
         let own = match &view.definition {
             DrawingDefinition::View(view) => view.shows.as_slice(),
-            _ => return None,
+            _ => return Err(NOT_FOUND),
         };
         let shows = match group.map(|g| &g.definition) {
             Some(DrawingDefinition::ProjectionGroup(group)) if own.is_empty() => {
@@ -221,19 +308,33 @@ impl Shapes {
         let mut names = BTreeSet::new();
         for shown in shows {
             let name = match &shown.entity {
-                PmiTarget::Feature { feature } => self.features.get(feature.as_str())?.as_str(),
-                other => tail(other.unresolved_text()?),
+                PmiTarget::Feature { feature } => {
+                    self.features.get(feature.as_str()).map(String::as_str)
+                }
+                other => other.unresolved_text().map(tail),
             };
-            names.insert(name);
+            names.insert(name.ok_or(NOT_FOUND)?);
         }
-        let objects: Option<Vec<_>> = names.iter().map(|n| self.objects.get(*n)).collect();
-        objects.filter(|o| !o.is_empty() && o.iter().all(|o| !o.other))
+        if names.iter().any(|name| self.moved.contains(*name)) {
+            return Err(PLACED_OBJECT);
+        }
+        let objects = names
+            .iter()
+            .map(|name| self.objects.get(*name).ok_or(NOT_FOUND))
+            .collect::<Result<Vec<_>, _>>()?;
+        if objects.is_empty() {
+            return Err(NOT_FOUND);
+        }
+        if objects.iter().any(|object| object.other) {
+            return Err(CURVED_EDGES);
+        }
+        Ok(objects)
     }
 }
 
 /// A view's frame: the unit vectors toward the viewer, to the paper's right and up the paper,
 /// and the point of the paper its anchors are measured from, the center of what it shows.
-struct Sight<'a> {
+pub(super) struct Sight<'a> {
     toward: [f64; 3],
     right: [f64; 3],
     up: [f64; 3],
@@ -242,19 +343,20 @@ struct Sight<'a> {
 }
 
 impl<'a> Sight<'a> {
-    fn new(toward: [f64; 3], x: [f64; 3], objects: Vec<&'a Object>) -> Option<Self> {
-        let toward = unit(toward)?;
+    fn new(toward: [f64; 3], x: [f64; 3], objects: Vec<&'a Object>) -> Result<Self, &'static str> {
+        let toward = unit(toward).ok_or(NO_DIRECTION)?;
         let k = dot(toward, x);
         let right = unit([
             x[0] - k * toward[0],
             x[1] - k * toward[1],
             x[2] - k * toward[2],
-        ])?;
+        ])
+        .ok_or(NO_DIRECTION)?;
         let up = cross(toward, right);
         // An edge-on circle draws as a line the source's projection does not confirm.
         let face_on = |c: &Circle| dot(toward, c.axis).abs() > 1.0 - 1e-9;
         if !objects.iter().flat_map(|o| o.circles.iter()).all(face_on) {
-            return None;
+            return Err(EDGE_ON_CIRCLE);
         }
         let mut low = [f64::INFINITY; 2];
         let mut high = [f64::NEG_INFINITY; 2];
@@ -270,7 +372,10 @@ impl<'a> Sight<'a> {
             }
         }
         let center = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
-        center.iter().all(|c| c.is_finite()).then_some(Frame {
+        if !center.iter().all(|c| c.is_finite()) {
+            return Err(NOT_FOUND);
+        }
+        Ok(Sight {
             toward,
             right,
             up,
@@ -326,9 +431,11 @@ impl<'a> Sight<'a> {
 enum Unmatched {
     None,
     Several,
+    /// Two or more edges at exactly the same place, which no point tells apart.
+    Coincident,
 }
 
-/// The candidate with the greatest depth, when the others at that depth are the same one.
+/// The candidate with the greatest depth, when it is alone there.
 fn nearest<T: Copy>(
     found: impl Iterator<Item = (f64, T)>,
     same: impl Fn(&T, &T) -> bool,
@@ -337,10 +444,17 @@ fn nearest<T: Copy>(
     let depth = found.iter().map(|f| f.0).fold(f64::NEG_INFINITY, f64::max);
     let mut front = found.iter().filter(|f| f.0 >= depth - TOLERANCE_MM);
     let (_, first) = front.next().ok_or(Unmatched::None)?;
-    if front.all(|(_, other)| same(first, other)) {
-        Ok(*first)
+    let mut copies = false;
+    for (_, other) in front {
+        if !same(first, other) {
+            return Err(Unmatched::Several);
+        }
+        copies = true;
+    }
+    if copies {
+        Err(Unmatched::Coincident)
     } else {
-        Err(Unmatched::Several)
+        Ok(*first)
     }
 }
 
@@ -453,6 +567,10 @@ fn dress(
         lost.push("its tolerance");
     }
     if let Some(text) = &presentation.text {
+        // SolidCraft shows typed text alone, without the tolerance.
+        if plan.tolerance.take().is_some() {
+            lost.push("its tolerance");
+        }
         plan.override_text = Some(literal(&text.replace(['\r', '\n'], " ")));
     } else if let Some(format) = &display.number_format {
         if let Some(places) = format.decimals {
@@ -480,10 +598,16 @@ fn dress(
             Measure::Linear { .. } => &[],
         };
         let prefix = format.prefix.as_deref().unwrap_or_default();
-        let prefix = prefix.strip_suffix(symbols).unwrap_or(prefix);
-        let suffix = format.suffix.as_deref().unwrap_or_default();
+        let prefix = prefix.trim_end().strip_suffix(symbols).unwrap_or(prefix);
+        // SolidCraft's own diameter sign, where the text keeps one.
+        let prefix = prefix.replace('⌀', "Ø");
+        let suffix = format
+            .suffix
+            .as_deref()
+            .unwrap_or_default()
+            .replace('⌀', "Ø");
         if !prefix.is_empty() || !suffix.is_empty() {
-            plan.override_text = Some(format!("{}{{value}}{}", literal(prefix), literal(suffix)));
+            plan.override_text = Some(format!("{}{{value}}{}", literal(&prefix), literal(&suffix)));
         }
     } else if stored("FormatSpec") {
         lost.push("its number format");
@@ -501,17 +625,21 @@ fn dress(
 }
 
 /// Where the dimensions of a sheet are looked up.
-pub(super) struct Context<'a, 'b> {
-    pub(super) shapes: &'b Shapes,
+pub(super) struct Context<'a, 'b, 's> {
+    pub(super) shapes: &'s Shapes,
     pub(super) arena: &'b Arena<'a>,
     pub(super) by_pmi: &'b BTreeMap<&'b str, &'a PmiAnnotation>,
     /// The written views of the sheet, by drawing id.
     pub(super) views: &'b BTreeMap<&'b str, usize>,
 }
 
+/// Each view looked at so far, by drawing id.
+pub(super) type Sights<'a, 's> = BTreeMap<&'a str, Result<Sight<'s>, &'static str>>;
+
 /// The dimension a source dimension is written as, or `None` with the reason in `report`.
-pub(super) fn plan(
-    context: &Context,
+pub(super) fn plan<'a, 's>(
+    context: &Context<'a, '_, 's>,
+    sights: &mut Sights<'a, 's>,
     annotation: &PmiAnnotation,
     presentation: &Presentation,
     display: &DimensionDisplay,
@@ -595,18 +723,19 @@ pub(super) fn plan(
         .arena
         .listing(view.id.as_str())
         .map(|(lister, _)| lister);
-    let frame = context
-        .shapes
-        .shown(view, group)
-        .zip(stated.direction.zip(stated.x_direction))
-        .and_then(|(objects, (toward, x))| Sight::new(*toward.as_raw(), *x.as_raw(), objects));
-    let Some(frame) = frame else {
-        return drop(
-            code::DIMENSION_NOT_VERIFIED,
-            "the edges this dimension's view shows could not all be read from the model; it was left out",
-        );
+    let sight = sights.entry(view.id.as_str()).or_insert_with(|| {
+        let objects = context.shapes.shown(view, group)?;
+        let (toward, x) = stated
+            .direction
+            .zip(stated.x_direction)
+            .ok_or(NO_DIRECTION)?;
+        Sight::new(*toward.as_raw(), *x.as_raw(), objects)
+    });
+    let frame = match sight {
+        Ok(frame) => frame,
+        Err(why) => return drop(code::DIMENSION_NOT_VERIFIED, *why),
     };
-    let measure = match measure(&frame, dimension, [*a, *b], value) {
+    let measure = match measure(frame, dimension, [*a, *b], value) {
         Ok(measure) => measure,
         Err(Unmatched::None) => {
             return drop(
@@ -618,6 +747,12 @@ pub(super) fn plan(
             return drop(
                 code::DIMENSION_NOT_VERIFIED,
                 "more than one edge of the model could be the one the dimension measures; it was left out",
+            )
+        }
+        Err(Unmatched::Coincident) => {
+            return drop(
+                code::DIMENSION_NOT_VERIFIED,
+                "two edges of the model lie exactly where the dimension measures, as where two bodies coincide, so neither can be picked; it was left out",
             )
         }
     };
@@ -739,7 +874,10 @@ mod tests {
         let circle = top(&object).circle([-5.0, 0.0], 4.0).unwrap();
         assert_eq!(circle.center, [10.0, 10.0, 10.0]);
         // Seen edge-on, the view's saved geometry is not confirmed.
-        assert!(Sight::new([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], vec![&object]).is_none());
+        assert_eq!(
+            Sight::new([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], vec![&object]).err(),
+            Some(EDGE_ON_CIRCLE)
+        );
     }
 
     #[test]
@@ -748,6 +886,16 @@ mod tests {
         assert_eq!(
             nearest(found.into_iter(), |a, b| a == b),
             Err(Unmatched::Several)
+        );
+    }
+
+    #[test]
+    fn two_bodies_at_one_place_cannot_be_picked() {
+        let object = solid();
+        let frame = Sight::new([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], vec![&object, &object]).unwrap();
+        assert_eq!(
+            frame.line([-15.0, -5.0], [15.0, -5.0]),
+            Err(Unmatched::Coincident)
         );
     }
 

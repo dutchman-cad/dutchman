@@ -229,6 +229,93 @@ fn freecad_techdraw_pages_become_a_solidcraft_drawing() {
     );
 }
 
+/// The texts SolidCraft shows for the dimensions of the drawing in `design`, sorted.
+fn dimension_texts(cli: &Path, design: &Path, folder: &Path) -> Vec<String> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(design).unwrap()).unwrap();
+    let name = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .find(|name| name.starts_with("drawings/"))
+        .unwrap()
+        .into_owned();
+    let drawing: serde_json::Value =
+        serde_json::from_reader(archive.by_name(&name).unwrap()).unwrap();
+    let mut script = vec![serde_json::json!(
+        {"command": "drawing.open", "params": {"drawing": drawing["id"]}}
+    )];
+    script.extend(drawing["dimensions"].as_array().unwrap().iter().map(|d| {
+        serde_json::json!(
+            {"command": "drawing.dimension.inspect", "params": {"dimension": d["id"]}}
+        )
+    }));
+    let steps = folder.join("inspect.json");
+    let results = folder.join("inspected.json");
+    std::fs::write(&steps, serde_json::to_vec(&script).unwrap()).unwrap();
+    let run = Command::new(cli)
+        .arg("run")
+        .arg(&steps)
+        .arg("--in")
+        .arg(design)
+        .arg("--results")
+        .arg("--json-out")
+        .arg(&results)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let results: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&results).unwrap()).unwrap();
+    let mut texts: Vec<String> = results
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|result| result["text"].as_str().unwrap().to_owned())
+        .collect();
+    texts.sort_unstable();
+    texts
+}
+
+#[test]
+fn freecad_techdraw_tolerance_shows_as_deviations_and_a_placed_copy_is_left_out() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft_cli() else {
+        eprintln!("skipped: SOLIDCRAFT_CLI is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let input = folder.path().join("boxes.FCStd");
+    std::fs::copy(fixture("techdraw-dimensions.FCStd"), &input).unwrap();
+    let output = folder.path().join("boxes.sc");
+    let result = dutchman(
+        &[
+            "convert",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--json",
+        ],
+        &[
+            ("SOLIDCRAFT_CLI", cli.to_str().unwrap()),
+            ("DUTCHMAN_FEATURE_DRAWING_DIMENSIONS", "1"),
+        ],
+    );
+    let report = json_of(&result);
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(
+        report["drawing"]["dimensions"],
+        serde_json::json!({"read": 2, "written": 1}),
+        "{report}"
+    );
+    // The source's +0.2 and -0.1, not limits of 0.2 and -0.1.
+    assert_eq!(
+        dimension_texts(&cli, &output, folder.path()),
+        ["30 +0.2/\u{2212}0.1"]
+    );
+}
+
 #[test]
 fn freecad_techdraw_dimensions_become_drawing_dimensions() {
     let _integration_test = crate::parallel_test();
@@ -257,6 +344,10 @@ fn freecad_techdraw_dimensions_become_drawing_dimensions() {
         drawing["dimensions"],
         serde_json::json!({"read": 6, "written": 5}),
         "{drawing}"
+    );
+    assert_eq!(
+        dimension_texts(&cli, &output, folder.path()),
+        ["10", "30", "30", "R7", "\u{d8}14"]
     );
     // The saved design is opened again and its drawing checked: no dimension is lost,
     // ambiguous, or failed.
