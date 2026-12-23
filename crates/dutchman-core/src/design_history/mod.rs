@@ -1869,6 +1869,26 @@ impl<'a> Plan<'a> {
             out.features.push(row);
             return;
         }
+        // A block definition has no place of its own: only its placements draw anything.
+        if refusal.is_none()
+            && sketch_of(feature).is_some_and(|sketch| {
+                let sketch = sketches.resolve(sketch).unwrap_or(sketch);
+                json::rows(&self.design, "sketches")
+                    .find(|row| text(row, "id") == Some(sketch))
+                    .and_then(|row| row.get("plane"))
+                    .and_then(kind)
+                    == Some("block")
+            })
+        {
+            let mut row = out.row(&header);
+            set_operation(
+                &mut row,
+                json!({"kind": "sketch_block_definition", "value": {"sketch": null}}),
+            );
+            out.rolled_back += usize::from(header.rolled_back);
+            out.features.push(row);
+            return;
+        }
         if let Some(sketch) = sketch_of(feature).map(|s| sketches.resolve(s).unwrap_or(s)) {
             let built = match refusal {
                 Some(reason) => Err(reason),

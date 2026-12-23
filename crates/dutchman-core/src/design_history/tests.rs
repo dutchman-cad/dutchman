@@ -6795,3 +6795,26 @@ fn a_partly_read_primitive_without_a_sweep_angle_is_named() {
         );
     }
 }
+
+#[test]
+fn a_block_definition_is_a_step_that_draws_nothing() {
+    let (mut block, square) = square_sketch(1, 1);
+    block["plane"] = json!({"kind": "block"});
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block1",
+            json!({"kind": "sketch", "value": sketch_id(1)}),
+        )],
+        vec![(block, square)],
+        None,
+    );
+    let mut report = Report::default();
+    let (rows, written) = super::project(&ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{:?}", report.losses());
+    assert_eq!(
+        rows["features"][0]["definition"]["value"]["kind"],
+        "sketch_block_definition"
+    );
+    assert!(rows["sketch_entities"].as_array().is_none_or(Vec::is_empty));
+}
