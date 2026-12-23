@@ -145,7 +145,7 @@ pub(super) fn read(
         template: &template,
         assembly: Assembly {
             own_part: None,
-            parts: Vec::new(),
+            parts: Default::default(),
             definitions: Vec::new(),
             identities: Vec::new(),
             placements: Vec::new(),

@@ -9,6 +9,7 @@
 mod export;
 mod freecad;
 mod history_slice;
+mod part_list;
 mod poses;
 mod position_bounds;
 mod position_skeleton;
@@ -18,6 +19,8 @@ mod sketch_instance;
 mod slicing;
 mod solidworks;
 mod stored_states;
+
+pub use part_list::Parts;
 
 pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;
@@ -53,7 +56,7 @@ pub struct Assembly {
     pub own_part: Option<usize>,
     /// Each part, read from its own file, in the order first placed. A sub-assembly is a part
     /// whose model has an assembly of its own.
-    pub parts: Vec<Model>,
+    pub parts: Parts,
     /// The component definition (CADIR product definition id) each part was built from, by
     /// index in `parts`, when it names one; may be shorter than `parts`.
     pub definitions: Vec<Option<String>>,
@@ -900,7 +903,7 @@ pub(crate) fn resolve(
     }
     Ok(Assembly {
         own_part: None,
-        parts,
+        parts: parts.into(),
         placements,
         joints: Vec::new(),
         left_out,
@@ -1593,7 +1596,7 @@ fn local_components_in_document(
         .collect();
     let mut assembly = Assembly {
         own_part,
-        parts,
+        parts: parts.into(),
         placements,
         joints,
         left_out: tree.left_out,
@@ -4436,7 +4439,7 @@ impl<'a> Tree<'a> {
             let mut holder = self.sliced(Slice::Empty, &[], name)?;
             holder.assembly = Some(Assembly {
                 own_part,
-                parts,
+                parts: parts.into(),
                 placements,
                 joints: Vec::new(),
                 left_out: std::mem::replace(&mut self.left_out, outer_left_out),

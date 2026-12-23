@@ -8506,7 +8506,7 @@ fn assembly_of_histories() -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![part("First"), part("Second")],
+            parts: vec![part("First"), part("Second")].into(),
             placements: vec![placed(0, 0.0), placed(1, 30.0), placed(1, 60.0)],
         }),
         ir: cadmpeg_ir::examples::unit_cube().unwrap(),
@@ -23556,7 +23556,7 @@ fn a_partial_component_is_hidden_through_repeated_subassemblies() {
     inner.assembly.as_mut().unwrap().parts[1].ir = partial_history_model().ir;
     let mut model = assembly_of_histories();
     let assembly = model.assembly.as_mut().unwrap();
-    assembly.parts = vec![inner];
+    assembly.parts = vec![inner].into();
     for placement in &mut assembly.placements {
         placement.part = 0;
     }
@@ -24492,7 +24492,8 @@ fn solidcraft_offsets_coincident_local_faces_on_their_own_bodies() {
             source_file: Some("Second.f3d".into()),
             ..second
         },
-    ];
+    ]
+    .into();
     assembly.placements.truncate(2);
     let (bytes, report) = written_with(
         &model,

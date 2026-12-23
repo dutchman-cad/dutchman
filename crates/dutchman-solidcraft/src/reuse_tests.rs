@@ -137,7 +137,7 @@ fn assembly() -> Model {
     let mut model = part.clone();
     model.assembly = Some(dutchman_core::Assembly {
         own_part: None,
-        parts: vec![part],
+        parts: vec![part].into(),
         placements: vec![dutchman_core::Placement {
             unproven: false,
             hidden: false,

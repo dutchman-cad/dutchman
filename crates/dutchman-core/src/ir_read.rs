@@ -80,6 +80,16 @@ impl ReadView {
         Self { document }
     }
 
+    /// The document the view reads.
+    pub(crate) fn document(&self) -> &Value {
+        &self.document
+    }
+
+    /// Gives back the document a view was made from.
+    pub(crate) fn into_document(self) -> Value {
+        self.document
+    }
+
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
         Ok(Self {
             // Scope readers use the typed model and design arenas only. Projecting

@@ -247,14 +247,18 @@ through the same index where needed. Name collection streams compact JSON, and F
 visibility filtering avoids expanding the model when no consumed or removed body needs
 to be omitted.
 
-Placement admission copies each model's own data once and prepares its children recursively;
-it does not keep a throwaway clone of the original child tree during that recursion.
+Placement admission shares each unchanged leaf with the source assembly: `Parts` holds each
+part until it is changed. It copies only a mirrored leaf, a leaf with configuration snapshots,
+and the own data of a model holding a sub-assembly, whose children it prepares recursively.
 Sketch ownership reads the admitted feature and definition records directly. Reference
 sketch mapping expands only the neutral model, once, without native records or a second
 copy of the geometry arenas.
 
 Assembly leaf parts prepare on bounded scoped workers: STEP restatement, history mapping,
 blend proving, and SolidCraft replay checks each own their reports and temporary data.
+Workers prepare a few parts for each worker at a time, so the memory held is that of the parts
+in that window, not of every component. Each worker also holds the JSON views of the part it is
+mapping, so two workers can hold two large parts' views at once.
 The builder consumes results in the original depth-first part order; only it allocates IDs,
 relocates histories, renames bodies, appends reports, and writes blobs. Worker failures and
 panics leave an empty result slot, retried serially by the builder before assembly.

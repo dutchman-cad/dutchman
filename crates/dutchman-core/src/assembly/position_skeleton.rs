@@ -136,7 +136,7 @@ fn level<'a>(
     }
     let mut assembly = Assembly {
         own_part: None,
-        parts: Vec::new(),
+        parts: Default::default(),
         definitions: Vec::new(),
         identities: Vec::new(),
         placements: Vec::new(),

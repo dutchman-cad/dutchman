@@ -49,7 +49,7 @@ fn placed_twice() -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![
                 Placement {
                     unproven: false,
@@ -502,7 +502,7 @@ fn empty_leaf_numbers_include_holders_and_are_stable_across_workers() {
     let mut holder = empty.clone();
     holder.name = "Synthetic holder".into();
     holder.assembly = Some(Assembly {
-        parts: vec![empty],
+        parts: vec![empty].into(),
         ..top.clone()
     });
     top.parts.push(holder);
@@ -699,7 +699,7 @@ fn nested() -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![pair, cube.clone()],
+            parts: vec![pair, cube.clone()].into(),
             placements: vec![
                 Placement {
                     unproven: false,
@@ -1946,7 +1946,7 @@ fn a_placement_the_source_hides_is_written_hidden() {
     if let Some(assembly) = &mut outer.assembly {
         let mut inner = model.clone();
         inner.name = "pair".to_owned();
-        assembly.parts = vec![inner];
+        assembly.parts = vec![inner].into();
     }
     let document = document_of(&outer);
     let hidden = document["visibility"]["hidden_occurrences"]
@@ -2137,7 +2137,7 @@ fn reference_sketch_choice_applies_to_single_parts_and_component_parts() {
     for assembly in [false, true] {
         let model = if assembly {
             let mut model = placed_twice();
-            model.assembly.as_mut().unwrap().parts = vec![part.clone()];
+            model.assembly.as_mut().unwrap().parts = vec![part.clone()].into();
             model
         } else {
             part.clone()
@@ -2995,7 +2995,7 @@ fn composed_written_placements_equal_the_assemblys_world_placements() {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![inner, cube.clone()],
+            parts: vec![inner, cube.clone()].into(),
             placements: [(0, turned), (0, moved), (1, turned)]
                 .into_iter()
                 .map(|(part, transform)| Placement {
@@ -3055,7 +3055,7 @@ fn frame_with_cube_at(name: &str, y: f64) -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![cube.clone()],
+            parts: vec![cube.clone()].into(),
             placements: vec![Placement {
                 unproven: false,
                 hidden: false,
@@ -3100,7 +3100,7 @@ fn layout_variants_and_a_mirrored_instance_write_at_their_world_placements() {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![first, second],
+            parts: vec![first, second].into(),
             placements: [(0, turned), (1, moved), (1, reflected)]
                 .into_iter()
                 .map(|(part, transform)| Placement {
@@ -3194,7 +3194,7 @@ fn holder(
                 .map(|identity| Some(identity.to_owned()))
                 .collect(),
             definitions: Vec::new(),
-            parts,
+            parts: parts.into(),
             placements,
         }),
         ..cube.clone()
@@ -3630,7 +3630,7 @@ fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
     for placement in frames.iter().rev() {
         let mut parent = placed_twice();
         let assembly = parent.assembly.as_mut().unwrap();
-        assembly.parts = vec![child];
+        assembly.parts = vec![child].into();
         assembly.placements.truncate(1);
         assembly.placements[0].transform = *placement;
         child = parent;
