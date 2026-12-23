@@ -311,7 +311,7 @@ selection), bounded parabolas and hyperbolas, rational quadratic Béziers, clamp
 reference lines, at their solved positions) with their constraints and dimensions, each
 dimension linked to its parameter (a constraint that does not map is dropped and reported,
 since the geometry is already exact). A clamped uniform spline stays one spline; other knot
-spacing becomes a chain of exact Bézier spline pieces, up to 200, with shared endpoints.
+spacing becomes a chain of exact Bézier spline pieces, up to 200, with shared endpoints. A spline whose end knots do not repeat stops short of its end control points, so it closes a profile only where its curve reaches.
 Also mapped: extrudes of a whole sketch, of selected sketch
 profiles, of profile regions (whole loops with their holes, or regions bounded by pieces of
 curves) or of selected curves, one-sided, symmetric, or two-sided, blind or through all, from the sketch plane or an
