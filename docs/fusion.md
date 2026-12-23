@@ -1501,6 +1501,16 @@ interior point, with direction and curve kind checked when supplied. Final-body
 edge identities alone do not establish input geometry; missing or mismatched
 witnesses leave the feature blocked with a reason.
 
+Fusion can leave a fillet or chamfer pick with several candidate edges, or with none. Dutchman
+then compares the stored states before and after the feature. A candidate is one the feature
+replaced when no edge afterward runs through its middle and one new face lies along it, with an
+edge beside it on each of the two faces the old edge was between. Picks that list the same
+candidates take the replaced ones when their number matches, within one set of equal size. One
+pick takes several when they are every candidate and meet end to end on one line or circle. A
+pick with no candidate takes what is left of the input edges. Otherwise the feature stays blocked,
+and the reason gives the number of candidates. Lines and circles are compared; other curves prove
+nothing, and nothing is read without both states.
+
 When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
 come from an earlier stored state. Every state in between must record that nothing changed; a
 changed body, name, or placement ends the search, and an ambiguous match is still refused.

@@ -2343,6 +2343,17 @@ impl<'a> StateIndex<'a> {
     /// Complete sampled geometry at the shell's own stored endpoint. Never use
     /// the final model as a substitute for a missing evaluation.
     pub(super) fn shell_result(&self, feature: &str) -> Option<Value> {
+        self.sampled_after(feature, 1)
+    }
+
+    /// The sampled shape just after a fillet or chamfer, with all its bodies.
+    pub(super) fn blend_result(&self, feature: &str) -> Option<Value> {
+        self.sampled_after(feature, SAMPLED_EDGES)
+    }
+
+    /// The sampled shape of the one current state stored right after `feature`, when it holds
+    /// between one and `bodies` bodies and every face of it was sampled.
+    fn sampled_after(&self, feature: &str, bodies: usize) -> Option<Value> {
         let place = self.outputs.places.get(feature)?;
         let mut evaluations = self.ir.design.evaluations.iter().filter(|evaluation| {
             evaluation.scope == place.scope.definition
@@ -2357,7 +2368,7 @@ impl<'a> StateIndex<'a> {
         }
         let state = self.resolve(evaluation)?;
         let records = state.state.records();
-        if records.bodies.len() != 1
+        if !(1..=bodies).contains(&records.bodies.len())
             || records.faces.len() > SAMPLED_EDGES
             || self.hides(evaluation, &state)
         {

@@ -42,6 +42,7 @@ mod carrier;
 mod coil;
 pub(crate) mod configuration;
 mod construction;
+mod consumed_picks;
 pub(crate) mod datum;
 mod dress_up;
 mod end_body;
@@ -2905,7 +2906,7 @@ impl Rows {
             unprojected: self.unprojected,
             stated: self.stated,
         };
-        // What a shell's side was proved from isn't part of the written design.
+        // What a shell's side or a blend's picks were proved from isn't part of the written design.
         for fields in plan
             .input_topologies
             .iter_mut()
@@ -2913,6 +2914,7 @@ impl Rows {
         {
             fields.remove("shell_complete");
             fields.remove("shell_result");
+            fields.remove("blend_result");
             fields.remove("corner_changes");
         }
         let admitted: BTreeSet<_> = self
