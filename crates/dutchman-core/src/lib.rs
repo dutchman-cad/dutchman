@@ -790,7 +790,7 @@ fn missing_linked_component_names(
 /// The part of `model` holding only `bodies` (CADIR body ids) and what they are made of, named
 /// `name`; why it cannot stand alone, else.
 pub fn with_bodies(model: &Model, bodies: &[&str], name: String) -> Result<Model, String> {
-    let document = crate::ir_wire::model_to_value(&model.ir).map_err(|err| err.to_string())?;
+    let document = crate::ir_wire::model_mapping_view(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_only(model, &document, bodies, name)
 }
 

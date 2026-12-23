@@ -34,6 +34,14 @@ const BREP: [&str; 15] = [
     "tessellations",
 ];
 
+/// The FreeCAD records that say what is hidden; see [`hidden_objects`].
+const VISIBILITY: [&str; 4] = [
+    "gui_view_providers",
+    "properties",
+    "gui_properties",
+    "objects",
+];
+
 /// Fusion keeps consumed tools and removed bodies outside every component's body list.
 /// User-hidden component members remain available, even when their visibility cannot be
 /// represented separately by a writer's single geometry import.
@@ -142,7 +150,7 @@ pub(crate) fn shown(model: &Model) -> Result<Option<(Model, usize)>, String> {
 }
 
 fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, String> {
-    // The wire document is several times the model's size: `plan` drops it before the model
+    // The JSON view is several times the model's size: `plan` drops it before the model
     // is copied, so the document and the copy are never held together.
     let Some(Plan {
         concealed,
@@ -200,7 +208,16 @@ struct Plan {
 /// `None` when `filtered` leaves the model as it is.
 fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     let bodies = &model.ir.geometry.bodies;
-    let mut document = crate::ir_wire::model_to_value(&model.ir).map_err(|err| err.to_string())?;
+    let mut document =
+        crate::ir_wire::model_mapping_view(&model.ir).map_err(|err| err.to_string())?;
+    if let (Some(fields), Some(records)) = (
+        document.as_object_mut(),
+        crate::ir_wire::native_arenas(&model.ir, "fcstd", &VISIBILITY)
+            .map_err(|err| err.to_string())?,
+    ) {
+        let native = serde_json::Map::from_iter([("fcstd".to_owned(), Value::Object(records))]);
+        fields.insert("native".to_owned(), Value::Object(native));
+    }
     // FreeCAD hides what a hidden container holds. Other formats say each body's and each
     // occurrence's own visibility, and the assembly writer keeps hidden occurrences hidden.
     let freecad = document.pointer("/native/fcstd").is_some();

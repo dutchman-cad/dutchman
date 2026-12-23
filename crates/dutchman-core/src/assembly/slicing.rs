@@ -27,7 +27,7 @@ impl Source {
     pub fn of(ir: &ModelIr) -> Result<(Self, Value), String> {
         let history = ir.keep_history();
         // The history rows stay out of the view, so that they are not copied into it.
-        let view = crate::ir_wire::with_rows(ir, None).map_err(|err| err.to_string())?;
+        let view = crate::ir_wire::mapping_view(ir, None).map_err(|err| err.to_string())?;
         let Value::Object(mut fields) = view else {
             return Err("the document is malformed".to_owned());
         };
@@ -40,7 +40,6 @@ impl Source {
             model: home("model")?,
             history,
         };
-        let native = fields.remove("native");
         let mut model = Map::new();
         for name in [
             "product_definitions",
@@ -64,19 +63,17 @@ impl Source {
             serde_json::json!({ "bodies": bodies }),
         );
         fields.insert("model".to_owned(), Value::Object(model));
-        if let Some(Value::Object(mut native)) = native {
-            if let Some(Value::Object(mut arenas)) = native.remove("f3d") {
-                let selected: Map<String, Value> = [
-                    "xref_designs",
-                    "xref_references",
-                    "design_component_occurrences",
-                    "display_poses",
-                ]
-                .into_iter()
-                .filter_map(|name| Some((name.to_owned(), arenas.remove(name)?)))
-                .collect();
-                fields.insert("native".to_owned(), serde_json::json!({ "f3d": selected }));
-            }
+        let placements = [
+            "xref_designs",
+            "xref_references",
+            "design_component_occurrences",
+            "display_poses",
+        ];
+        if let Some(arenas) =
+            crate::ir_wire::native_arenas(ir, "f3d", &placements).map_err(|err| err.to_string())?
+        {
+            let native = Map::from_iter([("f3d".to_owned(), Value::Object(arenas))]);
+            fields.insert("native".to_owned(), Value::Object(native));
         }
         Ok((source, Value::Object(fields)))
     }
