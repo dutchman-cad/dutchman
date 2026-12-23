@@ -467,6 +467,10 @@ impl Products<'_> {
         let name = row
             .get("name")
             .and_then(Value::as_str)
+            .or_else(|| {
+                let prototype = row.get("prototype")?.as_str()?;
+                name_of(self.definitions.get(prototype)?)
+            })
             .unwrap_or(original)
             .to_owned();
         self.not_in_design.names.insert(original.to_owned(), name);
@@ -900,13 +904,14 @@ mod tests {
         let mut model = json!({"product_definitions":[
             {"id":"root", "storage":{"kind":"file", "document":{}}, "occurrences":["o1","o2","p"]},
             {"id":"outer", "storage":{"kind":"embedded"}, "occurrences":["f3d:s", "q"]},
-            {"id":"sub", "storage":{"kind":"embedded"}, "occurrences":["inner","last"]},
+            {"id":"sub", "source_name":"Gone", "storage":{"kind":"embedded"},
+             "occurrences":["inner","last"]},
             {"id":"part", "storage":{"kind":"embedded"}, "occurrences":[]},
             {"id":"only", "storage":{"kind":"embedded"}, "occurrences":[]}
         ], "occurrences":[
             {"id":"o1", "prototype":"outer"}, {"id":"o2", "prototype":"outer"},
             {"id":"p", "prototype":"part"}, {"id":"q", "prototype":"part"},
-            {"id":"f3d:s", "name":"Gone", "prototype":"sub", "suppressed":true},
+            {"id":"f3d:s", "prototype":"sub", "suppressed":true},
             {"id":"inner", "prototype":"part"}, {"id":"last", "prototype":"only"}
         ]});
         let inventor = |mut model: Value| {
