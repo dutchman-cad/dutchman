@@ -1874,7 +1874,6 @@ impl<'a> Plan<'a> {
         // A block definition has no place of its own: only its placements draw anything.
         if refusal.is_none()
             && sketch_of(feature).is_some_and(|sketch| {
-                let sketch = sketches.resolve(sketch).unwrap_or(sketch);
                 json::rows(self.design, "sketches")
                     .find(|row| text(row, "id") == Some(sketch))
                     .and_then(|row| row.get("plane"))

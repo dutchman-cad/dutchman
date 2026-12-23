@@ -2104,6 +2104,9 @@ fn only_recorded_dependencies_are_no_boolean_option() {
     assert!(op("native_options").is_err());
 }
 
+/// The split feature's id: only a SolidWorks split is read from its stored result.
+const SOLIDWORKS_SPLIT: &str = "sldprt:design:feature#split";
+
 /// A plan with a body maker, two datum planes and a sketch around the feature `split`. The
 /// split's input state holds one body with a flat and a round face.
 fn split_plan(design: &Value) -> Plan {
@@ -2111,7 +2114,7 @@ fn split_plan(design: &Value) -> Plan {
     for (id, position) in [
         ("maker", 0),
         ("plane", 1),
-        ("sldprt:split", 2),
+        (SOLIDWORKS_SPLIT, 2),
         ("later", 3),
     ] {
         plan.positions.insert(id.into(), position);
@@ -2123,7 +2126,7 @@ fn split_plan(design: &Value) -> Plan {
             )),
         );
     }
-    plan.input_topologies = vec![json!({"id":"input","input_of":"sldprt:split",
+    plan.input_topologies = vec![json!({"id":"input","input_of":SOLIDWORKS_SPLIT,
         "bodies":["test:model:body#1","test:model:body#2"],
         "faces":["test:model:face#flat","test:model:face#round"],
         "face_geometry":[
@@ -2173,7 +2176,7 @@ fn projected_split(operation: &Value) -> Projection {
     let plan = split_plan(&design);
     project(
         operation,
-        "sldprt:split",
+        SOLIDWORKS_SPLIT,
         &plan,
         &Sketches::new(&design),
         &Binder::new(&design),
@@ -2321,4 +2324,34 @@ fn a_projected_split_line_states_whether_its_faces_are_flat() {
     let (row, _) =
         projected_split(&line(native_picks("face", &["test:model:face#absent"]))).unwrap();
     assert_eq!(row["value"]["targets"], json!({"kind":"unresolved"}));
+}
+
+/// Another program's unstated method or kept side is a value its reader did not read.
+#[test]
+fn another_programs_split_without_a_stated_result_stays_refused() {
+    let body = native_picks("body", &["test:model:body#1"]);
+    let face = json!({"kind":"geometry","tools":native_picks("face", &["test:model:face#flat"])});
+    let design: Value = serde_json::from_str(EMPTY_DESIGN).unwrap();
+    let plan = split_plan(&design);
+    for tool in [plane_tool("plane"), face] {
+        for id in [
+            "f3d:model:feature#4",
+            "nx:model:feature#4",
+            "catia:design:feature#4",
+        ] {
+            let found = project(
+                &split_operation(body.clone(), tool.clone()),
+                id,
+                &plan,
+                &Sketches::new(&design),
+                &Binder::new(&design),
+            );
+            let why = found.unwrap_err();
+            assert!(
+                why.contains("which pieces its split keeps is not read")
+                    || why.contains("its split method is not supported yet"),
+                "{id}: {why}"
+            );
+        }
+    }
 }

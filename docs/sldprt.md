@@ -111,7 +111,12 @@ Shells map a resolved thickness and inward or outward direction with faces from 
 own historical input topology and one earlier named target body. Native selections,
 final-body faces, unsupported offset modes, and unresolved historical boundaries remain
 specific blockers. The selected input faces must exist before shelling removes them.
-When a one-sided shell leaves its direction unstated, Dutchman tries both directions in SolidCraft. It reports the direction as inferred only when exactly one matches the stored body or, for the last body-changing step, the original shape; unavailable or ambiguous checks keep the shell blocked. Where the surfaces are compared, they must agree too, not only volume, area, and box. A shell that can't be built for another reason keeps that reason. The feature list shown without converting says such a shell needs SolidCraft's check.
+When a one-sided shell leaves its direction unstated, Dutchman tries both directions in
+SolidCraft. Each is compared by volume, area, box and surface with the original shape for the
+last body-changing step, and otherwise with the state the file stores right after the shell.
+Body centers never decide. The direction is reported as inferred only when exactly one matches.
+When both or neither match, one can't be measured, or there is nothing to compare with, the
+shell stays blocked and the reason says which. A shell that can't be built for another reason keeps that reason. The feature list shown without converting says such a shell needs SolidCraft's check.
 
 A through-all extrusion cut needs an earlier named body. Features replay in neutral
 ordinal order even when stored in a different order. When no earlier producer supplies a
@@ -175,8 +180,12 @@ a named reason rather than dropping the constraint. Missing rotation, scale or
 insertion data is not assumed to be an identity placement. A stated whole placement
 is used as it is, and needs no separate rotation, scale or insertion point. A mirrored or unevenly
 scaled block, statements of one placement that disagree, a curve the sketch shows somewhere other
-than where the placement puts it, and a moved block held to the sketch's origin or axes are not
-supported yet; the report names which. A block definition on its own draws nothing.
+than where the placement puts it, and a block held to the sketch's origin, an axis or model
+geometry that the placement moves it off are not supported yet; the report names which. Such a
+constraint is kept where the placement leaves it true: an origin that stays put, or an axis
+mapped onto itself. Where the sketch shows every curve of a block that has no constraints of its
+own, those curves are used as they are, whatever the placement states. A block definition on its
+own draws nothing.
 
 A pattern can arrive with decoded directions and instance counts but no seed operands
 (the features or bodies to repeat). In that case, "it patterns nothing" means the CADIR
