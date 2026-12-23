@@ -1125,8 +1125,9 @@ fn discover<T>(
 }
 
 /// The regions an unresolved native pick can name, as features selecting them: every choice of
-/// as many loop regions as the pick has selections (one or two), the whole sketch aside, which
-/// the first two readings already tried. `None` when the feature has no single unresolved
+/// as many loop regions as the pick has selections (one or two), each set of loops once. A
+/// region bounded by every loop (an outline and its holes) is one of them: naming its loops is
+/// not the whole-sketch reading tried first. `None` when the feature has no single unresolved
 /// sketch pick whose sketch's loops alone bound its regions; the reason when there are more
 /// regions than are measured.
 fn regions(
@@ -1184,7 +1185,9 @@ fn regions(
             }
         }
         taken.sort_unstable();
-        if taken.is_empty() || taken.len() == count || seen.contains(&taken) {
+        // All the loops can bound one region (an outline with its holes), so that choice is
+        // measured too. `seen` keeps each set of loops to one candidate.
+        if taken.is_empty() || seen.contains(&taken) {
             continue;
         }
         let mut candidate = feature.clone();
@@ -1819,6 +1822,53 @@ mod tests {
                 assert_eq!(result, Some(Err(work.reason())));
             }
         }
+    }
+
+    #[test]
+    fn two_picks_that_take_every_loop_are_a_candidate() {
+        use super::{regions, Unmeasured};
+        use crate::history::{Context, History};
+        use serde_json::{json, Value};
+
+        let circle = |id: &str, u: f64, radius: f64| {
+            json!({"id": id, "sketch": "s", "geometry": {"kind": "circle",
+                "center": {"u": u, "v": 0.0}, "radius": radius}})
+        };
+        let model = json!({
+            "sketches": [{"id": "s", "profiles": [
+                [{"entity": "outline", "reversed": false}],
+                [{"entity": "hole", "reversed": false}],
+                [{"entity": "other", "reversed": false}],
+            ]}],
+            "sketch_entities": [
+                circle("outline", 0.0, 10.0), circle("hole", 0.0, 4.0), circle("other", 30.0, 3.0),
+            ],
+        });
+        let mut ctx = Context::testing(&model);
+        ctx.sketches.insert(
+            "s".to_owned(),
+            super::super::sketch::Mapped {
+                feature: 1,
+                normal: [0.0, 0.0, 1.0],
+                origin: [0.0, 0.0, 0.0],
+                x_dir: [1.0, 0.0, 0.0],
+                y_dir: [0.0, 1.0, 0.0],
+                point_displacement: 0.0,
+                points: Default::default(),
+                shapes: Default::default(),
+            },
+        );
+        let feature = json!({"id": "e", "definition": {"kind": "sketch_selection",
+            "value": {"sketch": "s", "selections": ["native#1", "native#2"]}}});
+        let found = regions(&feature, &ctx, &History::default(), &[], &mut Unmeasured)
+            .unwrap()
+            .unwrap();
+        let taken: Vec<&Value> = found
+            .iter()
+            .filter_map(|candidate| candidate.pointer("/definition/value/profiles"))
+            .collect();
+        // The ring with the other circle names every loop; it is measured like the rest.
+        assert_eq!(taken, [&json!([0]), &json!([0, 1, 2]), &json!([1, 2])]);
     }
 
     #[test]

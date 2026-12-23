@@ -877,7 +877,8 @@ state resolver.
 When neither candidate is confirmed, measured inference takes over. The regions of the carrier
 sketch come from its loops, each loop with the loops directly inside it as holes (a ring and the
 disc inside it are two regions); a selection of one native pick tries each region, a selection of
-two tries each pair (under even-odd nesting a union is the loops in an odd number of them). When
+two tries each pair (under even-odd nesting a union is the loops in an odd number of them). A
+choice that takes every loop is measured like the others. When
 other curves divide those loops (a line across a circle, a loop cadmpeg does not list), the
 regions SolidCraft finds in the written sketch (`sketch.inspect`) have no proven selectors yet.
 Their area centroids may lie outside their own regions; an annulus and its inner disc can share
