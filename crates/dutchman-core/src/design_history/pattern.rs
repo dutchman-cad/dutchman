@@ -857,8 +857,43 @@ fn turned(
     }
 }
 
-/// The direction the picked straight edge, cylindrical face or flat face has in the shape
-/// before the step.
+/// The normal of the Onshape default plane `pick` names: by its principal entity, or by
+/// the id every Part Studio gives that plane, which the reader keeps for the stored query.
+/// Right looks along +x, Front along -y and Top along +z.
+fn default_plane(pick: &Value) -> Option<[f64; 3]> {
+    let target = pick.get("target")?;
+    let entity = match kind(target)? {
+        "principal" => {
+            let target = payload(target);
+            if target.get("container").is_some_and(super::ops::stated) {
+                return None;
+            }
+            target.get("entity")?.as_str()?
+        }
+        "native" => {
+            let native = pick.get("native")?;
+            if native.get("codec")?.as_str()? != "onshape" {
+                return None;
+            }
+            match native.pointer("/value/value")?.as_str()? {
+                "JEC" => "yz_plane",
+                "JCC" => "xz_plane",
+                "JDC" => "xy_plane",
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    match entity {
+        "yz_plane" => Some([1.0, 0.0, 0.0]),
+        "xz_plane" => Some([0.0, -1.0, 0.0]),
+        "xy_plane" => Some([0.0, 0.0, 1.0]),
+        _ => None,
+    }
+}
+
+/// The direction of the picked default plane, or the one the picked straight edge,
+/// cylindrical face or flat face has in the shape before the step.
 fn picked_direction(input: &Value, feature: &str, plan: &Plan) -> Option<[f64; 3]> {
     let reference = input.get("reference")?;
     let selection = payload(reference);
@@ -871,6 +906,10 @@ fn picked_direction(input: &Value, feature: &str, plan: &Plan) -> Option<[f64; 3
     let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
         return None;
     };
+    // A default plane is in no shape: its direction is fixed.
+    if let Some(normal) = default_plane(pick) {
+        return Some(normal);
+    }
     let mut states = plan
         .input_topologies
         .iter()
@@ -2167,6 +2206,36 @@ mod reversed_tests {
             json!({"first": along("GONE", false, [1.0, 0.0, 0.0])})
         )
         .is_ok());
+    }
+
+    #[test]
+    fn a_reversed_run_from_a_default_plane_goes_against_its_normal() {
+        let principal = |entity: &str, stored: [f64; 3]| {
+            let mut run = along("GONE", true, stored);
+            run["direction"]["inputs"][0]["reference"]["value"]["picks"]["value"] =
+                json!([{"target": {"kind": "principal", "value": {"entity": entity}}}]);
+            run
+        };
+        for (name, entity, normal) in [
+            ("JEC", "yz_plane", [1.0, 0.0, 0.0]),
+            ("JCC", "xz_plane", [0.0, -1.0, 0.0]),
+            ("JDC", "xy_plane", [0.0, 0.0, 1.0]),
+        ] {
+            let back = normal.map(|c: f64| -c);
+            // Whichever way the reader stores it, the copies go against the normal.
+            for stored in [normal, back] {
+                for run in [along(name, true, stored), principal(entity, stored)] {
+                    let row = project("linear", json!({"first": run})).unwrap();
+                    assert_eq!(vector(&row["direction"]), Some(back));
+                }
+            }
+        }
+        // A stored direction off the plane's normal proves nothing.
+        let skew = project(
+            "linear",
+            json!({"first": along("JEC", true, [0.0, 1.0, 0.0])}),
+        );
+        assert!(skew.unwrap_err().contains("not along what is picked"));
     }
 
     #[test]
