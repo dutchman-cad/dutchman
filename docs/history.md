@@ -333,9 +333,34 @@ the sketch to force it. Disjoint parallel segments can likewise retain a uniquel
 endpoint pair when their source value identifies it. Infinite reference axes never gain
 artificial endpoint dimensions.
 
-A feature keeps the parameter that sets it: a blind extrude distance and a partial revolve
-angle take the parameter the source feature owns for that value (as `abs()` of it when the
-source signs it) when exactly one matches. A sketch lying parallel to an origin plane at the
+A feature keeps the parameter that sets it, in every format that states one: a blind extrude
+distance (each side of a two-sided extrude, and a symmetric extrude measured over its total), a
+revolve angle short of a full turn, a fillet radius, an equal chamfer distance, a shell
+thickness, and the height, angle, and bend radius of a sheet-metal flange. The value is
+written as the parameter's name (as `abs()` of it when the source signs it). Dutchman builds and
+checks the history with numbers first, then writes a name where SolidCraft rebuilds the same
+bodies with it as with the number: the same center, box, volume, and face count.
+
+Some values need no comparison to take a name: a blind extrude distance, a partial revolve
+angle, or a flange size that the source binds to a parameter or that the feature owns (on a
+two-sided extrude, the first side; on a thin extrude, also its start offset). A Creo revolve
+angle is not one of them. These names are written when no comparison is possible: there is no
+SolidCraft, verification is off, SolidCraft gives no answer, or the check reaches its limit.
+When a comparison ran and differs, the number stays for them too.
+
+Every other name needs the comparison, and the value stays a number without it. Such a name is
+also used only for the feature's own dimension, a design parameter, or a spreadsheet cell, not
+for another feature's dimension.
+
+The report says how many values were kept as numbers. The parameters themselves and the sketch
+dimensions they drive are not affected. In an assembly, each part is checked on its own.
+
+The check costs two rebuilds of the design when all names agree, however many there are. When
+they don't, Dutchman tries halves of the group until only the names that differ are left. For
+each design or part, it stops after 24 rebuilds with names, or when they have taken 24 times as
+long as the rebuild with numbers or one rebuild's time limit, whichever is less.
+
+A sketch lying parallel to an origin plane at the
 height of a point of an earlier sketch, which that sketch's dimensions place, is written as
 that origin plane offset by those dimensions, so a cut on the end of a screw follows its
 length; the sketch's axes are turned back when the source drew them turned by a half or

@@ -759,7 +759,7 @@ fn fusion_stream_key(
 
 /// The parameter row `id` names, in whichever scope of the design holds it: the row of that
 /// exact id, then its canonical stream identity, legacy identity, or qualified source name.
-fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
+pub(super) fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
     let all = || super::json::rows(design, "parameters");
     let mut exact = all().filter(|row| text(row, "id") == Some(id));
     if let Some(row) = exact.next() {

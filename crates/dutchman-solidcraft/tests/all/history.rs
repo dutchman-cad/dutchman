@@ -25643,6 +25643,159 @@ fn height_parameter_model(sign: f64, bound: bool) -> Model {
     cube_model(&wire)
 }
 
+/// A stand-in for SolidCraft: every design holds the example 10 mm cube, except one with a
+/// feature value in `differing`, whose cube is taller.
+#[derive(Debug, Default)]
+struct CubeHost {
+    differing: Vec<&'static str>,
+}
+
+impl CubeHost {
+    /// A writer checked by this host.
+    fn writer(differing: &[&'static str]) -> SolidCraftWriter {
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(CubeHost {
+            differing: differing.to_vec(),
+        }))
+    }
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for CubeHost {
+    fn evaluate(&self, design: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).map_err(|why| why.to_string())?;
+        let document: Value = serde_json::from_reader(
+            archive
+                .by_name("document.json")
+                .map_err(|why| why.to_string())?,
+        )
+        .map_err(|why| why.to_string())?;
+        let differs = document["features"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|feature| {
+                ["/extent/distance", "/extent/distance2", "/angle", "/height"]
+                    .map(|at| feature.pointer(at).and_then(Value::as_str))
+            })
+            .flatten()
+            .any(|value| self.differing.contains(&value));
+        let height = if differs { 12.0 } else { 10.0 };
+        Ok(json!({"bodies": [{
+            "volume_mm3": 100.0 * height, "area_mm2": 200.0 + 40.0 * height,
+            "bbox": {"min": [0, 0, 0], "max": [10, 10, height]},
+            "center_of_mass": [5.0, 5.0, height / 2.0], "closed": true, "faces": 6, "edges": 12,
+            "kernel": {"faces": 6, "edges": 12, "shells": 1}}], "timeline": []}))
+    }
+
+    fn run(
+        &self,
+        _: &[u8],
+        _: &[Value],
+        _: std::time::Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        Err("this host runs no commands".to_owned())
+    }
+}
+
+/// `model` as if its design came from a file of the registry format `format`.
+fn from_format(mut model: Model, format: &str) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["source"] = json!({"identity": {"kind": "unclassified", "format": format},
+        "attributes": {}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+fn kept_as_numbers(report: &Report) -> Option<&str> {
+    report
+        .losses()
+        .iter()
+        .map(|loss| loss.detail.as_str())
+        .find(|detail| detail.contains("kept as numbers"))
+}
+
+#[test]
+fn every_format_keeps_a_distance_name_unless_the_rebuild_differs() {
+    let _integration_test = crate::parallel_test();
+    for format in ["f3d", "sldprt", "creo"] {
+        let model = from_format(height_parameter_model(1.0, true), format);
+        let distance = |writer: &SolidCraftWriter| {
+            let (document, report) = convert(&model, writer);
+            // Whatever the name does, no step is lost.
+            assert_eq!(
+                document["features"][1]["type"], "extrude",
+                "{format}: {report:?}"
+            );
+            (
+                document["features"][1]["extent"]["distance"].clone(),
+                report,
+            )
+        };
+        let (same, report) = distance(&CubeHost::writer(&[]));
+        assert_eq!(same, "d1", "{format}: {report:?}");
+        assert_eq!(kept_as_numbers(&report), None, "{format}");
+        let checked = report.outcome().unwrap().check.clone();
+
+        let (differing, report) = distance(&CubeHost::writer(&["d1"]));
+        assert_eq!(differing, "10 mm", "{format}");
+        assert!(kept_as_numbers(&report).is_some(), "{format}: {report:?}");
+        // The result of the check does not depend on the names.
+        assert_eq!(report.outcome().unwrap().check, checked, "{format}");
+
+        let off = SolidCraftWriter::new().verification(Verification::Off);
+        let (unchecked, report) = distance(&off);
+        assert_eq!(unchecked, "d1", "{format}");
+        assert_eq!(kept_as_numbers(&report), None, "{format}");
+    }
+}
+
+#[test]
+fn a_distance_name_written_before_stays_for_another_features_dimension() {
+    let _integration_test = crate::parallel_test();
+    let mut model = height_parameter_model(1.0, true);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let rows = wire["design"]["parameters"].as_array_mut().unwrap();
+    let bound = rows
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:parameter#1")
+        .unwrap();
+    assert_eq!(
+        bound["owner"],
+        json!({"kind": "feature", "value": "f3d:model:feature#2"})
+    );
+    bound["owner"]["value"] = json!("f3d:model:feature#1");
+    bound.as_object_mut().unwrap().remove("position");
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (document, report) = convert(&model, &CubeHost::writer(&[]));
+    assert_eq!(
+        document["features"][1]["extent"]["distance"], "d1",
+        "{report:?}"
+    );
+}
+
+#[test]
+fn an_assembly_parts_names_follow_its_renamed_parameters() {
+    let _integration_test = crate::parallel_test();
+    let mut model = assembly_of_histories();
+    for part in &mut model.assembly.as_mut().unwrap().parts {
+        part.ir = height_parameter_model(1.0, true).ir;
+    }
+    let distances = |writer: &SolidCraftWriter| -> Vec<Value> {
+        let (document, _) = convert(&model, writer);
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "extrude")
+            .map(|feature| feature["extent"]["distance"].clone())
+            .collect()
+    };
+    assert_eq!(distances(&CubeHost::writer(&[])), ["d1", "Second_d1"]);
+    let off = SolidCraftWriter::new().verification(Verification::Off);
+    assert_eq!(distances(&off), ["d1", "Second_d1"]);
+    assert_eq!(distances(&CubeHost::writer(&["d1"]))[0], "10 mm");
+}
+
 #[test]
 fn an_extrude_distance_follows_the_parameter_that_sets_it() {
     let _integration_test = crate::parallel_test();

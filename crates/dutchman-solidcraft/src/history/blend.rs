@@ -6263,7 +6263,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_creo_fillet_offers_its_parameters_name() {
+    fn a_fillet_of_any_format_offers_its_parameters_name() {
         let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
             "edges": ["a"], "bodies": [], "faces": [], "vertices": [], "edge_geometry": [
                 {"edge": "a", "start": {"x": 0.0, "y": 0.0, "z": 0.0},
@@ -6284,7 +6284,7 @@ mod tests {
             "parameters": [{"id": "p", "value": {"kind": "number", "value": 2.0},
                 "kind": {"kind": "quantity", "value": {"length": 1}}}]});
         // Fusion, SolidWorks, and Creo.
-        for (format, offered) in [("f3d", None), ("sldprt", None), ("creo", Some("d5"))] {
+        for format in ["f3d", "sldprt", "creo"] {
             let source = crate::testing::from_format(format);
             let mut ctx = Context::testing(&model);
             ctx.source = Some(&source);
@@ -6301,7 +6301,7 @@ mod tests {
             let name = row
                 .get(super::super::live::NAMES)
                 .and_then(|names| names["radius"].as_str());
-            assert_eq!(name, offered, "{format}");
+            assert_eq!(name, Some("d5"), "{format}");
         }
     }
 

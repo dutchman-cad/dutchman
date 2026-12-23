@@ -5,9 +5,16 @@
 //! stays a number, whatever parameter happens to hold the same one.
 //!
 //! Mapping always writes the number and only offers the name beside it, so every replay that
-//! builds or checks the history runs on numbers. [`settle`] then writes a name where
-//! SolidCraft rebuilds the same bodies with it. Without that comparison the number stays.
+//! builds or checks the history runs on numbers. [`settle`] then writes the names.
+//!
+//! A name that is new needs a comparison: it is written only where SolidCraft rebuilds the
+//! same bodies with it. Some extrude distances, partial revolve angles, and flange sizes were
+//! written as names before names were compared. Those stay names when no comparison is
+//! possible: there is no SolidCraft, verification is off, the evaluator gives no answer, or
+//! the check reaches its limit. When a comparison ran and differs for such a name, its number
+//! stays.
 
+use std::collections::VecDeque;
 use std::f64::consts::TAU;
 use std::time::Duration;
 
@@ -15,28 +22,45 @@ use serde_json::{json, Map, Value};
 
 use super::{Context, History};
 use crate::verify::Placed;
+use dutchman_core::design_history::{parameter_row, unqualified_id};
 
-/// The mapped feature's private field holding the names offered for its numbers, by field.
-/// No written design carries it.
+/// The mapped feature's private field holding the names offered for its numbers, by field
+/// (`radius`, or `extent/distance` inside the extent). No written design carries it.
 pub(crate) const NAMES: &str = "_parameter_names";
 
-/// The replays that try names may together take this many times what the replay with the
-/// numbers took, since each is a replay of the same history. One name that fails among 32
-/// needs at most 11: all at once, then two halves at each of five levels.
-const REPLAY_MULTIPLE: u32 = 12;
+/// The mapped feature's private field holding, for each offered name that is written unless a
+/// comparison differs, the number its field held when the name was offered. No written design
+/// carries it.
+pub(crate) const UNCHECKED: &str = "_unchecked_parameter_names";
 
-/// The switch by source format: whose bound feature values may be written as the parameter's
-/// name. Every other format keeps its numbers until its files are counted.
-pub(super) fn writes_parameter_names(format: &str) -> bool {
-    format == "creo"
-}
+/// Rebuilds with names one history may take, after the one with its numbers.
+///
+/// All names go in together first, so a design where they agree costs two rebuilds however
+/// many values it has. After a difference the group is halved, and one bad name among `n`
+/// takes about `log2(n)` rebuilds more.
+pub(crate) const REBUILDS: usize = 24;
 
-/// Whether the source of the history under way is one whose values may take names.
-pub(super) fn follows_parameters(ctx: &Context) -> bool {
-    ctx.source
-        .and_then(|model| model.ir.source.as_ref())
-        .is_some_and(|source| writes_parameter_names(source.format()))
-}
+/// The rebuilds with names may together take this many times what the rebuild with the numbers
+/// took, and never more than one rebuild's own time limit.
+const REPLAY_MULTIPLE: u32 = 24;
+
+/// Rebuilds with names that may end without an answer (a time limit, an evaluator that
+/// stopped) before the check ends. Each can take the whole time limit.
+const UNANSWERED: usize = 2;
+
+/// Where a written feature may hold a parameter's name.
+pub(super) const NAMED: [&str; 10] = [
+    "/extent/distance",
+    "/extent/distance2",
+    "/extent/start_offset",
+    "/angle",
+    "/radius",
+    "/distance",
+    "/thickness",
+    "/height",
+    "/pitch",
+    "/turns",
+];
 
 /// Offers `name` for the field `key` of a mapped feature, which holds its number.
 pub(super) fn offer(fields: &mut Map<String, Value>, key: &str, name: String) {
@@ -49,8 +73,76 @@ pub(super) fn offer(fields: &mut Map<String, Value>, key: &str, name: String) {
     }
 }
 
-/// Removes the offers from features that are written or handed out as they are.
+/// Offers `name` for the field `key`, a name that was written before names were compared: it
+/// is written unless a comparison differs.
+pub(super) fn offer_unchecked(fields: &mut Map<String, Value>, key: &str, name: String) {
+    offer(fields, key, name);
+    mark(fields, key);
+}
+
+/// Takes the number the field `key` now holds as the one its unchecked name stands for, after
+/// the field and the name were restated together.
+pub(super) fn renumber(fields: &mut Map<String, Value>, key: &str) {
+    if fields
+        .get(UNCHECKED)
+        .is_some_and(|marks| marks.get(key).is_some())
+    {
+        mark(fields, key);
+    }
+}
+
+fn mark(fields: &mut Map<String, Value>, key: &str) {
+    let number = match key.split_once('/') {
+        Some((outer, inner)) => fields.get(outer).and_then(|outer| outer.get(inner)),
+        None => fields.get(key),
+    };
+    let Some(number) = number.cloned() else {
+        return;
+    };
+    if let Some(marks) = fields
+        .entry(UNCHECKED)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+    {
+        marks.insert(key.to_owned(), number);
+    }
+}
+
+/// Whether the source is one whose revolve angles were only ever named after a comparison.
+pub(super) fn always_compared(ctx: &Context) -> bool {
+    ctx.source
+        .and_then(|model| model.ir.source.as_ref())
+        .is_some_and(|source| source.format() == "creo")
+}
+
+/// Writes each unchecked name that no comparison refuted, where its field still holds the
+/// number it was offered for, and removes the marks.
+fn write_unchecked(features: &mut [Value]) {
+    for feature in features {
+        let Some(Value::Object(marks)) = feature
+            .as_object_mut()
+            .and_then(|fields| fields.remove(UNCHECKED))
+        else {
+            continue;
+        };
+        for (key, number) in marks {
+            let name = feature
+                .get(NAMES)
+                .and_then(|names| names.get(&key))
+                .cloned();
+            if let (Some(name), Some(slot)) = (name, feature.pointer_mut(&format!("/{key}"))) {
+                if *slot == number {
+                    *slot = name;
+                }
+            }
+        }
+    }
+}
+
+/// Removes the offers from features that are written or handed out without a comparison. The
+/// unchecked names are written first.
 pub(crate) fn drop_names(features: &mut [Value]) {
+    write_unchecked(features);
     for fields in features.iter_mut().filter_map(Value::as_object_mut) {
         fields.remove(NAMES);
     }
@@ -66,12 +158,12 @@ struct Offer {
 
 impl Offer {
     fn write(&self, history: &mut History, value: &Value) {
-        if let Some(fields) = history
+        if let Some(slot) = history
             .features
             .get_mut(self.at)
-            .and_then(Value::as_object_mut)
+            .and_then(|feature| feature.pointer_mut(&format!("/{}", self.key)))
         {
-            fields.insert(self.key.clone(), value.clone());
+            *slot = value.clone();
         }
     }
 }
@@ -91,7 +183,7 @@ fn offers(history: &History) -> Vec<Offer> {
             .into_iter()
             .flatten()
         {
-            if let Some(number) = feature.get(key) {
+            if let Some(number) = feature.pointer(&format!("/{key}")) {
                 offers.push(Offer {
                     at,
                     key: key.clone(),
@@ -127,116 +219,190 @@ fn same_bodies(number: &[Placed], named: &[Placed]) -> bool {
         })
 }
 
-/// What is left for the replays that try names.
-struct Allowance {
-    time: Duration,
-    /// The replays left where the clock does not run (the wasm plugin), so time measures
-    /// nothing.
-    unmeasured: Option<u32>,
+/// What SolidCraft's replay of a history gave.
+#[derive(Debug)]
+pub(crate) enum Rebuilt {
+    Bodies(Vec<Placed>),
+    /// It refused a feature.
+    Refused,
+    /// There is no evaluator, or it gave no answer.
+    Unanswered,
 }
 
-impl Allowance {
-    /// After a replay with the numbers that took `took`: its multiple, and never more than
-    /// `ceiling`, one replay's own timeout.
-    fn after(took: Duration, ceiling: Duration) -> Self {
-        if took.is_zero() {
-            Allowance {
-                time: ceiling,
-                unmeasured: Some(REPLAY_MULTIPLE),
-            }
-        } else {
-            Allowance {
-                time: took.saturating_mul(REPLAY_MULTIPLE).min(ceiling),
-                unmeasured: None,
-            }
-        }
-    }
+/// What [`settle`] left as numbers.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Settled {
+    /// The offered values that keep their number.
+    pub(crate) kept: usize,
+    /// Whether some of them keep it because the check used all its rebuilds.
+    pub(crate) limited: bool,
+}
 
-    /// The timeout of the next replay, or `None` when the allowance has run out.
-    fn next(&mut self) -> Option<Duration> {
-        if self.time.is_zero() || self.unmeasured == Some(0) {
+/// How a rebuild with a group of names compares with the one with numbers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Same,
+    Differs,
+    /// The evaluator gave no answer.
+    Unknown,
+}
+
+/// The rebuilds with names, compared with the one with numbers.
+struct Trials<'a, F> {
+    number: &'a [Placed],
+    rebuild: F,
+    left: usize,
+    time: Duration,
+    unanswered: usize,
+}
+
+impl<F: FnMut(&History, Duration) -> (Rebuilt, Duration)> Trials<'_, F> {
+    /// Writes the names of `group`, and takes them back unless the rebuild is the same. `None`
+    /// when no rebuild is left.
+    fn write(&mut self, history: &mut History, group: &[Offer]) -> Option<Verdict> {
+        if self.unanswered == 0 || self.time.is_zero() {
             return None;
         }
-        if let Some(left) = &mut self.unmeasured {
-            *left = left.saturating_sub(1);
-        }
-        Some(self.time)
-    }
-}
-
-/// Writes the names of `group` if the history then rebuilds as with its numbers, on top of
-/// the names already written.
-fn try_names(
-    history: &mut History,
-    group: &[Offer],
-    proves: &mut dyn FnMut(&History) -> bool,
-) -> bool {
-    for offer in group {
-        offer.write(history, &offer.name);
-    }
-    let proven = proves(history);
-    if !proven {
+        self.left = self.left.checked_sub(1)?;
         for offer in group {
-            offer.write(history, &offer.number);
+            offer.write(history, &offer.name);
+        }
+        let (rebuilt, took) = (self.rebuild)(history, self.time);
+        // Where the clock does not run (the wasm plugin), only the count limits the check.
+        self.time = self.time.saturating_sub(took);
+        let verdict = match rebuilt {
+            Rebuilt::Bodies(named) if same_bodies(self.number, &named) => Verdict::Same,
+            Rebuilt::Bodies(_) | Rebuilt::Refused => Verdict::Differs,
+            Rebuilt::Unanswered => {
+                self.unanswered = self.unanswered.saturating_sub(1);
+                Verdict::Unknown
+            }
+        };
+        if verdict != Verdict::Same {
+            for offer in group {
+                offer.write(history, &offer.number);
+            }
+        }
+        Some(verdict)
+    }
+
+    fn at_limit(&self) -> bool {
+        self.left == 0 || self.time.is_zero()
+    }
+}
+
+/// Keeps a `group` for halving, with whether its names are known to differ. A single name
+/// known to differ is not written at all.
+fn narrow<'a>(
+    history: &mut History,
+    queue: &mut VecDeque<(&'a [Offer], bool)>,
+    group: &'a [Offer],
+    differs: bool,
+) {
+    match group {
+        [offer] if differs => {
+            if let Some(marks) = history
+                .features
+                .get_mut(offer.at)
+                .and_then(|feature| feature.get_mut(UNCHECKED))
+                .and_then(Value::as_object_mut)
+            {
+                marks.remove(&offer.key);
+            }
+        }
+        [_] => {}
+        _ => queue.push_back((group, differs)),
+    }
+}
+
+/// Writes the offered names that compare the same, and unmarks those that differ. Returns
+/// whether the check stopped at its limit.
+fn compare(
+    history: &mut History,
+    offers: &[Offer],
+    ceiling: Duration,
+    mut rebuild: impl FnMut(&History, Duration) -> (Rebuilt, Duration),
+) -> bool {
+    let (Rebuilt::Bodies(number), took) = rebuild(history, ceiling) else {
+        return false;
+    };
+    // Bodies without a measure compare with nothing, not even themselves.
+    if !same_bodies(&number, &number) {
+        return false;
+    }
+    let time = if took.is_zero() {
+        ceiling
+    } else {
+        took.saturating_mul(REPLAY_MULTIPLE).min(ceiling)
+    };
+    let mut trials = Trials {
+        number: &number,
+        rebuild,
+        left: REBUILDS,
+        time,
+        unanswered: UNANSWERED,
+    };
+    let Some(all) = trials.write(history, offers) else {
+        return trials.at_limit();
+    };
+    if all == Verdict::Same {
+        return false;
+    }
+    // Groups still to be halved, the largest first.
+    let mut queue = VecDeque::new();
+    narrow(history, &mut queue, offers, all == Verdict::Differs);
+    while let Some((group, differs)) = queue.pop_front() {
+        let (first, second) = group.split_at(group.len() / 2);
+        let Some(one) = trials.write(history, first) else {
+            return trials.at_limit();
+        };
+        if one == Verdict::Same {
+            // With the first half written, the second half's names are the group's again.
+            narrow(history, &mut queue, second, differs);
+            continue;
+        }
+        let Some(other) = trials.write(history, second) else {
+            narrow(history, &mut queue, first, one == Verdict::Differs);
+            return trials.at_limit();
+        };
+        // Where the second half is written and the group differed, the first half differs.
+        let first_differs = one == Verdict::Differs || (differs && other == Verdict::Same);
+        narrow(history, &mut queue, first, first_differs);
+        if other != Verdict::Same {
+            narrow(history, &mut queue, second, other == Verdict::Differs);
         }
     }
-    proven
+    false
 }
 
-/// Tries a `group` that does not rebuild as a whole by its halves, so one name that fails
-/// costs few replays. Returns how many of its values keep their numbers.
-fn by_halves(
-    history: &mut History,
-    group: &[Offer],
-    proves: &mut dyn FnMut(&History) -> bool,
-) -> usize {
-    if group.len() < 2 {
-        return group.len();
-    }
-    let (first, second) = group.split_at(group.len() / 2);
-    let kept = if try_names(history, first, proves) {
-        // The first half rebuilds, so the second is what fails: no replay of it as a whole.
-        return by_halves(history, second, proves);
-    } else {
-        by_halves(history, first, proves)
-    };
-    if try_names(history, second, proves) {
-        kept
-    } else {
-        kept.saturating_add(by_halves(history, second, proves))
-    }
-}
-
-/// Writes each offered name that rebuilds as its number does. `rebuild` gives the bodies of
-/// SolidCraft's replay of a history within a timeout, or `None` when it cannot replay it
-/// without an error, and how long that took. The first replay, with the numbers, may take
-/// `ceiling`; all that try names share an [`Allowance`], and a name not proven within it
-/// keeps its number. Returns how many offered values keep their number.
+/// Writes the offered names, in at most [`REBUILDS`] rebuilds with names and in limited time
+/// (see [`REPLAY_MULTIPLE`]). `rebuild` replays a history within a timeout and says how long
+/// that took.
+///
+/// A new name is written only where it rebuilds as its number does. A name written before
+/// names were compared (see [`offer_unchecked`]) is written too where no comparison is
+/// possible, and keeps its number where a comparison of it differs.
 pub(crate) fn settle(
     history: &mut History,
     ceiling: Duration,
-    mut rebuild: impl FnMut(&History, Duration) -> (Option<Vec<Placed>>, Duration),
-) -> usize {
+    rebuild: impl FnMut(&History, Duration) -> (Rebuilt, Duration),
+) -> Settled {
     let offers = offers(history);
-    if offers.is_empty() {
-        return 0;
-    }
-    let (Some(number), took) = rebuild(history, ceiling) else {
-        return offers.len();
-    };
-    let mut allowance = Allowance::after(took, ceiling);
-    let mut proves = |history: &History| {
-        let Some(timeout) = allowance.next() else {
-            return false;
-        };
-        let (named, took) = rebuild(history, timeout);
-        allowance.time = allowance.time.saturating_sub(took);
-        named.is_some_and(|named| same_bodies(&number, &named))
-    };
-    if try_names(history, &offers, &mut proves) {
-        0
-    } else {
-        by_halves(history, &offers, &mut proves)
+    let limited = !offers.is_empty() && compare(history, &offers, ceiling, rebuild);
+    write_unchecked(&mut history.features);
+    let kept = offers
+        .iter()
+        .filter(|offer| {
+            history
+                .features
+                .get(offer.at)
+                .and_then(|feature| feature.pointer(&format!("/{}", offer.key)))
+                != Some(&offer.name)
+        })
+        .count();
+    Settled {
+        kept,
+        limited: limited && kept > 0,
     }
 }
 
@@ -247,6 +413,17 @@ pub(super) enum Slot {
     ChamferDistance,
     ShellThickness,
     RevolveAngle,
+    /// The one distance of an extrude that runs to one side.
+    ExtrudeSide,
+    /// The distance along the stated direction of an extrude with two sides.
+    ExtrudeEnd,
+    /// The distance against the stated direction.
+    ExtrudeStart,
+    /// The distance of a symmetric extrude, where the design states the total.
+    ExtrudeTotal,
+    FlangeHeight,
+    FlangeAngle,
+    FlangeRadius,
 }
 
 fn tag(value: &Value) -> Option<&str> {
@@ -254,7 +431,8 @@ fn tag(value: &Value) -> Option<&str> {
 }
 
 /// The stored dimensions of `slot` in `operation`. A feature can state several: one per edge
-/// group, or one per side.
+/// group, or one per side. Each side of an extrude has its own slot, since both can hold the
+/// same number.
 fn dimensions(operation: &Value, slot: Slot) -> Vec<&Value> {
     let Some(value) = operation.get("value") else {
         return Vec::new();
@@ -264,10 +442,34 @@ fn dimensions(operation: &Value, slot: Slot) -> Vec<&Value> {
         Slot::ChamferDistance => "chamfer",
         Slot::ShellThickness => "shell",
         Slot::RevolveAngle => "revolve",
+        Slot::ExtrudeSide | Slot::ExtrudeEnd | Slot::ExtrudeStart | Slot::ExtrudeTotal => "extrude",
+        Slot::FlangeHeight | Slot::FlangeAngle | Slot::FlangeRadius => {
+            let path = match slot {
+                Slot::FlangeHeight => "/kind/value/height/value",
+                Slot::FlangeAngle => "/kind/value/angle",
+                _ => "/kind/value/bend/radius",
+            };
+            return value
+                .get("kind")
+                .filter(|kind| tag(kind) == Some("flange"))
+                .and_then(|_| value.pointer(path))
+                .into_iter()
+                .collect();
+        }
     };
     if tag(operation) != Some(expected) {
         return Vec::new();
     }
+    let limits = |sides: &[&str]| -> Vec<&Value> {
+        value
+            .get("span")
+            .filter(|span| tag(span) == Some("between"))
+            .into_iter()
+            .flat_map(|span| sides.iter().filter_map(move |side| span.get(*side)))
+            .filter(|limit| tag(limit) == Some("amount"))
+            .filter_map(|limit| limit.get("value"))
+            .collect()
+    };
     let sets = || {
         value
             .get("sets")
@@ -301,15 +503,26 @@ fn dimensions(operation: &Value, slot: Slot) -> Vec<&Value> {
             };
             match tag(span) {
                 Some("symmetric") => span.get("amount").into_iter().collect(),
-                Some("between") => ["start", "end"]
-                    .into_iter()
-                    .filter_map(|side| span.get(side))
-                    .filter(|limit| tag(limit) == Some("amount"))
-                    .filter_map(|limit| limit.get("value"))
-                    .collect(),
-                _ => Vec::new(),
+                _ => limits(&["start", "end"]),
             }
         }
+        Slot::ExtrudeSide => limits(&["start", "end"]),
+        Slot::ExtrudeEnd => limits(&["end"]),
+        Slot::ExtrudeStart => limits(&["start"]),
+        // No parameter holds the total of an amount measured per side.
+        Slot::ExtrudeTotal => value
+            .get("span")
+            .filter(|span| tag(span) == Some("symmetric"))
+            .filter(|span| {
+                matches!(
+                    span.get("measure").and_then(Value::as_str),
+                    Some("total" | "whole")
+                )
+            })
+            .and_then(|span| span.get("amount"))
+            .into_iter()
+            .collect(),
+        Slot::FlangeHeight | Slot::FlangeAngle | Slot::FlangeRadius => Vec::new(),
     }
 }
 
@@ -332,15 +545,8 @@ fn stated<'a>(design: &'a Value, dimension: &'a Value) -> Option<Stated<'a>> {
         "negated" => true,
         _ => return None,
     };
-    let id = payload.as_str()?;
-    let mut rows = design
-        .get("parameters")?
-        .as_array()?
-        .iter()
-        .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
-    let (row, None) = (rows.next()?, rows.next()) else {
-        return None;
-    };
+    let row = parameter_row(design, payload.as_str()?)?;
+    let id = row.get("id")?.as_str()?;
     let value = row.pointer("/value/value")?.as_f64()?;
     Some(Stated {
         value: if negated { -value } else { value },
@@ -357,7 +563,7 @@ fn takes(row: &Value, slot: Slot) -> bool {
             .unwrap_or(0)
     };
     let (length, angle) = match slot {
-        Slot::RevolveAngle => (0, 1),
+        Slot::RevolveAngle | Slot::FlangeAngle => (0, 1),
         _ => (1, 0),
     };
     row.pointer("/kind/kind").and_then(Value::as_str) == Some("quantity")
@@ -369,13 +575,35 @@ fn takes(row: &Value, slot: Slot) -> bool {
         ) == (length, angle, 0, 0)
 }
 
+/// Whether the parameter `row` is a dimension of a feature other than `feature`. A user
+/// parameter and a spreadsheet cell are no feature's dimension.
+fn of_another_feature(design: &Value, row: &Value, feature: &str) -> bool {
+    let Some(owner) = row
+        .get("owner")
+        .filter(|owner| tag(owner) == Some("feature"))
+        .and_then(|owner| owner.get("value"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    unqualified_id(owner) != unqualified_id(feature)
+        && !design
+            .get("spreadsheets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|sheet| sheet.get("cells")?.as_array())
+            .flatten()
+            .any(|cell| cell.get("parameter") == row.get("id"))
+}
+
 /// The expression for `feature`'s `slot`, whose number is `magnitude` (mm or radians), where
 /// the design binds that number to a parameter the history writes: the parameter's written
 /// name, inside `abs()` when the parameter is signed, since the feature states its direction
-/// separately. `None` keeps the number: a source [`writes_parameter_names`] leaves out, a full
-/// turn (a later edit of it would take a side nothing has proven), no binding, a parameter left
-/// out or holding another value, or a second dimension of the feature with this number and
-/// another source.
+/// separately. `None` keeps the number: a full turn (a later edit of it would take a side
+/// nothing has proven), no binding, another feature's dimension, a parameter left out or
+/// holding another value, or a second dimension of the feature with this number and another
+/// source.
 pub(super) fn expression(
     ctx: &Context,
     feature: &Value,
@@ -383,7 +611,7 @@ pub(super) fn expression(
     magnitude: f64,
 ) -> Option<String> {
     let full_turn = slot == Slot::RevolveAngle && TAU - magnitude <= super::revolve::FULL_TURN;
-    if full_turn || !follows_parameters(ctx) {
+    if full_turn {
         return None;
     }
     let id = feature.get("id")?.as_str()?;
@@ -405,7 +633,7 @@ pub(super) fn expression(
             continue;
         }
         let (row, parameter, negated) = stated.bound?;
-        if !takes(row, slot) {
+        if !takes(row, slot) || of_another_feature(ctx.design, row, id) {
             return None;
         }
         // The parameter's own sign, whichever way the dimension reads it.
@@ -437,16 +665,23 @@ mod tests {
     use dutchman_core::Report;
     use serde_json::{json, Value};
 
-    use super::{expression, settle, Slot, NAMES};
+    use super::{expression, settle, Rebuilt, Settled, Slot, NAMES, REBUILDS};
     use crate::history::{Context, History};
     use crate::verify::Placed;
     use crate::SolidCraftWriter;
 
-    const SLOTS: [Slot; 4] = [
+    const SLOTS: [Slot; 11] = [
         Slot::FilletRadius,
         Slot::ChamferDistance,
         Slot::ShellThickness,
         Slot::RevolveAngle,
+        Slot::ExtrudeSide,
+        Slot::ExtrudeEnd,
+        Slot::ExtrudeStart,
+        Slot::ExtrudeTotal,
+        Slot::FlangeHeight,
+        Slot::FlangeAngle,
+        Slot::FlangeRadius,
     ];
 
     fn bound(id: &str) -> Value {
@@ -455,6 +690,10 @@ mod tests {
 
     fn literal(value: f64) -> Value {
         json!({"kind": "literal", "value": value})
+    }
+
+    fn flange(value: Value) -> Value {
+        json!({"kind": "sheet_metal", "value": {"kind": {"kind": "flange", "value": value}}})
     }
 
     fn operation(slot: Slot, dimension: &Value) -> Value {
@@ -468,12 +707,24 @@ mod tests {
             Slot::RevolveAngle => json!({"kind": "revolve", "value": {"span": {"kind": "between",
                 "start": {"kind": "at_origin"},
                 "end": {"kind": "amount", "value": dimension}}}}),
+            Slot::ExtrudeSide | Slot::ExtrudeEnd => json!({"kind": "extrude", "value": {"span":
+                {"kind": "between", "start": {"kind": "at_origin"},
+                    "end": {"kind": "amount", "value": dimension}}}}),
+            Slot::ExtrudeStart => json!({"kind": "extrude", "value": {"span":
+                {"kind": "between", "start": {"kind": "amount", "value": dimension},
+                    "end": {"kind": "at_origin"}}}}),
+            Slot::ExtrudeTotal => json!({"kind": "extrude", "value": {"span":
+                {"kind": "symmetric", "amount": dimension, "measure": "total"}}}),
+            Slot::FlangeHeight => flange(json!({"height":
+                {"kind": "distance", "value": dimension}})),
+            Slot::FlangeAngle => flange(json!({"angle": dimension})),
+            Slot::FlangeRadius => flange(json!({"bend": {"radius": dimension}})),
         }
     }
 
     fn parameter(id: &str, slot: Slot, value: f64) -> Value {
         let (length, angle) = match slot {
-            Slot::RevolveAngle => (0, 1),
+            Slot::RevolveAngle | Slot::FlangeAngle => (0, 1),
             _ => (1, 0),
         };
         json!({"id": id, "kind": {"kind": "quantity",
@@ -493,9 +744,7 @@ mod tests {
         let design = json!({"features": [{"id": "f", "definition": {"operation": operation}}],
             "parameters": parameters});
         let wire = json!({});
-        let creo = crate::testing::from_format("creo");
         let mut ctx = Context::new(&wire);
-        ctx.source = Some(&creo);
         ctx.design = &design;
         ctx.params = written
             .iter()
@@ -601,21 +850,54 @@ mod tests {
 
     /// A replay whose volume is the radii's sum, where `a` is `value` mm and `b` is 2 mm,
     /// and which refuses the history when `a` has no value.
-    fn replay(history: &History, value: Option<f64>) -> Option<Vec<Placed>> {
+    fn replay(history: &History, value: Option<f64>) -> Rebuilt {
         let mut volume = 0.0;
         for feature in &history.features {
-            volume += match feature["radius"].as_str()? {
-                "a" => value?,
+            volume += match (feature["radius"].as_str(), value) {
+                (Some("a"), None) => return Rebuilt::Refused,
+                (Some("a"), Some(value)) => value,
                 _ => 2.0,
             };
         }
-        Some(vec![Placed {
+        body(Some(volume))
+    }
+
+    fn body(volume: Option<f64>) -> Rebuilt {
+        Rebuilt::Bodies(vec![Placed {
             lengths: Some([1.0; 3]),
             center: Some([0.0; 3]),
             size: None,
-            volume: Some(volume),
+            volume,
             faces: Some(6),
         }])
+    }
+
+    fn kept(kept: usize) -> Settled {
+        Settled {
+            kept,
+            limited: false,
+        }
+    }
+
+    /// `count` fillets, each offered the name `p<index>`, and the rebuilds a check of them
+    /// takes where the names in `bad` give another radius.
+    fn many(count: usize, bad: &[usize]) -> (History, Settled, usize) {
+        let mut history = History {
+            features: (0..count)
+                .map(|at| json!({"id": at, "radius": "2 mm", NAMES: {"radius": format!("p{at}")}}))
+                .collect(),
+            ..History::default()
+        };
+        let mut rebuilds = 0;
+        let settled = settle(&mut history, CEILING, |trial, _| {
+            rebuilds += 1;
+            let wrong = bad
+                .iter()
+                .filter(|at| trial.features[**at]["radius"] != "2 mm")
+                .count();
+            (body(Some(1000.0 + wrong as f64)), Duration::ZERO)
+        });
+        (history, settled, rebuilds)
     }
 
     fn radii(history: &History) -> Vec<&str> {
@@ -631,7 +913,7 @@ mod tests {
         let mut history = offered();
         assert_eq!(
             settle(&mut history, CEILING, |h, _| (replay(h, Some(2.0)), TOOK)),
-            0
+            kept(0)
         );
         assert_eq!(radii(&history), ["a", "b"]);
     }
@@ -642,7 +924,7 @@ mod tests {
             let mut history = offered();
             assert_eq!(
                 settle(&mut history, CEILING, |h, _| (replay(h, value), TOOK)),
-                1
+                kept(1)
             );
             assert_eq!(radii(&history), ["2 mm", "b"]);
         }
@@ -652,16 +934,18 @@ mod tests {
     fn a_slightly_different_value_on_a_large_part_keeps_its_number() {
         // A fillet 0.01 mm off changes about 0.2 mm3 of a part of a million.
         let large = |history: &History, value: f64| {
-            let mut bodies = replay(history, Some(value))?;
-            for body in &mut bodies {
-                body.volume = body.volume.map(|radii| 1e6 + 20.0 * (radii - 4.0));
+            let mut rebuilt = replay(history, Some(value));
+            if let Rebuilt::Bodies(bodies) = &mut rebuilt {
+                for body in bodies {
+                    body.volume = body.volume.map(|radii| 1e6 + 20.0 * (radii - 4.0));
+                }
             }
-            Some(bodies)
+            rebuilt
         };
         let mut history = offered();
         assert_eq!(
             settle(&mut history, CEILING, |h, _| (large(h, 2.01), TOOK)),
-            1
+            kept(1)
         );
         assert_eq!(radii(&history), ["2 mm", "b"]);
     }
@@ -787,7 +1071,7 @@ mod tests {
 
     #[test]
     fn the_allowance_is_a_multiple_of_the_first_replay_up_to_one_timeout() {
-        for (took, allowed) in [(1, 12), (60, 120)] {
+        for (took, allowed) in [(1, 24), (60, 120)] {
             let mut timeouts = Vec::new();
             settle(&mut offered(), CEILING, |h, timeout| {
                 timeouts.push(timeout);
@@ -803,24 +1087,205 @@ mod tests {
             ..History::default()
         };
         let mut calls = 0;
-        let kept = settle(&mut history, CEILING, |h, _| {
+        let settled = settle(&mut history, CEILING, |h, _| {
             calls += 1;
             (replay(h, Some(3.0)), Duration::ZERO)
         });
-        assert_eq!((kept, calls), (64, 13));
+        assert_eq!((settled.kept, calls), (64, REBUILDS + 1));
+        assert!(settled.limited);
     }
 
     #[test]
     fn nothing_that_is_not_compared_takes_a_name() {
         let mut history = offered();
-        assert_eq!(settle(&mut history, CEILING, |_, _| (None, TOOK)), 2);
+        assert_eq!(
+            settle(&mut history, CEILING, |_, _| (Rebuilt::Unanswered, TOOK)),
+            kept(2)
+        );
         assert_eq!(radii(&history), ["2 mm", "2 mm"]);
 
         history.marker = Some(1);
         assert_eq!(
             settle(&mut history, CEILING, |h, _| (replay(h, Some(2.0)), TOOK)),
-            0
+            kept(0)
         );
         assert_eq!(radii(&history), ["a", "2 mm"]);
+    }
+    /// The offered history, where `a` was written before names were compared.
+    fn offered_before() -> History {
+        let mut history = offered();
+        if let Some(fields) = history.features[0].as_object_mut() {
+            super::offer_unchecked(fields, "radius", "a".to_owned());
+        }
+        history
+    }
+
+    #[test]
+    fn a_name_written_before_stays_where_nothing_is_compared() {
+        let mut history = offered_before();
+        let settled = settle(&mut history, CEILING, |_, _| (Rebuilt::Unanswered, TOOK));
+        assert_eq!(settled, kept(1));
+        assert_eq!(radii(&history), ["a", "2 mm"]);
+        assert!(history.features[0].get(super::UNCHECKED).is_none());
+
+        // An evaluator that stops answering after the numbers.
+        let mut history = offered_before();
+        let settled = settle(&mut history, CEILING, |trial, _| {
+            let rebuilt = if radii(trial) == ["2 mm", "2 mm"] {
+                body(Some(4.0))
+            } else {
+                Rebuilt::Unanswered
+            };
+            (rebuilt, TOOK)
+        });
+        assert_eq!(settled, kept(1));
+        assert_eq!(radii(&history), ["a", "2 mm"]);
+
+        // The check's time runs out on the first rebuild with names, before it is known which
+        // of the two names differs.
+        let mut history = offered_before();
+        let settled = settle(&mut history, CEILING, |h, _| {
+            (replay(h, Some(3.0)), CEILING)
+        });
+        assert_eq!((settled.kept, settled.limited), (1, true));
+        assert_eq!(radii(&history), ["a", "2 mm"]);
+    }
+
+    #[test]
+    fn a_name_written_before_keeps_its_number_where_the_rebuild_differs() {
+        for value in [None, Some(3.0)] {
+            let mut history = offered_before();
+            let settled = settle(&mut history, CEILING, |h, _| (replay(h, value), TOOK));
+            assert_eq!(settled, kept(1));
+            assert_eq!(radii(&history), ["2 mm", "b"]);
+        }
+    }
+
+    #[test]
+    fn the_writer_with_verification_off_writes_only_names_written_before() {
+        let model = crate::testing::from_format("f3d");
+        let step = crate::step::restate_for_imports(&model, &mut Report::default()).unwrap();
+        let writer = SolidCraftWriter::default().verification(crate::Verification::Off);
+        let mut history = offered_before();
+        for (id, feature) in (1_u64..).zip(&mut history.features) {
+            feature["name"] = json!(format!("Round{id}"));
+            feature["type"] = json!("fillet");
+            feature["suppressed"] = json!(false);
+        }
+        history.next_id = 100;
+        let mut report = Report::default();
+        writer.settle_names(&model, &mut history, &step, None, &mut report);
+        assert_eq!(radii(&history), ["a", "2 mm"]);
+        assert_eq!(report.losses().len(), 1);
+    }
+
+    #[test]
+    fn hundreds_of_agreeing_names_cost_two_rebuilds() {
+        let (history, settled, rebuilds) = many(300, &[]);
+        assert_eq!((settled, rebuilds), (kept(0), 2));
+        assert_eq!(history.features[299]["radius"], "p299");
+    }
+
+    #[test]
+    fn one_differing_name_among_hundreds_keeps_its_number_alone() {
+        for bad in [0, 149, 299] {
+            let (history, settled, rebuilds) = many(300, &[bad]);
+            assert_eq!(settled, kept(1), "{bad}");
+            assert!(rebuilds <= 2 + 2 * 9, "{bad}: {rebuilds}");
+            for (at, feature) in history.features.iter().enumerate() {
+                let named = feature["radius"] != "2 mm";
+                assert_eq!(named, at != bad, "{bad}: {feature}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_check_stops_at_its_limit_with_numbers_for_the_rest() {
+        let bad: Vec<usize> = (0..300).step_by(3).collect();
+        let (history, settled, rebuilds) = many(300, &bad);
+        assert_eq!(rebuilds, REBUILDS + 1);
+        assert!(settled.limited);
+        assert!(bad
+            .iter()
+            .all(|at| history.features[*at]["radius"] == "2 mm"));
+        let numbers = history
+            .features
+            .iter()
+            .filter(|feature| feature["radius"] == "2 mm")
+            .count();
+        assert_eq!(settled.kept, numbers);
+    }
+
+    #[test]
+    fn a_silent_evaluator_ends_the_check_early() {
+        let mut history = offered();
+        let mut rebuilds = 0;
+        let settled = settle(&mut history, CEILING, |trial, _| {
+            rebuilds += 1;
+            let rebuilt = if radii(trial) == ["2 mm", "2 mm"] {
+                body(Some(4.0))
+            } else {
+                Rebuilt::Unanswered
+            };
+            (rebuilt, Duration::ZERO)
+        });
+        assert_eq!((settled, rebuilds), (kept(2), 3));
+        assert_eq!(radii(&history), ["2 mm", "2 mm"]);
+    }
+
+    #[test]
+    fn bodies_without_a_measure_confirm_no_name() {
+        let mut history = offered();
+        let mut rebuilds = 0;
+        let settled = settle(&mut history, CEILING, |_, _| {
+            rebuilds += 1;
+            (body(None), TOOK)
+        });
+        assert_eq!((settled, rebuilds), (kept(2), 1));
+        assert_eq!(radii(&history), ["2 mm", "2 mm"]);
+    }
+
+    #[test]
+    fn another_features_dimension_keeps_the_number() {
+        let slot = Slot::ExtrudeSide;
+        let stated = operation(slot, &bound("p"));
+        let names = [("p", "d5")];
+        for (owner, expected) in [
+            (json!({"kind": "feature", "value": "f"}), Some("d5")),
+            (json!({"kind": "feature", "value": "g"}), None),
+            // A property of a container is no feature's dimension.
+            (json!({"kind": "container", "value": "g"}), Some("d5")),
+        ] {
+            let mut row = parameter("p", slot, 2.0);
+            row["owner"] = owner.clone();
+            let found = written(slot, &stated, vec![row], &names, 2.0);
+            assert_eq!(found.as_deref(), expected, "{owner}");
+        }
+    }
+
+    #[test]
+    fn a_side_takes_only_its_own_dimension() {
+        let mut stated = operation(Slot::ExtrudeEnd, &bound("p"));
+        stated["value"]["span"]["start"] = json!({"kind": "amount", "value": bound("q")});
+        // Both sides hold the same number.
+        let held = || {
+            ["p", "q"]
+                .map(|id| parameter(id, Slot::ExtrudeEnd, 2.0))
+                .to_vec()
+        };
+        let names = [("p", "along"), ("q", "against")];
+        for (slot, name) in [(Slot::ExtrudeEnd, "along"), (Slot::ExtrudeStart, "against")] {
+            let found = written(slot, &stated, held(), &names, 2.0);
+            assert_eq!(found.as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    fn an_amount_measured_per_side_names_no_total() {
+        let slot = Slot::ExtrudeTotal;
+        let mut stated = operation(slot, &bound("p"));
+        stated["value"]["span"]["measure"] = json!("per_side");
+        let held = vec![parameter("p", slot, 2.0)];
+        assert_eq!(written(slot, &stated, held, &[("p", "d5")], 2.0), None);
     }
 }
