@@ -195,10 +195,10 @@ fn axis(value: &Value) -> Option<Value> {
 
 /// What a step does with its new material, and to which bodies.
 fn effect(source: &Source<'_>, id: &str, row_op: Option<&Value>, targets: Option<&Value>) -> Value {
-    let result = match row_op.and_then(Value::as_str) {
-        Some(op @ ("new_body" | "join" | "cut" | "intersect")) => op,
-        _ => "not_stated",
-    };
+    let result = row_op
+        .and_then(Value::as_str)
+        .filter(|op| matches!(*op, "new_body" | "join" | "cut" | "intersect"))
+        .unwrap_or("not_stated");
     let mut out = json!({"result": result});
     if result == "new_body" {
         return out;
