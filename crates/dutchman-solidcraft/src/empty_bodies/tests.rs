@@ -1,5 +1,4 @@
 //! Bodies that open empty, or that only can't be measured.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::*;
 use crate::SolidCraftWriter;
@@ -149,6 +148,7 @@ fn convert(surfaces: Shape) -> (Vec<u8>, Report) {
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     };
