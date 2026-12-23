@@ -1047,6 +1047,10 @@ is written with that value. The report names the assumption
 (`onshape/history.hole-default-assumed`). A resolved revolve axis gains a producer dependency only when one input
 line and a recorded creation transition prove it.
 
+Stored historical topology is resolved with cadmpeg's state resolver, including inherited
+records and removals. This also applies to the edges that a fillet or chamfer picks in the state
+stored after an earlier feature.
+
 ### Incomplete bundles
 
 If a derived Part Studio is missing or a Part Studio response is truncated,
