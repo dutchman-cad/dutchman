@@ -13041,6 +13041,43 @@ fn a_base_feature_imports_its_body_from_before_its_faces_were_moved() {
     assert_eq!(document["features"][0]["type"], "import");
 }
 
+/// Without a state after the base feature, a later step that moves a face and lists no output
+/// would move it a second time on the finished body.
+#[test]
+fn a_base_feature_is_refused_before_a_face_move_that_lists_no_output() {
+    let _integration_test = crate::parallel_test();
+    let (_, mut wire) = based_cube_changed_later_fixture(false);
+    let step = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:feature#9")
+        .unwrap();
+    step["definition"] = json!({"kind": "operation", "value": {"kind": "move_face", "value": {
+        "faces": cube_faces(&["top"]), "motion": {"kind": "offset", "distance": 2.0}}}});
+    step["outputs"] = json!([]);
+    let mut model = based_cube();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert!(
+        base.reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("stored only as the design ends")),
+        "{}",
+        history_line(&report)
+    );
+}
+
 fn base_reader_extrude() -> Value {
     json!({"op": "new_body", "profile": {"kind": "planar", "value": {"kind": "sketch", "value": HOLES}},
         "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
