@@ -19,6 +19,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let thickness = number(definition.get("thickness"))
         .filter(|v| *v > 0.0)
         .ok_or("its shell thickness is not resolved")?;
+    // Unstated SolidWorks directions reach here only after infer measured both readings.
     // BothSides states the direction itself; the one-sided outward flag is
     // optional in CADIR and must never be defaulted when no mode states it.
     let direction = match definition.get("mode").and_then(Value::as_str) {

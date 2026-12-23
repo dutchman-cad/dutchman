@@ -798,6 +798,9 @@ pub enum VersionGate {
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
     MeasuredSplit,
+    /// Shells whose unstated direction is found by measuring both. The shell itself is older;
+    /// the gate starts at the default target, which is inside the support window.
+    ShellDirection,
 }
 
 impl VersionGate {
@@ -834,8 +837,9 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin => SolidCraftVersion::V0_60_0,
-            Self::MeasuredSplit => SolidCraftVersion::V0_60_0,
+            Self::CornerJoin | Self::MeasuredSplit | Self::ShellDirection => {
+                SolidCraftVersion::V0_60_0
+            }
         }
     }
 

@@ -801,6 +801,8 @@ pub struct Inferred {
 pub enum InferredSelection {
     /// The sketch profile region an extrude, revolve or loft sweeps.
     ProfileRegion,
+    /// The inward or outward direction of a one-sided shell.
+    ShellDirection,
     /// The edges a fillet or chamfer rounds.
     Edges,
 }

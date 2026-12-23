@@ -81,11 +81,18 @@ pub(super) fn project(
                 Some("one_side") => {
                     let thickness = payload(thickness);
                     let outward = match thickness.get("side").and_then(kind) {
-                        Some("inside") => false,
-                        Some("outside") => true,
+                        Some("inside") => json!(false),
+                        Some("outside") => json!(true),
+                        None | Some("native") if feature.starts_with("sldprt:") => Value::Null,
                         _ => return Err("its shell direction is not resolved".into()),
                     };
-                    json!({"removed_faces": select(op.get("removed"))?, "thickness": binder.number(thickness.get("value").ok_or("its shell thickness is not resolved")?)?, "outward": outward})
+                    let mut row = json!({"removed_faces": select(op.get("removed"))?, "thickness": binder.number(thickness.get("value").ok_or("its shell thickness is not resolved")?)?, "outward": outward});
+                    if outward.is_null() {
+                        if let Some(fields) = row.as_object_mut() {
+                            fields.insert("direction_unstated".into(), json!(true));
+                        }
+                    }
+                    row
                 }
                 _ => return Err("this shell offset mode is not supported yet".into()),
             };
