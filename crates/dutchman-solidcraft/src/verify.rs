@@ -2717,8 +2717,9 @@ pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Pla
     }
 }
 
-/// Whether every stored body states a volume and a face count, and the replay holds exactly
-/// those bodies with the same measures. A step read as changing no shape needs this much.
+/// Whether every stored and every replayed body states a volume and a face count, and the
+/// replay holds exactly the stored bodies with the same measures. A step read as changing no
+/// shape needs this much.
 pub(crate) fn whole_shape_matches(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
@@ -2726,6 +2727,9 @@ pub(crate) fn whole_shape_matches(
     stored.zip(replayed).is_some_and(|(stored, replayed)| {
         stored.len() == replayed.len()
             && stored
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+            && replayed
                 .iter()
                 .all(|body| body.volume.is_some() && body.faces.is_some())
     }) && bodies_match(stored, replayed)
