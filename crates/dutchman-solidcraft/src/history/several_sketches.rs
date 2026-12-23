@@ -430,7 +430,7 @@ mod tests {
     fn prove(
         ctx: &mut Context,
         last: Value,
-        result: impl FnMut(
+        mut result: impl FnMut(
             &mut super::super::History,
             u64,
             bool,
@@ -459,7 +459,14 @@ mod tests {
             &mut mapping,
             |_, _, _| Err("no replay is needed".to_owned()),
             |_, _| super::super::infer::Fit::Unknown,
-            result,
+            |history, id, last, check| {
+                result(
+                    history,
+                    id,
+                    last,
+                    check == super::super::ResultCheck::Outside,
+                )
+            },
         );
         let rows = mapping.result.unwrap().features;
         for row in &rows {
