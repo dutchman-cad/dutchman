@@ -761,6 +761,12 @@ or mirrors of joins, cuts, holes, fillets, or chamfers, as long as the history h
 solid body. In a Solid Edge part that ends as one body it can also follow a pattern or mirror of
 the first protrusion, because the copies are all part of that body. It is not rebuilt after a
 second new body, a pattern of whole bodies, or a step that Dutchman cannot follow.
+An open profile cut of such a part that states no target takes from every one of those
+copies its region meets.
+
+An open profile cut that states no target, with several bodies before it, is otherwise written
+only when the region of a single straight line meets the box of exactly one of them. If not,
+the step is refused and the report names the bodies the region may meet.
 
 An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
 with both. A pattern of such an extrude that makes a new body is not supported yet.

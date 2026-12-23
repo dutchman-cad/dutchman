@@ -36,15 +36,19 @@ fn has_stated_plane(datum: &Value) -> bool {
 /// plane does not follow.
 pub(super) fn fixes_a_constructed_plane(operation: &Value) -> bool {
     let datum = payload(operation);
-    has_stated_plane(datum)
-        && datum
-            .get("native_options")
-            .and_then(Value::as_object)
-            .is_some_and(|options| {
-                PLANE_CONSTRUCTION_KEYS
-                    .iter()
-                    .any(|key| options.contains_key(*key))
-            })
+    let recorded = datum
+        .get("native_options")
+        .and_then(Value::as_object)
+        .is_some_and(|options| {
+            PLANE_CONSTRUCTION_KEYS
+                .iter()
+                .any(|key| options.contains_key(*key))
+        });
+    let stated = datum
+        .pointer("/element/value/inputs")
+        .and_then(Value::as_array)
+        .is_some_and(|inputs| !inputs.is_empty());
+    has_stated_plane(datum) && (recorded || stated)
 }
 
 struct Datum {
@@ -991,6 +995,17 @@ pub(super) mod tests {
             project(&axis).unwrap_err(),
             "datum native option solidedge:plane-first-parent-object is not supported yet"
         );
+    }
+
+    #[test]
+    fn a_plane_stating_its_inputs_is_noted_as_fixed() {
+        let mut wire = feature("plane", plane());
+        assert!(!fixes_a_constructed_plane(&wire["definition"]["operation"]));
+        wire["definition"]["operation"]["value"]["element"]["value"]["inputs"] =
+            json!([{"reference":{"kind":"picks","value":{"picks":{"kind":"unread"}}}}]);
+        assert!(fixes_a_constructed_plane(&wire["definition"]["operation"]));
+        wire["definition"]["operation"]["value"]["element"]["value"]["resolved"] = Value::Null;
+        assert!(!fixes_a_constructed_plane(&wire["definition"]["operation"]));
     }
 
     #[test]
