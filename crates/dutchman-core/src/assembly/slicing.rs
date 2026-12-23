@@ -143,6 +143,8 @@ pub(super) struct Refused {
 
 pub(super) struct Index<'a> {
     pub document: &'a Value,
+    /// A model holding only the entries the topology rows share, for reading a row whole.
+    shared: Value,
     pub rows: BTreeMap<String, Entry<'a>>,
     /// Unordered children whose v11 wire stores only the parent pointer.
     pub children: BTreeMap<String, Vec<String>>,
@@ -187,6 +189,7 @@ impl<'a> Index<'a> {
         }
         Self {
             document,
+            shared: Value::Null,
             rows: BTreeMap::new(),
             children: BTreeMap::new(),
             bindings,
@@ -202,6 +205,18 @@ impl<'a> Index<'a> {
             .get_or_init(|| super::stored_states::Index::new(ir))
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    fn share(&mut self, entries: Vec<Value>) {
+        self.shared = Value::Object(serde_json::Map::from_iter([(
+            crate::state_parts::ARENA.to_owned(),
+            Value::Array(entries),
+        )]));
+    }
+
+    /// `row` with the lists a topology row shares in place, so a walk sees every id it names.
+    pub fn whole<'v>(&self, row: &'v Value) -> Cow<'v, Value> {
+        crate::state_parts::whole(&self.shared, row)
     }
 
     fn insert(&mut self, id: String, entry: Entry<'a>) {
@@ -221,6 +236,13 @@ impl<'a> Index<'a> {
             output_of: Option<String>,
         }
         let mut index = Self::new(document);
+        if let Some(rows) = source.model.get(crate::state_parts::ARENA) {
+            let entries: Result<Vec<Value>, _> = rows
+                .iter()
+                .map(|row| serde_json::from_str(row.get()))
+                .collect();
+            index.share(entries.map_err(|err| err.to_string())?);
+        }
         for (&arena, rows) in source.geometry.iter().chain(&source.model) {
             for row in rows.iter() {
                 let identity: Identity =
@@ -285,6 +307,12 @@ impl<'a> Index<'a> {
             .and_then(Value::as_object)
             .ok_or("the geometry is malformed")?;
         let mut index = Self::new(document);
+        if let Some(entries) = model
+            .get(crate::state_parts::ARENA)
+            .and_then(Value::as_array)
+        {
+            index.share(entries.clone());
+        }
         for (arena, values) in geometry.iter().chain(model) {
             for row in values.as_array().into_iter().flatten() {
                 if let Some(id) = row.get("id").and_then(Value::as_str) {

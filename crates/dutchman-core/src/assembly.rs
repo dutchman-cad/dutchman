@@ -5024,7 +5024,8 @@ fn slice(
         };
         let arena = entry.arena;
         let value = entry.row.value()?;
-        let row = value.as_ref();
+        let row = slices.whole(value.as_ref());
+        let row = row.as_ref();
         let mut refs: Vec<&str> = slices
             .children
             .get(id)
@@ -5199,6 +5200,7 @@ fn slice(
                     continue;
                 };
                 let value = entry.row.value()?;
+                let value = slices.whole(value.as_ref());
                 let mut refs: Vec<&str> = slices
                     .children
                     .get(id)

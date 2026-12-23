@@ -481,7 +481,7 @@ pub(super) fn edge_flange(
     }) {
         return Err("its flange rule K-factor differs from the base sheet's; this is not supported yet: SolidCraft's edge flange has no K-factor of its own".into());
     }
-    let picks: Vec<V3> = prove_picks(state, selected, &base)?
+    let picks: Vec<V3> = prove_picks(&ctx.whole(state), selected, &base)?
         .into_iter()
         .map(|pick| pick.point)
         .collect();
@@ -1099,7 +1099,7 @@ pub(super) fn attached_plate(
     if (thickness - base.thickness).abs() > TOL {
         return Err("its thickness differs from the base sheet's".to_owned());
     }
-    let picks = prove_picks(state, selected, &base)?;
+    let picks = prove_picks(&ctx.whole(state), selected, &base)?;
     let (pick, others) = picks
         .split_first()
         .ok_or("a plate needs at least one attached edge")?;

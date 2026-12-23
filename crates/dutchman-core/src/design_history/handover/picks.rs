@@ -53,7 +53,11 @@ pub(super) fn blend_edges(
             }
     });
     // Two states for one selection prove nothing about which the source meant.
-    let state = states.next().filter(|_| states.next().is_none());
+    let state = states
+        .next()
+        .filter(|_| states.next().is_none())
+        .map(|state| source.plan.whole(state));
+    let state = state.as_deref();
     let mut edges: Vec<Value> = Vec::new();
     for pick in picks {
         let edge = {
@@ -334,6 +338,8 @@ pub(super) fn of_row(source: &Source<'_>, step: &str, selection: &Value, of: &st
             else {
                 return vec![unknown(of, "the shape it was picked on is not stored")];
             };
+            let state = source.plan.whole(state);
+            let state: &Value = &state;
             let pinned = state.get("selection_at").is_some();
             let key = if of == "edge" { "edges" } else { "faces" };
             rows(value, key)
@@ -342,12 +348,13 @@ pub(super) fn of_row(source: &Source<'_>, step: &str, selection: &Value, of: &st
                     let found = if of == "edge" {
                         stored_edge(source, step, state, id, pinned)
                     } else {
-                        face_row(source, step, state, id, pinned).map(|face| {
-                            json!({"of": "face", "known": "stored", "id": id, "face": face})
-                        })
+                        face_row(source, step, state, id, pinned).map(
+                            |face| json!({"of": "face", "known": "stored", "id": id, "face": face}),
+                        )
                     };
                     found.unwrap_or_else(|| {
-                        let mut out = unknown(of, "the stored shape holds no readable geometry for it");
+                        let mut out =
+                            unknown(of, "the stored shape holds no readable geometry for it");
                         if let Some(fields) = out.as_object_mut() {
                             fields.insert("id".into(), json!(id));
                         }
@@ -358,22 +365,27 @@ pub(super) fn of_row(source: &Source<'_>, step: &str, selection: &Value, of: &st
         }
         // Faces named by id alone: known when the shape before this step holds that very face, and
         // otherwise only a face of the final shape.
-        Some("faces") => value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(|id| {
-                let stored = state_before(source, step)
-                    .filter(|_| of == "face")
-                    .and_then(|state| face_row(source, step, state, id, false));
-                if let Some(face) = stored {
-                    return json!({"of": "face", "known": "stored", "id": id, "face": face});
-                }
-                json!({"of": of, "known": "no", "id": id,
-                    "reason": "the file names it on the final shape, not on the shape before this step"})
-            })
-            .collect(),
+        Some("faces") => {
+            let before = state_before(source, step)
+                .filter(|_| of == "face")
+                .map(|state| source.plan.whole(state));
+            value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|id| {
+                    let stored = before
+                        .as_deref()
+                        .and_then(|state| face_row(source, step, state, id, false));
+                    if let Some(face) = stored {
+                        return json!({"of": "face", "known": "stored", "id": id, "face": face});
+                    }
+                    json!({"of": of, "known": "no", "id": id,
+                        "reason": "the file names it on the final shape, not on the shape before this step"})
+                })
+                .collect()
+        }
         _ => vec![unknown(of, "the file's pick is not readable yet")],
     }
 }

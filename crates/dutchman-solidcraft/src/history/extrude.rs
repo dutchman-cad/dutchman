@@ -1784,9 +1784,7 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
         .iter()
         .filter(|state| {
             state.get("output_of") == feature.get("id")
-                && state
-                    .get("edge_geometry")
-                    .and_then(Value::as_array)
+                && dutchman_core::state_parts::list(ctx.model, state, "edge_geometry")
                     .is_some_and(|edges| !edges.is_empty())
         })
         .collect();
@@ -1824,6 +1822,8 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
     let [state] = states.as_slice() else {
         return Err("a displaced extrusion start is not supported yet without one stored source result edge checkpoint".to_owned());
     };
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let edges = state
         .get("edge_geometry")
         .and_then(Value::as_array)

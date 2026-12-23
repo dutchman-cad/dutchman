@@ -247,6 +247,7 @@ pub fn from_value(mut value: Value) -> Result<CadIr, String> {
     }
     if let Some(model) = value.get_mut("model").and_then(Value::as_object_mut) {
         for projected in HISTORY_ARENAS.into_iter().chain([
+            crate::state_parts::ARENA,
             "assembly_joints",
             "spatial_sketches",
             "spatial_sketch_entities",
