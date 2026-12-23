@@ -17281,8 +17281,9 @@ fn unsettled_draft_extrude(draft: f64) -> (Model, Vec<Value>) {
 fn a_draft_in_the_source_terms_is_kept_when_the_stored_result_proves_it() {
     for draft in [-0.2_f64.atan(), 0.2_f64.atan()] {
         let (model, edges) = unsettled_draft_extrude(draft);
-        let writer =
-            trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+        let writer = trim_extent_writer()
+            .replay(Verification::Auto)
+            .evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
         let (document, report) = convert(&model, &writer);
         let extrude = document["features"]
             .as_array()
@@ -17311,8 +17312,9 @@ fn a_draft_in_the_source_terms_is_refused_when_the_rebuilt_result_differs() {
                 *edge = other;
             }
         }
-        let writer =
-            trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+        let writer = trim_extent_writer()
+            .replay(Verification::Auto)
+            .evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
         let (_, report) = convert(&model, &writer);
         assert!(
             history_line(&report).contains("stored result edge samples"),
@@ -17327,7 +17329,9 @@ fn a_draft_in_the_source_terms_is_refused_when_the_rebuilt_result_differs() {
             edge[key][2] = json!(edge[key][2].as_f64().unwrap() + 0.001);
         }
     }
-    let writer = trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+    let writer = trim_extent_writer()
+        .replay(Verification::Auto)
+        .evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
     let (_, report) = convert(&model, &writer);
     assert!(
         history_line(&report).contains("stored result edge samples"),
