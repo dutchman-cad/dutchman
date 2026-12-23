@@ -11,7 +11,7 @@ use std::ops::Range;
 use dutchman_core::{FeatureStatus, Report, Severity};
 use serde_json::{json, Value};
 
-use super::sketch::{dot, number, v3, V3};
+use super::sketch::{dot, number, V3};
 use super::{describe, extrude, face_profile, hole, name, Context, History, Mapping, Replayed};
 use crate::tolerances::FACE_POSITION_MM as NEAR;
 
@@ -162,9 +162,11 @@ fn next_faces(
         .insert("extent".to_owned(), json!({"kind": "through_all"}));
     let mut pair = Pair::map(feature, &through, ctx, report)?;
     let mut depths = None;
-    for place in places(&pair, definition, ctx)? {
-        let found =
-            hole::stored_first_depths(ctx.geometry, place, pair.direction, radius).ok_or(NEXT)?;
+    let body = hole::StoredBody::new(ctx.geometry).ok_or(NEXT)?;
+    let places =
+        hole::places(pair.stated.get("points"), pair.position, definition, ctx).ok_or(MALFORMED)?;
+    for place in places {
+        let found = hole::stored_first_depths(&body, place, pair.direction, radius).ok_or(NEXT)?;
         let first = *depths.get_or_insert(found);
         if !same_depth(first.0, found.0) || !same_depth(first.1, found.1) {
             return Err(NEXT.to_owned());
@@ -217,38 +219,6 @@ fn same_depth(a: Option<f64>, b: Option<f64>) -> bool {
         (None, None) => true,
         _ => false,
     }
-}
-
-/// Every place the hole is drilled at, in model space.
-fn places(pair: &Pair, definition: &Value, ctx: &Context) -> Result<Vec<V3>, String> {
-    if let Some(rows) = definition.get("placements").and_then(Value::as_array) {
-        return rows
-            .iter()
-            .map(|row| {
-                v3(row.get("position")).ok_or_else(|| "its position is not given".to_owned())
-            })
-            .collect();
-    }
-    let sketch = pair
-        .stated
-        .pointer("/points/sketch")
-        .and_then(Value::as_u64)
-        .and_then(|id| ctx.sketches.values().find(|sketch| sketch.feature == id))
-        .ok_or(MALFORMED)?;
-    pair.stated
-        .pointer("/points/ids")
-        .and_then(Value::as_array)
-        .ok_or(MALFORMED)?
-        .iter()
-        .map(|id| {
-            sketch
-                .points
-                .iter()
-                .find(|(known, _)| Some(known.as_str()) == id.as_str())
-                .map(|(_, at)| sketch.world(*at))
-                .ok_or_else(|| MALFORMED.to_owned())
-        })
-        .collect()
 }
 
 fn vector(value: Option<&Value>) -> Option<V3> {
@@ -476,4 +446,4 @@ pub(super) fn stop_at(mapping: &mut Mapping, stop: Option<Stop>) {
 
 #[cfg(test)]
 #[path = "hole_sides/tests.rs"]
-mod tests;
+pub(super) mod tests;

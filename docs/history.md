@@ -1143,12 +1143,19 @@ Without one, the cuts must leave a body, and open joins are refused.
 
 ### Holes and open profiles
 
-A simple hole that ends at the first face it meets gets a fixed depth when one stored
-cylindrical wall proves it: the wall has the hole's radius and axis, starts at the entry
-face, and has two complete circular rims. The report says that the link to the face is not
-kept, and the replay must match the stored result. When later steps can change the body, the
-report also says that the depth assumes none of them shortened that wall. The sketch that holds a hole's places
-stays before the hole when the history stops at a later step.
+A hole that ends at the first face it meets gets a fixed depth when the stored cylindrical
+walls of the finished body prove it. At every place of the hole, one wall must have the hole's
+radius and axis, start at the entry face, and have two complete circular rims. Below a
+counterbore or a countersink, the wall must start at the floor of that recess, and the recess
+depth is added. When the places end at different depths, Dutchman writes one hole for each depth:
+the hole of the first place keeps the name, and the others add `(depth 2)`, `(depth 3)`, and so
+on. A pattern or a mirror repeats all of them. A place without such a wall, or with a wall that
+a later step may have removed or cut, keeps the original geometry, with the reason. So does a
+drill point, because the file does not settle whether it reaches past the face. The report says
+that the link to the face is not kept, and the replay must match the stored result. When later
+steps can change the body, the report also says that the depth assumes none of them shortened
+that wall. The sketch that holds a hole's places stays before the hole when the history stops
+at a later step.
 
 A hole that drills to both sides of its sketch plane becomes two holes at the same points, one
 for each side, for SolidCraft 0.60 and newer. The side that the source states keeps the
