@@ -80,6 +80,17 @@ pub use verify::{hide_console, watch_check_memory};
 use document::Live;
 pub use replay::replay_script;
 
+/// Why a part was not opened by itself. Low memory is said as such, also when the time of all
+/// parts, `budget`, ran out too. The whole limit is named, not each part's own moment, so parts
+/// with one reason are named together.
+fn part_left_closed(low_memory: bool, budget: Duration, no_memory: &str) -> String {
+    if low_memory {
+        no_memory.to_owned()
+    } else {
+        evaluator::ran_out(budget)
+    }
+}
+
 /// Debug-only fixture hook; release builds never read this variable.
 #[cfg(all(debug_assertions, not(target_family = "wasm")))]
 fn slow_part(name: &str) {
@@ -4787,17 +4798,9 @@ impl SolidCraftWriter {
                 continue;
             }
             let remaining = budget.saturating_sub(started.elapsed());
-            let no_time = remaining.is_zero();
-            if no_time || self.memory_refusal().is_some() {
-                let why = |otherwise: &str| {
-                    if no_time {
-                        // The whole limit, not each part's own moment: parts with one reason
-                        // are named together.
-                        evaluator::ran_out(budget)
-                    } else {
-                        otherwise.to_owned()
-                    }
-                };
+            let low_memory = self.memory_refusal().is_some();
+            if remaining.is_zero() || low_memory {
+                let why = |no_memory: &str| part_left_closed(low_memory, budget, no_memory);
                 if judge {
                     missing::unchecked(part, report);
                     if surface {

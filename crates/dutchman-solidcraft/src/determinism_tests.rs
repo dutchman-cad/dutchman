@@ -332,3 +332,16 @@ fn a_saved_design_that_opens_too_slowly_is_opened_once_and_stays_not_checked() {
         Check::Verified | Check::Differs(_)
     ));
 }
+
+#[test]
+fn a_part_left_closed_for_memory_is_not_reported_as_out_of_time() {
+    let budget = Duration::from_secs(120);
+    assert_eq!(
+        part_left_closed(true, budget, "no memory left"),
+        "no memory left"
+    );
+    assert_eq!(
+        part_left_closed(false, budget, "no memory left"),
+        evaluator::ran_out(budget)
+    );
+}

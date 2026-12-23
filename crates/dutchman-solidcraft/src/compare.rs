@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
-use dutchman_core::{Model, Report, Writer};
+use dutchman_core::{time::Instant, Model, Report, Writer};
 use serde_json::{json, Value};
 
 use crate::{verify, SolidCraftWriter, Verification};
@@ -118,10 +118,12 @@ pub fn models(
             Ok::<_, Option<String>>(bytes)
         };
         let dir = tempfile::tempdir().map_err(no_answer)?;
+        let started = Instant::now();
         let a = verify::evaluate_json(&cli, timeout, dir.path(), "source", &encode(source)?)
-            .map_err(time_only)?;
+            .map_err(|why| time_only(&why, started.elapsed()))?;
+        let started = Instant::now();
         let b = verify::evaluate_json(&cli, timeout, dir.path(), "reference", &encode(reference)?)
-            .map_err(time_only)?;
+            .map_err(|why| time_only(&why, started.elapsed()))?;
         compare_values(&a, &b).map_err(no_answer)
     })();
     result.unwrap_or_else(|why| {
@@ -137,9 +139,10 @@ fn no_answer<E>(_: E) -> Option<String> {
     None
 }
 
-/// The reason only when a time limit ran out: it names no file, and other messages can.
-fn time_only(why: String) -> Option<String> {
-    crate::evaluator::out_of_time(&why).then_some(why)
+/// A reason only when a time limit ran out after `time`, and then in our own words: the error's
+/// words can name a file.
+fn time_only(why: &str, time: Duration) -> Option<String> {
+    crate::evaluator::out_of_time(why).then(|| crate::evaluator::ran_out(time))
 }
 
 /// Nothing was compared, because time ran out as `why` says or for the reason `otherwise`.
@@ -171,10 +174,12 @@ pub fn stored_output(
             .write(source, &mut original, &mut Report::default())
             .map_err(no_answer)?;
         let dir = tempfile::tempdir().map_err(no_answer)?;
+        let started = Instant::now();
         let a = verify::evaluate_json(&cli, timeout, dir.path(), "original", &original)
-            .map_err(time_only)?;
+            .map_err(|why| time_only(&why, started.elapsed()))?;
+        let started = Instant::now();
         let b = verify::evaluate_json(&cli, timeout, dir.path(), "converted", design)
-            .map_err(time_only)?;
+            .map_err(|why| time_only(&why, started.elapsed()))?;
         let mut report = compare_values(&a, &b).map_err(no_answer)?;
         if let Some(rows) = report.get_mut("parts").and_then(Value::as_array_mut) {
             for row in rows {
@@ -494,6 +499,16 @@ mod tests {
         json!({"name": "private", "volume_mm3": volume, "area_mm2": 600.0,
             "bbox": {"min": [x,0,0], "max": [x+10.0,10,10]}, "faces": 6})
     }
+    #[test]
+    fn a_time_limit_is_reported_without_the_error_s_own_words() {
+        let time = Duration::from_secs(90);
+        assert_eq!(
+            time_only("cannot run /made-up/folder/solidcraft-cli: timed out", time),
+            Some(crate::evaluator::ran_out(time))
+        );
+        assert_eq!(time_only("cannot read /made-up/folder/a.sc", time), None);
+    }
+
     #[test]
     fn matches_reordered_geometry_and_flags_moved_body_worst_first() {
         let result = compare_values(
