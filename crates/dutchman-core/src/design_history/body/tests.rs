@@ -840,7 +840,7 @@ fn body_operands_bind_only_to_the_consumers_evaluation() {
         "target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"test:model:body#later"}]}]}});
     assert!(input_bodies(&selection, "consumer", &plan)
         .unwrap_err()
-        .contains("not resolved"));
+        .contains("names a body that this step's input does not hold"));
 }
 
 #[test]

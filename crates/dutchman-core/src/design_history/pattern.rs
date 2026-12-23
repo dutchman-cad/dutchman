@@ -1939,7 +1939,7 @@ mod native_reason_tests {
         value["bodies"]["picks"]["value"][0]["resolved"][0]["value"] = json!("test:model:body#2");
         assert!(seeds(Some(&value), "consumer", &plan)
             .unwrap_err()
-            .contains("native body reference"));
+            .contains("names a body that this step's input does not hold"));
     }
 
     /// A mirror across a flat face, stated as cadmpeg does for Fusion: a native pick, the face
