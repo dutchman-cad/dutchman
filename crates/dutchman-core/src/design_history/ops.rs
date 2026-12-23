@@ -3324,7 +3324,7 @@ fn direction_matters(dimension: &Value, binder: &Binder<'_>) -> Result<bool, Str
 /// Edge groups that state their own chamfer side become separate chamfers, so none may share
 /// an edge or a corner with a group on the other side: one chamfer's corner is not the shape two
 /// in a row cut there.
-fn directions_apart(rows: &[Value], topologies: &[Value]) -> Result<(), String> {
+fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result<(), String> {
     const TOUCHING: &str = "chamfer sets with different directions that share an edge or a corner are not supported yet";
     const UNTOLD: &str = "its chamfer sets have different directions, and whether they share an edge or a corner cannot be told, which is not supported yet";
     /// How far apart, in millimeters, two ends may be and still be one corner.
@@ -3336,15 +3336,16 @@ fn directions_apart(rows: &[Value], topologies: &[Value]) -> Result<(), String> 
         let Some(side) = row.get("flip_direction").and_then(Value::as_bool) else {
             continue;
         };
-        let state = row.pointer("/edges/value/state").ok_or(UNTOLD)?;
+        let picked = row.get("edges").ok_or(UNTOLD)?;
+        let state = picked.pointer("/value/state").ok_or(UNTOLD)?;
         let samples = topologies
             .iter()
             .find(|topology| topology.get("id") == Some(state))
             .and_then(|topology| topology.get("edge_geometry"))
             .and_then(Value::as_array)
             .ok_or(UNTOLD)?;
-        let edges = row
-            .pointer("/edges/value/edges")
+        let edges = picked
+            .pointer("/value/edges")
             .and_then(Value::as_array)
             .ok_or(UNTOLD)?;
         for edge in edges {
