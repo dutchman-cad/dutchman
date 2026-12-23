@@ -3953,8 +3953,13 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
                 edge
             }
             [curve] if kind(curve) == Some("line") => json!({"curve":curve}),
+            // A spline bounds its own edge only where the source states its two ends, which
+            // a closed spline does not.
+            [curve] if kind(curve) == Some("nurbs") && arc_ends(pick).is_some() => {
+                json!({"curve":curve})
+            }
             _ => return Some(Err(
-                "its edge witness is not a single line or circle carrier, which is not supported yet"
+                "its edge witness is not a single line, circle, or open spline carrier, which is not supported yet"
                     .to_owned(),
             )),
         };
@@ -4471,6 +4476,22 @@ mod blend_tests {
         let arc = edge(json!({"curves":[circle],"endpoints":ends}));
         assert_eq!(arc, json!({"curve":circle,"ends":ends}));
         assert_eq!(edge(json!({"curves":[circle]})), json!({"curve":circle}));
+    }
+
+    #[test]
+    fn a_spline_pick_needs_the_two_ends_its_witness_states() {
+        let curve = json!({"kind":"nurbs","degree":2,"knots":[0.0,0.0,0.0,1.0,1.0,1.0],
+            "poles":{"kind":"polynomial","points":[{"x":0.0,"y":0.0,"z":0.0},
+                {"x":1.0,"y":2.0,"z":0.0},{"x":2.0,"y":0.0,"z":0.0}]},"periodic":false});
+        let ends = json!([{"x":0.0,"y":0.0,"z":0.0},{"x":2.0,"y":0.0,"z":0.0}]);
+        let edges = |witness: Value| {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native","value":{}},"witness":witness}]}});
+            carrier_edges(&selection).unwrap()
+        };
+        let open = edges(json!({"curves":[curve],"endpoints":ends})).unwrap();
+        assert_eq!(open["value"]["edges"][0], json!({"curve":curve}));
+        assert!(edges(json!({"curves":[curve]})).is_err());
     }
 
     #[test]

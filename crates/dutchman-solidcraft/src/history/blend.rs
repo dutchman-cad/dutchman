@@ -65,7 +65,7 @@ use dutchman_core::{Report, Severity};
 use serde_json::{json, Map, Value};
 
 use super::sketch::{cross, dot, number, unit, v3, Mapped, V3};
-use super::{describe, name, Context};
+use super::{describe, name, spatial, Context};
 use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
 
 mod variable;
@@ -1924,6 +1924,25 @@ fn select_midpoint(
 
 const CARRIER: &str = "its edge witness carrier is incomplete";
 
+/// Samples of each polynomial piece of a spline witness. The chords then stand within the edge
+/// position tolerance of the curve for the edges a part holds.
+const SPLINE_SAMPLES: usize = 16384;
+
+/// The point halfway along a polyline by length, and its length.
+fn halfway(points: &[V3]) -> Option<(V3, f64)> {
+    let chords = || points.iter().zip(points.iter().skip(1));
+    let total: f64 = chords().map(|(&a, &b)| distance(a, b)).sum();
+    let mut left = total / 2.0;
+    for (&a, &b) in chords() {
+        let chord = distance(a, b);
+        if chord >= left && chord > 0.0 {
+            return Some((add(a, scale(sub(b, a), left / chord)), total));
+        }
+        left -= chord;
+    }
+    None
+}
+
 /// The straight edge or curve an edge pick's witness states, in model coordinates.
 #[derive(Clone, Debug)]
 pub(super) enum Carrier {
@@ -1939,6 +1958,10 @@ pub(super) enum Carrier {
         circle: CutCircle,
         /// An arc's ends, which choose between several rebuilt edges on the circle.
         ends: Option<Segment>,
+    },
+    /// An open spline, sampled from its first end to its last.
+    Spline {
+        points: Vec<V3>,
     },
     /// The source names the edge and gives no geometry for it, so no rebuilt edge is chosen.
     Unread,
@@ -1997,7 +2020,26 @@ impl Carrier {
                             && (distance(point, circle.centre) - circle.radius).abs() <= TOLERANCE
                     })
             }
+            Self::Spline { ref points } => {
+                let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+                    return false;
+                };
+                same((first, last), (edge.start, edge.end))
+                    && halfway(points).is_some_and(|(middle, total)| {
+                        near(edge.mid, middle) && same_length(edge.length, total)
+                    })
+            }
             Self::Unread => false,
+        }
+    }
+
+    /// The whole edge an open spline witness states. Its two ends, the point halfway along it
+    /// and its length must all be a rebuilt edge's, so a part of the spline proves nothing.
+    fn spline(curve: &Value) -> Result<Self, String> {
+        let (_, points) = spatial::nurbs(Some(curve), Some(SPLINE_SAMPLES)).map_err(|_| CARRIER)?;
+        match (points.first(), points.last()) {
+            (Some(&first), Some(&last)) if !near(first, last) => Ok(Self::Spline { points }),
+            _ => Err(CARRIER.to_owned()),
         }
     }
 
@@ -2033,7 +2075,11 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
                 }
                 return Ok(Carrier::Segment { start, end });
             }
-            let mut carrier = Carrier::read(row.get("curve").unwrap_or(&Value::Null))?;
+            let curve = row.get("curve").unwrap_or(&Value::Null);
+            if curve.get("kind").and_then(Value::as_str) == Some("nurbs") {
+                return Carrier::spline(curve);
+            }
+            let mut carrier = Carrier::read(curve)?;
             if let (Carrier::Circle { ends, .. }, Some(stated)) = (&mut carrier, row.get("ends")) {
                 *ends = Some((
                     v3(stated.get(0)).ok_or(CARRIER)?,
@@ -2045,7 +2091,42 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
         .collect()
 }
 
-/// Each witness carrier must hold exactly one edge of the rebuilt input body. Where an arc's
+/// The pieces of a witness segment that the rebuilt body holds split in two or more edges. A
+/// segment that is only part of a longer edge selects nothing: a blend there would run on past
+/// the source's edge.
+fn split_segment(
+    carrier: &Carrier,
+    bodies: &ReplayedBodies,
+) -> Result<Vec<(usize, usize)>, String> {
+    const NONE: &str = "no rebuilt edge lies on its edge witness carrier";
+    let Carrier::Segment { start, end } = *carrier else {
+        return Err(NONE.to_owned());
+    };
+    let length = distance(start, end);
+    let tangent = unit(sub(end, start)).ok_or(CARRIER)?;
+    let source = Straight {
+        ends: (start, end),
+        point: scale(add(start, end), 0.5),
+        tangent,
+        length,
+    };
+    if let Some(chain) = partition(&source, bodies)? {
+        return Ok(chain);
+    }
+    let longer = bodies.iter().flat_map(|(_, edges)| edges).any(|edge| {
+        straight(edge)
+            && on_segment(start, (edge.start, edge.end))
+            && on_segment(end, (edge.start, edge.end))
+    });
+    Err(if longer {
+        "its edge witness is only part of a rebuilt edge, which is not supported yet".to_owned()
+    } else {
+        NONE.to_owned()
+    })
+}
+
+/// Each witness carrier must hold exactly one edge of the rebuilt input body, except a segment
+/// that the body holds in several pieces ([`split_segment`]). Where an arc's
 /// circle holds several, its ends must pick one of them. An unread pick chooses nothing here:
 /// [`super::prove_blends`] keeps such a blend only when the whole rebuilt part matches.
 fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<Selection>, String> {
@@ -2070,19 +2151,26 @@ fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<S
             on.retain(|(_, _, _, edge, _)| carrier.ends_at(edge));
         }
         let mut on = on.into_iter();
-        let (b, e, body, edge, edges) = on
-            .next()
-            .ok_or("no rebuilt edge lies on its edge witness carrier")?;
-        if on.next().is_some() {
-            return Err("more than one rebuilt edge lies on its edge witness carrier".to_owned());
-        }
-        if !chosen.insert((b, e)) {
-            return Err("its input edge selection repeats a rebuilt edge".to_owned());
-        }
-        if !select_midpoint(&mut selections, body, edge, edges) {
-            return Err(
-                "its witness-carrier edge has an ambiguous replay selection point".to_owned(),
-            );
+        let found = match (on.next(), on.next()) {
+            (Some((b, e, ..)), None) => vec![(b, e)],
+            (Some(_), Some(_)) => {
+                return Err(
+                    "more than one rebuilt edge lies on its edge witness carrier".to_owned(),
+                )
+            }
+            (None, _) => split_segment(carrier, bodies)?,
+        };
+        for (b, e) in found {
+            let (body, edges) = bodies.get(b).ok_or(INPUT)?;
+            let edge = edges.get(e).ok_or(INPUT)?;
+            if !chosen.insert((b, e)) {
+                return Err("its input edge selection repeats a rebuilt edge".to_owned());
+            }
+            if !select_midpoint(&mut selections, body, edge, edges) {
+                return Err(
+                    "its witness-carrier edge has an ambiguous replay selection point".to_owned(),
+                );
+            }
         }
     }
     Ok(selections)
@@ -2749,19 +2837,41 @@ fn straight_chain(
     input: &Input,
     bodies: &ReplayedBodies,
 ) -> Result<Option<Vec<(usize, usize)>>, String> {
-    let direction = unit(sub(input.ends.1, input.ends.0)).ok_or(INPUT_SOURCE)?;
+    let source = Straight {
+        ends: input.ends,
+        point: input.point,
+        tangent: input.tangent,
+        length: input.length,
+    };
+    partition(&source, bodies)
+}
+
+/// A straight source edge: its ends, a point on it, its direction and its length.
+struct Straight {
+    ends: Segment,
+    point: V3,
+    tangent: V3,
+    length: f64,
+}
+
+/// The rebuilt pieces of one body that together are `source`, or `None` when no body splits it.
+fn partition(
+    source: &Straight,
+    bodies: &ReplayedBodies,
+) -> Result<Option<Vec<(usize, usize)>>, String> {
+    let direction = unit(sub(source.ends.1, source.ends.0)).ok_or(INPUT_SOURCE)?;
     let mut chains = Vec::new();
     for (b, (_, edges)) in bodies.iter().enumerate() {
         let mut pieces = Vec::new();
         for (e, edge) in edges.iter().enumerate() {
             if straight(edge)
-                && on_segment_tolerant(edge.start, input.ends)
-                && on_segment_tolerant(edge.end, input.ends)
+                && on_segment_tolerant(edge.start, source.ends)
+                && on_segment_tolerant(edge.end, source.ends)
                 && on_segment(edge.mid, (edge.start, edge.end))
-                && parallel(sub(edge.end, edge.start), input.tangent)
+                && parallel(sub(edge.end, edge.start), source.tangent)
             {
-                let a = dot(sub(edge.start, input.ends.0), direction);
-                let z = dot(sub(edge.end, input.ends.0), direction);
+                let a = dot(sub(edge.start, source.ends.0), direction);
+                let z = dot(sub(edge.end, source.ends.0), direction);
                 pieces.push((a.min(z), a.max(z), e));
             }
         }
@@ -2782,7 +2892,7 @@ fn straight_chain(
             end = z;
             chain.push((b, e));
         }
-        if !chain.is_empty() && (end - input.length).abs() <= TOLERANCE {
+        if !chain.is_empty() && (end - source.length).abs() <= TOLERANCE {
             chains.push(chain);
         }
     }
@@ -2795,9 +2905,9 @@ fn straight_chain(
             b != chain.first().map_or(usize::MAX, |p| p.0)
                 && edges.iter().any(|edge| {
                     if straight(edge) {
-                        on_segment(input.point, (edge.start, edge.end))
+                        on_segment(source.point, (edge.start, edge.end))
                     } else {
-                        near(input.point, edge.mid)
+                        near(source.point, edge.mid)
                     }
                 })
         }) {
@@ -5603,7 +5713,19 @@ mod tests {
         longer.end = [12.0, 0.0, 0.0];
         longer.mid = [6.0, 0.0, 0.0];
         longer.length = 12.0;
-        assert!(prove(vec![longer]).unwrap_err().contains("no rebuilt edge"));
+        assert!(prove(vec![longer]).unwrap_err().contains("only part of"));
+        let piece = |from: f64, to: f64| crate::verify::ReplayedEdge {
+            start: [from, 0.0, 0.0],
+            end: [to, 0.0, 0.0],
+            mid: [(from + to) / 2.0, 0.0, 0.0],
+            length: to - from,
+            ..edge.clone()
+        };
+        let split = prove(vec![piece(0.0, 3.0), piece(3.0, 6.0)]).unwrap();
+        assert_eq!(split[0].points, vec![[1.5, 0.0, 0.0], [4.5, 0.0, 0.0]]);
+        assert!(prove(vec![piece(0.0, 2.0), piece(3.0, 6.0)])
+            .unwrap_err()
+            .contains("no rebuilt edge"));
         let mut curved = edge.clone();
         curved.mid = [3.0, 3.0, 0.0];
         curved.length = 9.0;
@@ -5611,6 +5733,35 @@ mod tests {
         assert!(prove(vec![edge.clone(), edge])
             .unwrap_err()
             .contains("more than one rebuilt edge"));
+    }
+
+    #[test]
+    fn a_spline_witness_takes_the_whole_edge_between_its_ends() {
+        // The parabola y = 2x - x^2 over [0, 2]: its middle is (1, 1) and its length is
+        // sqrt(5) + asinh(2) / 2.
+        let curve = json!({"kind":"nurbs","degree":2,"knots":[0.0,0.0,0.0,1.0,1.0,1.0],
+            "poles":{"kind":"polynomial","points":[{"x":0.0,"y":0.0,"z":0.0},
+                {"x":1.0,"y":2.0,"z":0.0},{"x":2.0,"y":0.0,"z":0.0}]},"periodic":false});
+        let carrier = super::Carrier::spline(&curve).unwrap();
+        let edge = crate::verify::ReplayedEdge {
+            start: [2.0, 0.0, 0.0],
+            end: [0.0, 0.0, 0.0],
+            mid: [1.0, 1.0, 0.0],
+            length: 5.0_f64.sqrt() + 2.0_f64.asinh() / 2.0,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        assert!(carrier.holds(&edge));
+        // The same ends on another curve, and a part of the spline.
+        let mut other = edge.clone();
+        other.mid = [1.0, -1.0, 0.0];
+        assert!(!carrier.holds(&other));
+        let mut part = edge;
+        part.start = [1.0, 1.0, 0.0];
+        part.mid = [0.5, 0.75, 0.0];
+        part.length /= 2.0;
+        assert!(!carrier.holds(&part));
     }
 
     #[test]

@@ -351,7 +351,7 @@ fn entity_geometry(entity: &str, geometry: &Value, builder: &mut Builder) -> Res
             }
         }
         "nurbs" => {
-            let (fit, pts) = nurbs(geometry.get("curve"))?;
+            let (fit, pts) = nurbs(geometry.get("curve"), None)?;
             builder.splines += usize::from(fit.len() > 2 || pts.len() > 2);
             builder.wire(entity, &fit, &pts, None);
         }
@@ -448,8 +448,12 @@ impl Circle {
     }
 }
 
-/// Fit points and a dense polyline of a NURBS curve given as CADIR JSON.
-fn nurbs(curve: Option<&Value>) -> Result<(Vec<V3>, Vec<V3>), String> {
+/// Fit points and a dense polyline of a NURBS curve given as CADIR JSON. `samples` sets the
+/// polyline's steps in each polynomial piece, for a caller that measures along it.
+pub(super) fn nurbs(
+    curve: Option<&Value>,
+    samples: Option<usize>,
+) -> Result<(Vec<V3>, Vec<V3>), String> {
     let curve = curve.ok_or("a spline without its NURBS data")?;
     let degree = curve
         .get("degree")
@@ -522,7 +526,7 @@ fn nurbs(curve: Option<&Value>) -> Result<(Vec<V3>, Vec<V3>), String> {
     let per_piece = if polyline {
         1
     } else {
-        (512 / breaks.len().saturating_sub(1).max(1)).clamp(4, 48)
+        samples.unwrap_or_else(|| (512 / breaks.len().saturating_sub(1).max(1)).clamp(4, 48))
     };
     let mut pts: Vec<V3> = Vec::new();
     for pair in breaks.windows(2) {
