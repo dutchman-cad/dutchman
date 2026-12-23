@@ -930,6 +930,8 @@ to each side is one sweep from a copy of the profile at the far side; editing th
 sketch doesn't change the copy, and such a flange stays editable only when it rebuilds the
 original shape. When the file states no thickness side, or no side of the profile for it, the
 flange keeps the geometry and reports why; a source side code alone is not read.
+Before SolidCraft 0.69, a flange whose edge and bend position are both unread is not tried with its
+material outside the edge, and the refusal says so.
 A through-all cut can follow a contour flange when that flange made the only body so far.
 
 A contour flange attached to edges of a base sheet becomes one SolidCraft edge flange for each bend
