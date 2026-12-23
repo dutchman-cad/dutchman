@@ -3,8 +3,8 @@
 Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
 design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
 legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
-The legacy reader also reads a studio whose history states an option that the codec leaves out of
-a step that changes its shape: a flat-pattern extrude, smooth fillet corners, or a revolve end
+The legacy reader also reads a Part Studio bundle whose history states an option that the codec
+leaves out of a step that changes its shape: a flat-pattern extrude, smooth fillet corners, or a revolve end
 that isn’t blind. The codec’s typed source history remains available for diagnosis and inspection
 while the legacy history drives conversion.
 In a Part Studio bundle, incomplete rollback evidence and unsupported history operands keep the
@@ -12,14 +12,18 @@ codec's history.
 A feature with a named missing-evidence diagnostic stops editable replay at that feature;
 earlier features remain editable. An unscoped diagnostic alone does not stop history.
 Malformed containers and resource limits do not trigger the legacy reader.
-An **Assembly** bundle keeps its subassemblies. When its rollback evidence is incomplete, the
-legacy reader reads its Part Studios instead and places every part at its position in the whole
-assembly, without subassemblies.
+An **Assembly** bundle keeps its subassemblies, whatever rollback evidence it states. The legacy
+reader reads an assembly only when the codec refuses the bundle; it places every part at its
+position in the whole assembly, without subassemblies.
+In an assembly, a step with such an option is not dropped to the legacy reader: history stops at
+that step, and the report names the Part Studio, the step and the option
+(`onshape/history.option-not-supported`).
 Unsupported individual features remain named native operations.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
 existing `.onshape-bundle` to convert it offline. Bundles fetched from **Assembly** links
-convert with each instance at its saved position; see [mates](#assembly-mates).
+convert with their subassemblies and each instance at its saved position; see
+[mates](#assembly-mates).
 
 In the desktop app, choose **Connect Onshape** (or **Onshape connected ✓**), then
 paste the tab's browser address. The panel first offers **Export without an API key
@@ -30,8 +34,9 @@ The API route spends calls from your Onshape allowance; offline conversion spend
 ## Convert a local bundle
 
 Assembly bundles also convert offline. Cadmpeg supplies the product identities and saved
-occurrence transforms; Dutchman converts each captured Part Studio through the same
-history path as a standalone studio and reuses its parts for repeated instances.
+occurrence transforms; Dutchman reads each captured Part Studio as it reads that studio alone,
+with its own history, and reuses its parts for repeated instances. A diagnostic of one studio's
+history does not stop another studio's.
 Rotations and translations are retained (cadmpeg normalizes meters to millimeters).
 Subassembly placements compose through their parents. Instances keep their stored positions,
 and mates become joints there; see [mates](#assembly-mates). Missing studios, unavailable external documents,
@@ -58,8 +63,9 @@ them enabled is written without limits, and the report says they can't be read.
 The joint is written without limits, and the report says why, when only one side is limited, the
 saved position lies outside them, they span a full turn or more and fit the angle in several
 turns, or the mate also has a value that can't be read yet. A mate whose parts aren't saved where
-it would hold them is left out. Parts the main assembly fixes are held to the design; fixed
-sub-assemblies, and parts fixed inside one, aren't yet, and the report counts them.
+it would hold them is left out. A mate may join parts in different subassemblies. Parts and
+subassemblies that the assembly fixes are held to the design; the report counts any fixed
+instance that was left out of the assembly.
 
 ### Local bundle contents
 

@@ -62,7 +62,9 @@ reports. Decoder losses retain cadmpeg's `onshape/assembly.*` and `onshape/exter
 codes. Adapter losses use `onshape/assembly.part-not-supported` at stage `map` when a
 studio, part binding, or stored placement cannot be used; other instances continue.
 `onshape/assembly.mates-not-supported` counts the mates that become no joint; their parts
-keep their saved positions. The `joints` losses name each one, and each limit left out. No report fields or schema
+keep their saved positions. The `joints` losses name each one, and each limit left out.
+In an assembly, `onshape/history.option-not-supported` names a Part Studio step whose option the
+codec's history leaves out; that studio's history stops at the step. No report fields or schema
 versions change.
 
 Onshape bundles add the format identifier `onshape_bundle` and extension
