@@ -132,3 +132,6 @@ among the gaps its own README lists. A script that trips one fails with a line a
 If a script ends inside a block, string, or comment, the error names the line where that part
 starts. If it ends in the middle of a statement, the error names the last line. Both say the file
 may be incomplete: check that line in OpenSCAD, save the complete script, and convert it again.
+
+Script errors name the line and column and explain what to do next. Unsupported
+constructs are reported as "not supported yet" with their line.

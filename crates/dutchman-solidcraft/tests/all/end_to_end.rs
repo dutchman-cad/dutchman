@@ -291,10 +291,15 @@ fn a_step_input_keeps_every_byte_except_its_product_id() {
         .iter()
         .any(|loss| loss.detail.contains("passed to SolidCraft as it is")));
     // Reading the file reports its own losses; restating it would add the writer's.
-    assert!(!report.losses().iter().any(|loss| loss
-        .code
-        .as_deref()
-        .is_some_and(|code| code.starts_with("step/") && !code.starts_with("step/decode."))));
+    // What the file says about itself, such as its length unit, is not a restatement.
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref().is_some_and(|code| {
+            code.starts_with("step/")
+                && !code.starts_with("step/decode.")
+                && !code.starts_with("step/source.")
+        })));
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&output).unwrap()).unwrap();
     // This synthetic cube has one product. Neutralize only its id: the comparison
     // still protects comments, product names, whitespace and all geometry bytes.

@@ -487,3 +487,87 @@ mod drawing_words_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod extension_tests {
+    use super::Format;
+    use std::path::Path;
+
+    #[test]
+    fn every_extension_accepts_case_variants_and_backup_prefixes() {
+        for format in Format::ALL {
+            for suffix in format.extensions() {
+                // Shared .prt names need contents to distinguish NX from Creo.
+                let shared = matches!(suffix.to_ascii_lowercase().as_str(), "prt" | "prt.n");
+                let expected = if shared {
+                    Format::UnclassifiedPart
+                } else {
+                    format
+                };
+                let suffix = if *suffix == "prt.N" { "prt.7" } else { suffix };
+                let mixed: String = suffix
+                    .chars()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        if i % 2 == 0 {
+                            c.to_ascii_uppercase()
+                        } else {
+                            c.to_ascii_lowercase()
+                        }
+                    })
+                    .collect();
+                for spelling in [
+                    suffix.to_ascii_lowercase(),
+                    suffix.to_ascii_uppercase(),
+                    mixed,
+                ] {
+                    for prefix in ["x", "x.backup"] {
+                        let name = format!("{prefix}.{spelling}");
+                        assert_eq!(
+                            Format::from_path(Path::new(&name)),
+                            Some(expected),
+                            "{name}"
+                        );
+                    }
+                }
+            }
+        }
+        for (suffix, mixed) in [
+            ("onshapebundle", "OnShapeBundle"),
+            ("circuit.json", "Circuit.Json"),
+        ] {
+            for spelling in [suffix.to_owned(), suffix.to_ascii_uppercase(), mixed.into()] {
+                let expected = if suffix == "onshapebundle" {
+                    Format::OnshapeBundle
+                } else {
+                    Format::ModuleBoard
+                };
+                assert_eq!(
+                    Format::from_path(Path::new(&format!("x.backup.{spelling}"))),
+                    Some(expected)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extensionless_inputs_explain_the_supported_suffixes() {
+        for name in ["part", ".part"] {
+            let path = Path::new(name);
+            assert_eq!(Format::from_path(path), None);
+            let message = crate::Error::UnknownFormat { path: path.into() }.to_string();
+            assert!(message.contains("not supported yet"), "{message}");
+            for format in Format::ALL {
+                for suffix in format.extensions() {
+                    assert!(message.contains(&format!(".{suffix}")), "{message}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_outer_zip_suffix_does_not_identify_a_step_file() {
+        assert_eq!(Format::from_path(Path::new("x.step.zip")), None);
+        assert_eq!(Format::from_path(Path::new("x.STEP.ZIP")), None);
+    }
+}

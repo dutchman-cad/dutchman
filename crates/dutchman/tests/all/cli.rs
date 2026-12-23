@@ -2971,7 +2971,7 @@ exit 1
         .unwrap();
         let out = run(&["convert", "pilot", "pilot.solidcraft", "--no-verify"]);
         assert_eq!(out.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("does not convert this kind of file"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("without an extension"));
     }
 
     #[test]
@@ -7061,4 +7061,91 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
             assert!(dutchman::batch::text(&report, false).contains("saved as"));
         }
     }
+}
+
+#[test]
+fn convert_all_gives_each_format_family_the_outcome_the_formats_table_promises() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("inputs");
+    let outputs = dir.path().join("outputs");
+    std::fs::create_dir(&inputs).unwrap();
+    for (from, to) in [
+        ("generated_unit_cube.f3d", "cube.f3d"),
+        ("synthetic_cube.ipt", "block.ipt"),
+        ("solidworks_cube.sldprt", "bar.sldprt"),
+    ] {
+        std::fs::copy(fixture(from), inputs.join(to)).unwrap();
+    }
+    // Recognized but not converted: IGES, a `.prt` neither Creo nor NX, and drawings.
+    std::fs::write(inputs.join("surface.igs"), b"not IGES data").unwrap();
+    std::fs::write(inputs.join("unknown.prt"), b"no recognized signature").unwrap();
+    std::fs::write(inputs.join("sheet.dwg"), b"AC1032\0\0\0\0\0\0\0synthetic").unwrap();
+    std::fs::write(inputs.join("notes.txt"), b"not a design").unwrap();
+
+    let out = dutchman(&[
+        "convert-all",
+        "--json",
+        "--no-verify",
+        "--out-dir",
+        outputs.to_str().unwrap(),
+        inputs.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let report = json_of(&out);
+    assert_eq!(report["converted"], 3);
+    assert_eq!(report["failed"], 3);
+    assert_eq!(report["skipped"], 1, "notes.txt");
+    let results = report["results"].as_array().unwrap();
+    assert_eq!(results.len(), 6, "the text file is skipped, not reported");
+    let result_for = |name: &str| {
+        results
+            .iter()
+            .find(|r| {
+                r["input"]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with(name))
+            })
+            .unwrap_or_else(|| panic!("no result for {name}"))
+    };
+    for (name, output) in [
+        ("cube.f3d", "cube.sc"),
+        ("block.ipt", "block.sc"),
+        ("bar.sldprt", "bar.sc"),
+    ] {
+        assert_eq!(result_for(name)["ok"], true, "{name}");
+        assert!(outputs.join(output).is_file(), "{name}");
+    }
+    let iges = result_for("surface.igs");
+    assert_eq!(iges["ok"], false);
+    assert_eq!(iges["input"]["format"], "iges");
+    assert_eq!(iges["input"]["words"], "open it in SolidCraft directly");
+    let part = result_for("unknown.prt");
+    assert_eq!(part["ok"], false);
+    assert_eq!(part["input"]["format"], "unclassified_part");
+    assert_eq!(part["input"]["words"], "recognized, not read yet");
+    assert!(part["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("not supported yet"));
+    let drawing = result_for("sheet.dwg");
+    assert_eq!(drawing["ok"], false);
+    assert_eq!(drawing["drawing"]["status"], "not_decoded");
+    for name in ["surface.sc", "unknown.sc", "sheet.sc"] {
+        assert!(!outputs.join(name).exists(), "{name}");
+    }
+
+    let text = dutchman(&[
+        "convert-all",
+        "--quiet",
+        "--no-verify",
+        "--out-dir",
+        outputs.to_str().unwrap(),
+        inputs.to_str().unwrap(),
+    ]);
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        stdout.contains("3 converted, 3 failed, 1 skipped (not in a format Dutchman knows)"),
+        "{stdout}"
+    );
 }

@@ -1133,3 +1133,39 @@ fn a_fusion_file_cut_anywhere_says_it_looks_incomplete_and_to_export_again() {
         }
     }
 }
+
+#[test]
+fn a_step_file_with_only_a_curve_reports_no_solids_or_surfaces() {
+    struct RecordingWriter(std::cell::Cell<bool>);
+    impl dutchman_core::Writer for RecordingWriter {
+        fn extension(&self) -> &'static str {
+            "sc"
+        }
+
+        fn write(
+            &self,
+            _: &dutchman_core::Model,
+            _: &mut dyn std::io::Write,
+            _: &mut Report,
+        ) -> Result<(), Error> {
+            self.0.set(true);
+            Ok(())
+        }
+    }
+
+    let text = std::fs::read_to_string(fixture("empty_export.step"))
+        .unwrap()
+        .replace(
+            "#25 = COLOUR_RGB",
+            "#26 = CARTESIAN_POINT('',(0.,0.,0.));\n#27 = DIRECTION('',(1.,0.,0.));\n#28 = VECTOR('',#27,1.);\n#29 = LINE('',#26,#28);\n#25 = COLOUR_RGB",
+        );
+    let path = scratch("curve_report.step", text.as_bytes());
+    let output = path.with_extension("sc");
+    let writer = RecordingWriter(std::cell::Cell::new(false));
+    let report = dutchman_core::convert(&path, &output, &writer).unwrap();
+    assert!(writer.0.get());
+    assert!(report.losses().iter().any(|loss| {
+        loss.detail.contains("No solids or surfaces were found")
+            && loss.detail.contains("Export solid bodies")
+    }));
+}

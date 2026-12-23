@@ -29,6 +29,8 @@ Bring a folder of converted designs up to date once:
 dutchman sync out/
 ```
 
+`dutchman sync` has no dry-run or preview option; running it updates changed designs immediately.
+
 It searches `out/` and its subfolders for link records and prints one line per design:
 
 | Line | Meaning |

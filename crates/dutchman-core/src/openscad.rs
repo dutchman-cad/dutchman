@@ -82,14 +82,13 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
     let (result, skipped) = evaluate(text, root)?;
     let document = result.map_err(|error| {
         let cut_off = cut_off_message(&error.message, error.span.line >= last_line);
-        let advice = if cut_off.is_some() {
-            "Check that line and save the complete script from OpenSCAD, then convert it again."
+        let message = if let Some(message) = cut_off {
+            format!("{message}. Check that line and save the complete script from OpenSCAD, then convert it again.")
         } else {
-            "Fix that line, or export a STEP file from OpenSCAD and convert that."
+            explain(&error.message)
         };
-        let message = cut_off.unwrap_or_else(|| error.message.trim_end_matches('.').to_owned());
         Error::Decode(format!(
-            "OpenSCAD script, line {}, column {}: {message}. {advice}",
+            "OpenSCAD script, line {}, column {}: {message}",
             error.span.line, error.span.column
         ))
     })?;
@@ -102,8 +101,9 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
             "openscad",
             &loss_code(&loss.kind),
             format!(
-                "line {}: {}",
+                "line {}: `{}` is not supported yet ({})",
                 loss.span.line,
+                loss.kind,
                 loss.reason.trim_end_matches('.')
             ),
         );
@@ -141,6 +141,60 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
         merge_bodies: false,
         openscad: Some(Arc::new(document)),
     })
+}
+
+/// Turns the reader's short error text into a sentence that says what happened and what to do.
+fn explain(message: &str) -> String {
+    let next =
+        "Fix that line and convert again, or export a STEP file from OpenSCAD and convert that.";
+    let limit = "The script is larger or more deeply nested than Dutchman reads. Split it into smaller parts, or export a STEP file from OpenSCAD and convert that.";
+    let message = message.trim().trim_end_matches('.');
+    if let Some(what) = message.strip_prefix("expected ") {
+        return if what == "expression" || what == "identifier" {
+            format!("an {what} is expected here. {next}")
+        } else {
+            format!("`{what}` is expected here. {next}")
+        };
+    }
+    if let Some(name) = message.strip_prefix("unknown function ") {
+        return format!(
+            "`{name}` is not a function or module Dutchman knows, and it is not supported yet. Define it in the script, or put it in a file next to the script and `include` it. Otherwise export a STEP file from OpenSCAD and convert that."
+        );
+    }
+    match message {
+        "invalid number" => format!("this number cannot be read. {next}"),
+        "nonfinite literal" | "nonfinite transform" => {
+            format!("a number here is too large to use. {next}")
+        }
+        "invalid include path" => format!(
+            "`include` and `use` need a file name in angle brackets, like `include <part.scad>`. {next}"
+        ),
+        "modifier" | "unary operator" => {
+            "this form is not supported yet. Rewrite it with the plain operator or module, or export a STEP file from OpenSCAD and convert that.".to_owned()
+        }
+        "invalid range step" => format!("this range has a step that cannot reach its end. {next}"),
+        "invalid mirror normal" => format!("`mirror` needs a vector that is not all zeros. {next}"),
+        "invalid rotation axis" => format!("`rotate` needs an axis that is not all zeros. {next}"),
+        "assertion failed" => {
+            format!("an `assert` in the script failed. Check the values it tests. {next}")
+        }
+        "include cycle" => {
+            "these files include each other. Remove one of the includes, or copy what you need into the main script.".to_owned()
+        }
+        "include depth limit" => {
+            "includes are nested too deeply. Flatten them into fewer files.".to_owned()
+        }
+        "recursion depth limit"
+        | "AST depth limit"
+        | "evaluation steps limit"
+        | "loop iterations limit"
+        | "list length limit"
+        | "string length limit"
+        | "CSG nodes limit"
+        | "tokens limit"
+        | "source bytes limit" => limit.to_owned(),
+        other => format!("{other}. {next}"),
+    }
 }
 
 /// What to say when a script looks cut off: a block, string, or comment that never ends (the
@@ -723,6 +777,77 @@ mod tests {
         let path = script(dir.path(), "none.scad", "a = 1;\n");
         let (model, _) = convert(&path);
         assert!(matches!(model, Err(Error::EmptyExport(_))));
+    }
+
+    #[test]
+    fn a_syntax_error_names_the_line_and_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text, line, wanted, next) in [
+            (
+                "bracket.scad",
+                "cube(1);\ncube([1,2,3;\ncube(1);\ncube(1);\n",
+                2,
+                "is expected here",
+                "STEP file",
+            ),
+            (
+                "comment.scad",
+                "cube(1);\n/* never closed\n",
+                2,
+                "comment that starts here never ends",
+                "complete script",
+            ),
+            (
+                "string.scad",
+                "a = 1;\nb = \"open;\ncube(1);\n",
+                2,
+                "string that starts here never ends",
+                "complete script",
+            ),
+            (
+                "unknown.scad",
+                "cube(1);\nx = nothing_here(2);\ncube(x);\n",
+                2,
+                "not supported yet",
+                "STEP file",
+            ),
+        ] {
+            let path = script(dir.path(), name, text);
+            let (model, _) = convert(&path);
+            let message = model.map(|_| ()).unwrap_err().to_string();
+            // The reader reports an unclosed bracket where it gives up: the line or the one after.
+            let near = [line, line + 1]
+                .iter()
+                .any(|n| message.contains(&format!("line {n},")));
+            assert!(near, "{name}: {message}");
+            assert!(message.contains(wanted), "{name}: {message}");
+            assert!(message.contains(next), "{name}: {message}");
+            for banned in ["invalid", "corrupt"] {
+                assert!(
+                    !message.to_lowercase().contains(banned),
+                    "{name}: {message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unsupported_construct_says_not_supported_yet_with_its_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = script(
+            dir.path(),
+            "mink.scad",
+            "cube(1);\nminkowski() { cube(2); sphere(1); }\n",
+        );
+        let (model, report) = convert(&path);
+        assert!(model.is_ok());
+        let loss = report
+            .losses()
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some("openscad/minkowski"))
+            .unwrap();
+        assert!(loss.detail.starts_with("line 2:"), "{}", loss.detail);
+        assert!(loss.detail.contains("not supported yet"), "{}", loss.detail);
     }
 
     #[test]

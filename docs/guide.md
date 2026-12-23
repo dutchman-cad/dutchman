@@ -1,5 +1,18 @@
 # Getting started
 
+STEP inputs retain their original unit declarations in the converted design.
+Inches and meters keep their physical size; millimeter inputs keep the same
+geometry and STEP payload as before. The conversion report names each assigned
+length unit. When a unit has no conversion scale we can read, the design still
+converts and the report names the unit: check the size of the result, or export the
+design in millimeters from the source application and convert it again.
+
+Input extensions are case insensitive: `PART.SLDPRT`, `Part.F3D`, and `x.Ipt`
+use the same detection as lowercase names. Extra dots before the suffix, such as
+`x.backup.sldprt`, are allowed. A `.step.zip` file is not a STEP input; extract
+the STEP file first. Files without an extension are not detected by their contents;
+use the original format’s extension. The error lists the known extensions.
+
 Use `dutchman --help` to list commands and `dutchman <command> --help`
 to read the command’s arguments and options.
 CLI help wraps descriptions within 100 columns, including when `COLUMNS` is unset.
@@ -2186,3 +2199,6 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+When a readable STEP file holds only curves and no solids or surfaces, conversion keeps
+its existing behavior and the report explains how to export solid bodies or surfaces.

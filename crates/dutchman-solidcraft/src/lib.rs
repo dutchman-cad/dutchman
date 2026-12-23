@@ -3189,6 +3189,7 @@ impl SolidCraftWriter {
         let step = match &model.source_step {
             // A STEP input goes to SolidCraft as it is: restating it would only lose detail.
             Some(text) => {
+                step::note_length_units(text, report);
                 report.push(
                     Severity::Info,
                     GEOMETRY,

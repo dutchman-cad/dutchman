@@ -2,7 +2,9 @@
 
 mod bounds;
 mod split;
+mod units;
 pub(crate) use split::split_sheet_edges;
+pub(crate) use units::note as note_length_units;
 
 use cadmpeg_ir::codec::write::target::TargetRequest;
 use cadmpeg_ir::codec::write::EncodeInput;
@@ -768,6 +770,130 @@ mod tests {
         let named = component_product_name(step.into(), "Block");
         assert!(named.contains("PRODUCT('Block','Block'"));
         assert_eq!(import_name(&named).as_deref(), Some("Block"));
+    }
+
+    // Synthetic STEP: cadmpeg's encoder writes a cube; only its unit declaration
+    // changes. Coordinates remain 0..10, so the expected millimeter bounds are known.
+    fn step_length_unit_text(unit: &str) -> String {
+        let mut model = crate::testing::cube();
+        model.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let text = restate(&model, &mut Report::default()).unwrap();
+        assert!(text.contains("SI_UNIT(.MILLI.,.METRE.)"));
+        let text = text.replace("SI_UNIT(.MILLI.,.METRE.)", unit);
+        if unit.contains("CONVERSION_BASED_UNIT") {
+            let end = text.rfind("ENDSEC;").unwrap();
+            let mut text = text;
+            text.insert_str(end, "#999997=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n#999999=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#999997);\n");
+            text
+        } else {
+            text
+        }
+    }
+
+    fn step_length_unit_read(text: &str, report: &mut Report) -> Result<Model, Error> {
+        dutchman_core::read_bytes(
+            dutchman_core::Format::Step,
+            std::path::Path::new("synthetic-units.step"),
+            text.as_bytes(),
+            report,
+        )
+    }
+
+    fn step_length_unit_size(unit: &str, name: &str, size: f64) {
+        use dutchman_core::Writer;
+        use std::io::Read;
+
+        let text = step_length_unit_text(unit);
+        let mut report = Report::default();
+        let model = step_length_unit_read(&text, &mut report).unwrap();
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for vertex in &model.ir.geometry.vertices {
+            let point = model
+                .ir
+                .geometry
+                .points
+                .iter()
+                .find(|point| point.id == vertex.point)
+                .unwrap()
+                .position()
+                .get();
+            for (axis, value) in [point.x, point.y, point.z].into_iter().enumerate() {
+                low[axis] = low[axis].min(value);
+                high[axis] = high[axis].max(value);
+            }
+        }
+        for (low, high) in low.into_iter().zip(high) {
+            assert!(
+                (high - low - size).abs() < 1e-8,
+                "expected {size}, got {}",
+                high - low
+            );
+        }
+        let mut output = Vec::new();
+        crate::SolidCraftWriter::new()
+            .verification(crate::Verification::Off)
+            .write(&model, &mut output, &mut report)
+            .unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(output)).unwrap();
+        let mut found = false;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            if entry.name().unwrap().ends_with(".step") {
+                let mut payload = String::new();
+                entry.read_to_string(&mut payload).unwrap();
+                assert!(
+                    payload.contains(unit),
+                    "preserve the input unit in the converted design"
+                );
+                found = true;
+            }
+        }
+        assert!(found, "the converted design contains STEP geometry");
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.to_lowercase().contains(name)),
+            "the report must name {name}: {:?}",
+            report.losses()
+        );
+    }
+
+    #[test]
+    fn step_length_unit_millimeters_preserve_size() {
+        step_length_unit_size("SI_UNIT(.MILLI.,.METRE.)", "millimeter", 10.0);
+    }
+
+    #[test]
+    fn step_length_unit_meters_preserve_size() {
+        step_length_unit_size("SI_UNIT($,.METRE.)", "meter", 10000.0);
+    }
+
+    #[test]
+    fn step_length_unit_inches_preserve_size() {
+        // The helper appends a millimeter conversion measure at a reserved entity id.
+        step_length_unit_size("CONVERSION_BASED_UNIT('inch',#999999)", "inch", 254.0);
+    }
+
+    #[test]
+    fn step_length_unit_unmapped_is_reported_and_still_converts() {
+        use dutchman_core::Writer;
+
+        let text = step_length_unit_text("CONTEXT_DEPENDENT_UNIT('workshop_length')");
+        let mut report = Report::default();
+        let model = step_length_unit_read(&text, &mut report).unwrap();
+        crate::SolidCraftWriter::new()
+            .verification(crate::Verification::Off)
+            .write(&model, &mut Vec::new(), &mut report)
+            .unwrap();
+        assert!(
+            report.losses().iter().any(|loss| {
+                loss.detail.contains("workshop_length") && loss.detail.contains("not supported yet")
+            }),
+            "{:?}",
+            report.losses()
+        );
     }
 
     #[test]

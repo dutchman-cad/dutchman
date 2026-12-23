@@ -91,7 +91,7 @@ pub(crate) fn split_sheet_edges(text: &str) -> Option<(String, usize)> {
 }
 
 /// STEP strings may contain semicolons and doubled quotes. Comments are not records.
-fn statements(text: &str) -> Option<Vec<Range<usize>>> {
+pub(super) fn statements(text: &str) -> Option<Vec<Range<usize>>> {
     let mut spans = Vec::new();
     let mut start = 0;
     let mut quoted = false;

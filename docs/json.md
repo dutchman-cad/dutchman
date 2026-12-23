@@ -1,5 +1,11 @@
 # Machine-readable reports
 
+STEP conversions add an informational `step/source.length-unit` entry in the
+existing losses list for each distinct assigned length unit. Its detail names
+the source unit retained in the STEP payload. No report fields or schema versions
+change. A length unit without a conversion scale gets the same entry, with a detail
+that says its size cannot be read yet and advises checking the size.
+
 Blend history can retain an input edge named by two generated extrusion faces.
 The SolidCraft writer checks adjacency on the replayed input body. Missing
 producer faces, no shared edge, and ambiguous shared edges have distinct

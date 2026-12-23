@@ -1368,6 +1368,14 @@ impl Report {
 
     /// Records what the writer made of the design.
     pub fn set_outcome(&mut self, mut outcome: Outcome) {
+        for feature in &mut outcome.features {
+            if let Some(reason) = &mut feature.reason {
+                if reason.trim().is_empty() {
+                    *reason = "This feature could not be converted; its original geometry is kept where possible."
+                        .to_owned();
+                }
+            }
+        }
         // A history the decoder had and left out (its full model failed cadmpeg's checks, so the
         // geometry was written alone) is a stop, not a design without history, unless no
         // history was asked for. An assembly part's is its own stop, which the writer names.
@@ -2058,5 +2066,46 @@ mod missing_names_tests {
         report.record_missing_links(&(0..205).map(|i| format!("Bracket {i}")).collect::<Vec<_>>());
         assert_eq!(report.missing_link_names().len(), 200);
         assert_eq!(report.missing_links().map(|(n, _)| n), Some(205));
+    }
+}
+
+#[cfg(test)]
+mod empty_feature_reason_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_feature_reason_explains_what_is_kept() {
+        for reason in ["", " \n", "a specific reader detail"] {
+            let mut report = Report::default();
+            report.set_outcome(Outcome {
+                mode: Mode::Import,
+                check: Check::Flattened("history could not be rebuilt".to_owned()),
+                features: vec![FeatureOutcome {
+                    source_id: None,
+                    selected_face_ids: Vec::new(),
+                    fillet_order_evidence: None,
+                    blend_diagnostics: Vec::new(),
+                    output: FeatureOutput::default(),
+                    name: None,
+                    kind: "extrude".to_owned(),
+                    status: FeatureStatus::Blocked,
+                    reason: Some(reason.to_owned()),
+                    ordinal: None,
+                    variant: None,
+                    profile_unverified: false,
+                    reapplied: false,
+                    final_body: false,
+                    inferred: None,
+                }],
+            });
+            assert_eq!(
+                report.outcome().unwrap().features[0].reason.as_deref(),
+                Some(if reason.trim().is_empty() {
+                    "This feature could not be converted; its original geometry is kept where possible."
+                } else {
+                    reason
+                })
+            );
+        }
     }
 }
