@@ -60,6 +60,8 @@ mod progress;
 pub mod progress_words;
 mod refusal;
 pub mod safe_output;
+#[cfg(feature = "import-skp")]
+pub mod sketchup;
 pub mod source;
 mod source_errors;
 mod source_version;
