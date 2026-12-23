@@ -23,9 +23,10 @@ struct Host {
 impl SolidCraftEvaluator for Host {
     fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
         *self.calls.lock().unwrap() += 1;
+        let max = [self.size; 3];
         Ok(json!({"bodies": [{
             "name": "Body", "volume_mm3": self.volume, "area_mm2": self.area, "closed": true,
-            "faces": 6, "bbox": {"min": [0.0, 0.0, 0.0], "max": [self.size; 3]},
+            "faces": 6, "bbox": {"min": [0.0, 0.0, 0.0], "max": max},
         }], "timeline": []}))
     }
 
