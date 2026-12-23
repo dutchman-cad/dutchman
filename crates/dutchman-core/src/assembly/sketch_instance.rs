@@ -263,6 +263,72 @@ fn world<'a>(occurrences: &'a [Value], mut row: &'a Value) -> Option<Placement3x
     None
 }
 
+/// The box of a part's bodies, with how far a point on them may lie outside it.
+struct Room {
+    low: [f64; 3],
+    high: [f64; 3],
+    tolerance: f64,
+}
+
+impl Room {
+    fn of(slices: &slicing::Index<'_>, bodies: &[&str]) -> Result<Option<Self>, String> {
+        let Some((low, high)) = body_box(slices, bodies)? else {
+            return Ok(None);
+        };
+        let tolerance = low
+            .iter()
+            .zip(high)
+            .map(|(lo, hi)| hi - lo)
+            .fold(1.0_f64, f64::max)
+            * 1e-6;
+        Ok(tolerance.is_finite().then_some(Self {
+            low,
+            high,
+            tolerance,
+        }))
+    }
+
+    /// Whether `movement` puts every one of `points` on the part.
+    fn holds(&self, points: &[[f64; 3]], movement: &Placement3x4) -> bool {
+        points.iter().all(|point| {
+            moved(*point, movement)
+                .into_iter()
+                .zip(self.low)
+                .zip(self.high)
+                .all(|((p, lo), hi)| {
+                    p.is_finite() && p >= lo - self.tolerance && p <= hi + self.tolerance
+                })
+        })
+    }
+}
+
+/// How a sketch of the design's root moves into a component that stands in one place. `now` is
+/// the movement for the place the design ends with. A joint can have moved the component there
+/// only after the sketch was used, as a new component starts at the root's own origin: then
+/// `now` puts the used profile beside the part, with no point of it on the part, and the sketch
+/// as drawn puts all of it on the part. Only that pair of facts keeps the sketch as drawn;
+/// everything else keeps `now`. A profile that only reaches over an edge of the part, as a cut
+/// often does, keeps `now`.
+pub(super) fn before_it_moved<'a>(
+    slices: &slicing::Index<'_>,
+    bodies: &[&str],
+    now: Placement3x4,
+    sketch: Option<&Value>,
+    features: impl Iterator<Item = &'a Value>,
+) -> Result<Placement3x4, String> {
+    let Some(points) = sketch.and_then(|sketch| points(slices, sketch, features)) else {
+        return Ok(now);
+    };
+    let Some(room) = Room::of(slices, bodies)? else {
+        return Ok(now);
+    };
+    let touches = points
+        .iter()
+        .any(|point| room.holds(std::slice::from_ref(point), &now));
+    let drawn = !touches && room.holds(&points, &IDENTITY);
+    Ok(if drawn { IDENTITY } else { now })
+}
+
 pub(super) fn choose<'a>(
     slices: &slicing::Index<'_>,
     bodies: &[&str],
@@ -278,18 +344,9 @@ pub(super) fn choose<'a>(
     let Some(points) = sketch.and_then(|sketch| points(slices, sketch, features)) else {
         return Ok(None);
     };
-    let Some((low, high)) = body_box(slices, bodies)? else {
+    let Some(room) = Room::of(slices, bodies)? else {
         return Ok(None);
     };
-    let tolerance = low
-        .iter()
-        .zip(high)
-        .map(|(lo, hi)| hi - lo)
-        .fold(1.0_f64, f64::max)
-        * 1e-6;
-    if !tolerance.is_finite() {
-        return Ok(None);
-    }
     let candidates: Vec<_> = occurrences
         .iter()
         .filter(|row| scope(row) == Some("local") && definition_key(row) == Some(definition))
@@ -303,13 +360,7 @@ pub(super) fn choose<'a>(
             return Ok(None);
         };
         let movement = compose(&inverse(&here), there);
-        if points.iter().all(|point| {
-            moved(*point, &movement)
-                .into_iter()
-                .zip(low)
-                .zip(high)
-                .all(|((p, lo), hi)| p.is_finite() && p >= lo - tolerance && p <= hi + tolerance)
-        }) {
+        if room.holds(&points, &movement) {
             if chosen.is_some() {
                 return Ok(None);
             }

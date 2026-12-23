@@ -1104,6 +1104,9 @@ transform, and each component as a product definition.
   this component's coordinates. A component placed more than once also takes the sketch when
   exactly one of its instances puts the selected profile on the part. If none or several do,
   the history stops at the feature that uses it.
+  When this component moved after the feature was made, for example through a later joint, the
+  sketch stays where it was drawn, but only if that puts the whole profile on the part and the
+  component's current place puts no point of it there.
   A step owned by a component without bodies goes to the part whose body it changed when the
   stored result shows where the step was made: a fillet, chamfer, shell, face offset, or face
   removal works on the body's own faces, an extrude must have a face on its sketch plane and
