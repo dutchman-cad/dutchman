@@ -967,7 +967,7 @@ fn prepare_history(
             checked = Some(verify::Outcome::Matches);
         }
     }
-    if writer.check_steps(part, &mut mapping, step, &mut part_report, progress)? {
+    if writer.check_steps(part, &mut mapping, step, &mut part_report, progress) {
         checked = None;
     }
     let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {

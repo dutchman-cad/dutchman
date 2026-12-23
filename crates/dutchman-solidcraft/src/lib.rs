@@ -2844,7 +2844,7 @@ impl SolidCraftWriter {
             }
             // A step that differs from its stored solid ends the history before it, whatever
             // the finished shape says.
-            if self.check_steps(model, &mut mapping, &step, report, progress)? {
+            if self.check_steps(model, &mut mapping, &step, report, progress) {
                 checked = None;
             }
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {

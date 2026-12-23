@@ -11,7 +11,7 @@ use dutchman_core::{FeatureStatus, Model, Report, Severity, ShapeCheck};
 use serde_json::Value;
 
 use crate::verify::steps::{self, Solid, StepShape};
-use crate::{history, through_last, Error, Live, SolidCraftWriter};
+use crate::{history, through_last, Live, SolidCraftWriter};
 
 /// The last feature each kept source row that builds or changes a body emitted, by row: the
 /// source states its bodies only after the whole row.
@@ -75,9 +75,9 @@ impl SolidCraftWriter {
         step: &str,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
-    ) -> Result<bool, Error> {
+    ) -> bool {
         let Ok(history) = &mapping.result else {
-            return Ok(false);
+            return false;
         };
         let rows = steps_of(history);
         for row in rows.keys() {
@@ -87,10 +87,10 @@ impl SolidCraftWriter {
         }
         // Without SolidCraft there is no rebuilt solid to measure.
         let Ok(cli) = self.selected_evaluator(&self.verification) else {
-            return Ok(false);
+            return false;
         };
         if !cli.supports_measured_rollbacks() || self.memory_refusal().is_some() {
-            return Ok(false);
+            return false;
         }
         let _measuring = progress.map(|p| p.measuring());
         let mut stored = Vec::new();
@@ -115,17 +115,20 @@ impl SolidCraftWriter {
             }
         }
         if stored.is_empty() || self.memory_refusal().is_some() {
-            return Ok(false);
+            return false;
         }
         let ids: Vec<u64> = stored.iter().map(|(_, id, _)| *id).collect();
         let prefix = through_last(history, &ids);
-        let design = self.history_design(
+        // The check that follows reports a history that cannot be written.
+        let Ok(design) = self.history_design(
             model,
             prefix.as_ref().unwrap_or(history),
             step,
             Live::History,
             false,
-        )?;
+        ) else {
+            return false;
+        };
         let rebuilt = steps::rolled_back(cli.as_ref(), self.timeout, &design, &ids);
         for (row, id, solids) in stored {
             let Some(inspected) = rebuilt.get(&id) else {
@@ -155,11 +158,11 @@ impl SolidCraftWriter {
                     if let Some(feature) = mapping.features.get_mut(row) {
                         feature.shape_check = Some(ShapeCheck::Differs);
                     }
-                    return Ok(true);
+                    return true;
                 }
                 StepShape::NotCompared => {}
             }
         }
-        Ok(false)
+        false
     }
 }
