@@ -28,7 +28,7 @@ pub(super) fn read(
     report: &mut Report,
     progress: Option<&Progress<'_>>,
 ) -> Result<Model, Error> {
-    let ir = crate::decode::onshape_structure(ctx, bytes, report)?;
+    let (ir, unmapped) = crate::decode::onshape_structure(ctx, bytes, report)?;
     let mut studios = Studios::default();
     let mut budget = 256 << 20;
     for element in rows(manifest, "elements").map_err(Error::Decode)? {
@@ -98,10 +98,7 @@ pub(super) fn read(
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
-            recorded_joints: crate::assembly::recorded::unread_in(
-                &ir,
-                "Onshape mates aren't handed over yet",
-            ),
+            recorded_joints: Vec::new(),
             stored_placements: Vec::new(),
         },
         selected: BTreeMap::new(),
@@ -134,6 +131,8 @@ pub(super) fn read(
     mates.report_left_out(report);
     assembly.joints = mates.joints;
     assembly.joint_notes = mates.notes;
+    assembly.recorded_joints = mates::handover::stated(&ir, &roots, &sites);
+    assembly.recorded_joints.extend(unmapped);
     let mut model = template;
     // The holder must not write cadmpeg's geometry/history a second time.
     *model.ir = cadmpeg_ir::CadIr::empty();

@@ -440,3 +440,122 @@ fn with_fixed(inner: &[&str]) -> CadIr {
     });
     ir
 }
+
+/// What is handed over for `ir`, with A at the origin and B at `b`.
+fn handed(ir: &CadIr, b: Placement3x4) -> Vec<crate::assembly::RecordedJoint> {
+    let sites: Sites = [(A, 0, IDENTITY), (B, 1, b)]
+        .into_iter()
+        .map(|(id, index, world)| {
+            let path = vec![index];
+            (id.to_owned(), Some(Site { path, world }))
+        })
+        .collect();
+    handover::stated(ir, &[ROOT], &sites)
+}
+
+#[test]
+fn a_mate_is_handed_over_with_the_frames_of_its_own_parts() {
+    // A kind the converter does not write is still handed over.
+    for (motion, kind) in [
+        (REVOLUTE, "revolute"),
+        (
+            JointMotion::Cylindrical { axis: FrameAxis::Z },
+            "cylindrical",
+        ),
+        (JointMotion::Ball, "ball"),
+    ] {
+        let rows = handed(&mate(motion, Vec::new(), true), turned(0.0, 10.0, 0.0));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id.as_deref(), Some("onshape:model:joint#m"));
+        assert_eq!(rows[0].kind.as_deref(), Some(kind));
+        assert_eq!(rows[0].suppressed, Some(false));
+        let stated = rows[0].stated.as_ref().unwrap();
+        assert_eq!((&stated.a, &stated.b), (&vec![0], &vec![1]));
+        assert_eq!(stated.frame_a[0], [1.0, 0.0, 0.0, 10.0]);
+        assert_eq!(stated.frame_a[2], [0.0, 0.0, 1.0, 0.0]);
+        // The second connector faces down, as stored.
+        assert_eq!(stated.frame_b[2], [0.0, 0.0, -1.0, 0.0]);
+        assert_eq!((stated.turn, stated.slide, stated.slot), (None, None, None));
+    }
+}
+
+#[test]
+fn only_limits_that_read_the_same_from_both_sides_are_handed_over() {
+    let rows = handed(
+        &mate(REVOLUTE, angles(Some(-1.0), Some(1.0)), true),
+        turned(0.0, 10.0, 0.0),
+    );
+    let stated = rows[0].stated.as_ref().unwrap();
+    assert_eq!(stated.turn, Some((Some(-1.0), Some(1.0))));
+    for limits in [angles(Some(-1.0), Some(2.0)), angles(Some(-1.0), None)] {
+        let rows = handed(&mate(REVOLUTE, limits, true), turned(0.0, 10.0, 0.0));
+        let reason = rows[0].stated.as_ref().unwrap_err();
+        assert!(reason.contains("which way Onshape counts"), "{reason}");
+    }
+    let mut ir = mate(SLIDER, Vec::new(), true);
+    ir.design.features[0].unstated = Some(cadmpeg_ir::topology::Unstated::Members);
+    let rows = handed(&ir, turned(0.0, 10.0, 0.0));
+    let reason = rows[0].stated.as_ref().unwrap_err();
+    assert!(reason.contains("can't be read yet"), "{reason}");
+}
+
+#[test]
+fn a_fixed_instance_is_handed_over_as_grounded() {
+    let rows = handed(
+        &with_fixed(&["onshape:model:occurrence#inner"]),
+        turned(0.0, 10.0, 0.0),
+    );
+    let grounded: Vec<_> = rows
+        .iter()
+        .filter(|row| row.kind.as_deref() == Some("grounded"))
+        .collect();
+    assert_eq!(grounded.len(), 2);
+    let held: Vec<_> = grounded
+        .iter()
+        .filter_map(|row| row.stated.as_ref().ok())
+        .collect();
+    assert_eq!(held.len(), 1);
+    assert!(held[0].a.is_empty());
+    assert_eq!(held[0].b, [0]);
+    let reasons: Vec<_> = grounded
+        .iter()
+        .filter_map(|row| row.stated.as_ref().err())
+        .collect();
+    assert!(reasons[0].contains("inside a sub-assembly"), "{reasons:?}");
+}
+
+#[test]
+fn what_the_decoder_makes_no_joint_of_stays_in_the_list() {
+    let code = |name: &str| format!("onshape/assembly.{name}");
+    let rows = handover::unmapped([
+        (
+            code("feature-unsupported"),
+            "assembly feature type mateGroup retains its native response; subject: g",
+        ),
+        (
+            code("mate-unsupported"),
+            "mate type TANGENT retains its native response; subject: t",
+        ),
+        (
+            code("mate-unsupported"),
+            "mate identity repeats with the same content; retained the first joint; subject: r",
+        ),
+        (
+            code("mate-limits-unresolved"),
+            "mate parameters retain their native response; subject: m",
+        ),
+        (
+            code("mate-diagnostics-aggregated"),
+            "some notes are counted; subject: x",
+        ),
+    ]);
+    let ids: Vec<_> = rows.iter().map(|row| row.id.as_deref()).collect();
+    assert_eq!(ids, [Some("g"), Some("t"), None]);
+    for (row, word) in rows
+        .iter()
+        .zip(["mate groups", "tangent", "may be missing"])
+    {
+        let reason = row.stated.as_ref().unwrap_err();
+        assert!(reason.contains(word), "{reason}");
+    }
+}

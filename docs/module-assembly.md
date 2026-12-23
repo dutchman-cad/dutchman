@@ -153,8 +153,20 @@ What may move, and how `position` measures it from the two frames:
 A joint is `unread` when it can't be stated exactly: for example, a gear or a tangent mate, limits
 together with an offset on the same motion, slide limits between frames whose axes point the same way
 (we can't say yet which way they count), a part that is mirrored or whose place we don't know,
-or parts that are not placed where the joint holds them. For Inventor, SolidWorks, Solid Edge, and
-Onshape assemblies we don't read joints yet, so the ones we find are all `unread`.
+or parts that are not placed where the joint holds them. For Inventor, SolidWorks, and Solid Edge
+assemblies we don't read joints yet, so the ones we find are all `unread`.
+
+### Onshape mates
+
+Each mate is one joint, also a kind that `convert` doesn't write yet. A fastened mate is `rigid`.
+Each frame is the mate connector's solved frame as the bundle stores it, on its own part: `axis` is
+its z axis and `second_direction` its x axis. A part that the root assembly fixes is a `ground`
+joint. A part or sub-assembly we can't fix that way is an `unread` one.
+
+A mate is `unread` when it has an offset or a value we can't read. It is also `unread` when its
+limits aren't the same on both sides of zero (-30° to 30° is), because we can't say yet which way
+Onshape counts them. Mate groups, mate relations, mate connectors on their own, and other types of
+mate, such as tangent, are listed as `unread`.
 
 ## What it doesn't do
 
