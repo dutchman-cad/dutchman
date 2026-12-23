@@ -23,6 +23,7 @@ use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
 use cadmpeg_ir::schema::EntitySchema;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
@@ -2329,7 +2330,17 @@ fn sample_input(state: &StoredState) -> Option<Value> {
                     if let [first, second] = beside.as_slice() {
                         let surface = |face: &str| -> Option<Value> {
                             let id = faces.get(face)?.surface.as_ref()?.as_str()?;
-                            serde_json::to_value(surfaces.get(id)?)
+                            // Only these two are judged; a spline's JSON can be large.
+                            let surface = surfaces.get(id).filter(|surface| {
+                                matches!(
+                                    surface.geometry.solved(),
+                                    Some(
+                                        SolvedSurfaceGeometry::Plane(_)
+                                            | SolvedSurfaceGeometry::Cylinder(_)
+                                    )
+                                )
+                            })?;
+                            serde_json::to_value(surface)
                                 .ok()?
                                 .pointer_mut("/geometry/value")
                                 .map(Value::take)
