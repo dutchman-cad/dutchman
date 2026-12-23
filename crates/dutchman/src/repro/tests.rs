@@ -144,9 +144,8 @@ fn seam_model(count: usize) -> Model {
         })
         .collect();
     let prototype = model.ir.geometry.curves[0].clone();
-    for (i, coedge) in model
-        .ir
-        .geometry
+    let geometry = &mut model.ir.geometry;
+    for (i, coedge) in geometry
         .coedges
         .iter_mut()
         .skip(coedges_per_cube)
@@ -174,7 +173,7 @@ fn seam_model(count: usize) -> Model {
             serde_json::from_value(json!({"curve": curve.id, "parameter_range": [0.75, 1.80]}))
                 .unwrap(),
         );
-        model.ir.geometry.curves.push(curve);
+        geometry.curves.push(curve);
     }
     model.ir.geometry.curves.sort_by(|a, b| a.id.cmp(&b.id));
     model.name = "PrivateDesign 123.456".into();
