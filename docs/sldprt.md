@@ -44,6 +44,15 @@ Sketches placed on those datums can use the same frame when they have no stored
 transform. Stored resolved frames take precedence; unstated placements still stop
 editable history with a named reason.
 
+A reference plane whose definition was only partly read is placed at its stored position
+when the file states all of it: the origin, the normal, and the x axis. The report warns
+that part of the definition was not read. An axis, a point, or a plane without a complete
+stored position still stops editable history. So does a plane with a result placement, a
+driving feature, or an assembly definition, each with its own reason. A plane that only
+coincides with an earlier reference plane, or with a plane stored inside its own
+definition, uses that plane's position. If the earlier plane isn't placed yet, comes later,
+or isn't a plane, the history stops there.
+
 Quantity parameters whose source declares no unit use their canonical cached
 values: lengths in millimeters, angles in radians, and real numbers without a
 unit. These parameters remain readable in editable history. Declared units keep
