@@ -350,9 +350,9 @@ fn a_gap_of_one_history_says_nothing_of_the_bodies_of_another() {
         let filled = of("f3d/history.state-inferred", &text).unwrap().filled;
         let at = |history: &str| BTreeSet::from([(one.clone(), Some(history.to_owned()))]);
         assert_eq!(filled, at("1.smbh"), "{text}");
-        let states = AssumedStates {
+        let states = Doubts {
             filled,
-            ..AssumedStates::default()
+            ..Doubts::default()
         };
         assert!(states.filled(&one, "f3d:brep/1.smbh/body#1"));
         assert!(!states.filled(&one, "f3d:brep/2.smbh/body#1"));

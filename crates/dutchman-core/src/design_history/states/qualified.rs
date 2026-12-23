@@ -10,10 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadmpeg_core::text::NonBlankString;
-use cadmpeg_ir::report::loss::LossNote;
 use cadmpeg_ir::CadIr;
-use serde::{Deserialize, Serialize};
 
 use crate::Loss;
 
@@ -34,8 +31,6 @@ enum Names {
     /// Bodies the states hold on an assumption: a body may not exist yet at a step, no longer
     /// exist, or belong to another component.
     Bodies,
-    /// As [`Names::Bodies`]: the states hold them in their final shape at every step.
-    Inherited,
     /// As [`Names::Bodies`], followed by ` of ` and the stream that holds them.
     BodiesOfStream,
     /// Nothing usable: the states hold too few bodies.
@@ -85,9 +80,7 @@ const FAMILIES: [&str; 4] = [
 /// Every code of those families that cadmpeg 0.7.11 has (`cadmpeg-codec-f3d`, `loss.rs`; the
 /// texts are in `design_v11/states.rs`, `design_v11/mod.rs` and `f3z.rs`).
 fn reading(code: &str) -> Option<Reading> {
-    use Names::{
-        Bodies, BodiesOfStream, Held, Inferred, Inherited, Missing, NoStates, Short, TooFew, Unborn,
-    };
+    use Names::{Bodies, BodiesOfStream, Held, Inferred, Missing, NoStates, Short, TooFew, Unborn};
     const HELD: &str = "the states after its timeline items hold the current bodies ";
     Some(match code {
         // Only names of entities, which nothing here reads.
@@ -150,7 +143,7 @@ fn reading(code: &str) -> Option<Reading> {
             },
         ),
         "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
-            Reading::Named(const { &[form(HELD, " as the current geometry does", Inherited)] })
+            Reading::Named(const { &[form(HELD, " as the current geometry does", Bodies)] })
         }
         // Newer than 0.7.11: a removed body may still be in the states after its removal.
         "f3d/history.state-body-consumer-unresolved" => Reading::Named(
@@ -254,10 +247,152 @@ pub(super) struct Assumed {
     pub filled: BTreeSet<At>,
     /// The features that may change bodies and have no state.
     pub unread: BTreeSet<String>,
-    /// The bodies every state holds in their final shape.
-    pub inherited: BTreeSet<String>,
     /// None of the scope's states is evidence.
     pub unusable: bool,
+}
+
+/// What the reader only assumed of the stored states of a document, for the readers that have the
+/// document and not its losses: the bodies a comparison of two states can't rest on, and the
+/// steps and scopes whose states show no body as the steps up to there left it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Doubts {
+    /// Held as the current geometry holds them, where no history gives them.
+    inherited: BTreeSet<String>,
+    /// Removed at no one known step, so that later states can still hold them.
+    lingering: BTreeSet<String>,
+    /// A loss about such bodies did not read: any body can be meant.
+    unread: bool,
+    /// The steps whose own state is not known.
+    unread_steps: BTreeSet<String>,
+    /// The steps whose state of a history was inferred, and may hold a change of another step.
+    filled: BTreeSet<At>,
+    /// The steps before which a history already holds a body, though no step made it.
+    unborn: BTreeSet<At>,
+    /// The scopes none of whose states is evidence.
+    unusable: BTreeSet<String>,
+    /// No state of the document is evidence.
+    nothing_usable: bool,
+}
+
+impl Doubts {
+    /// Reads `losses`, which the reader of the document `ir` reported.
+    pub(crate) fn read(losses: &[Loss], ir: &CadIr) -> Self {
+        let mut read = Self::default();
+        read.take_steps(Qualifiers::read(losses, ir, "", true), ir);
+        for loss in losses {
+            let Some(code) = loss.code.as_deref() else {
+                continue;
+            };
+            let bodies = match code {
+                "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
+                    &mut read.inherited
+                }
+                "f3d/history.state-body-consumer-unresolved" => &mut read.lingering,
+                _ => continue,
+            };
+            let text = addressed(&loss.detail).1;
+            let text = text
+                .strip_prefix("scope ")
+                .and_then(|text| text.split_once(": "))
+                .map(|(_, text)| text);
+            let ids = match (reading(code), text) {
+                (Some(Reading::Named(forms)), Some(text)) => {
+                    forms.iter().find_map(|form| named(form, text))
+                }
+                _ => None,
+            };
+            match ids {
+                Some((_, ids)) => bodies.extend(ids.into_iter().map(str::to_owned)),
+                None => read.unread = true,
+            }
+        }
+        read
+    }
+
+    pub(crate) fn add(&mut self, other: Self) {
+        self.inherited.extend(other.inherited);
+        self.lingering.extend(other.lingering);
+        self.unread |= other.unread;
+        self.unread_steps.extend(other.unread_steps);
+        self.filled.extend(other.filled);
+        self.unborn.extend(other.unborn);
+        self.unusable.extend(other.unusable);
+        self.nothing_usable |= other.nothing_usable;
+    }
+
+    /// Takes what `read` says of the steps and scopes of `ir`.
+    fn take_steps(&mut self, read: Qualifiers, ir: &CadIr) {
+        self.nothing_usable |= read.unusable;
+        if read.scopes.is_empty() {
+            return;
+        }
+        let states = ir
+            .design
+            .evaluations
+            .iter()
+            .filter_map(|evaluation| Some(&evaluation.content.as_ref()?.delta.records));
+        let known: BTreeSet<&str> = std::iter::once(&ir.geometry)
+            .chain(states)
+            .flat_map(|topology| &topology.bodies)
+            .filter_map(|body| history_of(body.id.as_str()))
+            .collect();
+        // A history no body names can be that of any.
+        let at = |(step, history): At| {
+            let history = history.filter(|history| known.contains(history.as_str()));
+            (step, history)
+        };
+        for (scope, assumed) in read.scopes {
+            if assumed.unusable {
+                self.unusable.insert(scope);
+            }
+            self.unread_steps.extend(assumed.unread);
+            self.filled.extend(assumed.filled.into_iter().map(at));
+            self.unborn.extend(assumed.unborn.into_iter().map(at));
+        }
+    }
+
+    /// Whether the states of `scope` are evidence at all.
+    pub(super) fn usable(&self, scope: &str) -> bool {
+        !self.nothing_usable && !self.unusable.contains(scope)
+    }
+
+    /// Whether every state may hold `body` as the design ends with it, whatever a step did to it.
+    pub(super) fn inherits(&self, body: &str) -> bool {
+        self.unread || self.inherited.contains(body)
+    }
+
+    /// Whether the state after `step` may hold a change that another step made to `body`.
+    pub(super) fn filled(&self, step: &str, body: &str) -> bool {
+        concerns(&self.filled, step, body)
+    }
+
+    /// Whether the state before `step` holds `body` although no step is known to have made it.
+    pub(super) fn unborn(&self, step: &str, body: &str) -> bool {
+        concerns(&self.unborn, step, body)
+    }
+
+    /// Whether the state after `step` is not known, so that it may have changed any body.
+    pub(crate) fn step_unread(&self, step: &str) -> bool {
+        self.nothing_usable || !self.unusable.is_empty() || self.unread_steps.contains(step)
+    }
+
+    /// Whether no body is held on an assumption that a comparison of two states can't rest on.
+    pub(super) fn doubts_no_body(&self) -> bool {
+        !self.unread && self.inherited.is_empty() && self.lingering.is_empty()
+    }
+
+    pub(super) fn unread(&self) -> bool {
+        self.unread
+    }
+
+    /// Whether a stored state that holds `body` as `held` says nothing of its shape there.
+    /// `ends` is how the current geometry holds it.
+    pub(super) fn hides<T: PartialEq>(&self, body: &str, held: &T, ends: Option<&T>) -> bool {
+        match ends {
+            Some(ends) => self.inherited.contains(body) && ends == held,
+            None => self.lingering.contains(body),
+        }
+    }
 }
 
 /// The assumptions cadmpeg reports about the stored states of one document, by scope.
@@ -292,19 +427,6 @@ impl Qualifiers {
     /// Reads `losses` for the document `ir`, which was read as `name`. `top` when it is the
     /// converted design itself: a loss about a design it references carries `xref <name>: `.
     pub(super) fn read(losses: &[Loss], ir: &CadIr, name: &str, top: bool) -> Self {
-        let rows = losses
-            .iter()
-            .filter_map(|loss| Some((loss.code.as_deref()?, loss.detail.as_str())));
-        Self::read_rows(rows, ir, name, top)
-    }
-
-    /// [`Self::read`] for losses given as their code and text.
-    fn read_rows<'l>(
-        losses: impl Iterator<Item = (&'l str, &'l str)>,
-        ir: &CadIr,
-        name: &str,
-        top: bool,
-    ) -> Self {
         let features: BTreeSet<&str> = ir
             .design
             .features
@@ -312,12 +434,15 @@ impl Qualifiers {
             .map(|feature| feature.id.as_str())
             .collect();
         let mut read = Self::default();
-        for (code, detail) in losses {
+        for loss in losses {
+            let Some(code) = loss.code.as_deref() else {
+                continue;
+            };
             let how = reading(code);
             if how.is_none() && !FAMILIES.iter().any(|family| code.starts_with(family)) {
                 continue;
             }
-            let (from, text) = addressed(detail);
+            let (from, text) = addressed(&loss.detail);
             // Another document's loss, unless it can only be this one's.
             let ours = match from {
                 Some(from) => from == name,
@@ -361,17 +486,17 @@ impl Qualifiers {
                 (Some(Reading::Named(forms)), Some((scope, text))) => {
                     if !read.scope(scope).take(forms, text, &features) {
                         read.scope(scope).unusable = true;
-                        read.unreadable.push(format!("{code}: {detail}"));
+                        read.unreadable.push(format!("{code}: {}", loss.detail));
                     }
                 }
                 (None, Some((scope, _))) => {
                     read.scope(scope).unusable = true;
-                    read.unreadable.push(format!("{code}: {detail}"));
+                    read.unreadable.push(format!("{code}: {}", loss.detail));
                 }
             }
             if unreadable {
                 read.unusable = true;
-                read.unreadable.push(format!("{code}: {detail}"));
+                read.unreadable.push(format!("{code}: {}", loss.detail));
             }
         }
         read
@@ -440,128 +565,11 @@ impl Assumed {
                 let at = owned(ids).into_iter().map(|id| (id, history.clone()));
                 self.short.extend(at);
             }
-            Names::Inherited => {
-                self.bodies.extend(owned(ids.clone()));
-                self.inherited.extend(owned(ids));
-            }
             Names::Bodies | Names::BodiesOfStream => self.bodies.extend(owned(ids)),
             Names::TooFew => self.too_few = true,
             Names::NoStates => self.unusable = true,
         }
         true
-    }
-}
-
-/// Where a document keeps its [`AssumedStates`], so that every copy and slice of it does too.
-const ASSUMED: &str = "dutchman.assumed-states";
-
-/// What [`Qualifiers`] reads of the losses of one decode, for the readers that have the document
-/// and not its losses.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct AssumedStates {
-    /// The bodies that every state holds as the design ends with them.
-    inherited: BTreeSet<String>,
-    /// The steps whose own state is not known.
-    unread: BTreeSet<String>,
-    /// The steps whose state of a history was inferred, and may hold a change of another step.
-    filled: BTreeSet<At>,
-    /// The steps before which a history already holds a body, though no step made it.
-    unborn: BTreeSet<At>,
-    /// The scopes none of whose states is evidence.
-    unusable: BTreeSet<String>,
-    /// No state of the document is evidence.
-    nothing_usable: bool,
-}
-
-impl AssumedStates {
-    /// Keeps on the document what the decode's `losses` say of its states.
-    pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
-        let rows: Vec<(String, &str)> = losses
-            .iter()
-            .map(|note| (note.code.to_string(), &*note.message))
-            .collect();
-        let rows = rows.iter().map(|(code, text)| (code.as_str(), *text));
-        let read = Qualifiers::read_rows(rows, ir, "", true);
-        let states = ir
-            .design
-            .evaluations
-            .iter()
-            .filter_map(|evaluation| Some(&evaluation.content.as_ref()?.delta.records));
-        let known: BTreeSet<&str> = std::iter::once(&ir.geometry)
-            .chain(states)
-            .flat_map(|topology| &topology.bodies)
-            .filter_map(|body| history_of(body.id.as_str()))
-            .collect();
-        // A history no body names can be that of any.
-        let at = |(step, history): At| {
-            let history = history.filter(|history| known.contains(history.as_str()));
-            (step, history)
-        };
-        let mut found = Self {
-            nothing_usable: read.unusable,
-            ..Self::default()
-        };
-        for (scope, assumed) in read.scopes {
-            if assumed.unusable {
-                found.unusable.insert(scope);
-            }
-            found.inherited.extend(assumed.inherited);
-            found.unread.extend(assumed.unread);
-            found.filled.extend(assumed.filled.into_iter().map(at));
-            found.unborn.extend(assumed.unborn.into_iter().map(at));
-        }
-        if found == Self::default() {
-            return;
-        }
-        let (Some(source), Some(key), Ok(value)) = (
-            ir.source.as_mut(),
-            NonBlankString::new(ASSUMED),
-            serde_json::to_string(&found),
-        ) else {
-            return;
-        };
-        source.attributes.insert(key, value);
-    }
-
-    /// What is kept on `ir`; nothing for a document whose decode assumed none of this.
-    pub(crate) fn of(ir: &CadIr) -> Self {
-        let Some(value) = ir
-            .source
-            .as_ref()
-            .and_then(|source| source.attributes.get(&NonBlankString::new(ASSUMED)?))
-        else {
-            return Self::default();
-        };
-        serde_json::from_str(value).unwrap_or_else(|_| Self {
-            nothing_usable: true,
-            ..Self::default()
-        })
-    }
-
-    /// Whether the states of `scope` are evidence at all.
-    pub(crate) fn usable(&self, scope: &str) -> bool {
-        !self.nothing_usable && !self.unusable.contains(scope)
-    }
-
-    /// Whether every state holds `body` as the design ends with it, whatever a step did to it.
-    pub(crate) fn inherits(&self, body: &str) -> bool {
-        self.inherited.contains(body)
-    }
-
-    /// Whether the state after `step` may hold a change that another step made to `body`.
-    pub(crate) fn filled(&self, step: &str, body: &str) -> bool {
-        concerns(&self.filled, step, body)
-    }
-
-    /// Whether the state before `step` holds `body` although no step is known to have made it.
-    pub(crate) fn unborn(&self, step: &str, body: &str) -> bool {
-        concerns(&self.unborn, step, body)
-    }
-
-    /// Whether the state after `step` is not known, so that it may have changed any body.
-    pub(crate) fn unread(&self, step: &str) -> bool {
-        self.nothing_usable || !self.unusable.is_empty() || self.unread.contains(step)
     }
 }
 

@@ -21,7 +21,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use super::strings;
-use crate::design_history::states::{measures::leaves_bodies, AssumedStates};
+use crate::design_history::states::{measures::leaves_bodies, Doubts};
 use crate::ir_retain;
 
 /// The records of a whole document by the bodies they belong to, in every state that holds them.
@@ -42,6 +42,11 @@ pub(super) struct Index {
     pub settled: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
+    /// The features with two stored states that only they stand between, beside steps that change
+    /// no body, so that the difference shows everything they change.
+    pub isolated: BTreeSet<String>,
+    /// The final bodies, or the unresolved identity, each body followed to.
+    descendants: BTreeMap<usize, BTreeSet<String>>,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -87,6 +92,37 @@ fn current_bodies<'a>(design: &'a Design, feature: &str) -> Option<BTreeSet<&'a 
                 && matches!(&current.at, Position::After(Member::Feature(id)) if id.as_str() == feature)
         })
         .map(|current| current.bodies.iter().map(|id| id.as_str()).collect())
+}
+
+/// The bodies a cut or an intersection works on, when it names every one of them and each is in
+/// `finals`. Such a step changes no other body. `None` when the source leaves any of them open.
+fn named_targets(
+    feature: &cadmpeg_ir::design::feature::Feature,
+    finals: &BTreeSet<&str>,
+) -> Option<BTreeSet<String>> {
+    let row = serde_json::to_value(feature).ok()?;
+    let boolean = row.pointer("/definition/operation/value/output/boolean")?;
+    let text = |at: &str| boolean.pointer(at).and_then(serde_json::Value::as_str);
+    if text("/kind") != Some("apply")
+        || !matches!(text("/op/kind"), Some("cut" | "intersect"))
+        || text("/targets/kind") != Some("selected")
+        || text("/targets/picks/kind") != Some("named")
+    {
+        return None;
+    }
+    let picks = boolean.pointer("/targets/picks/value")?.as_array()?;
+    let named = picks
+        .iter()
+        .map(|pick| {
+            let [body] = pick.get("resolved")?.as_array()?.as_slice() else {
+                return None;
+            };
+            let id = body.get("value")?.as_str()?;
+            (body.get("kind")?.as_str() == Some("body") && finals.contains(id))
+                .then(|| id.to_owned())
+        })
+        .collect::<Option<BTreeSet<String>>>()?;
+    (!named.is_empty()).then_some(named)
 }
 
 /// The record that owns `row`, for the arenas whose records have one owner.
@@ -155,7 +191,14 @@ impl Index {
         }
     }
 
+    /// The index of a document whose states the reader reported nothing about.
+    #[cfg(test)]
     pub fn new(ir: &CadIr) -> Result<Self, String> {
+        Self::doubting(ir, &Doubts::default())
+    }
+
+    /// The index of a document, with what the reader reported as assumed in its states.
+    pub fn doubting(ir: &CadIr, doubts: &Doubts) -> Result<Self, String> {
         let mut index = Self {
             ids: HashMap::new(),
             feature_bodies: BTreeMap::new(),
@@ -163,6 +206,8 @@ impl Index {
             evidence: BTreeMap::new(),
             settled: BTreeSet::new(),
             consumed: super::consumed::Consumed::default(),
+            isolated: BTreeSet::new(),
+            descendants: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -214,14 +259,14 @@ impl Index {
         }
         index.reaches(&held)?;
         index.current_extents(ir);
-        index.attribute_features(ir);
+        index.attribute_features(ir, doubts);
         Ok(index)
     }
 
     /// A stored difference proves ownership only when exactly one shape step lies between
     /// its endpoints. Shared record identities follow historical bodies to final bodies;
     /// carrier geometry shared by adjacent bodies never establishes that relationship.
-    fn attribute_features(&mut self, ir: &CadIr) {
+    fn attribute_features(&mut self, ir: &CadIr, doubts: &Doubts) {
         let Some(histories) = crate::design_history::histories(&ir.design) else {
             return;
         };
@@ -236,23 +281,31 @@ impl Index {
                 FeatureOperation::Sketch(_)
                 | FeatureOperation::SpatialSketch(_)
                 | FeatureOperation::Datum(_) => false,
-                FeatureOperation::Native { kind, .. } => {
-                    !crate::is_native_occurrence_item(kind.as_str())
+                FeatureOperation::Native { kind, .. }
+                    if crate::is_native_occurrence_item(kind.as_str()) =>
+                {
+                    false
+                }
+                // A step that makes or changes meshes only leaves every solid as it was.
+                operation @ (FeatureOperation::Native { .. } | FeatureOperation::Mesh(_)) => {
+                    !serde_json::to_value(operation).is_ok_and(|row| crate::only_meshes(&row))
                 }
                 _ => true,
             })
             .map(|f| f.id.as_str())
             .collect();
-        let assumed = AssumedStates::of(ir);
         let shape: BTreeSet<&str> = ir
             .design
             .features
             .iter()
-            .filter(|f| !leaves_bodies(&f.definition.operation) || assumed.unread(f.id.as_str()))
+            .filter(|f| {
+                !leaves_bodies(&f.definition.operation) || doubts.step_unread(f.id.as_str())
+            })
             .map(|f| f.id.as_str())
             .filter(|id| counted.contains(id))
             .collect();
-        let stored = crate::design_history::states::StateIndex::new(ir);
+        let mut stored = crate::design_history::states::StateIndex::new(ir);
+        stored.doubt(doubts.clone());
         let mut record_bodies: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut observe = |topology: &Topology| {
             let parents: BTreeMap<&str, &str> = owners(topology).into_iter().collect();
@@ -452,8 +505,14 @@ impl Index {
                             .map_or_else(|| stored.complete(base), |state| state.complete)
                     }),
                 };
-                if state.complete && from_complete {
+                // The states at both ends can stand beside a step that builds nothing.
+                let assumed = between.iter().any(|id| stored.rests_on_assumed(id));
+                if state.complete && from_complete && !assumed {
                     self.settled.insert(feature.to_owned());
+                }
+                // A body the reader only assumed on one side shows nothing about the step.
+                if !assumed {
+                    self.isolated.insert(feature.to_owned());
                 }
                 let mut changed = BTreeSet::new();
                 ir_retain::each_identity(&content.delta.records, &mut |id| {
@@ -466,6 +525,20 @@ impl Index {
                 for body in changed {
                     targets.extend(descendants.get(&body).into_iter().flatten().cloned());
                 }
+            }
+        }
+        for feature in &ir.design.features {
+            let Some(changed) = self.feature_bodies.get_mut(feature.id.as_str()) else {
+                continue;
+            };
+            // A state difference also holds bodies that only stood between two steps.
+            if changed.iter().all(|body| finals.contains(body.as_str())) {
+                continue;
+            }
+            if named_targets(feature, &finals)
+                .is_some_and(|targets| targets.iter().all(|body| changed.contains(body)))
+            {
+                changed.retain(|body| finals.contains(body.as_str()));
             }
         }
         let mut features: Vec<_> = ir.design.features.iter().collect();
@@ -604,6 +677,7 @@ impl Index {
             }
         }
         self.evidence = evidence;
+        self.descendants = descendants;
     }
 
     /// Follows each body down through its regions, shells, faces, loops and coedges, and from
@@ -707,6 +781,15 @@ impl Index {
                 },
             );
         }
+    }
+
+    /// The final bodies, or unresolved identities, of the bodies that reach the record `id`.
+    pub fn holders(&self, id: &str) -> BTreeSet<String> {
+        self.bodies(id)
+            .filter_map(|body| self.descendants.get(&body))
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     fn bodies(&self, id: &str) -> impl Iterator<Item = usize> + '_ {
