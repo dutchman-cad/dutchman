@@ -533,7 +533,7 @@ pub(super) fn rings(uses: &[(Value, P, P)], spans: &[(Curve, Curve)]) -> Option<
 }
 
 /// Prove that no loop crosses or touches itself, as a bow tie does. Two loops may meet.
-pub(super) fn simple(rings: &[Vec<Piece>]) -> Result<(), &'static str> {
+pub(super) fn simple(rings: &[Vec<Piece>]) -> Result<(), String> {
     rings
         .iter()
         .try_for_each(|ring| prove_separate(std::slice::from_ref(ring)))
