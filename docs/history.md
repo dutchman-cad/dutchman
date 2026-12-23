@@ -32,6 +32,11 @@ no stored body between the steps. Dutchman follows those bodies through the time
 - When the design does not state what an earlier step does to the bodies, the history stops at
   the step with the list, and the reason names the earlier step.
 
+One case is not a use. An extrusion that ends at a surface body ends at the plane of that body
+when the body is flat and is the offset of the faces that exactly one earlier step copies. The
+report says that the end no longer follows the offset. An end at a curved surface body, at
+faces on several planes, or at a body that no earlier offset makes is refused.
+
 ## What maps
 
 A part that holds an imported solid becomes a base-body Import feature at its place in the
@@ -1097,8 +1102,15 @@ their stored positions. When one lies there and the other end runs to a face or 
 whole part, the extrusion starts at that position. An end on the sketch plane leaves a
 one-sided extrusion. An extrusion to both sides that ends at a plane becomes a fixed length of
 twice the distance to the plane. The report says that these ends no longer follow the plane or
-vertex. A plane that isn't parallel to the sketch is not supported yet, and neither are two
-ends that give no length.
+vertex. A stored position fixes these pairs only for a plane parallel to the sketch. Two ends
+that give no length are not supported.
+
+A plane at a slant to the sketch stays a plane. An extrusion to one such plane becomes To Object
+on a construction plane, and an extrusion between two planes, one or both at a slant, becomes
+From Object and To Object. The two planes can meet at the edge of the profile. These are not
+rebuilt: planes that cross over the profile, a plane that runs almost along the extrusion, a
+taper, a start away from the sketch, and thin, surface, or face-profile extrusions. SolidCraft
+0.60 or newer is needed.
 
 ### Cuts to the next face
 

@@ -39,6 +39,7 @@ pub(crate) mod configuration;
 mod construction;
 mod datum;
 mod dress_up;
+mod end_body;
 mod extent;
 mod helix;
 pub mod hidden;
@@ -452,6 +453,14 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         })
         .cloned()
         .collect();
+    for name in end_body::resolve(ir, &mut plan) {
+        report.push_coded(
+            Severity::Info,
+            &name,
+            CODE_PLANE_LIMIT_FIXED,
+            "the surface body it ends at is a flat offset copy; the extrusion ends at the stored plane of that body and no longer follows the offset",
+        );
+    }
     let construction::Constructions { steps, refusals } = construction::find(&plan, &outputs_index);
     plan.constructions = steps;
     for (id, reason) in refusals {

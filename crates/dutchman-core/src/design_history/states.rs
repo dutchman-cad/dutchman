@@ -839,7 +839,7 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
 }
 
 /// The ids of the faces of `body` in `topology`.
-fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
+pub(super) fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
     let regions: BTreeSet<&str> = topology
         .regions
         .iter()

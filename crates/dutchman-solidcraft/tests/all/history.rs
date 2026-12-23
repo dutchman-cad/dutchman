@@ -35616,3 +35616,88 @@ fn solidcraft_builds_attached_contour_flanges_of_the_stated_section() {
         );
     }
 }
+
+/// A 10 mm block, then a cut of the square from (2, 2) to (6, 6) between the planes
+/// `z = height + slope * x` given by `start` and `end`.
+fn cut_between_slanted_planes(start: (f64, f64), end: (f64, f64)) -> Model {
+    let limit = |(height, slope): (f64, f64)| {
+        let length = slope.hypot(1.0);
+        json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
+            "resolved": {"origin": common::xyz([0.0, 0.0, height]),
+                "normal": common::xyz([-slope / length, 0.0, 1.0 / length]),
+                "x_axis": common::xyz([1.0 / length, 0.0, slope / length])}}})
+    };
+    let source = Model {
+        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        fidelity: None,
+        name: "Slanted cut".into(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
+    let corners = [[2.0, 2.0], [6.0, 2.0], [6.0, 6.0], [2.0, 6.0]];
+    let outline = common::sketch_on(2, 4, "Window", [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let lines = (0..4)
+        .map(|k| common::line(2, k as u32 + 1, corners[k], corners[(k + 1) % 4]))
+        .collect();
+    common::with_design(
+        source,
+        vec![
+            common::feature(
+                1,
+                "Base",
+                json!({"kind": "sketch", "value": common::sketch_id(1)}),
+            ),
+            common::feature(
+                2,
+                "Block",
+                common::extrude(1, Some(common::blind(10.0)), common::new_body()),
+            ),
+            common::feature(
+                3,
+                "Window",
+                json!({"kind": "sketch", "value": common::sketch_id(2)}),
+            ),
+            common::feature(
+                4,
+                "Cutout",
+                common::extrude(
+                    2,
+                    Some(json!({"kind": "between", "start": limit(start), "end": limit(end)})),
+                    common::cut(),
+                ),
+            ),
+        ],
+        vec![common::square_sketch(1, 1, 10.0), (outline, lines)],
+        vec![],
+    )
+}
+
+#[test]
+fn solidcraft_cuts_between_two_slanted_planes_in_either_order() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // The planes are 8 - 0.5 x apart: 6 mm at the middle of the 16 mm2 window, so 96 mm3.
+    let (low, high) = ((1.0, 0.25), (9.0, -0.25));
+    for (start, end) in [(low, high), (high, low)] {
+        let (bytes, _) = written(&cut_between_slanted_planes(start, end));
+        let measured = volumes(&cli, &bytes);
+        assert_eq!(measured.len(), 1);
+        assert!((measured[0] - 904.0).abs() < 1e-3, "{measured:?}");
+    }
+}
+
+#[test]
+fn solidcraft_cuts_between_planes_that_meet_at_the_profile_edge() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // The planes are (x - 2) / 4 apart: nothing at x = 2 and 0.5 mm at the middle, so 8 mm3.
+    let (bytes, _) = written(&cut_between_slanted_planes((3.0, 0.25), (2.5, 0.5)));
+    let measured = volumes(&cli, &bytes);
+    assert_eq!(measured.len(), 1);
+    assert!((measured[0] - 992.0).abs() < 1e-3, "{measured:?}");
+}
