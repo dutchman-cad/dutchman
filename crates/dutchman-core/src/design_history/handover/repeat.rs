@@ -4,12 +4,24 @@
 //! The projected row says that the design's layout was accepted and carries its resolved
 //! directions, axes, and planes. Counts and spacings are read from the design itself, so each
 //! one keeps the parameter behind it. A layout that cannot be stated exactly is `unread`.
+//!
+//! The projection refuses the layouts that SolidCraft has no form for. [`variant`] reads those from
+//! the design. Each has a layout kind of its own, so a reader that only knows the plain ones takes
+//! it as unread and never builds it with instances missing or misplaced.
+
+use std::f64::consts::{PI, TAU};
 
 use serde_json::{json, Map, Value};
 
-use super::super::json::{kind, payload, rows, text, vector};
-use super::super::ops;
-use super::{picks, spatial, Source};
+use super::super::json::{kind, literal, payload, rows, text, vector};
+use super::super::{ops, pattern};
+use super::geometry::{self, field3, number};
+use super::{faces as face_steps, loft, picks, spatial, Source};
+
+/// The most instances of a run, and points or rows of a layout.
+const MAX_INSTANCES: usize = 10_000;
+/// The most stages of a composite layout.
+const MAX_STAGES: usize = 100;
 
 /// A pattern or a mirror. `row` is the projected pattern, `raw` the design's operation.
 pub(super) fn step(
@@ -218,10 +230,21 @@ fn spacing(
             json!({"kind": "pitch", "pitch": size("pitch")?}),
             count_of(source, body.get("count"), n)?,
         ),
-        Some("span") => (
-            json!({"kind": "span", "span": size("span")?}),
-            count_of(source, body.get("count"), n)?,
-        ),
+        Some("span") => {
+            let span = size("span")?;
+            let count = count_of(source, body.get("count"), n)?;
+            let turn = number(&span, "value").filter(|_| unit == "rad");
+            // Over a full turn the last instance doesn't repeat the first.
+            if turn.is_some_and(|angle| (angle - TAU).abs() <= 1e-9) {
+                (json!({"kind": "full_turn"}), count)
+            } else if turn.is_some_and(|angle| (angle + TAU).abs() <= 1e-9) {
+                return Err(
+                    "it goes around a full turn backward, which is not described yet".to_owned(),
+                );
+            } else {
+                (json!({"kind": "span", "span": span}), count)
+            }
+        }
         Some("pitch_span") => (
             json!({"kind": "pitch_and_span", "pitch": size("pitch")?, "span": size("span")?}),
             plain,
@@ -439,6 +462,601 @@ fn mirror(
     Ok(())
 }
 
+/// Whether the design states the pattern in a way that the plain layouts can't say exactly.
+pub(super) fn is_variant(source: &Source<'_>, raw: &Value) -> bool {
+    if kind(raw) != Some("pattern") {
+        return false;
+    }
+    let stated = payload(raw);
+    let layout = stated.get("layout").unwrap_or(&Value::Null);
+    let body = payload(layout);
+    let skips = rows(stated.get("instances").unwrap_or(&Value::Null), "value")
+        .next()
+        .is_some();
+    let run = |at: &str| body.pointer(at).filter(|run| !run.is_null());
+    let turned = body.get("orientation").and_then(kind);
+    match kind(layout) {
+        Some("composite" | "points" | "table") => true,
+        Some("linear") => {
+            let runs = [run("/first/run"), run("/second/run")];
+            runs.iter()
+                .flatten()
+                .any(|run| uneven(run) || (symmetric(run) && (skips || !centered(source, run))))
+                || body
+                    .get("seed_only")
+                    .and_then(literal)
+                    .and_then(Value::as_bool)
+                    == Some(true)
+        }
+        Some("circular") => {
+            skips
+                || turned == Some("fixed")
+                || run("/angular").is_some_and(|run| uneven(run) || symmetric(run))
+        }
+        Some("path") => {
+            skips
+                || matches!(turned, Some("follow" | "frenet"))
+                || run("/run").is_some_and(|run| uneven(run) || symmetric(run))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the original is not the first instance, or a run goes the other way as well.
+fn uneven(run: &Value) -> bool {
+    run.get("seed").is_some_and(|seed| !seed.is_null())
+        || matches!(run.get("sides").and_then(kind), Some("against" | "reverse"))
+}
+
+fn symmetric(run: &Value) -> bool {
+    run.get("sides").and_then(kind) == Some("symmetric")
+}
+
+/// Whether a symmetric run is one the plain layout states: an odd total count at a stated pitch.
+fn centered(source: &Source<'_>, run: &Value) -> bool {
+    run.pointer("/sides/value/count").and_then(Value::as_str) == Some("total")
+        && run.pointer("/spacing/kind").and_then(Value::as_str) == Some("pitch")
+        && whole(source, run.pointer("/spacing/value/count")).is_ok_and(|n| n & 1 == 1)
+}
+
+/// The first and the last step of a coordinate, counted from the original.
+type Reach = (i64, i64);
+
+/// A pattern with a layout that the projection has no row for.
+pub(super) fn variant(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
+    face_steps::admitted(source, id)?;
+    let stated = payload(raw);
+    ops::refuse_stated(
+        stated,
+        &[
+            "seeds",
+            "layout",
+            "instances",
+            "native_options",
+            "source_settings",
+        ],
+        &[],
+    )?;
+    face_steps::all_read(stated)?;
+    let (seeds, _) = pattern::seeds(stated.get("seeds"), id, source.plan)?;
+    let mut out = Map::new();
+    out.insert("kind".into(), json!("pattern"));
+    repeats(source, id, &json!({"seeds": seeds}), stated, &mut out)?;
+    let layout = stated.get("layout").ok_or("its layout is not stated")?;
+    let (mut layout, reach) = variant_layout(source, layout)?;
+    let skipped = left_out(stated.get("instances"), &reach)?;
+    if let (false, Some(fields)) = (skipped.is_empty(), layout.as_object_mut()) {
+        fields.insert("skipped".into(), json!(skipped));
+    }
+    out.insert("layout".into(), layout);
+    out.insert("count_includes_original".into(), json!(true));
+    if let Some(names) = loft::source_options(stated) {
+        out.insert("source_options".into(), json!(names));
+    }
+    Ok(Value::Object(out))
+}
+
+/// The instances the design leaves out, each by its signed steps from the original.
+fn left_out(instances: Option<&Value>, reach: &[Reach]) -> Result<Vec<Vec<i64>>, String> {
+    let Some(instances) = instances.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    if kind(instances) != Some("implicit") {
+        return Err("its instances are steps of their own, which is not described yet".to_owned());
+    }
+    rows(instances, "value")
+        .map(|change| {
+            if change.pointer("/change/kind").and_then(Value::as_str) != Some("skipped") {
+                return Err(
+                    "some of its instances have sizes of their own, which is not described yet"
+                        .to_owned(),
+                );
+            }
+            rows(change, "index")
+                .map(Value::as_i64)
+                .collect::<Option<Vec<i64>>>()
+                .filter(|index| {
+                    index.len() == reach.len()
+                        && index
+                            .iter()
+                            .zip(reach)
+                            .all(|(step, (from, to))| from <= step && step <= to)
+                })
+                .ok_or_else(|| "one of its skipped instances lies outside its layout".to_owned())
+        })
+        .collect()
+}
+
+/// A layout read from the design, with the reach of each coordinate its instances are named by.
+fn variant_layout(source: &Source<'_>, layout: &Value) -> Result<(Value, Vec<Reach>), String> {
+    let body = payload(layout);
+    match kind(layout) {
+        Some("linear") => linear_arms(source, body),
+        Some("circular") => circular_arms(source, body),
+        Some("path") => path_arms(source, body),
+        Some("points") => points(source, body),
+        Some("table") => table(source, body),
+        Some("mirror") => {
+            ops::refuse_stated(body, &["plane", "stitch_tolerance"], &[])?;
+            let plane = face_steps::resolved(body.get("plane"), "its mirror plane")?;
+            let mut out = Map::new();
+            out.insert("kind".into(), json!("mirror"));
+            let row = json!({"plane_origin": plane.get("origin"),
+                "plane_normal": plane.get("normal")});
+            mirror(source, &row, layout, &mut out)?;
+            Ok((Value::Object(out), vec![(0, 1)]))
+        }
+        Some("composite") => {
+            let listed = body
+                .as_array()
+                .filter(|stages| !stages.is_empty() && stages.len() <= MAX_STAGES)
+                .ok_or("its stages are not stated")?;
+            let mut stages = Vec::with_capacity(listed.len());
+            let mut reach = Vec::new();
+            for stage in listed {
+                if !matches!(kind(stage), Some("linear" | "circular" | "mirror")) {
+                    return Err(format!(
+                        "one of its stages has a {} layout, which has no description in dutchman.history/1 yet",
+                        kind(stage).unwrap_or("missing")
+                    ));
+                }
+                let (stage, steps) = variant_layout(source, stage)?;
+                stages.push(stage);
+                reach.extend(steps);
+            }
+            Ok((json!({"kind": "stages", "stages": stages}), reach))
+        }
+        _ => Err("its layout is not known".to_owned()),
+    }
+}
+
+/// A whole number the design states.
+fn whole(source: &Source<'_>, stated: Option<&Value>) -> Result<i64, String> {
+    source
+        .stated(stated, "mm")
+        .ok()
+        .and_then(|stated| number(&stated, "value"))
+        .filter(|n| *n >= 0.0 && *n <= MAX_INSTANCES as f64 && (n - n.round()).abs() <= 1e-9)
+        .map(|n| n.round() as i64)
+        .ok_or_else(|| "a count of its run is not stated or is out of range".to_owned())
+}
+
+/// The number of instances a spacing states, the original included.
+fn instances(source: &Source<'_>, spacing: &Value, unit: &str) -> Result<i64, String> {
+    let body = payload(spacing);
+    let size = |key: &str| {
+        source
+            .stated(body.get(key), unit)
+            .ok()
+            .and_then(|size| number(&size, "value"))
+    };
+    let count = match kind(spacing) {
+        Some("pitch" | "span") => whole(source, body.get("count"))?,
+        // Only a circle has a turn to fill. Whether a path is closed isn't stated here.
+        Some("fit") if unit == "rad" => whole(source, body.get("count"))?,
+        Some("fit") => {
+            return Err("its run is fitted over the whole path, which is not described yet".into())
+        }
+        Some("pitch_span") => size("span")
+            .zip(size("pitch"))
+            .map(|(span, pitch)| span / pitch + 1.0)
+            .filter(|n| *n >= 1.0 && *n <= MAX_INSTANCES as f64 && (n - n.round()).abs() <= 1e-9)
+            .map(|n| n.round() as i64)
+            .ok_or("its span is not a whole number of spacings")?,
+        Some("list") => body
+            .as_array()
+            .filter(|gaps| gaps.len() < MAX_INSTANCES)
+            .and_then(|gaps| i64::try_from(gaps.len()).ok())
+            .map(|gaps| gaps + 1)
+            .ok_or("its neighbor spacings are malformed")?,
+        _ => return Err("its spacing is stated in a form that is not described yet".to_owned()),
+    };
+    if count < 1 || (count < 2 && kind(spacing) == Some("span")) {
+        return Err("its run has too few instances for its spacing".to_owned());
+    }
+    Ok(count)
+}
+
+/// One arm of a run: its instances stand at the whole steps `reach` from the original.
+fn arm(
+    source: &Source<'_>,
+    stated: &Value,
+    unit: &str,
+    reach: Reach,
+) -> Result<Map<String, Value>, String> {
+    let (from, to) = reach;
+    let n = u64::try_from(to - from + 1).map_err(|_| "its run has no instances")?;
+    let (spacing, count) = spacing(source, Some(stated), unit, n)?;
+    let mut out = Map::new();
+    out.insert("from".into(), json!(from));
+    out.insert("to".into(), json!(to));
+    out.insert("count".into(), count);
+    out.insert("spacing".into(), spacing);
+    Ok(out)
+}
+
+/// The arms of a run, and how far they reach together.
+fn arms(source: &Source<'_>, run: Option<&Value>, unit: &str) -> Result<(Value, Reach), String> {
+    let run = run.ok_or("its run is not stated")?;
+    ops::refuse_stated(
+        run,
+        &["spacing", "sides", "seed"],
+        &[("increments", "changes of the original's sizes along a run")],
+    )?;
+    let spacing = run.get("spacing").ok_or("its run states no spacing")?;
+    let last = instances(source, spacing, unit)? - 1;
+    let seed = match run.get("seed").filter(|seed| !seed.is_null()) {
+        None => None,
+        Some(seed) => Some(whole(source, Some(seed))?),
+    };
+    if seed.is_some_and(|seed| seed > last) {
+        return Err("its original lies outside its run".to_owned());
+    }
+    let sides = run.get("sides").filter(|sides| !sides.is_null());
+    let listed = kind(spacing) == Some("list");
+    let side = match sides {
+        None => "one",
+        Some(sides) => kind(sides).unwrap_or_default(),
+    };
+    // A list is in order along the run. The order on the other side isn't stated.
+    if listed && side != "one" {
+        return Err("its run lists the spacing of a second side, whose order is not stated".into());
+    }
+    if seed.is_some() && matches!(side, "symmetric" | "reverse") {
+        return Err("its run goes both ways and also moves the original along it".to_owned());
+    }
+    let at = seed.unwrap_or(0);
+    match side {
+        "one" | "against" => {
+            let reach = if side == "one" {
+                (-at, last - at)
+            } else {
+                (at - last, at)
+            };
+            Ok((json!([arm(source, spacing, unit, reach)?]), reach))
+        }
+        "symmetric" => {
+            let (arm, reach) = both_ways(source, spacing, unit, sides, last)?;
+            Ok((json!([arm]), reach))
+        }
+        "reverse" => {
+            let other = sides.map(payload).ok_or("its second arm is not stated")?;
+            if matches!(kind(other), Some("list" | "fit")) || kind(spacing) == Some("fit") {
+                return Err("the spacing of its second arm is not described yet".to_owned());
+            }
+            let back = instances(source, other, unit)? - 1;
+            Ok((
+                json!([
+                    arm(source, spacing, unit, (0, last))?,
+                    arm(source, other, unit, (-back, 0))?
+                ]),
+                (-back, last),
+            ))
+        }
+        _ => Err("where its run places its instances is not known".to_owned()),
+    }
+}
+
+/// A run mirrored onto its other side. `last` is one less than the count the spacing states.
+fn both_ways(
+    source: &Source<'_>,
+    stated: &Value,
+    unit: &str,
+    sides: Option<&Value>,
+    last: i64,
+) -> Result<(Map<String, Value>, Reach), String> {
+    let measure = |key: &str| {
+        sides
+            .map(payload)
+            .and_then(|sides| sides.get(key))
+            .and_then(Value::as_str)
+    };
+    let form = kind(stated);
+    let distance = matches!(form, Some("span" | "pitch_span"));
+    let per_side = if form == Some("pitch_span") {
+        // The count follows from the distance, so it is per side when the distance is.
+        measure("extent")
+    } else {
+        measure("count")
+    };
+    let (from, to) =
+        match per_side {
+            Some("per_side") if form != Some("fit") => (-last, last),
+            // The one without a partner lies along the run.
+            Some("total") => (-(last / 2), last - last / 2),
+            Some("per_side") => return Err("how its run fills the turn is not known".to_owned()),
+            _ => return Err(
+                "whether the count of its symmetric run is for one side or for both is not stated"
+                    .to_owned(),
+            ),
+        };
+    let mut out = arm(source, stated, unit, (from, to))?;
+    if per_side == Some("per_side") {
+        // The stated count is not the count of the arm, so its parameter isn't either.
+        let total = out.insert("count".into(), json!({"value": to - from + 1}));
+        if let (Some(mut each), true) = (total, form != Some("pitch_span")) {
+            if let Some(fields) = each.as_object_mut() {
+                fields.insert("value".into(), json!(last + 1));
+            }
+            out.insert("count_per_side".into(), each);
+        }
+    }
+    if distance {
+        match measure("extent") {
+            Some("total") => {}
+            Some("per_side") => {
+                if from != -to {
+                    return Err("the distance of its symmetric run is for one side, and the sides differ".into());
+                }
+                let body = payload(stated);
+                let span = source.stated(body.get("span"), unit)?;
+                if unit == "rad" && number(&span, "value").is_none_or(|a| a.abs() >= PI - 1e-9) {
+                    return Err("the two sides of its run meet around the axis, which is not described yet".into());
+                }
+                let mut each = json!({"kind": "span_per_side", "span": span});
+                if let (Some("pitch_span"), Some(fields)) = (form, each.as_object_mut()) {
+                    fields.insert("pitch".into(), source.stated(body.get("pitch"), unit)?);
+                }
+                out.insert("spacing".into(), each);
+            }
+            _ => {
+                return Err(
+                    "whether the distance of its symmetric run is for one side or for both is not stated"
+                        .to_owned(),
+                )
+            }
+        }
+    }
+    Ok((out, (from, to)))
+}
+
+fn linear_arms(source: &Source<'_>, body: &Value) -> Result<(Value, Vec<Reach>), String> {
+    ops::refuse_stated(body, &["first", "second", "seed_only"], &[])?;
+    let mut runs = Vec::new();
+    let mut reach = Vec::new();
+    for key in ["first", "second"] {
+        let Some(run) = body.get(key).filter(|run| !run.is_null()) else {
+            continue;
+        };
+        ops::refuse_stated(run, &["direction", "run"], &[])?;
+        let stated = run.get("direction");
+        let direction = if stated.is_some_and(|d| d.get("resolved").is_none()) {
+            stated.and_then(pattern::stated_direction)
+        } else {
+            vector(face_steps::resolved(stated, "the direction of its run")?)
+        }
+        .and_then(unit)
+        .ok_or("the direction of its run is not resolved")?;
+        let (arms, steps) = arms(source, run.get("run"), "mm")?;
+        runs.push(json!({"direction": direction, "arms": arms}));
+        reach.push(steps);
+    }
+    if runs.is_empty() {
+        return Err("its first run is not stated".to_owned());
+    }
+    let only = match body.get("seed_only").filter(|flag| !flag.is_null()) {
+        None => false,
+        Some(flag) => literal(flag)
+            .and_then(Value::as_bool)
+            .ok_or("whether its second run repeats only the original is bound to a parameter")?,
+    };
+    let mut out = json!({"kind": "linear_arms", "runs": runs});
+    if let (true, Some(fields)) = (reach.len() > 1, out.as_object_mut()) {
+        let combine = if only {
+            "one_run_at_a_time"
+        } else {
+            "every_pair"
+        };
+        fields.insert("combine".into(), json!(combine));
+    }
+    Ok((out, reach))
+}
+
+fn circular_arms(source: &Source<'_>, body: &Value) -> Result<(Value, Vec<Reach>), String> {
+    ops::refuse_stated(
+        body,
+        &["axis", "angular", "orientation"],
+        &[("radial", "a radial run")],
+    )?;
+    let axis = face_steps::resolved(body.get("axis"), "its axis")?;
+    let (arms, reach) = arms(source, body.get("angular"), "rad")?;
+    let mut out = json!({"kind": "circular_arms",
+    "axis": {"through": point_of(axis, "origin", "axis")?,
+        "direction": direction_of(axis, "direction", "axis")?},
+    "arms": arms,
+    "orientation": match body.get("orientation").filter(|v| !v.is_null()).map(kind) {
+        None => "not_stated",
+        Some(Some("follow")) => "turns_with_axis",
+        Some(Some("fixed")) => "fixed",
+        Some(_) => return Err("how its copies are turned is not known".to_owned()),
+    }});
+    let fixed = text(&out, "orientation") == Some("fixed");
+    if let (true, Some(fields)) = (fixed, out.as_object_mut()) {
+        // How far a copy is shifted depends on which point of the original goes around.
+        fields.insert("carried_point".into(), json!("not_stated"));
+    }
+    Ok((out, vec![reach]))
+}
+
+fn path_arms(source: &Source<'_>, body: &Value) -> Result<(Value, Vec<Reach>), String> {
+    ops::refuse_stated(body, &["path", "run", "orientation"], &[])?;
+    let selection = body.get("path").ok_or("its path is not stated")?;
+    ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| {
+            !picks.is_empty()
+                && picks.len() <= MAX_INSTANCES
+                && selection.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+        })
+        .ok_or("its path is not listed")?;
+    let mut sketch = None;
+    let mut curves = Vec::new();
+    let mut whole_sketch = false;
+    for pick in picks {
+        let refusal = "its path is not a sketch or curves of one";
+        ops::refuse_stated(pick, &["target"], &[]).map_err(|_| refusal)?;
+        let target = pick.get("target").ok_or(refusal)?;
+        let named = payload(target).as_str().ok_or(refusal)?;
+        let owner = match kind(target) {
+            Some("sketch") if picks.len() == 1 => {
+                whole_sketch = true;
+                named
+            }
+            Some("sketch_entity") => {
+                curves.push(named);
+                source
+                    .curves
+                    .get(named)
+                    .and_then(|curve| text(curve, "sketch"))
+                    .ok_or("a curve of its path is missing")?
+            }
+            _ => return Err(refusal.to_owned()),
+        };
+        if sketch.is_some_and(|sketch| sketch != owner) {
+            return Err("its path runs through more than one sketch".to_owned());
+        }
+        sketch = Some(owner);
+    }
+    spatial::refuse(source, sketch, "a path")?;
+    let along = if whole_sketch {
+        json!({"kind": "sketch", "sketch": sketch})
+    } else {
+        json!({"kind": "curves", "sketch": sketch, "curves": curves})
+    };
+    let (arms, reach) = arms(source, body.get("run"), "mm")?;
+    let out = json!({"kind": "path_arms", "path": along, "arms": arms,
+    "measured": "arc_length_from_seed",
+    "path_direction": if curves.len() > 1 { "as_listed" } else { "not_stated" },
+    "orientation": match body.get("orientation").filter(|v| !v.is_null()).map(kind) {
+        None => "not_stated",
+        Some(Some("fixed")) => "fixed",
+        Some(Some("follow")) => "turns_with_path",
+        Some(Some("frenet")) => "frenet",
+        Some(_) => return Err("how its copies are turned is not described yet".to_owned()),
+    }});
+    Ok((out, vec![reach]))
+}
+
+/// One copy at each picked point.
+fn points(source: &Source<'_>, body: &Value) -> Result<(Value, Vec<Reach>), String> {
+    ops::refuse_stated(body, &["points", "reference"], &[])?;
+    let selection = body.get("points").ok_or("its points are not stated")?;
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| {
+            !picks.is_empty()
+                && picks.len() <= MAX_INSTANCES
+                && selection.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+        })
+        .ok_or("its points are not listed")?;
+    let at = picks
+        .iter()
+        .map(|pick| point_at(source, pick).ok_or("where one of its points lies is not known"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let reference = match body.get("reference").filter(|v| !v.is_null()) {
+        None => json!({"kind": "not_stated"}),
+        Some(locus) => match kind(locus) {
+            Some("centroid") => json!({"kind": "centroid"}),
+            Some("point") => {
+                let point = face_steps::resolved(
+                    Some(locus),
+                    "the point of the original that its points are for",
+                )?;
+                json!({"kind": "point", "at": vector(point)
+                    .ok_or("the point of the original that its points are for is not usable")?})
+            }
+            _ => return Err("what its points are counted from is not known".to_owned()),
+        },
+    };
+    let last = i64::try_from(at.len()).map_err(|_| "it has too many points")?;
+    Ok((
+        json!({"kind": "points", "at": at, "reference": reference}),
+        vec![(1, last)],
+    ))
+}
+
+/// Where a picked point lies: a point of a flat sketch, or what the pick itself says.
+fn point_at(source: &Source<'_>, pick: &Value) -> Option<[f64; 3]> {
+    let target = pick.get("target")?;
+    if kind(target) == Some("sketch_entity") {
+        let curve = source.curves.get(payload(target).as_str()?)?;
+        let frame = source
+            .sketches
+            .get(text(curve, "sketch")?)?
+            .pointer("/placement/frame")?;
+        let [u, v] = geometry::point2(curve.pointer("/geometry/position")?)?;
+        let x = field3(frame, "u_axis")?;
+        let y = geometry::cross(field3(frame, "normal")?, x);
+        let origin = field3(frame, "origin")?;
+        return Some(geometry::along(geometry::along(origin, x, u), y, v));
+    }
+    field3(pick.get("witness")?, "point")
+}
+
+/// One copy per row, each with its own values for sizes of the original.
+fn table(source: &Source<'_>, body: &Value) -> Result<(Value, Vec<Reach>), String> {
+    ops::refuse_stated(body, &["parameters", "rows"], &[])?;
+    let parameters: Vec<&str> = rows(body, "parameters").filter_map(Value::as_str).collect();
+    let stated = body
+        .get("rows")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty() && rows.len() <= MAX_INSTANCES)
+        .ok_or("the rows of its table are not stated")?;
+    if parameters.is_empty() || parameters.len() > MAX_INSTANCES {
+        return Err("the sizes its table changes are not stated".to_owned());
+    }
+    let mut out = Vec::with_capacity(stated.len());
+    let mut reach: Option<Reach> = None;
+    for row in stated {
+        let instance = row
+            .get("instance")
+            .and_then(Value::as_i64)
+            .ok_or("a row of its table has no number")?;
+        let values = rows(row, "values")
+            .map(|value| match kind(value) {
+                None if value.is_null() => Ok(Value::Null),
+                Some("length") => source.stated(Some(payload(value)), "mm"),
+                Some("angle") => source.stated(Some(payload(value)), "rad"),
+                _ => Err("a value of its table is neither a length nor an angle".to_owned()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if values.len() != parameters.len() {
+            return Err("a row of its table doesn't have one value for each size".to_owned());
+        }
+        reach = Some(reach.map_or((instance, instance), |(from, to)| {
+            (from.min(instance), to.max(instance))
+        }));
+        out.push(json!({"instance": instance, "values": values}));
+    }
+    Ok((
+        json!({"kind": "table", "parameters": parameters, "rows": out}),
+        reach.into_iter().collect(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -585,7 +1203,7 @@ mod tests {
     }
 
     #[test]
-    fn a_symmetric_run_is_centered_and_an_even_one_is_unread() {
+    fn a_symmetric_run_is_centered_and_an_even_one_has_its_steps() {
         let symmetric = |count| {
             let mut first = linear_run([1.0, 0.0, 0.0], pitch(whole(count), lit(10.0)));
             first["run"]["sides"] = json!({"kind": "symmetric", "value": {"count": "total"}});
@@ -593,8 +1211,232 @@ mod tests {
         };
         assert_eq!(symmetric(5)["layout"]["runs"][0]["symmetric"], true);
         let even = symmetric(4);
-        assert_eq!(even["kind"], "unread");
-        assert!(even["reason"].as_str().unwrap().contains("even count"));
+        assert_eq!(even["layout"]["kind"], "linear_arms");
+        // The one without a partner lies along the run.
+        let arm = &even["layout"]["runs"][0]["arms"][0];
+        assert_eq!((&arm["from"], &arm["to"]), (&json!(-1), &json!(2)));
+        assert_eq!(arm["count"], json!({"value": 4}));
+    }
+
+    /// The one arm of a linear run with these sides and this spacing, or why it is unread.
+    fn one_arm(sides: Value, seed: Value, spacing: Value) -> Result<Value, String> {
+        let mut first = linear_run([1.0, 0.0, 0.0], spacing);
+        if !sides.is_null() {
+            first["run"]["sides"] = sides;
+        }
+        if !seed.is_null() {
+            first["run"]["seed"] = seed;
+        }
+        let step = of(json!({"kind": "linear", "value": {"first": first}}));
+        match step["kind"].as_str() {
+            Some("pattern") => Ok(step["layout"]["runs"][0]["arms"].clone()),
+            _ => Err(step["reason"].as_str().unwrap().to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_symmetric_run_says_what_its_count_and_distance_are_for() {
+        let sides = |count: &str, extent: Value| {
+            let mut value = json!({"count": count});
+            if !extent.is_null() {
+                value["extent"] = extent;
+            }
+            json!({"kind": "symmetric", "value": value})
+        };
+        let span =
+            |count| json!({"kind": "span", "value": {"count": whole(count), "span": lit(20.0)}});
+        let arms = one_arm(
+            sides("per_side", Value::Null),
+            Value::Null,
+            pitch(whole(3), lit(5.0)),
+        );
+        let arm = &arms.unwrap()[0];
+        assert_eq!((&arm["from"], &arm["to"]), (&json!(-2), &json!(2)));
+        assert_eq!(arm["count"], json!({"value": 5}));
+        assert_eq!(arm["count_per_side"], json!({"value": 3}));
+        let arms = one_arm(sides("total", json!("per_side")), Value::Null, span(5)).unwrap();
+        assert_eq!(arms[0]["to"], 2);
+        assert_eq!(
+            arms[0]["spacing"],
+            json!({"kind": "span_per_side", "span": {"value": 20.0, "unit": "mm"}})
+        );
+        let arms = one_arm(sides("total", json!("total")), Value::Null, span(4)).unwrap();
+        assert_eq!(arms[0]["spacing"]["kind"], "span");
+        assert_eq!((&arms[0]["from"], &arms[0]["to"]), (&json!(-1), &json!(2)));
+        for (sides, spacing, reason) in [
+            (sides("total", Value::Null), span(5), "distance"),
+            (sides("total", json!("per_side")), span(4), "sides differ"),
+            (
+                json!({"kind": "symmetric", "value": {}}),
+                pitch(whole(3), lit(5.0)),
+                "count of its symmetric run",
+            ),
+        ] {
+            let why = one_arm(sides, Value::Null, spacing).unwrap_err();
+            assert!(why.contains(reason), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_run_with_a_second_arm_a_moved_original_or_the_other_way_states_its_steps() {
+        let forward = pitch(whole(3), lit(5.0));
+        let reverse = json!({"kind": "reverse", "value": pitch(whole(2), lit(8.0))});
+        let arms = one_arm(reverse, Value::Null, forward.clone()).unwrap();
+        assert_eq!((&arms[0]["from"], &arms[0]["to"]), (&json!(0), &json!(2)));
+        assert_eq!((&arms[1]["from"], &arms[1]["to"]), (&json!(-1), &json!(0)));
+        assert_eq!(arms[1]["count"], json!({"value": 2}));
+        assert_eq!(arms[1]["spacing"]["pitch"]["value"], 8.0);
+        let arms = one_arm(Value::Null, whole(1), forward.clone()).unwrap();
+        assert_eq!((&arms[0]["from"], &arms[0]["to"]), (&json!(-1), &json!(1)));
+        let against = json!({"kind": "against"});
+        let arms = one_arm(against.clone(), Value::Null, forward.clone()).unwrap();
+        assert_eq!((&arms[0]["from"], &arms[0]["to"]), (&json!(-2), &json!(0)));
+        let list = json!({"kind": "list", "value": [lit(4.0), lit(6.0)]});
+        for (sides, seed, spacing, reason) in [
+            (Value::Null, whole(3), forward, "outside its run"),
+            (against, Value::Null, list, "order is not stated"),
+        ] {
+            let why = one_arm(sides, seed, spacing).unwrap_err();
+            assert!(why.contains(reason), "{why}");
+        }
+    }
+
+    #[test]
+    fn skipped_instances_of_arms_keep_their_signed_steps() {
+        let mut first = linear_run([1.0, 0.0, 0.0], pitch(whole(5), lit(5.0)));
+        first["run"]["sides"] = json!({"kind": "symmetric", "value": {"count": "total"}});
+        let layout = json!({"kind": "linear", "value": {"first": first}});
+        let mut operation = pattern(seeds(&[1]), layout);
+        operation["value"]["instances"]["value"] =
+            json!([{"index": [-2], "change": {"kind": "skipped"}}]);
+        let step = described(operation.clone());
+        assert_eq!(step["layout"]["kind"], "linear_arms");
+        assert_eq!(step["layout"]["skipped"], json!([[-2]]));
+        operation["value"]["instances"]["value"][0]["index"] = json!([2, 0]);
+        assert_eq!(described(operation)["kind"], "unread");
+    }
+
+    #[test]
+    fn a_second_run_of_the_original_only_says_so() {
+        let step = of(json!({"kind": "linear", "value": {
+            "first": linear_run([1.0, 0.0, 0.0], pitch(whole(3), lit(20.0))),
+            "second": linear_run([0.0, 1.0, 0.0], pitch(whole(2), lit(15.0))),
+            "seed_only": {"kind": "literal", "value": true}}}));
+        assert_eq!(step["layout"]["kind"], "linear_arms");
+        assert_eq!(step["layout"]["combine"], "one_run_at_a_time");
+    }
+
+    #[test]
+    fn circular_copies_that_keep_their_orientation_leave_the_carried_point_open() {
+        let axis = construction(json!({"origin": xyz([0.0; 3]),
+            "direction": xyz([0.0, 0.0, 1.0])}));
+        let step = of(json!({"kind": "circular", "value": {"axis": axis.clone(),
+            "angular": run(pitch(whole(4), lit(1.5))), "orientation": {"kind": "fixed"}}}));
+        let layout = &step["layout"];
+        assert_eq!(layout["kind"], "circular_arms");
+        assert_eq!(layout["orientation"], "fixed");
+        assert_eq!(layout["carried_point"], "not_stated");
+        assert_eq!(layout["arms"][0]["to"], 3);
+        // Over a full turn the last copy doesn't repeat the original.
+        let turn = json!({"kind": "span", "value":
+            {"count": whole(4), "span": lit(std::f64::consts::TAU)}});
+        let step = of(json!({"kind": "circular", "value": {"axis": axis, "angular": run(turn)}}));
+        assert_eq!(step["layout"]["kind"], "circular");
+        assert_eq!(step["layout"]["spacing"], json!({"kind": "full_turn"}));
+    }
+
+    #[test]
+    fn a_path_run_against_its_path_has_negative_steps() {
+        let pick = |n: u32| {
+            json!({"target": {"kind": "sketch_entity",
+                "value": format!("test:design:sketch-entity#2{n}")}})
+        };
+        let path = json!({"at": {"kind": "input"}, "picks": {"kind": "named",
+            "value": [pick(0), pick(1)]}});
+        let mut back = run(pitch(whole(3), lit(5.0)));
+        back["sides"] = json!({"kind": "against"});
+        let step = of(json!({"kind": "path", "value": {"path": path, "run": back,
+            "orientation": {"kind": "follow"}}}));
+        let layout = &step["layout"];
+        assert_eq!(layout["kind"], "path_arms");
+        assert_eq!(layout["arms"][0]["from"], -2);
+        assert_eq!(layout["path_direction"], "as_listed");
+        assert_eq!(layout["path"]["curves"].as_array().unwrap().len(), 2);
+        assert_eq!(layout["orientation"], "turns_with_path");
+    }
+
+    #[test]
+    fn stages_apply_in_order() {
+        let plane = construction(json!({"origin": xyz([1.0, 0.0, 0.0]),
+            "normal": xyz([1.0, 0.0, 0.0]), "x_axis": xyz([0.0, 1.0, 0.0])}));
+        let line = json!({"kind": "linear", "value": {
+            "first": linear_run([1.0, 0.0, 0.0], pitch(whole(3), lit(20.0)))}});
+        let step = of(json!({"kind": "composite", "value": [line.clone(),
+            {"kind": "mirror", "value": {"plane": plane}}]}));
+        assert_eq!(step["layout"]["kind"], "stages");
+        assert_eq!(step["layout"]["stages"][0]["kind"], "linear_arms");
+        assert_eq!(step["layout"]["stages"][1]["kind"], "mirror");
+        assert_eq!(
+            step["layout"]["stages"][1]["plane"]["through"],
+            json!([1.0, 0.0, 0.0])
+        );
+        let scaled = json!({"kind": "scale", "value": {"center": {"kind": "centroid"}}});
+        let step = of(json!({"kind": "composite", "value": [line, scaled]}));
+        assert_eq!(step["kind"], "unread");
+        assert!(step["reason"].as_str().unwrap().contains("scale"));
+    }
+
+    #[test]
+    fn a_point_pattern_lists_where_the_copies_land() {
+        let mut reference = construction(xyz([1.0, 0.0, 0.0]));
+        reference["kind"] = json!("point");
+        let points = |witness: Value| {
+            json!({"kind": "points", "value": {"points": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [
+                    {"target": {"kind": "native"}, "witness": witness}]}},
+                "reference": reference.clone()}})
+        };
+        let step = of(points(json!({"curves": [], "point": xyz([4.0, 5.0, 6.0])})));
+        assert_eq!(
+            step["layout"],
+            json!({"kind": "points", "at": [[4.0, 5.0, 6.0]],
+                "reference": {"kind": "point", "at": [1.0, 0.0, 0.0]}})
+        );
+        let step = of(points(
+            json!({"curves": [], "direction": xyz([0.0, 0.0, 1.0])}),
+        ));
+        assert_eq!(step["kind"], "unread");
+        assert!(step["reason"].as_str().unwrap().contains("points"));
+    }
+
+    #[test]
+    fn a_table_pattern_has_a_row_per_copy() {
+        let table = |values: Value| {
+            json!({"kind": "table", "value": {
+                "parameters": ["test:design:parameter#1"],
+                "rows": [{"instance": 1, "values": values}]}})
+        };
+        let step = of(table(json!([{"kind": "length", "value": lit(30.0)}])));
+        assert_eq!(
+            step["layout"],
+            json!({"kind": "table", "parameters": ["test:design:parameter#1"],
+                "rows": [{"instance": 1, "values": [{"value": 30.0, "unit": "mm"}]}]})
+        );
+        let step = of(table(json!([null])));
+        assert_eq!(step["layout"]["rows"][0]["values"], json!([null]));
+        assert_eq!(of(table(json!([])))["kind"], "unread");
+    }
+
+    #[test]
+    fn a_variant_with_a_setting_that_is_not_read_stays_unread() {
+        let layout = json!({"kind": "composite", "value": [{"kind": "linear", "value": {
+            "first": linear_run([1.0, 0.0, 0.0], pitch(whole(3), lit(20.0)))}}]});
+        let mut operation = pattern(seeds(&[1]), layout);
+        operation["value"]["native_options"] =
+            json!({"test:mode": {"kind": "bool", "value": {"kind": "literal", "value": true}}});
+        let step = described(operation);
+        assert_eq!(step["kind"], "unread");
+        assert!(step["reason"].as_str().unwrap().contains("test:mode"));
     }
 
     #[test]
@@ -699,10 +1541,6 @@ mod tests {
         let step = of(radial);
         assert_eq!(step["kind"], "unread");
         assert!(step["reason"].as_str().unwrap().contains("radial"));
-        let mut against = linear_run([1.0, 0.0, 0.0], pitch(whole(3), lit(5.0)));
-        against["run"]["sides"] = json!({"kind": "against"});
-        let step = of(json!({"kind": "linear", "value": {"first": against}}));
-        assert_eq!(step["kind"], "unread");
     }
 
     #[test]

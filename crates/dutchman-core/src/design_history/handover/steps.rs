@@ -178,6 +178,8 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         Some("move_body") => bodies::move_bodies(source, id, value, raw),
         Some("hole") => hole(source, id, value, raw),
         Some("shell") => shell(source, id, value, raw),
+        // The projection has no row for these layouts, so they are read from the design.
+        _ if super::repeat::is_variant(source, raw) => super::repeat::variant(source, id, raw),
         Some("pattern") => super::repeat::step(source, id, value, raw),
         Some("sheet_metal_base_flange") => sheet::base_flange(source, id, value, raw),
         Some("sheet_metal_edge_flange") => sheet::edge_flange(source, id, value, raw),

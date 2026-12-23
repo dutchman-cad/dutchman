@@ -408,7 +408,8 @@
             "copies": {"enum": ["plain", "not_stated"], "description": "Only when `repeats` is steps. `plain`: each copy is the seed's result moved to its place, not rebuilt."},
             "result": {"$ref": "#/$defs/repeat_result"},
             "layout": {"$ref": "#/$defs/pattern_layout"},
-            "count_includes_original": {"const": true, "description": "Every count in `layout` includes the original, so a count of 3 makes 2 copies."}
+            "count_includes_original": {"const": true, "description": "Every count in `layout` includes the original, so a count of 3 makes 2 copies."},
+            "source_options": {"type": "array", "items": {"type": "string"}}
           },
           "required": ["repeats", "result", "layout", "count_includes_original"]
         },
@@ -1060,10 +1061,137 @@
         {"properties": {"kind": {"const": "full_turn"}}}
       ]
     },
+    "skipped_steps": {
+      "description": "Instances the source leaves out, each by its signed step along every run, or by its place in the list of points or rows.",
+      "type": "array",
+      "items": {"type": "array", "items": {"type": "integer"}}
+    },
+    "run_arms": {
+      "description": "The arms of a run. The instance at step k of an arm lies k steps along the run from the original, and a negative step lies against it.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["from", "to", "count", "spacing"],
+        "properties": {
+          "from": {"type": "integer", "maximum": 0},
+          "to": {"type": "integer", "minimum": 0},
+          "count": {"$ref": "#/$defs/instance_count"},
+          "count_per_side": {"$ref": "#/$defs/instance_count"},
+          "spacing": {"oneOf": [
+            {"$ref": "#/$defs/pattern_spacing"},
+            {
+              "type": "object",
+              "properties": {"kind": {"const": "span_per_side"}, "span": {"$ref": "#/$defs/dimension"}, "pitch": {"$ref": "#/$defs/dimension"}},
+              "required": ["kind", "span"]
+            }
+          ]}
+        }
+      }
+    },
+    "layout_arms": {
+      "description": "Layouts whose instances can lie on both sides of the original.",
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"const": "linear_arms"},
+            "runs": {"type": "array", "minItems": 1, "maxItems": 2, "items": {
+              "type": "object",
+              "required": ["direction", "arms"],
+              "properties": {"direction": {"$ref": "#/$defs/vec3"}, "arms": {"$ref": "#/$defs/run_arms"}}
+            }},
+            "combine": {"enum": ["every_pair", "one_run_at_a_time"]},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["runs"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "circular_arms"},
+            "axis": {"$ref": "#/$defs/axis"},
+            "arms": {"$ref": "#/$defs/run_arms"},
+            "orientation": {"enum": ["turns_with_axis", "fixed", "not_stated"]},
+            "carried_point": {"const": "not_stated", "description": "Only with orientation `fixed`: which point of the original goes around the axis."},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["axis", "arms", "orientation"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "path_arms"},
+            "path": {
+              "type": "object",
+              "required": ["kind", "sketch"],
+              "properties": {"kind": {"enum": ["sketch", "curves"]}, "sketch": {"$ref": "#/$defs/id"}, "curves": {"type": "array", "items": {"$ref": "#/$defs/id"}}}
+            },
+            "arms": {"$ref": "#/$defs/run_arms"},
+            "measured": {"const": "arc_length_from_seed"},
+            "path_direction": {"enum": ["as_listed", "not_stated"]},
+            "orientation": {"enum": ["fixed", "turns_with_path", "frenet", "not_stated"]},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["path", "arms", "measured", "path_direction", "orientation"]
+        }
+      ]
+    },
     "pattern_layout": {
       "type": "object",
       "required": ["kind"],
       "oneOf": [
+        {"$ref": "#/$defs/layout_arms"},
+        {
+          "properties": {
+            "kind": {"const": "stages"},
+            "stages": {"type": "array", "minItems": 1, "items": {"oneOf": [
+              {"$ref": "#/$defs/layout_arms"},
+              {
+                "properties": {
+                  "kind": {"const": "mirror"},
+                  "plane": {
+                    "type": "object",
+                    "required": ["through", "normal"],
+                    "properties": {"through": {"$ref": "#/$defs/vec3"}, "normal": {"$ref": "#/$defs/vec3"}}
+                  },
+                  "stitch_tolerance": {"$ref": "#/$defs/dimension"}
+                },
+                "required": ["kind", "plane"]
+              }
+            ]}},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["stages"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "points"},
+            "at": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/vec3"}},
+            "reference": {"oneOf": [
+              {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["kind", "at"]},
+              {"properties": {"kind": {"enum": ["centroid", "not_stated"]}}, "required": ["kind"]}
+            ]},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["at", "reference"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "table"},
+            "parameters": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}},
+            "rows": {"type": "array", "minItems": 1, "items": {
+              "type": "object",
+              "required": ["instance", "values"],
+              "properties": {
+                "instance": {"type": "integer"},
+                "values": {"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]}}
+              }
+            }},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["parameters", "rows"]
+        },
         {
           "properties": {
             "kind": {"const": "linear"},

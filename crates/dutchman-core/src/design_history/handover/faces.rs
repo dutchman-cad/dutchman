@@ -25,20 +25,25 @@ pub(super) fn admitted(source: &Source<'_>, id: &str) -> Result<(), String> {
     }
 }
 
+/// Refuses settings whose meaning isn't established: any of them can change the result.
+pub(super) fn all_read(value: &Value) -> Result<(), String> {
+    match value.get("native_options").and_then(Value::as_object) {
+        Some(options) if !options.is_empty() => {
+            let names: Vec<&str> = options.keys().take(8).map(String::as_str).collect();
+            Err(format!(
+                "it has settings that are not read: {}",
+                names.join(", ")
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A move, an offset, a removal, or a replacement of faces.
 pub(super) fn step(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
     admitted(source, id)?;
     let value = payload(raw);
-    // The meaning of these isn't established, so any of them can change the result.
-    if let Some(options) = value.get("native_options").and_then(Value::as_object) {
-        if !options.is_empty() {
-            let names: Vec<&str> = options.keys().take(8).map(String::as_str).collect();
-            return Err(format!(
-                "it has settings that are not read: {}",
-                names.join(", ")
-            ));
-        }
-    }
+    all_read(value)?;
     let known = |keys: &[&str]| {
         let keys: Vec<&str> = keys
             .iter()

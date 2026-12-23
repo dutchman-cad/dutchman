@@ -204,7 +204,7 @@ they did), `bodies` (whole bodies, by id), or `faces` (picked faces, as in a fil
 With `steps`, `copies` is `plain` when the source says each copy is the seed's result moved to its
 place, and `not_stated` otherwise. A pattern that rebuilds each copy against the model is `unread`.
 
-`layout` is one of:
+`layout` is one of the following, or one of the [layouts with arms, stages, points, or a table](#layouts-with-arms-stages-points-or-a-table):
 
 - **`linear`** has one or two `runs`. Each has a `direction` (length 1), a `count`, and a `spacing`.
   Instance k of a run lies k steps along its direction from the original. With two runs,
@@ -232,17 +232,58 @@ in the form the source states:
 | `span` | `span` is the distance from the first instance to the last, so the pitch is `span` / (`count` - 1). |
 | `pitch_and_span` | Both are stated. `count` is then 1 + `span` / `pitch`. |
 | `gaps` | `gaps` lists the distance from each instance to the next, so `count` is one more than the list. |
-| `full_turn` | Circular only: `count` instances evenly around a full turn, 2π / `count` apart. |
+| `full_turn` | Circular only: `count` instances evenly around a full turn, 2π / `count` apart. A `span` of a full turn is handed over like this too, because its last instance doesn't repeat the first. |
 
 A `mirror` has a `plane` (`through` a point, with a `normal` of length 1). The original stays, and
 the one copy is its reflection. `stitch_tolerance` is there when the source states how closely the
 reflection is joined to the original.
 
+#### Layouts with arms, stages, points, or a table
+
+What the layouts above can't say has a `layout.kind` of its own. A reader that doesn't know the kind has to treat
+the whole step as `unread`: the copies would be missing or in the wrong place.
+
+**`linear_arms`, `circular_arms`, and `path_arms`** are `linear`, `circular`, and `path` with `arms` in the place of
+`count` and `spacing`. In `linear_arms`, each of the `runs` has its own `arms`.
+
+- An arm has an instance at every whole step from `from` to `to`. Step 0 is the original, which always exists.
+  Step k lies k times the pitch along the run, so a negative step lies against the direction of the run, or turns
+  left-handed about the axis.
+- `count` is the number of instances from `from` to `to`, with the original. When the source counts each
+  side of a symmetric run on its own, `count_per_side` has that count, which includes the original too.
+- With two arms, the first goes along the run and the second against it, each with its own spacing. Both include
+  the original, so it's in both counts but exists once.
+- A `span` is the distance from the instance at `from` to the one at `to`. One more spacing is `span_per_side`: `span`
+  is the distance from the original to the last instance on each side, so the pitch is `span` / `to`. `gaps` start at
+  the instance at `from`.
+- A symmetric run of an even count has one more instance along the run than against it, so 4 instances go from
+  -1 to 2.
+- `combine` is `every_pair`, or `one_run_at_a_time`: the second run repeats only the original, so there is no instance
+  away from the original along both runs.
+- `orientation: "fixed"` on a circle means that each copy is only shifted, not turned. How far it is shifted depends
+  on which point of the original goes around the axis, and the file doesn't say which: `carried_point` is
+  `not_stated`. Compare with `shape.step`. On a path, a copy can be `fixed`, turn with the tangent of the path
+  (`turns_with_path`), or follow its `frenet` frame.
+
+**`stages`** has several layouts in `stages`, applied in order: each stage repeats everything that the stages before it
+made, with the original. A stage is one of the layouts with arms, or a `mirror` with a `plane`.
+
+**`points`** makes one copy for each point in `at`, besides the original. A copy is the original shifted so that its
+`reference` lands on the point. `reference` is a `point` of the original (`at`), its `centroid`, or `not_stated`.
+
+**`table`** makes one copy per entry of `rows`. Each has the `values` that the sizes in `parameters` take in that copy, in
+the same order, and `null` keeps the original's value. Where the copy goes follows from those sizes.
+
+`skipped` names each left-out instance by its step along every run. In `stages`, the steps of all stages follow one
+another in one list, and the reflection of a mirror is step 1. In `points`, the copy at the first point is 1, and in
+`table` it is the row's `instance`.
+
+`source_options` lists the names of settings that the source keeps with the pattern but that don't change its result.
+
 Suppressed patterns are marked in `suppressed`, as for any step. These stay `unread` with a
-reason: patterns with several stages, scaled, point, table, and dimension-driven patterns, a
-radial run, copies that keep their orientation around a circle or turn with a path, copies that
-change a seed's sizes, runs against their direction or with a second arm, and a symmetric run of an
-even count.
+reason: scaled and dimension-driven patterns, a radial run, copies that change a seed's sizes along a run, runs
+that fill a whole path or go up to a face, copies that are steps of their own, a symmetric run
+whose count or distance could be for one side or for both, and settings we don't read.
 
 
 ### Sheet metal
