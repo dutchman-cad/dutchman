@@ -2829,7 +2829,7 @@ fn blend(
         if let Some(weight) = group.get("tangency_weight").filter(|v| !v.is_null()) {
             row.insert("tangency_weight".to_owned(), json!(binder.number(weight)?));
         }
-        rows.push(row);
+        rows.push(Value::Object(row));
     }
     directions_apart(&rows, topologies)?;
     let each_directed = rows.iter().any(|row| row.get("flip_direction").is_some());
