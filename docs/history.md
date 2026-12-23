@@ -487,7 +487,8 @@ shows exactly one order. Edges of one chamfer that need different sides, or a re
 is identified but not proven, keep the refusal.
 Edge sets of one Fusion chamfer that state
 different directions map when the sets whose cut depends on direction (unequal distances, or an
-angle other than 45 degrees) share no edge or corner with one of another direction; each becomes
+angle other than 45 degrees) share no edge with one of another direction, and a corner only where
+straight edges between flat faces meet; each becomes
 a chamfer of its own, ordered from the source's final body. A set with one distance, two equal
 ones or 45 degrees, at the values its parameters hold now, never counts as differing.
 Sets of different directions where one of them states a reference face are refused. Variable fillets need a stated
