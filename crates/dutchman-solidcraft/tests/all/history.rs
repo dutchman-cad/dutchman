@@ -42358,7 +42358,7 @@ fn first_join_sweeps_and_lofts_preserve_other_target_refusals() {
     ] {
         for (op, bodies, works) in [
             ("join", json!([]), true),
-            ("join", json!(["synthetic:body#1"]), false),
+            ("join", json!(["synthetic:history:body#1"]), false),
             ("cut", json!([]), false),
             ("intersect", json!([]), false),
         ] {
@@ -45231,7 +45231,7 @@ fn custom_feature_first(stored: bool) -> Model {
     features.insert(
         0,
         json!({
-            "id": "synthetic:unsupported", "ordinal": 0, "name": "Unsupported step",
+            "id": "synthetic:history:feature#unsupported", "ordinal": 0, "name": "Unsupported step",
             "suppressed": false, "definition": {"kind": "operation", "value": {
                 "kind": "native", "value": {"kind": "Synthetic edit", "parameters": {}}
             }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
