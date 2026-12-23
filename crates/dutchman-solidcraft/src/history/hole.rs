@@ -2769,6 +2769,37 @@ mod tests {
     }
 
     #[test]
+    fn a_radial_hole_starts_on_a_stated_round_wall_without_a_seam() {
+        let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        let rim = |name: &str, z: f64| {
+            json!({"edge": name, "faces": ["wall"], "start": xyz(4.0, 0.0, z),
+                "interior": xyz(-4.0, 0.0, z), "end": xyz(4.0, 0.0, z),
+                "tangent": xyz(0.0, 1.0, 0.0)})
+        };
+        let model = json!({"feature_input_topologies": [{"id": "before", "input_of": "hole",
+            "faces": ["wall"], "edge_geometry": [rim("low", 0.0), rim("high", 12.0)],
+            "face_geometry": [{"face": "wall", "reversed": false, "surface": {
+                "kind": "cylinder", "origin": xyz(0.0, 0.0, 0.0), "axis": xyz(0.0, 0.0, 1.0),
+                "ref_direction": xyz(1.0, 0.0, 0.0), "radius": 4.0}}]}]});
+        let feature = json!({"id": "hole", "ordinal": 1});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        let mut drilled = |position: Value, direction: Value| {
+            let definition = hole(json!({"profile": null,
+                "face": {"kind": "historical", "value": {"state": "before", "faces": ["wall"]}},
+                "placements": [{"kind": "directed", "position": position,
+                    "direction": direction}]}));
+            placement(&feature, &definition, &mut ctx)
+        };
+        let (position, direction, _) = drilled(xyz(0.0, -4.0, 5.0), xyz(0.0, 1.0, 0.0)).unwrap();
+        assert_eq!(position, [0.0, -4.0, 5.0]);
+        assert_eq!(direction, [0.0, 1.0, 0.0]);
+        // Past the rim, and away from the axis, is not into this wall.
+        assert!(drilled(xyz(0.0, -4.0, 13.0), xyz(0.0, 1.0, 0.0)).is_err());
+        assert!(drilled(xyz(0.0, -4.0, 5.0), xyz(0.0, -1.0, 0.0)).is_err());
+    }
+
+    #[test]
     fn saved_circular_extrusion_proves_entries_without_using_final_trims() {
         let mut model = json!({
             "features": [{"id":"base", "ordinal":0, "definition":{"kind":"operation", "value":{"kind":"extrude", "value":{

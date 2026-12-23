@@ -2445,7 +2445,8 @@ pub(super) fn axial_end_plane(
 
 /// The one whole cylinder `value` selects: a point on its axis, the axis direction, its radius
 /// and the extent of the face along the axis from that point. Part of a cylinder (arcs only,
-/// with no whole circle around it) is refused, as is any other surface.
+/// with no whole circle around it) is refused, as is any other surface. A wall without a seam
+/// needs its surface from the input state: two equal circles also bound a barrel.
 pub(super) fn whole_cylinder(
     feature: &Value,
     value: &Value,
@@ -2455,13 +2456,27 @@ pub(super) fn whole_cylinder(
     let [face] = faces.as_slice() else {
         return Err("a selection without exactly one face is not supported yet".to_owned());
     };
-    let cylinder = cylinder_of(face).map_err(|_| {
+    let Ok(cylinder) = cylinder_of(face) else {
+        let carrier = super::faces::historical_carrier(ctx, feature, Some(value));
+        if let Some((row, wall)) = carrier
+            .and_then(|row| Some((row, stated::seamless_cylinder(face, row.get("surface")?)?)))
+        {
+            if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+                return Err("a hole on a round wall without a seam needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned());
+            }
+            if row.get("reversed").and_then(Value::as_bool) != Some(false) {
+                return Err(
+                    "a hole that starts on the inner wall of a bore is not mapped yet".to_owned(),
+                );
+            }
+            return Ok(wall);
+        }
         let kind = super::faces::historical_surface(ctx, feature, Some(value));
-        format!(
+        return Err(format!(
             "a hole on a face other than a plane or a whole cylinder is not mapped yet{}",
             surface_named(kind)
-        )
-    })?;
+        ));
+    };
     if !cylinder.curved.iter().any(|c| c.3) {
         return Err("a hole on part of a cylinder is not mapped yet".to_owned());
     }
@@ -4050,6 +4065,78 @@ mod tests {
             let reason = round_point(&rims, unproven, false).unwrap_err();
             assert_eq!(reason, NOT_ROUND);
         }
+    }
+
+    /// The whole cylinder read for a hole's start face with the boundary `rows` on `surface`.
+    fn entry_wall(
+        rows: &[Value],
+        surface: Option<Value>,
+        reversed: bool,
+        target: crate::SolidCraftVersion,
+    ) -> Result<(V3, V3, f64, (f64, f64)), String> {
+        let edges: Vec<Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(k, row)| {
+                let mut row = row.clone();
+                row["edge"] = json!(format!("edge{k}"));
+                row["faces"] = json!(["face"]);
+                row
+            })
+            .collect();
+        let geometry: Vec<Value> = surface
+            .into_iter()
+            .map(|surface| json!({"face": "face", "surface": surface, "reversed": reversed}))
+            .collect();
+        let model = json!({"feature_input_topologies": [{"id": "before", "input_of": "step",
+            "faces": ["face"], "edge_geometry": edges, "face_geometry": geometry}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = target;
+        whole_cylinder(
+            &json!({"id": "step"}),
+            &json!({"state": "before", "faces": ["face"]}),
+            &ctx,
+        )
+    }
+
+    #[test]
+    fn a_hole_starts_on_a_round_wall_without_a_seam_only_where_the_surface_is_stated() {
+        use crate::SolidCraftVersion as Version;
+        let read = |rows: &[Value], surface: Option<Value>| {
+            entry_wall(rows, surface, false, Version::V0_60_0)
+        };
+        let rims = [ring_row(4.0, TAU, -3.0), ring_row(4.0, TAU, 3.0)];
+        let cylinder = |radius: f64| surface("cylinder", json!({ "radius": radius }));
+        let (origin, axis, radius, span) = read(&rims, cylinder(4.0)).unwrap();
+        assert_eq!((origin, axis), ([0.0; 3], [0.0, 0.0, 1.0]));
+        assert!((radius - 4.0).abs() < 1e-9);
+        assert!((span.0 + 3.0).abs() < 1e-9 && (span.1 - 3.0).abs() < 1e-9);
+        // Two equal circles also bound a barrel; and circles off the stated cylinder, a third
+        // circle, or a cut across the wall leave more than one plain wall.
+        let ball = surface("sphere", json!({"radius": 5.0}));
+        for unproven in [None, cylinder(5.0), ball] {
+            let reason = read(&rims, unproven).unwrap_err();
+            assert!(
+                reason.starts_with("a hole on a face other than a plane or a whole cylinder"),
+                "{reason}"
+            );
+        }
+        for extra in [ring_row(4.0, TAU, 0.0), ring_row(4.0, 1.0, 0.0)] {
+            let mut cut = rims.to_vec();
+            cut.push(extra);
+            assert!(read(&cut, cylinder(4.0)).is_err());
+        }
+        // The wall of a bore faces its axis, and an older target keeps the original geometry.
+        let bore = entry_wall(&rims, cylinder(4.0), true, Version::V0_60_0).unwrap_err();
+        assert!(bore.contains("inner wall of a bore"), "{bore}");
+        let old = "0.59.0".parse().unwrap();
+        let old = entry_wall(&rims, cylinder(4.0), false, old).unwrap_err();
+        assert!(old.contains("0.60.0 or newer"), "{old}");
+        // A seam still proves the wall by itself, on every target.
+        let mut seamed = rims.to_vec();
+        seamed.push(line_row([4.0, 0.0, -3.0], [4.0, 0.0, 3.0]));
+        let old = "0.18.2".parse().unwrap();
+        assert!(entry_wall(&seamed, None, false, old).is_ok());
     }
 
     #[test]
