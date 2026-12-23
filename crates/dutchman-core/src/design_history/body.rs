@@ -1302,7 +1302,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     // Split replay does not prove kept-side semantics. The writer uses stored
     // vertices only to name both pieces; that is not a rebuilt-result check.
     // Keep opaque options refused even when their values look like typed facts.
-    let by_plane = kind(operation) == Some("split")
+    let by_plane = kind(&operation) == Some("split")
         && value.pointer("/mode/tools/kind").and_then(Value::as_str) == Some("plane");
     for key in ["native_options", "source_settings"] {
         let options = value
