@@ -1851,12 +1851,9 @@ fn derived_boolean_requires_captured_results() {
         .iter()
         .any(|feature| feature["type"] == "combine"));
     assert!(
-        report.losses().iter().any(
-            |loss| loss.detail.contains("captured earlier feature result")
-                || loss
-                    .detail
-                    .contains("no resolved body in an earlier evaluation")
-        ),
+        report.losses().iter().any(|loss| loss
+            .detail
+            .contains("a named combine body has no unique earlier stored result")),
         "{report:?}"
     );
 }
