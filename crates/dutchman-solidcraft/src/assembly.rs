@@ -990,7 +990,15 @@ fn prepare_history(
         }
     }
     writer.measure_states(&mut mapping, checked.as_ref(), stored, part);
-    if writer.check_steps(part, &mut mapping, step, &mut part_report, progress) {
+    let inferred = crate::step_check::class_inferred(source_losses, &part.name);
+    if writer.check_steps(
+        part,
+        &mut mapping,
+        step,
+        &mut part_report,
+        inferred,
+        progress,
+    ) {
         checked = None;
     }
     let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {

@@ -735,9 +735,13 @@ the step. A step that differs stops the history after the last step that was com
 conflict.
 
 - **SolidWorks.** A stored state is the whole part, so each kept step is compared in every history,
-  whole or kept in part, whether or not the finished shape matches. This takes an extra SolidCraft
-  run per part. The steps of a part share one time allowance, the SolidCraft time limit; the stored
-  solids are measured in at most half of it.
+  whole or kept in part, whether or not the finished shape matches. A step that compared `equal`,
+  and every step before it, stays in the history even where the finished shape differs. The steps
+  of a part share one time allowance: the SolidCraft time limit for a history kept in part, and a
+  quarter of it for a whole history, of which the stored solids are measured in at most half.
+  Comparing takes one extra SolidCraft run per part for every 64 steps. SolidCraft older than
+  0.52, the plugin, and a failed run cannot measure several steps in one run: a whole history is
+  then not compared, and a history kept in part checks up to 16 steps with a run each.
 - **Fusion.** Steps are compared in a history kept in part, as described above, where the reader
   vouches for the stored state.
 - **FreeCAD and Inventor.** They store states too, but nothing says which bodies each one holds
@@ -746,8 +750,9 @@ conflict.
 Each row of the JSON report says how it compared in `shape_check`, and why in
 `shape_check_reason` when it was not compared (see [json.md](json.md)). Not compared is not a
 fault and stops nothing. A SolidWorks step is also not compared when a base feature holds its body
-as the design ends, or when the step is an imported body, re-applies to a body that already holds
-its result, or is past the rollback bar.
+as the design ends; when the step is an imported body, re-applies to a body that already holds
+its result, or is past the rollback bar; when the part is a slice of a file, whose stored solids
+can hold other parts too; or when the reader had to infer which records mark the stored states.
 
 ## Stored body fallback
 

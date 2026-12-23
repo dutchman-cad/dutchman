@@ -1601,14 +1601,14 @@ impl SolidCraftWriter {
         self.walk_states(model, history, step, None).0
     }
 
-    /// [`Self::state_walk`], with how each step that has a stored state compared. No launch
-    /// runs past `deadline`, where one is given.
+    /// [`Self::state_walk`], with how each step that has a stored state compared, within
+    /// `bound` where one is given.
     fn walk_states(
         &self,
         model: &Model,
         history: &history::History,
         step: &str,
-        deadline: Option<dutchman_core::time::Instant>,
+        bound: Option<step_check::Bound>,
     ) -> (StateWalk, step_check::Checks) {
         use verify::states::Agreement;
         let mut walk = StateWalk::default();
@@ -1618,9 +1618,9 @@ impl SolidCraftWriter {
         let Ok(cli) = self.selected_evaluator(&self.verification) else {
             return (walk, step_check::Checks::new());
         };
-        let until = deadline.map(|deadline| step_check::Until {
+        let until = bound.map(|bound| step_check::Until {
             evaluator: cli.as_ref(),
-            deadline,
+            deadline: bound.deadline,
         });
         let within: &dyn SolidCraftEvaluator = match &until {
             Some(until) => until,
@@ -1633,7 +1633,9 @@ impl SolidCraftWriter {
             work: &work,
         };
         let steps = history::stored_states::steps(history);
-        let agreements = self.compared_states(model, history, step, &cli, &steps);
+        let singles = bound.is_none_or(|bound| bound.singles);
+        let (agreements, unbatched) =
+            self.compared_states(model, history, step, &cli, &steps, singles);
         walk.confirmed = steps
             .iter()
             .zip(&agreements)
@@ -1666,12 +1668,13 @@ impl SolidCraftWriter {
             })
             .collect();
         let cut = verify::states::cut(&agreements, short, import);
-        let checks = step_check::checks(
+        let mut checks = step_check::checks(
             &steps,
             &history.stored_states,
             &agreements,
             cut.map(|cut| cut.differs),
         );
+        step_check::unbatched(&mut checks, &steps, &unbatched);
         let Some(cut) = cut else {
             return (walk, checks);
         };
@@ -1701,6 +1704,9 @@ impl SolidCraftWriter {
     /// takes a launch, at most [`STATE_LAUNCHES`] of them are compared ([`search`]).
     ///
     /// [`search`]: verify::states::search
+    ///
+    /// Without `singles`, no step gets a launch of its own: the positions of those that would are
+    /// returned instead.
     fn compared_states(
         &self,
         model: &Model,
@@ -1708,7 +1714,8 @@ impl SolidCraftWriter {
         step: &str,
         cli: &(impl SolidCraftEvaluator + ?Sized),
         steps: &[(u64, usize)],
-    ) -> Vec<verify::states::Agreement> {
+        singles: bool,
+    ) -> (Vec<verify::states::Agreement>, Vec<usize>) {
         use verify::states::Agreement;
         let design = |last: u64| {
             let prefix = through_last(history, &[last]);
@@ -1731,7 +1738,7 @@ impl SolidCraftWriter {
         let mut alone = Vec::new();
         for chunk in stated.chunks(verify::checkpoints::LIMIT) {
             if self.memory_refusal().is_some() {
-                return agreements;
+                return (agreements, Vec::new());
             }
             let ids: Vec<u64> = chunk.iter().map(|(_, id, _)| *id).collect();
             let batch = ids
@@ -1748,6 +1755,10 @@ impl SolidCraftWriter {
                     *entry = verify::states::compare(stored, bodies);
                 }
             }
+        }
+        if !singles {
+            let unbatched = alone.iter().map(|(at, _, _)| *at).collect();
+            return (agreements, unbatched);
         }
         // One launch that runs out of time says how slow the design is: the rest would too.
         let expired = std::cell::Cell::new(false);
@@ -1784,7 +1795,7 @@ impl SolidCraftWriter {
                 *entry = agreement;
             }
         }
-        agreements
+        (agreements, Vec::new())
     }
 
     /// Walk source checkpoints in order; never keep an edit across a missing or
@@ -3370,7 +3381,8 @@ impl SolidCraftWriter {
             self.measure_states(&mut mapping, checked.as_ref(), &stored, model);
             // A step that differs from its stored solid ends the history before it, whatever
             // the finished shape says.
-            if self.check_steps(model, &mut mapping, &step, report, progress) {
+            let inferred = step_check::class_inferred(report.losses(), &model.name);
+            if self.check_steps(model, &mut mapping, &step, report, inferred, progress) {
                 checked = None;
             }
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {

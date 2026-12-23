@@ -13,7 +13,7 @@ use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
 use dutchman_core::design_history::states::measures::{whole_step, Memo, StoredStep};
 use dutchman_core::time::Instant;
 use dutchman_core::{
-    FeatureOutcome, FeatureStatus, Model, Report, Severity, ShapeCheck, NO_STORED_SOLID,
+    FeatureOutcome, FeatureStatus, Loss, Model, Report, Severity, ShapeCheck, NO_STORED_SOLID,
 };
 use serde_json::Value;
 
@@ -24,6 +24,11 @@ const UNPROVEN: &str =
     "it is not proven that the stored state of this kind of file holds every body";
 const FUSION_IN_PART: &str =
     "a Fusion step is compared only in a history kept in part, where its stored state can be read";
+const FRAGMENT: &str =
+    "the part is a slice of a file, whose stored solids can hold other parts too";
+const CLASS_INFERRED: &str =
+    "the reader inferred which records mark the file's stored states, so they are not proven";
+const NO_BATCH: &str = "SolidCraft could not measure the steps in one run";
 const NO_SINGLE_STATE: &str = "the file stores no single current solid for this step";
 const BASE_FINAL: &str = "a base feature holds its body as the design ends";
 const REAPPLIED: &str = "the feature re-applies to a body that already holds its result";
@@ -36,6 +41,40 @@ const NO_ANSWER: &str = "the stored and rebuilt bodies could not be compared";
 const OUT_OF_TIME: &str = "the time allowed for comparing steps ran out";
 const LOOSE: &str = "nothing differs, but not closely enough to call it equal";
 const UNSURE_DIFFERENCE: &str = "the difference does not count: the stored state may be short";
+
+/// The reader's note that it chose the class of a SolidWorks file's marks by guesswork.
+const INFERRED_CODE: &str = "sldprt/history.rollback-mark-class-inferred";
+
+/// Whether the marks behind the stored states of the part `name` were so chosen. A loss that
+/// names another part's file says nothing about this one.
+pub(crate) fn class_inferred(losses: &[Loss], name: &str) -> bool {
+    let own = format!("xref {name}: ");
+    losses.iter().any(|loss| {
+        loss.code.as_deref() == Some(INFERRED_CODE)
+            && (!loss.detail.starts_with("xref ") || loss.detail.starts_with(&own))
+    })
+}
+
+/// What limits the comparison of a history's stored states.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bound {
+    /// No launch runs past this.
+    pub(crate) deadline: Instant,
+    /// Whether a step that one launch for many cannot answer gets a launch of its own.
+    pub(crate) singles: bool,
+}
+
+/// Says of the steps at `unbatched` that no launch asked about them.
+pub(crate) fn unbatched(checks: &mut Checks, steps: &[(u64, usize)], unbatched: &[usize]) {
+    for (row, check) in checks {
+        if unbatched
+            .iter()
+            .any(|&at| steps.get(at).is_some_and(|step| step.1 == *row))
+        {
+            *check = ShapeCheck::NotCompared(NO_BATCH);
+        }
+    }
+}
 
 /// How steps compared, by source row.
 pub(crate) type Checks = Vec<(usize, ShapeCheck)>;
@@ -275,20 +314,29 @@ impl SolidCraftWriter {
     /// Says of each kept step why it is not compared, and compares the steps of a SolidWorks
     /// history with their stored solids, cutting it where one differs. Returns whether it did.
     /// A Fusion history that is kept in part is compared later, which overwrites what is said
-    /// here.
+    /// here. `inferred`: [`class_inferred`].
     pub(crate) fn check_steps(
         &self,
         model: &Model,
         mapping: &mut history::Mapping,
         step: &str,
         report: &mut Report,
+        inferred: bool,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> bool {
         let Ok(history) = &mapping.result else {
             return false;
         };
+        let whole = history.stop.is_none();
         let planned = plan(history, &mapping.features, |source| {
-            stored_state(&model.ir, source)
+            let state = stored_state(&model.ir, source)?;
+            if model.ir.fragment {
+                Err(FRAGMENT)
+            } else if inferred {
+                Err(CLASS_INFERRED)
+            } else {
+                Ok(state)
+            }
         });
         let mut wanted = Vec::new();
         let mut said = Checks::new();
@@ -302,25 +350,42 @@ impl SolidCraftWriter {
             }
         }
         mark(mapping, &said);
-        // Without SolidCraft there is no rebuilt solid to compare with.
-        if wanted.is_empty() || self.selected_evaluator(&self.verification).is_err() {
+        if wanted.is_empty() {
             return false;
         }
+        // Without SolidCraft there is no rebuilt solid to compare with.
+        let Ok(cli) = self.selected_evaluator(&self.verification) else {
+            return false;
+        };
         let all = |why| -> Checks {
             wanted
                 .iter()
                 .map(|(row, _)| (*row, ShapeCheck::NotCompared(why)))
                 .collect()
         };
+        // A whole history passes its other checks without this one, so it costs at most one
+        // launch for many steps, never one a step.
+        if whole && !cli.supports_measured_rollbacks() {
+            mark(mapping, &all(NO_BATCH));
+            return false;
+        }
         if self.memory_refusal().is_some() {
             mark(mapping, &all(NO_MEMORY));
             return false;
         }
         let _measuring = progress.map(|p| p.measuring());
-        // One allowance for all the steps: the stored solids and the rebuilt ones. The stored
-        // solids take at most half, so that there is time to rebuild the steps.
-        let deadline = Instant::now() + self.timeout;
-        let measure_by = Instant::now() + self.timeout / 2;
+        // One allowance for all the steps, a quarter of the part's time limit for a whole
+        // history. The stored solids take at most half, so that there is time to rebuild.
+        let allowance = if whole {
+            self.timeout / 4
+        } else {
+            self.timeout
+        };
+        let bound = Bound {
+            deadline: Instant::now() + allowance,
+            singles: !whole,
+        };
+        let measure_by = Instant::now() + allowance / 2;
         let limits = cadmpeg_core::decode::ResourceLimits::default();
         let mut memo = Memo::default();
         let mut stored = BTreeMap::new();
@@ -343,16 +408,31 @@ impl SolidCraftWriter {
                 Err(why) => mark(mapping, &[(*row, ShapeCheck::NotCompared(why))]),
             }
         }
+        self.compare_steps(model, mapping, stored, step, report, bound)
+    }
+
+    /// Compares the replay after each step of the history with the bodies `stored` for its row,
+    /// and cuts the history where one differs. Returns whether it did.
+    fn compare_steps(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        stored: BTreeMap<usize, StoredStep>,
+        step: &str,
+        report: &mut Report,
+        bound: Bound,
+    ) -> bool {
         let Ok(history) = &mut mapping.result else {
             return false;
         };
         history.stored_states = stored;
-        let (walk, mut found) = self.walk_states(model, history, step, Some(deadline));
+        let (walk, mut found) = self.walk_states(model, history, step, Some(bound));
         // Cutting the history changes none of the steps before the cut: they are compared once.
         history.stored_states.clear();
-        if Instant::now() >= deadline {
+        if Instant::now() >= bound.deadline {
             for (_, check) in &mut found {
-                if *check == ShapeCheck::NotCompared(NO_ANSWER) {
+                if matches!(*check, ShapeCheck::NotCompared(why) if why == NO_ANSWER || why == NO_BATCH)
+                {
                     *check = ShapeCheck::NotCompared(OUT_OF_TIME);
                 }
             }
