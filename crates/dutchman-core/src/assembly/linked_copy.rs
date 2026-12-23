@@ -23,6 +23,7 @@ use cadmpeg_ir::transform::Transform;
 
 use super::{file_name, input_folder, Decode, MAX_PARTS};
 use crate::locate::Finder;
+use crate::placement::{mirror_plane, rigid};
 use crate::{Format, Model, Report, MAX_INPUT_BYTES};
 
 /// The body a linked copy starts from, or why there is none to start from. A reason names the
@@ -42,16 +43,25 @@ pub struct LinkedBody {
     pub source: Arc<Model>,
     /// The body copied from it, by its id in `source`.
     pub body: String,
-    /// Where the copy places the body, with its scale. The identity when the source states
-    /// neither.
+    /// Where the copy places the body, with its scale, before any mirror. It never reverses
+    /// the hand of the body.
     pub transform: Transform,
-    /// Whether the file with the copy states that placement.
-    pub placement_stated: bool,
+    /// The plane the placed body is then mirrored about, for a mirrored copy.
+    pub mirror: Option<MirrorPlane>,
+}
+
+/// The plane a copy mirrors its body about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MirrorPlane {
+    /// A point on the plane.
+    pub origin: [f64; 3],
+    /// Its unit normal.
+    pub normal: [f64; 3],
 }
 
 impl LinkedBody {
     /// The linked file's geometry holding only the copied body, placed as the copy places it
-    /// and named `name`.
+    /// and named `name`. A mirrored copy still needs its [`mirror`](Self::mirror) step.
     pub fn placed(&self, name: String) -> Result<Model, String> {
         let mut part = crate::with_bodies(&self.source, &[self.body.as_str()], name)?;
         for body in &mut part.ir.geometry.bodies {
@@ -121,9 +131,38 @@ fn find(
         .ok_or("the file its body was copied from is not stated in a form Dutchman reads yet")?
         .as_str();
     crate::names::saw_stored(stored, report);
+    // Known before the linked file is read: a body that cannot be placed is no use.
+    let (transform, mirror) = placement(link)?;
     let source = source(stored, input, report, decode, finder)?;
     let body = body(&source, link)?;
-    let mut transform = link.transform.unwrap_or_default();
+    Ok(LinkedBody {
+        source,
+        body,
+        transform,
+        mirror,
+    })
+}
+
+/// Where a link places its body: the scale and rigid placement, then the plane it mirrors
+/// about. A link that states no placement is refused, not read as the identity: many copies
+/// are mirrored, and a body of the wrong hand can have the volume, area and bounds of the
+/// right one.
+fn placement(link: &Link) -> Result<(Transform, Option<MirrorPlane>), String> {
+    let stated = link.transform.ok_or(
+        "the file does not state where the copied body goes, or whether it is mirrored, in a form Dutchman reads yet",
+    )?;
+    let rows = stated.affine_rows();
+    let (_, reflected) = rigid(&rows).map_err(|_| {
+        "its copied body is placed with a stretch or a shear, which is not supported yet"
+    })?;
+    let (mut transform, mirror) = if reflected {
+        let (origin, normal) = mirror_plane(&rows).ok_or(
+            "its copied body is mirrored and also turned or moved, which is not supported yet",
+        )?;
+        (Transform::identity(), Some(MirrorPlane { origin, normal }))
+    } else {
+        (stated, None)
+    };
     if let Some(scale) = link.scale {
         let s = scale.get();
         let scaling =
@@ -133,12 +172,7 @@ fn find(
             .compose(scaling)
             .map_err(|_| "the placement of the copy is out of range")?;
     }
-    Ok(LinkedBody {
-        source,
-        body,
-        transform,
-        placement_stated: link.transform.is_some() || link.scale.is_some(),
-    })
+    Ok((transform, mirror))
 }
 
 /// The definition a link reads: stated beside its picks, or by the one context they share.
@@ -326,8 +360,25 @@ mod tests {
         model(cadmpeg_ir::examples::unit_cube().unwrap())
     }
 
-    /// A cube whose history starts with a copy linked to the file at `path`; `link` adds what
-    /// else the link states.
+    fn identity() -> serde_json::Value {
+        json!([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ])
+    }
+
+    /// The reflection about the plane x = 15.
+    fn mirrored() -> serde_json::Value {
+        json!([
+            [-1.0, 0.0, 0.0, 30.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ])
+    }
+
+    /// A cube whose history starts with a copy linked to the file at `path`, in place unless
+    /// `link` says otherwise; `link` adds what else the link states, and null takes a field out.
     fn copied(path: &str, link: serde_json::Value) -> Model {
         let mut wire = crate::ir_wire::to_value(&cube().ir).unwrap();
         wire["model"]["product_definitions"]
@@ -338,11 +389,15 @@ mod tests {
                 "storage": {"kind": "external", "path": path},
                 "bom_properties": {}, "bodies": [], "occurrences": [], "instance_bodies": [],
             }));
-        let mut origin = json!({"kind": "linked",
+        let mut origin = json!({"kind": "linked", "transform": identity(),
             "document": {"definition": "test:model:definition#linked"}});
         for (key, value) in link.as_object().unwrap() {
             origin[key] = value.clone();
         }
+        origin
+            .as_object_mut()
+            .unwrap()
+            .retain(|_, value| !value.is_null());
         wire["design"]["features"] = json!([{"id": COPY, "name": "Part Copy 1",
             "definition": {"operation": {"kind": "stored", "value": {
                 "tessellations": [], "origin": origin,
@@ -426,8 +481,8 @@ mod tests {
         let (model, _) = project.read("part.par");
         let body = found(&model);
         assert_eq!(body.body, cube().ir.geometry.bodies[0].id.as_str());
-        assert!(!body.placement_stated);
         assert_eq!(body.transform, Transform::identity());
+        assert_eq!(body.mirror, None);
         assert_eq!(*project.reads.borrow(), ["part.par", "source.par"]);
         // Nothing written from it can name the linked file.
         assert_eq!(body.source.source_file, None);
@@ -447,7 +502,7 @@ mod tests {
         ]);
         let (model, _) = project.read("part.par");
         let body = found(&model);
-        assert!(body.placement_stated);
+        assert_eq!(body.mirror, None);
         let placed = body.placed("Copy".to_owned()).unwrap();
         assert_eq!(
             placed.ir.geometry.bodies[0]
@@ -460,6 +515,94 @@ mod tests {
                 [0.0, 0.0, 2.0, -3.0]
             ]
         );
+    }
+
+    #[test]
+    fn a_stated_reflection_is_a_mirror_plane_and_not_a_placement() {
+        let project = Project::new(vec![
+            (
+                "part.par",
+                copied("source.par", json!({"transform": mirrored()})),
+            ),
+            ("source.par", cube()),
+        ]);
+        let (model, _) = project.read("part.par");
+        let body = found(&model);
+        assert_eq!(body.transform, Transform::identity());
+        assert_eq!(
+            body.mirror,
+            Some(MirrorPlane {
+                origin: [15.0, 0.0, 0.0],
+                normal: [1.0, 0.0, 0.0],
+            })
+        );
+    }
+
+    #[test]
+    fn a_copy_with_no_stated_placement_is_never_built_in_place() {
+        for link in [
+            json!({"transform": null}),
+            json!({"transform": null, "scale": 1.0}),
+        ] {
+            let project = Project::new(vec![
+                ("part.par", copied("source.par", link)),
+                ("source.par", cube()),
+            ]);
+            let (model, _) = project.read("part.par");
+            let why = unavailable(&model);
+            assert!(why.contains("whether it is mirrored"), "{why}");
+            assert_eq!(*project.reads.borrow(), ["part.par"]);
+        }
+    }
+
+    #[test]
+    fn a_placement_that_is_neither_rigid_nor_one_mirror_is_refused() {
+        let slid = json!([
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 5.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
+        let stretched = json!([
+            [2.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
+        for (transform, reason) in [(slid, "also turned or moved"), (stretched, "a stretch")] {
+            let project = Project::new(vec![
+                (
+                    "part.par",
+                    copied("source.par", json!({"transform": transform})),
+                ),
+                ("source.par", cube()),
+            ]);
+            let (model, _) = project.read("part.par");
+            let why = unavailable(&model);
+            assert!(why.contains(reason), "{why}");
+        }
+    }
+
+    #[test]
+    fn two_copies_of_one_file_keep_their_own_placements() {
+        const SECOND: &str = "test:design:feature#2";
+        let mut part = copied("source.par", json!({"transform": mirrored()}));
+        let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
+        let mut second = wire["design"]["features"][0].clone();
+        second["id"] = json!(SECOND);
+        second["definition"]["operation"]["value"]["origin"]["transform"] = identity();
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        part.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let project = Project::new(vec![("part.par", part), ("source.par", cube())]);
+        let (model, _) = project.read("part.par");
+        let LinkedCopy::Found(other) = &model.linked_copies[SECOND] else {
+            panic!("the second copy has a body");
+        };
+        assert!(found(&model).mirror.is_some());
+        assert_eq!(other.mirror, None);
+        assert!(Arc::ptr_eq(&found(&model).source, &other.source));
+        assert_eq!(*project.reads.borrow(), ["part.par", "source.par"]);
     }
 
     #[test]

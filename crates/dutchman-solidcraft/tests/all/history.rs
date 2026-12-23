@@ -33847,3 +33847,155 @@ fn a_pattern_of_a_split_new_body_is_refused_by_name() {
         history_line(&report)
     );
 }
+
+/// The example cube reshaped to a block from `x0` to `x1` and 10 mm along Z, whose height along
+/// Y goes from `h0` at `x0` to `h1` at `x1`. With `h0` and `h1` apart it has no mirror plane
+/// square to X.
+fn sloped_block(x0: f64, x1: f64, h0: f64, h1: f64) -> Model {
+    use cadmpeg_ir::geometry::analytic::{LineCurve, PlaneSurface};
+    use cadmpeg_ir::geometry::{
+        CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry,
+    };
+    use cadmpeg_ir::math::{Point3, Vector3};
+    let index = |id: &str| -> usize { id.rsplit('#').next().unwrap().parse().unwrap() };
+    let corner = |i: usize| {
+        let (x, y) = [(x0, 0.0), (x1, 0.0), (x1, h1), (x0, h0)][i % 4];
+        Point3::new(x, y, if i < 4 { 0.0 } else { 10.0 })
+    };
+    let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    for point in &mut ir.geometry.points {
+        let at = corner(index(point.id.as_str()));
+        point.set_position(cadmpeg_ir::units::FinitePoint3::new(at).unwrap());
+    }
+    for edge in &mut ir.geometry.edges {
+        let [a, b] = [edge.start(), edge.end()].map(|v| corner(index(v.unwrap().as_str())));
+        let along = Vector3::new(b.x - a.x, b.y - a.y, b.z - a.z);
+        let length = along.norm();
+        let unit = Vector3::new(along.x / length, along.y / length, along.z / length);
+        // Each edge of the example has the curve of its own number.
+        let curve = ir
+            .geometry
+            .curves
+            .iter_mut()
+            .find(|curve| index(curve.id.as_str()) == index(edge.id.as_str()))
+            .unwrap();
+        curve.geometry = CurveGeometry::Solved(SolvedCurveGeometry::Line(
+            LineCurve::try_new(a, unit).unwrap(),
+        ));
+        edge.carrier =
+            cadmpeg_ir::topology::EdgeCarrier::new(Some(curve.id.clone()), Some([0.0, length]))
+                .unwrap();
+    }
+    let slope = (x1 - x0).hypot(h1 - h0);
+    for surface in &mut ir.geometry.surfaces {
+        let (at, normal) = match surface.id.as_str().rsplit('#').next().unwrap() {
+            "bottom" => (corner(0), [0.0, 0.0, -1.0]),
+            "top" => (corner(4), [0.0, 0.0, 1.0]),
+            "front" => (corner(0), [0.0, -1.0, 0.0]),
+            "right" => (corner(1), [1.0, 0.0, 0.0]),
+            "back" => (corner(3), [(h0 - h1) / slope, (x1 - x0) / slope, 0.0]),
+            "left" => (corner(0), [-1.0, 0.0, 0.0]),
+            other => panic!("an unexpected face {other}"),
+        };
+        let across = if normal[2] == 0.0 {
+            Vector3::new(0.0, 0.0, 1.0)
+        } else {
+            Vector3::new(1.0, 0.0, 0.0)
+        };
+        surface.geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(
+            PlaneSurface::try_new(at, Vector3::new(normal[0], normal[1], normal[2]), across)
+                .unwrap(),
+        ));
+    }
+    Model {
+        ir,
+        ..cube_with_history(10.0, first_profile(), None)
+    }
+}
+
+/// The later cut takes the part below x = 0. Before it, the copied block spans -4 to 6 and is
+/// 700 mm3. Mirrored about x = 3, its high end is cut and 348 mm3 stay. The same block moved
+/// there without a mirror would keep 492 mm3, and the block left in place loses nothing.
+#[test]
+fn solidcraft_cuts_a_mirrored_part_copy_on_the_side_of_its_hand() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let verification = Verification::With(cli.clone());
+    if dutchman_solidcraft::SolidCraftVersion::detected(&verification)
+        < dutchman_solidcraft::SolidCraftVersion::V0_60_0
+    {
+        eprintln!("skipped: a mirrored part copy needs SolidCraft 0.60 or newer");
+        return;
+    }
+    let writer = SolidCraftWriter::new().verification(verification);
+    let source = std::sync::Arc::new(sloped_block(0.0, 10.0, 4.0, 10.0));
+    let corners = [[-9.0, -1.0], [0.0, -1.0], [0.0, 12.0], [-9.0, 12.0]];
+    let sketch = common::sketch_on(
+        1,
+        2,
+        "Cut outline",
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    );
+    let lines = (0..4)
+        .map(|k| common::line(1, k as u32 + 1, corners[k], corners[(k + 1) % 4]))
+        .collect();
+    // The part stores what is left of the mirrored block: x from 0 to 6, 7.6 mm down to 4 mm.
+    let mut model = common::with_design(
+        sloped_block(0.0, 6.0, 7.6, 4.0),
+        vec![
+            common::feature(
+                1,
+                "Part Copy 1",
+                json!({"kind": "stored", "value": {"tessellations": [],
+                    "origin": {"kind": "linked"}, "native_options": {}, "source_settings": {}}}),
+            ),
+            common::feature(
+                2,
+                "Sketch 1",
+                json!({"kind": "sketch", "value": common::sketch_id(1)}),
+            ),
+            common::feature(
+                3,
+                "Cutout 1",
+                common::extrude(1, Some(common::blind(12.0)), common::cut()),
+            ),
+        ],
+        vec![(sketch, lines)],
+        vec![],
+    );
+    let copy = |transform, mirror| {
+        dutchman_core::LinkedCopy::Found(dutchman_core::LinkedBody {
+            body: source.ir.geometry.bodies[0].id.as_str().to_owned(),
+            source: source.clone(),
+            transform,
+            mirror,
+        })
+    };
+    let moved = cadmpeg_ir::transform::Transform::affine([
+        [1.0, 0.0, 0.0, -4.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ])
+    .unwrap();
+    let plane = dutchman_core::MirrorPlane {
+        origin: [3.0, 0.0, 0.0],
+        normal: [1.0, 0.0, 0.0],
+    };
+
+    model
+        .linked_copies
+        .insert(common::feature_id(1), copy(Default::default(), Some(plane)));
+    let (bytes, report) = written_with(&model, &writer);
+    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+    let v = volumes(&cli, &bytes);
+    assert_eq!(v.len(), 1, "the unmirrored body is gone: {v:?}");
+    assert!((v[0] - 348.0).abs() < 1e-3, "{v:?}");
+
+    for wrong in [copy(Default::default(), None), copy(moved, None)] {
+        model.linked_copies.insert(common::feature_id(1), wrong);
+        let (_, report) = written_with(&model, &writer);
+        assert_ne!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+    }
+}

@@ -79,6 +79,52 @@ pub fn rigid(placement: &Placement3x4) -> Result<(Placement3x4, bool), &'static 
     Ok((out, reflected))
 }
 
+/// The plane a placement reflects about, as a point on it and its unit normal, when the
+/// placement is that reflection and nothing else. `None` for any other placement: one that
+/// also turns, slides along the plane or scales is not a mirror image about one plane.
+pub fn mirror_plane(placement: &Placement3x4) -> Option<([f64; 3], [f64; 3])> {
+    const TOLERANCE: f64 = 1e-6;
+    if placement.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
+    // A reflection is I - 2nn', so (I - A) / 2 is nn', and each of its rows is n times one
+    // component of n. The row with the largest component gives n best.
+    let [[a, b, c, x], [d, e, f, y], [g, h, i, z]] = *placement;
+    let (square, row) = [
+        ((1.0 - a) / 2.0, [1.0 - a, -b, -c]),
+        ((1.0 - e) / 2.0, [-d, 1.0 - e, -f]),
+        ((1.0 - i) / 2.0, [-g, -h, 1.0 - i]),
+    ]
+    .into_iter()
+    .max_by(|(one, _), (other, _)| one.total_cmp(other))?;
+    if square <= TOLERANCE {
+        return None;
+    }
+    // Adding zero turns a negative zero into a plain one.
+    let normal = row.map(|v| v / 2.0 / square.sqrt() + 0.0);
+    let [nx, ny, nz] = normal;
+    if (nx * nx + ny * ny + nz * nz - 1.0).abs() > TOLERANCE {
+        return None;
+    }
+    let shift = x * nx + y * ny + z * nz;
+    let reflects = placement
+        .iter()
+        .zip(&IDENTITY)
+        .zip(normal)
+        .all(|((row, unit), n)| {
+            let expected = [
+                unit[0] - 2.0 * n * nx,
+                unit[1] - 2.0 * n * ny,
+                unit[2] - 2.0 * n * nz,
+                shift * n,
+            ];
+            row.iter()
+                .zip(expected)
+                .all(|(value, expected)| (value - expected).abs() <= TOLERANCE)
+        });
+    reflects.then(|| (normal.map(|n| n * shift / 2.0 + 0.0), normal))
+}
+
 /// `outer` after `inner`: a point placed by `inner`, then by `outer`.
 pub fn compose(outer: &Placement3x4, inner: &Placement3x4) -> Placement3x4 {
     let mut out = [[0.0; 4]; 3];
@@ -166,6 +212,53 @@ mod tests {
         let mut shear = IDENTITY;
         shear[0][1] = 1e-4;
         assert_eq!(rigid(&shear), Err("sheared placement"));
+    }
+
+    #[test]
+    fn only_a_pure_reflection_has_a_mirror_plane() {
+        assert_eq!(mirror_plane(&MIRROR_X), Some(([0.0; 3], [1.0, 0.0, 0.0])));
+        // About the plane through (0, 3, 4) facing (0, 0.6, 0.8), 5 mm from the origin.
+        let tilted = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.28, -0.96, 6.0],
+            [0.0, -0.96, -0.28, 8.0],
+        ];
+        let (origin, normal) = mirror_plane(&tilted).unwrap();
+        for (got, want) in origin.iter().zip([0.0, 3.0, 4.0]) {
+            assert!((got - want).abs() < 1e-12, "{origin:?}");
+        }
+        for (got, want) in normal.iter().zip([0.0, 0.6, 0.8]) {
+            assert!((got - want).abs() < 1e-12, "{normal:?}");
+        }
+        let mut slid = MIRROR_X;
+        slid[1][3] = 2.0;
+        let turn = [
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        // Turned about the mirror's own normal: improper, but no plane mirror.
+        let about_normal = [
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+        ];
+        let scaled = MIRROR_X.map(|row| row.map(|v| v * 2.0));
+        let mut stretched = MIRROR_X;
+        stretched[0][0] = -2.0;
+        let mut infinite = MIRROR_X;
+        infinite[0][3] = f64::INFINITY;
+        for other in [
+            IDENTITY,
+            turn,
+            slid,
+            about_normal,
+            scaled,
+            stretched,
+            infinite,
+        ] {
+            assert_eq!(mirror_plane(&other), None, "{other:?}");
+        }
     }
 
     #[test]

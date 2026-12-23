@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-pub use linked_copy::{LinkedBody, LinkedCopy};
+pub use linked_copy::{LinkedBody, LinkedCopy, MirrorPlane};
 
 use crate::locate::Finder;
 #[cfg(test)]

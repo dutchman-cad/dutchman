@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use std::sync::Arc;
 
-use dutchman_core::{LinkedBody, LinkedCopy};
+use dutchman_core::{LinkedBody, LinkedCopy, MirrorPlane};
 
 use super::*;
 use crate::testing::design::{
@@ -52,27 +52,44 @@ fn cube(name: &str) -> Model {
     }
 }
 
-/// The body of a linked file, with no placement stated.
+/// The body of a linked file, copied in place.
 fn linked() -> LinkedCopy {
+    copied(None)
+}
+
+/// The body of a linked file, mirrored about the plane x = `at`.
+fn mirrored(at: f64) -> LinkedCopy {
+    copied(Some(MirrorPlane {
+        origin: [at, 0.0, 0.0],
+        normal: [1.0, 0.0, 0.0],
+    }))
+}
+
+fn copied(mirror: Option<MirrorPlane>) -> LinkedCopy {
     let source = cube("Linked file");
     let body = source.ir.geometry.bodies[0].id.as_str().to_owned();
     LinkedCopy::Found(LinkedBody {
         source: Arc::new(source),
         body,
         transform: Default::default(),
-        placement_stated: false,
+        mirror,
     })
+}
+
+/// The step that copies a body, as feature `n`.
+fn part_copy(n: u32) -> Value {
+    feature(
+        n,
+        &format!("Part Copy {n}"),
+        json!({"kind": "stored", "value": {"tessellations": [], "origin": {"kind": "linked"},
+            "native_options": {}, "source_settings": {}}}),
+    )
 }
 
 /// A part that copies a body, then joins a block to it; `later` steps follow.
 fn part(copy: LinkedCopy, later: Vec<Value>) -> Model {
     let mut features = vec![
-        feature(
-            1,
-            "Part Copy 1",
-            json!({"kind": "stored", "value": {"tessellations": [], "origin": {"kind": "linked"},
-                "native_options": {}, "source_settings": {}}}),
-        ),
+        part_copy(1),
         feature(
             2,
             "Sketch 1",
@@ -105,19 +122,24 @@ fn writer(volume: f64) -> SolidCraftWriter {
 
 /// The feature types of the written timeline, and the report.
 fn convert(model: &Model, writer: &SolidCraftWriter) -> (Vec<String>, Report) {
+    let (features, report) = timeline(model, writer);
+    let kinds = features
+        .iter()
+        .map(|feature| feature["type"].as_str().unwrap().to_owned())
+        .collect();
+    (kinds, report)
+}
+
+/// The features of the written timeline, and the report.
+fn timeline(model: &Model, writer: &SolidCraftWriter) -> (Vec<Value>, Report) {
     let mut bytes = Vec::new();
     let mut report = Report::default();
     writer.write(model, &mut bytes, &mut report).unwrap();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let document: Value =
         serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
-    let kinds = document["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|feature| feature["type"].as_str().unwrap().to_owned())
-        .collect();
-    (kinds, report)
+    let features = document["features"].as_array().unwrap().clone();
+    (features, report)
 }
 
 fn noted(report: &Report) -> Option<&str> {
@@ -147,8 +169,60 @@ fn a_matching_linked_body_keeps_the_later_steps_editable() {
     assert_eq!(outcome.check, Check::Verified, "{report:?}");
     let note = noted(&report).unwrap();
     assert!(note.contains("came from the linked file"), "{note}");
-    assert!(note.contains("does not say where"), "{note}");
+    assert!(!note.contains("Mirror"), "{note}");
     assert!(note.contains("are not followed"), "{note}");
+}
+
+#[test]
+fn a_mirrored_copy_is_imported_mirrored_and_the_first_body_removed() {
+    let (features, report) = timeline(&part(mirrored(15.0), vec![]), &writer(1000.0));
+    let kinds: Vec<_> = features.iter().map(|f| f["type"].clone()).collect();
+    assert_eq!(kinds, ["import", "mirror", "remove", "sketch", "extrude"]);
+    let (import, mirror, remove) = (&features[0], &features[1], &features[2]);
+    assert_eq!(import["name"], "Part Copy 1");
+    assert_eq!(mirror["bodies"], import["body_names"]);
+    assert_eq!(mirror["combine"], false);
+    assert_eq!(mirror["plane"]["plane"]["origin"], json!([15.0, 0.0, 0.0]));
+    assert_ne!(mirror["body_names"], import["body_names"]);
+    assert_eq!(remove["bodies"], import["body_names"]);
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::History, "{report:?}");
+    // All three steps belong to the one part copy of the source.
+    assert_eq!(outcome.features[0].output.ids.len(), 3);
+    assert!(noted(&report).unwrap().contains("a Mirror about the plane"));
+}
+
+#[test]
+fn a_mirrored_copy_for_an_older_solidcraft_is_not_used() {
+    let writer = writer(1000.0).target_version(Some("0.59.0".parse().unwrap()));
+    let why = refused(&part(mirrored(15.0), vec![]), &writer);
+    assert!(why.contains("needs SolidCraft 0.60 or newer"), "{why}");
+}
+
+#[test]
+fn two_copies_with_different_placements_are_two_bodies() {
+    let mut model = part(mirrored(15.0), vec![part_copy(4), part_copy(5)]);
+    model.linked_copies.insert(feature_id(4), mirrored(-20.0));
+    model.linked_copies.insert(feature_id(5), linked());
+    let (features, report) = timeline(&model, &writer(1000.0));
+    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+    let of =
+        |kind: &str| -> Vec<&Value> { features.iter().filter(|f| f["type"] == kind).collect() };
+    let (imports, mirrors, removes) = (of("import"), of("mirror"), of("remove"));
+    assert_eq!((imports.len(), mirrors.len(), removes.len()), (3, 2, 2));
+    let planes: Vec<_> = mirrors
+        .iter()
+        .map(|f| f["plane"]["plane"]["origin"][0].as_f64().unwrap())
+        .collect();
+    assert_eq!(planes, [15.0, -20.0]);
+    let mut names: Vec<_> = imports
+        .iter()
+        .chain(&mirrors)
+        .map(|f| f["body_names"][0].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), 5, "every body has its own name");
 }
 
 #[test]

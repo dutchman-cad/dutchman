@@ -1,7 +1,7 @@
 //! Rebuilding a part on the body it copies from a linked file.
 //!
-//! The linked file may have changed since the copy, and the copy may state no placement. So the
-//! body is only tried: the whole history is rebuilt on it in SolidCraft, and it is kept only
+//! The linked file may have changed since the copy. So the body, placed and mirrored as the copy
+//! states, is only tried: the whole history is rebuilt on it in SolidCraft, and it is kept only
 //! when the final solid matches the one the part's own file stores.
 
 use dutchman_core::{LinkedCopy, Loss, Model, Progress, Report, Severity};
@@ -97,12 +97,12 @@ impl SolidCraftWriter {
                 )));
             }
         }
-        let assumed = model
+        let mirrored = model
             .linked_copies
             .values()
-            .any(|copy| matches!(copy, LinkedCopy::Found(body) if !body.placement_stated));
-        let placement = if assumed {
-            " The part does not say where the copy was placed, so the body was kept where the linked file has it."
+            .any(|copy| matches!(copy, LinkedCopy::Found(body) if body.mirror.is_some()));
+        let placement = if mirrored {
+            " A mirrored copy is written as the linked body, a Mirror about the plane the copy states, and a Remove of the body it mirrors."
         } else {
             ""
         };

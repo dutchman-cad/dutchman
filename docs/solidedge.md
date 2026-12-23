@@ -88,17 +88,24 @@ the linked file the way it looks for the parts of an assembly: beside the part f
 stored path and in the search folders. The body found there becomes an Import named after the
 copy, and the later features rebuild on it.
 
+A mirrored copy is written as three steps: the Import of the linked body, a Mirror about the
+plane the copy states, and a Remove of the unmirrored body, because a SolidCraft Mirror keeps the
+body it mirrors. Two copies of one file with different placements are two bodies.
+
 The body is used only when all of these hold:
 
 - The linked file is a Solid Edge part or sheet-metal part with one solid body, or the link names
   the body.
+- The part states where the copy goes, even when that is the place it has in the linked file.
+  Without that, the body is never kept in place, because the copy could be mirrored. A mirrored
+  copy that is also moved or turned is not supported yet.
 - Every later feature converts.
 - SolidCraft (0.40 or newer) confirms that the rebuilt part matches the one stored in the file.
+  A mirrored copy needs SolidCraft 0.60 or newer.
 
-A stated placement and scale of the copy are applied; when the file states neither, the body
-stays where the linked file has it. A link that no longer updates is not a reason to refuse.
-The Info code `history/linked-body` says that the first body came from the linked file and that
-later edits of that file are not followed.
+A stated scale is applied before the placement or the mirror. A link that no longer updates is
+not a reason to refuse. The Info code `history/linked-body` says that the first body came from
+the linked file and that later edits of that file are not followed.
 
 Otherwise the result stays as it is without the linked file, and the copy's reason in the history
 report says why: for example, the file was not found, it holds several bodies, or it changed

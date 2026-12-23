@@ -388,7 +388,8 @@ fn linked<'a>(
     })
 }
 
-/// Imports the body of a linked file as the body part copy `id` starts from.
+/// Imports the body of a linked file as the body part copy `id` starts from. A mirrored copy
+/// is the imported body, its mirror about the stated plane, and the removal of the first.
 fn import_linked(
     feature: &Value,
     id: &str,
@@ -410,20 +411,31 @@ fn import_linked(
         ));
     }
     let body = unique_name(None, ctx);
+    let import = |body: &str| {
+        json!({
+            "id": number,
+            "name": name,
+            "type": "import",
+            "suppressed": false,
+            "file": format!("{name}.step"),
+            "step": "",
+            STEP: text,
+            "body_names": [body],
+        })
+    };
+    let mapped = if let Some(plane) = &linked.mirror {
+        let unmirrored = unique_name(Some(&format!("Linked body {number}")), ctx);
+        let [mirror, remove] =
+            super::modify::replace_with_mirror(&name, ctx, &unmirrored, &body, plane)?;
+        ctx.extra.extend([import(&unmirrored), mirror]);
+        remove
+    } else {
+        import(&body)
+    };
     // Body ids of two files can be the same, so this one never passes for a body of the part.
-    ctx.named_bodies
-        .push((format!("linked-copy:{id}"), body.clone()));
+    ctx.named_bodies.push((format!("linked-copy:{id}"), body));
     ctx.builds = true;
-    Ok(json!({
-        "id": number,
-        "name": name,
-        "type": "import",
-        "suppressed": false,
-        "file": format!("{name}.step"),
-        "step": "",
-        STEP: text,
-        "body_names": [body],
-    }))
+    Ok(mapped)
 }
 
 /// Imports a base feature's own body, `nest`, in place of the design's final body `body`.
