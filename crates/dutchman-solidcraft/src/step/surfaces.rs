@@ -194,6 +194,51 @@ pub(crate) fn bare_items(text: &str) -> BTreeSet<u64> {
         .collect()
 }
 
+/// Records that carry a shape without being a solid or a surface model of [`items`].
+const OTHER_GEOMETRY: [&str; 10] = [
+    "TESSELLATED_",
+    "TRIANGULATED_",
+    "COMPLEX_TRIANGULATED",
+    "CUBIC_BEZIER_TRIANGULATED",
+    "FACE_BASED_SURFACE_MODEL",
+    "GEOMETRIC_SET",
+    "GEOMETRIC_CURVE_SET",
+    "EDGE_BASED_WIREFRAME_MODEL",
+    "SHELL_BASED_WIREFRAME_MODEL",
+    "MAPPED_ITEM",
+];
+
+/// Whether `text` may hold a shape: an item, another kind of geometry, or anything but
+/// placements listed by a shape representation. In doubt it does.
+pub(crate) fn holds_geometry(text: &str) -> bool {
+    let Some(step) = parse(text) else {
+        return true;
+    };
+    let places = |id: &u64| {
+        step.records.get(id).is_some_and(|record| {
+            ["AXIS2_PLACEMENT_3D", "CARTESIAN_POINT", "DIRECTION"].contains(&record.kind())
+        })
+    };
+    step.records.values().any(|record| {
+        let kind = record.kind();
+        if record.is_item() || OTHER_GEOMETRY.iter().any(|other| kind.starts_with(other)) {
+            return true;
+        }
+        // A complex instance has no one kind.
+        if kind.is_empty() {
+            return record.text.contains("SHAPE_REPRESENTATION(");
+        }
+        if !kind.ends_with("SHAPE_REPRESENTATION") {
+            return false;
+        }
+        // The last reference is the context, not an item.
+        let listed = record.refs();
+        listed
+            .split_last()
+            .is_some_and(|(_, items)| !items.iter().all(places))
+    })
+}
+
 /// The inside of the first string of `definition`.
 fn quoted(definition: &str) -> Option<Range<usize>> {
     let start = definition.find('\'')?.checked_add(1)?;
@@ -396,6 +441,24 @@ mod tests {
 ENDSEC;END",
         );
         assert_eq!(bare_items(&text), BTreeSet::from([31, 32]));
+    }
+
+    #[test]
+    fn tessellated_surface_and_curve_geometry_count_as_geometry() {
+        let empty = "DATA;#1=AXIS2_PLACEMENT_3D('',#2,$,$);\
+#3=SHAPE_REPRESENTATION('',(#1),#9);ENDSEC;";
+        assert!(!holds_geometry(empty));
+        for other in [
+            "#4=TESSELLATED_SOLID('',(#5),$);",
+            "#4=FACE_BASED_SURFACE_MODEL('',(#5));",
+            "#4=GEOMETRIC_CURVE_SET('',(#5));",
+            "#4=SHAPE_REPRESENTATION('',(#1,#5),#9);",
+        ] {
+            assert!(
+                holds_geometry(&empty.replace("ENDSEC", &format!("{other}ENDSEC"))),
+                "{other}"
+            );
+        }
     }
 
     #[test]

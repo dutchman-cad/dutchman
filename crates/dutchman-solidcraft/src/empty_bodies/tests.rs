@@ -444,3 +444,139 @@ fn solidcraft_shows_every_face_of_the_rewritten_body() {
     assert!(!any_suspect(&after), "{after}");
     assert_eq!(after["bodies"][0]["faces"], 3, "{after}");
 }
+
+/// A cube, a one-face solid and a faceless one in one import, and a part that is only faceless.
+fn assembly_with_empty_bodies() -> Vec<u8> {
+    let text = two_solids(true);
+    let data = text.rfind("ENDSEC;").unwrap();
+    let three = format!(
+        "{}#900003 = CLOSED_SHELL('',());\n#900004 = MANIFOLD_SOLID_BREP('Gap',#900003);\n{}",
+        &text[..data],
+        &text[data..]
+    );
+    let empty = "ISO-10303-21;\nDATA;\n#1 = CLOSED_SHELL('',());\n\
+#2 = MANIFOLD_SOLID_BREP('Lid',#1);\nENDSEC;\nEND-ISO-10303-21;\n";
+    let mut container = Container::empty();
+    let first = container.add_step(three.as_bytes()).unwrap();
+    let second = container.add_step(empty.as_bytes()).unwrap();
+    let import = |id: u64, component: u64, blob: &str, names: Value| {
+        json!({"id": id, "type": "import", "name": "Part", "component": component,
+            "file": "part.step", "step": "", "step_blob": blob, "body_names": names,
+            "suppressed": false})
+    };
+    container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "Box", "units": "mm", "next_id": 20,
+            "params": [],
+            "components": [{"id": 1, "name": "Base", "parent": 0},
+                {"id": 2, "name": "Cover", "parent": 0}],
+            "features": [
+                import(3, 1, &first, json!(["Cube", "Shim", "Gap"])),
+                {"id": 4, "type": "combine", "name": "One", "component": 1, "target": "Gap",
+                    "tools": ["Cube", "Shim"]},
+                {"id": 5, "type": "combine", "name": "Two", "component": 1, "target": "Cube",
+                    "tools": ["Gap"]},
+                import(6, 2, &second, json!(["Lid"]))],
+            "timeline_groups": [{"id": 7, "name": "Cover", "features": [6], "parent": null}],
+            "appearances": {"bodies": {"Gap": "red", "Lid": "blue"},
+                "faces": [{"body": "Lid"}, {"body": "Cube"}]},
+            "visibility": {"hidden_bodies": ["Cover:1/Lid", "Cube"]}}),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_left_out_body_is_taken_out_of_everything_that_names_it() {
+    let (written, report) = without_solidcraft(&assembly_with_empty_bodies());
+    let (doc, items) = design_of(&written.unwrap());
+    assert_eq!(items.len(), 2);
+    let ids: Vec<u64> = rows(&doc, "features")
+        .filter_map(|feature| feature["id"].as_u64())
+        .collect();
+    assert_eq!(ids, [3, 4]);
+    assert_eq!(doc["features"][0]["body_names"], json!(["Cube", "Shim"]));
+    assert_eq!(doc["features"][1]["target"], "Cube");
+    assert_eq!(doc["features"][1]["tools"], json!(["Shim"]));
+    assert_eq!(doc["timeline_groups"], json!([]));
+    assert_eq!(doc["appearances"]["bodies"], json!({"Cube": "red"}));
+    assert_eq!(doc["appearances"]["faces"], json!([{"body": "Cube"}]));
+    assert_eq!(doc["visibility"]["hidden_bodies"], json!(["Cube"]));
+    assert_eq!(coded(&report, "geometry/empty-body-left-out").len(), 2);
+}
+
+#[test]
+fn an_import_with_other_geometry_is_kept_and_its_empty_solid_named() {
+    for other in [
+        "#3 = TESSELLATED_SOLID('',(#9),$);",
+        "#3 = FACE_BASED_SURFACE_MODEL('',(#9));",
+        "#3 = GEOMETRIC_CURVE_SET('',(#9));",
+    ] {
+        let text = format!(
+            "ISO-10303-21;\nDATA;\n#1 = CLOSED_SHELL('',());\n\
+#2 = MANIFOLD_SOLID_BREP('Shim',#1);\n{other}\nENDSEC;\nEND-ISO-10303-21;\n"
+        );
+        let (written, report) = without_solidcraft(&design_importing(&text));
+        let (doc, items) = design_of(&written.unwrap());
+        assert!(items.is_empty());
+        assert_eq!(rows(&doc, "features").count(), 1, "{other}");
+        assert_eq!(coded(&report, "geometry/empty-body-left-out").len(), 1);
+    }
+}
+
+#[test]
+fn sketches_alone_do_not_make_up_for_an_empty_solid() {
+    let text = "ISO-10303-21;\nDATA;\n#1 = CLOSED_SHELL('',());\n\
+#2 = MANIFOLD_SOLID_BREP('Shim',#1);\nENDSEC;\nEND-ISO-10303-21;\n";
+    let container = Container::new(text.as_bytes()).unwrap();
+    let blob = container.step_blob().to_owned();
+    let design = container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "Parts", "units": "mm", "next_id": 3,
+            "params": [], "features": [{"id": 1, "type": "import", "name": "Parts",
+            "file": "parts.step", "step": "", "step_blob": blob, "suppressed": false},
+            {"id": 2, "type": "sketch", "name": "Profile"}]}),
+        )
+        .unwrap();
+    assert!(without_solidcraft(&design).0.is_err());
+}
+
+#[test]
+fn only_the_imports_that_may_hold_a_suspect_are_searched() {
+    let imports = [
+        (BTreeSet::from(["Good".to_owned()]), false),
+        (BTreeSet::from(["Odd".to_owned()]), false),
+        (BTreeSet::new(), true),
+    ];
+    let unmeasured = [("Odd (2)".to_owned(), false)];
+    assert_eq!(candidates(&imports, &unmeasured), [1, 2]);
+    // A proven empty body that no import names may be in any of them.
+    let lost = [("Elsewhere".to_owned(), true)];
+    assert_eq!(candidates(&imports, &lost), [2, 0, 1]);
+}
+
+#[test]
+fn a_search_that_stops_early_is_said() {
+    let stub = empty_solids(Shape::Shows);
+    let filled = fill(&stub, Duration::ZERO, &imported_cube(true)).unwrap();
+    let mut report = Report::default();
+    filled.report(&mut report);
+    assert_eq!(
+        coded(&report, "geometry/empty-body-search-stopped").len(),
+        1
+    );
+}
+
+#[test]
+fn a_body_is_recorded_though_another_part_already_is() {
+    let filled = drop_bare(&design_importing(&two_solids(false))).unwrap();
+    let mut report = Report::default();
+    report.record_missing_geometry(MissingGeometry {
+        name: "Another part".to_owned(),
+        faces: 4,
+        faces_missing: 1,
+        ..MissingGeometry::default()
+    });
+    filled.record_missing(&mut report);
+    filled.record_missing(&mut report);
+    assert_eq!(report.missing_geometry().count(), 2);
+}

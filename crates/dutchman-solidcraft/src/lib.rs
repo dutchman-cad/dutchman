@@ -3133,6 +3133,7 @@ impl SolidCraftWriter {
             // Each part is placed any number of times, so only SolidCraft's own warnings count.
             let expected = verify::Expected {
                 sheets: placed_sheets(assembly, 0),
+                surfaced: empty_bodies::surfaced(report),
                 ..verify::Expected::default()
             };
             let opened = self.check_geometry(

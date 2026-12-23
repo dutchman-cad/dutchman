@@ -111,7 +111,7 @@ impl SolidCraftWriter {
                     filled_empty = true;
                     if let Some(filled) = crate::empty_bodies::fill(cli.as_ref(), budget, &bytes) {
                         filled.report(report);
-                        if record && report.missing_geometry().next().is_none() {
+                        if record {
                             filled.record_missing(report);
                         }
                         if let Some(rewritten) = filled.bytes {

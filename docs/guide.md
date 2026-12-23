@@ -495,7 +495,7 @@ show nothing as surfaces either is left out and named. A body SolidCraft only ca
 never taken away: a solid stays as written and is named, and a surface model is written face by
 face only when that shows more of it. These need SolidCraft to check the design. Without it, only
 a solid or surface body whose written STEP holds no face at all is left out and named. When
-leaving bodies out leaves a design with no features, the file is refused instead of written
+leaving bodies out leaves a design with nothing that has a shape (at most sketches), the file is refused instead of written
 empty. In each case the report or the message says what to do: export STEP from the source
 program and convert that.
 Doctor includes these findings and the assembly's placement counts.

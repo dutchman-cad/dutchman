@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::time::Duration;
 
-use dutchman_core::{Error, MissingGeometry, Report, Severity, Stage};
+use dutchman_core::{Error, FeatureStatus, MissingGeometry, OutputMatch, Report, Severity, Stage};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -27,6 +27,7 @@ const MAX_IMPORTS: usize = 64;
 const NO_SIZE: f64 = 1e-9;
 
 const LEFT_OUT: &str = "geometry/empty-body-left-out";
+const SURFACED: &str = "geometry/empty-body-surfaces";
 
 const EXPORT_STEP: &str = "export STEP from the source program and convert that";
 
@@ -149,6 +150,10 @@ struct Body {
     shown: Option<u64>,
     left_out: bool,
     solid: bool,
+    /// The component of its import.
+    component: Option<u64>,
+    /// The names a missing-geometry record of its part may go by.
+    parts: Vec<String>,
 }
 
 /// What became of a design that lists suspect bodies.
@@ -156,8 +161,14 @@ pub(crate) struct Filled {
     /// The rewritten design; `None` when it stays exactly as written.
     pub bytes: Option<Vec<u8>>,
     bodies: Vec<Body>,
-    /// The bodies of the result that SolidCraft can't measure or place.
+    /// The bodies of the result that SolidCraft can't measure.
     unmeasured: Vec<String>,
+    /// The bodies of the result that it measures as a point or a line, or without faces.
+    shapeless: Vec<String>,
+    /// The features taken out of the design.
+    removed: BTreeSet<u64>,
+    /// The imports the search stopped before looking at.
+    unsearched: usize,
 }
 
 impl Filled {
@@ -203,7 +214,7 @@ impl Filled {
                 say(
                     Severity::Degraded,
                     name,
-                    "geometry/empty-body-surfaces",
+                    SURFACED,
                     format!(
                         "SolidCraft showed no geometry for body \"{name}\", so its faces are written as separate open surfaces, not a solid{shown}. For the solid, {EXPORT_STEP}"
                     ),
@@ -220,12 +231,75 @@ impl Filled {
                 ),
             );
         }
+        for name in &self.shapeless {
+            say(
+                Severity::Degraded,
+                name,
+                "geometry/body-without-shape",
+                format!(
+                    "SolidCraft shows body \"{name}\" only as a point or a line, or without faces; it is kept as written. If it should be a solid or a surface, {EXPORT_STEP}"
+                ),
+            );
+        }
+        if self.unsearched > 0 {
+            say(
+                Severity::Degraded,
+                "geometry",
+                "geometry/empty-body-search-stopped",
+                format!(
+                    "the search for bodies without geometry stopped early, with {} imports not looked at, so one of them may be written without geometry. To be sure, {EXPORT_STEP}",
+                    self.unsearched
+                ),
+            );
+        }
+        // As when a feature fails to rebuild: nothing links to what was taken out.
+        if let Some(outcome) = report.outcome_mut() {
+            for feature in &mut outcome.features {
+                if feature
+                    .output
+                    .ids
+                    .iter()
+                    .any(|id| self.removed.contains(id))
+                {
+                    feature.output.ids.retain(|id| !self.removed.contains(id));
+                    if feature.output.ids.is_empty() {
+                        feature.status = FeatureStatus::Blocked;
+                        feature.reason = Some("its body has no geometry to write".to_owned());
+                        feature.output.method = OutputMatch::NoOutput;
+                    }
+                }
+            }
+        }
     }
 
     /// Records each rewritten body as missing geometry, for a path on which nothing else
-    /// measures the written design against its source.
+    /// measures the written design against its source. A part already recorded is not counted
+    /// twice.
     pub(crate) fn record_missing(&self, report: &mut Report) {
         for body in &self.bodies {
+            let part = report
+                .missing_geometry()
+                .find(|known| body.parts.contains(&known.name))
+                .cloned();
+            if let Some(mut part) = part {
+                let of_part = |left_out: bool| {
+                    self.bodies
+                        .iter()
+                        .filter(|other| other.parts == body.parts && other.left_out == left_out)
+                        .filter(|other| left_out || other.solid)
+                        .count() as u64
+                };
+                part.bodies_missing = part.bodies_missing.max(of_part(true));
+                part.open_solids = part.open_solids.max(of_part(false));
+                report.record_missing_geometry(part);
+                continue;
+            }
+            if report
+                .missing_geometry()
+                .any(|known| known.name == body.name)
+            {
+                continue;
+            }
             let missing = if body.left_out {
                 body.faces
             } else {
@@ -244,6 +318,15 @@ impl Filled {
             });
         }
     }
+}
+
+/// The bodies the report says are written as surfaces.
+pub(crate) fn surfaced(report: &Report) -> usize {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(SURFACED))
+        .count()
 }
 
 fn measure(
@@ -285,6 +368,8 @@ struct Probe {
     items: BTreeMap<u64, Seen>,
     /// The import's warnings and errors.
     notes: Vec<String>,
+    /// Whether SolidCraft made a body of something that is no item.
+    other: bool,
 }
 
 impl Probe {
@@ -325,6 +410,7 @@ fn probe(
         .ok()?;
     let result = measure(cli, timeout, &design, "empty-body")?;
     let mut items: BTreeMap<u64, Seen> = BTreeMap::new();
+    let mut other = false;
     for body in rows(&result, "bodies") {
         let id = body
             .get("name")
@@ -338,6 +424,8 @@ fn probe(
                 .entry(id)
                 .and_modify(|known| *known = known.and(found))
                 .or_insert(found);
+        } else {
+            other = true;
         }
     }
     let notes = rows(&result, "timeline")
@@ -345,7 +433,11 @@ fn probe(
         .filter_map(|note| note.and_then(Value::as_str))
         .map(str::to_owned)
         .collect();
-    Some(Probe { items, notes })
+    Some(Probe {
+        items,
+        notes,
+        other,
+    })
 }
 
 /// The imports of `doc` that are not suppressed: where each is, its id, and its STEP.
@@ -413,7 +505,7 @@ fn replace_step(
     written: String,
     blobs: &mut BTreeMap<String, Vec<u8>>,
 ) {
-    let kept = body_names(feature, items).map(|names| {
+    let kept: Option<Vec<Value>> = body_names(feature, items).map(|names| {
         names
             .iter()
             .zip(items)
@@ -421,8 +513,14 @@ fn replace_step(
             .map(|(name, _)| name.clone())
             .collect()
     });
-    if let Some(kept) = kept {
-        feature.insert("body_names".to_owned(), Value::Array(kept));
+    match kept {
+        Some(kept) if kept.is_empty() => {
+            feature.remove("body_names");
+        }
+        Some(kept) => {
+            feature.insert("body_names".to_owned(), Value::Array(kept));
+        }
+        None => {}
     }
     let digest: String = Sha256::digest(written.as_bytes())
         .iter()
@@ -431,6 +529,159 @@ fn replace_step(
     let path = format!("blobs/{digest}.step");
     feature.insert("step_blob".to_owned(), Value::String(path.clone()));
     blobs.insert(path, written.into_bytes());
+}
+
+/// The names a missing-geometry record of the part of `component` may go by.
+fn part_names(doc: &Value, component: Option<u64>) -> Vec<String> {
+    let of_component = rows(doc, "components")
+        .find(|row| row.get("id").and_then(Value::as_u64) == component)
+        .and_then(|row| row.get("name")?.as_str());
+    // A design of one part may be recorded by its own name.
+    let of_design = (rows(doc, "components").count() <= 1)
+        .then(|| doc.get("name")?.as_str())
+        .flatten();
+    of_component
+        .into_iter()
+        .chain(of_design)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Takes each left-out body out of everything that names it: joins, looks and hidden bodies.
+/// A join that loses its target goes on with its first tool; one left without a tool goes.
+fn forget_bodies(doc: &mut Value, bodies: &[Body], removed: &mut BTreeSet<u64>) {
+    // A name some import still lists is another body's too.
+    let kept: BTreeSet<String> = rows(doc, "features")
+        .flat_map(|feature| rows(feature, "body_names"))
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect();
+    let gone: Vec<(Option<u64>, &str)> = bodies
+        .iter()
+        .filter(|body| body.left_out && !kept.contains(&body.name))
+        .map(|body| (body.component, body.name.as_str()))
+        .collect();
+    if gone.is_empty() {
+        return;
+    }
+    let is_gone = |name: &str| gone.iter().any(|(_, gone)| *gone == name);
+    let mut promoted = Vec::new();
+    if let Some(features) = doc.get_mut("features").and_then(Value::as_array_mut) {
+        features.retain_mut(|feature| {
+            if feature.get("type").and_then(Value::as_str) != Some("combine") {
+                return true;
+            }
+            let component = feature.get("component").and_then(Value::as_u64);
+            let out = |name: &Value| {
+                name.as_str()
+                    .is_some_and(|name| gone.contains(&(component, name)))
+            };
+            let id = feature.get("id").and_then(Value::as_u64);
+            let Some(fields) = feature.as_object_mut() else {
+                return true;
+            };
+            let target_gone = fields.get("target").is_some_and(out);
+            let mut tools: Vec<Value> = fields
+                .get("tools")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let before = tools.len();
+            tools.retain(|tool| !out(tool));
+            if !target_gone && tools.len() == before {
+                return true;
+            }
+            if target_gone && !tools.is_empty() {
+                let target = tools.remove(0);
+                if let Some((old, new)) = fields
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .zip(target.as_str())
+                {
+                    promoted.push((old.to_owned(), new.to_owned()));
+                }
+                fields.insert("target".to_owned(), target);
+            }
+            if tools.is_empty() {
+                removed.extend(id);
+                return false;
+            }
+            fields.insert("tools".to_owned(), Value::Array(tools));
+            true
+        });
+    }
+    if let Some(appearances) = doc.get_mut("appearances") {
+        if let Some(looks) = appearances.get_mut("bodies").and_then(Value::as_object_mut) {
+            // The joined body keeps the look its target had.
+            for (old, new) in promoted {
+                if let Some(look) = looks.get(&old).cloned() {
+                    looks.insert(new, look);
+                }
+            }
+            looks.retain(|name, _| !is_gone(name));
+        }
+        if let Some(faces) = appearances.get_mut("faces").and_then(Value::as_array_mut) {
+            faces.retain(|face| {
+                !face
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_gone)
+            });
+        }
+    }
+    if let Some(hidden) = doc
+        .pointer_mut("/visibility/hidden_bodies")
+        .and_then(Value::as_array_mut)
+    {
+        // An assembly names them by their path of occurrences.
+        hidden.retain(|entry| {
+            !entry.as_str().is_some_and(|entry| {
+                is_gone(entry) || entry.rsplit('/').next().is_some_and(is_gone)
+            })
+        });
+    }
+}
+
+/// A name without the number SolidCraft gives a repeated one, as in "Body (2)".
+fn unnumbered(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+        .filter(|(_, number)| number.parse::<u32>().is_ok())
+        .map_or(name, |(stem, _)| stem)
+}
+
+/// Which imports to open alone, the likeliest first: those holding a suspect body by name,
+/// then those SolidCraft warns of. The others follow only when a body that is proven empty is
+/// in none of them by name, so a body that only can't be measured costs no search of good
+/// imports. `imports` gives each one's body names and whether it is warned of.
+fn candidates(imports: &[(BTreeSet<String>, bool)], suspects: &[(String, bool)]) -> Vec<usize> {
+    let holds = |names: &BTreeSet<String>, suspect: &str| {
+        names.contains(suspect) || names.contains(unnumbered(suspect))
+    };
+    let mut ranked: Vec<(u8, usize)> = imports
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (names, warned))| {
+            let held = suspects.iter().any(|(name, _)| holds(names, name));
+            match (held, warned) {
+                (true, true) => Some((0, at)),
+                (true, false) => Some((1, at)),
+                (false, true) => Some((2, at)),
+                (false, false) => None,
+            }
+        })
+        .collect();
+    let lost = suspects
+        .iter()
+        .any(|(name, proven)| *proven && !imports.iter().any(|(names, _)| holds(names, name)));
+    if lost || imports.len() == 1 {
+        for at in 0..imports.len() {
+            if !ranked.iter().any(|(_, found)| *found == at) {
+                ranked.push((3, at));
+            }
+        }
+    }
+    ranked.sort_unstable();
+    ranked.into_iter().map(|(_, at)| at).collect()
 }
 
 /// Takes the features `removed` out of `doc` and its timeline groups.
@@ -471,6 +722,10 @@ pub(crate) fn drop_bare(design: &[u8]) -> Option<Filled> {
         else {
             continue;
         };
+        let component = doc
+            .pointer(&format!("/features/{at}/component"))
+            .and_then(Value::as_u64);
+        let parts = part_names(&doc, component);
         let feature = doc
             .get_mut("features")?
             .as_array_mut()?
@@ -484,10 +739,12 @@ pub(crate) fn drop_bare(design: &[u8]) -> Option<Filled> {
                     shown: None,
                     left_out: true,
                     solid: item.solid,
+                    component,
+                    parts: parts.clone(),
                 });
             }
         }
-        if items.iter().all(|item| bare.contains(&item.id)) {
+        if items.iter().all(|item| bare.contains(&item.id)) && !step::holds_geometry(&written) {
             removed_features.insert(id);
         } else {
             replace_step(feature, &items, &bare, written, &mut blobs);
@@ -496,15 +753,20 @@ pub(crate) fn drop_bare(design: &[u8]) -> Option<Filled> {
     if found.is_empty() {
         return None;
     }
+    forget_bodies(&mut doc, &found, &mut removed_features);
     drop_features(&mut doc, &removed_features)?;
     Some(Filled {
         bytes: Some(crate::opening::replace_document(archive, &doc, &blobs).ok()?),
         bodies: found,
         unmeasured: Vec::new(),
+        shapeless: Vec::new(),
+        removed: removed_features,
+        unsearched: 0,
     })
 }
 
-/// Refuses a design that has no feature left once its bodies without geometry are left out.
+/// Refuses a design that has nothing with a shape left, only sketches at most, once its bodies
+/// without geometry are left out.
 pub(crate) fn nothing_left(design: &[u8], report: &Report) -> Result<(), Error> {
     let names: Vec<String> = report
         .losses()
@@ -520,7 +782,8 @@ pub(crate) fn nothing_left(design: &[u8], report: &Report) -> Result<(), Error> 
         .and_then(|mut archive| {
             let doc: Value =
                 serde_json::from_reader(archive.by_name("document.json").ok()?).ok()?;
-            let empty = rows(&doc, "features").next().is_none();
+            let empty = !rows(&doc, "features")
+                .any(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"));
             Some(empty)
         });
     if empty != Some(true) {
@@ -547,8 +810,7 @@ pub(crate) fn fill(
     let started = dutchman_core::time::Instant::now();
     let mut archive = zip::ZipArchive::new(Cursor::new(design)).ok()?;
     let mut doc: Value = serde_json::from_reader(archive.by_name("document.json").ok()?).ok()?;
-    let imports = imports(&doc);
-    // SolidCraft says on an import what it could not make of it; without that, look at all.
+    // SolidCraft says on an import what it could not make of it.
     let warned: BTreeSet<u64> = rows(&result, "timeline")
         .filter(|row| {
             row.get("warning")
@@ -557,17 +819,51 @@ pub(crate) fn fill(
         })
         .filter_map(|row| row.get("id")?.as_u64())
         .collect();
-    let any_warned = imports.iter().any(|(_, id, _)| warned.contains(id));
+    let suspects: Vec<(String, bool)> = rows(&result, "bodies")
+        .map(|body| (body, Seen::of(body)))
+        .filter(|(_, seen)| seen.suspect())
+        .filter_map(|(body, seen)| {
+            Some((body.get("name")?.as_str()?.to_owned(), seen.proven_empty()))
+        })
+        .collect();
+    let imports = imports(&doc);
+    let held: Vec<(BTreeSet<String>, bool)> = imports
+        .iter()
+        .map(|(at, id, path)| {
+            let listed = doc
+                .pointer(&format!("/features/{at}/body_names"))
+                .and_then(Value::as_array);
+            let names = match listed {
+                Some(listed) => listed
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect(),
+                None => step_text(&mut archive, path)
+                    .and_then(|text| step::items(&text))
+                    .into_iter()
+                    .flatten()
+                    .map(|item| item.name)
+                    .collect(),
+            };
+            (names, warned.contains(id))
+        })
+        .collect();
+    let order = candidates(&held, &suspects);
+    let mut unsearched = order.len().saturating_sub(MAX_IMPORTS);
 
     let mut blobs = BTreeMap::new();
     let mut found = Vec::new();
     let mut removed_features = BTreeSet::new();
-    for (at, id, path) in imports
-        .into_iter()
-        .filter(|(_, id, _)| !any_warned || warned.contains(id))
+    let searching = order.len().min(MAX_IMPORTS);
+    for (looked_at, (at, id, path)) in order
+        .iter()
+        .filter_map(|at| imports.get(*at).cloned())
         .take(MAX_IMPORTS)
+        .enumerate()
     {
-        if started.elapsed() >= timeout {
+        let left = timeout.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            unsearched = unsearched.saturating_add(searching.saturating_sub(looked_at));
             break;
         }
         let Some(text) = step_text(&mut archive, &path) else {
@@ -578,7 +874,7 @@ pub(crate) fn fill(
         };
         let none = BTreeSet::new();
         let Some(first) = step::restate_items(&text, &none, &none, true)
-            .and_then(|marked| probe(cli, timeout, &doc, &marked))
+            .and_then(|marked| probe(cli, left, &doc, &marked))
         else {
             continue;
         };
@@ -601,7 +897,7 @@ pub(crate) fn fill(
             None
         } else {
             let Some(second) = step::restate_items(&text, &tried, &none, true)
-                .and_then(|marked| probe(cli, timeout, &doc, &marked))
+                .and_then(|marked| probe(cli, left, &doc, &marked))
             else {
                 continue;
             };
@@ -637,6 +933,10 @@ pub(crate) fn fill(
             continue;
         };
 
+        let component = doc
+            .pointer(&format!("/features/{at}/component"))
+            .and_then(Value::as_u64);
+        let parts = part_names(&doc, component);
         let feature = doc
             .get_mut("features")?
             .as_array_mut()?
@@ -652,9 +952,14 @@ pub(crate) fn fill(
                 shown: shown.get(&item.id).copied().flatten(),
                 left_out: remove.contains(&item.id),
                 solid: item.solid,
+                component,
+                parts: parts.clone(),
             });
         }
-        if items.iter().all(|item| remove.contains(&item.id)) {
+        if items.iter().all(|item| remove.contains(&item.id))
+            && !first.other
+            && !step::holds_geometry(&written)
+        {
             removed_features.insert(id);
             continue;
         }
@@ -663,6 +968,7 @@ pub(crate) fn fill(
     let bytes = if found.is_empty() {
         None
     } else {
+        forget_bodies(&mut doc, &found, &mut removed_features);
         drop_features(&mut doc, &removed_features)?;
         Some(crate::opening::replace_document(archive, &doc, &blobs).ok()?)
     };
@@ -670,21 +976,25 @@ pub(crate) fn fill(
         Some(bytes) => measure(cli, timeout, bytes, "opening"),
         None => Some(result),
     };
-    let unmeasured = last
-        .iter()
-        .flat_map(|result| rows(result, "bodies"))
-        .filter(|body| Seen::of(body).suspect())
-        .map(|body| {
-            body.get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("Body")
-                .to_owned()
-        })
-        .collect();
+    let (mut unmeasured, mut shapeless) = (Vec::new(), Vec::new());
+    for body in last.iter().flat_map(|result| rows(result, "bodies")) {
+        let seen = Seen::of(body);
+        if seen.suspect() {
+            let name = body.get("name").and_then(Value::as_str).unwrap_or("Body");
+            if seen.unmeasured {
+                unmeasured.push(name.to_owned());
+            } else {
+                shapeless.push(name.to_owned());
+            }
+        }
+    }
     Some(Filled {
         bytes,
         bodies: found,
         unmeasured,
+        shapeless,
+        removed: removed_features,
+        unsearched,
     })
 }
 
