@@ -569,7 +569,7 @@ mod tests {
         wire["native"]["fcstd"] = json!({"objects": [{
             "id": "test:source:object#body", "name": "Standalone"
         }]});
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let (selected, _) = select(&model, "Standalone").unwrap();
         assert_eq!(selected.ir.geometry.bodies.len(), 1);
         assert_eq!(
@@ -624,7 +624,7 @@ mod tests {
                 100.0
             ),
         ]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         model.assembly = local_assembly(&model).unwrap();
         let (selected, placement) = select(&model, "TargetPart").unwrap();
         assert_eq!(placement[0][3], 10.0);
@@ -681,7 +681,7 @@ fn claim_linked_bodies(model: &mut Model, report: &mut Report) {
         );
         return;
     };
-    model.ir = ir;
+    *model.ir = ir;
     if claimed.dropped > 0 {
         report.push(
             Severity::Info,
@@ -1460,7 +1460,7 @@ mod loose_bodies {
         wire["native"]["fcstd"] = json!({"objects": [
             {"id": "test:model:object#Body", "type_name": "PartDesign::Body"},
         ]});
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         assert_eq!(model.ir.model.occurrences.len(), 1);
         keep_loose_bodies_as_a_part(&mut model).unwrap();
         assert!(model.ir.model.occurrences.is_empty());

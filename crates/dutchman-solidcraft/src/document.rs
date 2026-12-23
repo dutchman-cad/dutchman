@@ -682,7 +682,7 @@ mod tests {
             .unwrap(),
         );
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic".into(),
             source_file: None,

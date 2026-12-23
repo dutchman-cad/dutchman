@@ -526,7 +526,7 @@ mod tests {
         typed["evaluations"][0]["content"]["delta"]["records"] = records;
         ir.design = serde_json::from_value(typed).unwrap();
         let source = dutchman_core::Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic blend".into(),
             source_file: None,

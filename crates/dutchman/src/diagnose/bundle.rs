@@ -70,7 +70,7 @@ impl MemberObserver for Capture {
         // Check in the observer, before a refused model is discarded. Retain one failure.
         if let Ok(mut docs) = self.0.lock() {
             if docs.is_empty() && repro::check(model).is_err() {
-                docs.push(model.ir.clone());
+                docs.push(model.ir.clone().into_inner());
             }
         }
     }
@@ -126,7 +126,7 @@ pub fn extract(
             let number = settings.target_part.unwrap_or(1);
             let selected = dutchman_core::parts::select(&model, number, false)
                 .map_err(|_| "Choose a part listed in the diagnose report.")?;
-            (selected.ir, Some(number))
+            (selected.ir.into_inner(), Some(number))
         }
         Err(_) => {
             let Some(doc) = doc else {
@@ -189,7 +189,7 @@ mod tests {
             &mut dutchman_core::Report::default(),
         )
         .unwrap();
-        let mut doc = model.ir;
+        let mut doc = model.ir.into_inner();
         doc.geometry.points[0]
             .set_position(serde_json::from_value(json!({"x": 50.0, "y": 0.0, "z": 0.0})).unwrap());
         doc

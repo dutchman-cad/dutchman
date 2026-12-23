@@ -115,7 +115,7 @@ fn part(cuts: &[bool], state: bool) -> Model {
                 "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}}]);
     }
     let source = model.ir.source.clone();
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model.ir.source = source;
     model
 }

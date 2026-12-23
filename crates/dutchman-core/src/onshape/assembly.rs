@@ -123,7 +123,7 @@ pub(super) fn read(
         parts.push(studio);
     }
     let template = Model {
-        ir: ir.clone(),
+        ir: ir.clone().into(),
         fidelity: None,
         name: path
             .file_stem()
@@ -177,7 +177,7 @@ pub(super) fn read(
     let assembly = adapter.assembly;
     let mut model = template;
     // The holder must not write cadmpeg's geometry/history a second time.
-    model.ir = cadmpeg_ir::CadIr::empty();
+    *model.ir = cadmpeg_ir::CadIr::empty();
     model.assembly = Some(assembly);
     Ok(model)
 }

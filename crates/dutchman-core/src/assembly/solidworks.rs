@@ -41,8 +41,9 @@ pub(super) fn select_configuration(
             .collect();
         report.push_at(Stage::Project, Severity::Degraded, "history", format!("configuration \"{requested}\" uses its resolved geometry without history; configuration-specific feature states and parameter values are not supported yet by the history writer"));
     }
+    let selected = crate::ModelIr::from(selected);
     if saved {
-        crate::design_history::project(&selected, report);
+        selected.keep_history().tell(report);
     }
     Some(Model {
         ir: selected,
@@ -323,7 +324,7 @@ mod tests {
 
     fn assembly(cube: &Model, rows: Vec<Value>) -> Model {
         Model {
-            ir: crate::test_products::read(&assembly_wire(cube, rows)),
+            ir: crate::test_products::read(&assembly_wire(cube, rows)).into(),
             ..cube.clone()
         }
     }
@@ -690,7 +691,7 @@ mod tests {
             .iter_mut()
             .find(|definition| definition["id"] == prototype)
             .unwrap()["storage"]["object"] = json!("Long");
-        source.ir = crate::test_products::read(&wire);
+        *source.ir = crate::test_products::read(&wire);
         let mut part = cube.clone();
         configured(&mut part, "Default", &[], &[]);
         let reads = Cell::new(0);
@@ -800,7 +801,7 @@ mod tests {
             "folders": [], "rollback": {"kind": "end"}}}]);
         design["features"] = json!(features);
         Model {
-            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
             ..source.clone()
         }
     }
@@ -1249,7 +1250,7 @@ mod tests {
         );
         wire["model"]["product_definitions"] = json!([{"id": "synthetic:assembly:component#holder", "kind": "part", "source_name": "Holder", "bodies": [], "bom_properties": {}}]);
         let source = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..cube.clone()
         };
         let dir = tempfile::tempdir().unwrap();

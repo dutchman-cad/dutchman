@@ -558,7 +558,7 @@ pub(crate) fn onshape_step(
     }
     report.extend_from_cadmpeg(&decoded_report.losses);
     Ok(Model {
-        ir,
+        ir: ir.into(),
         fidelity: Some(fidelity),
         name: design_name(path),
         source_file: path
@@ -927,7 +927,7 @@ fn decode_onshape(
             // An assembly's model only holds its placed Part Studios, each with its own
             // history: the whole bundle's design would name bodies the holder doesn't have.
             if fallback.assembly.is_none() {
-                fallback.ir.design = model.ir.design;
+                fallback.ir.design = model.ir.into_inner().design;
             }
             return Ok(fallback);
         }
@@ -1340,8 +1340,10 @@ fn decode_native(
         Default::default()
     };
     report_left_out_configurations(&ir, report);
-    // The history the mappers read comes from the design layer; say what it holds.
-    crate::design_history::project(&ir, report);
+    // The history the mappers read comes from the design layer; say what it holds. Its rows
+    // stay with the document for them.
+    let ir = crate::ModelIr::from(ir);
+    ir.keep_history().tell(report);
 
     let source_step = (format == Format::Step)
         .then(|| String::from_utf8(bytes.to_vec()).ok())
@@ -1831,7 +1833,7 @@ pub fn repro_members(
                     let _ =
                         with_fallback(&mut ir, &mut Report::default(), &policy, member.byte_size());
                     Ok(Model {
-                        ir,
+                        ir: ir.into(),
                         fidelity: None,
                         name: member.id().into(),
                         source_file: Some(member.id().into()),
@@ -5091,7 +5093,7 @@ mod tests {
 
     // Two independent copies of generic synthetic geometry, with disjoint identities.
     fn two_checked_bodies() -> cadmpeg_ir::CadIr {
-        let mut ir = cube().ir;
+        let mut ir = cube().ir.into_inner();
         geometry_only(&mut ir);
         copy_body(&mut ir);
         ir
@@ -5508,11 +5510,8 @@ mod tests {
     #[test]
     fn geometry_validation_still_rejects_duplicate_bodies() {
         let mut model = cube();
-        model
-            .ir
-            .geometry
-            .bodies
-            .push(model.ir.geometry.bodies[0].clone());
+        let twin = model.ir.geometry.bodies[0].clone();
+        model.ir.geometry.bodies.push(twin);
         let failure = validate_decoded(
             &mut model.ir,
             DecodeDepth::Geometry,
@@ -5527,11 +5526,8 @@ mod tests {
     #[test]
     fn geometry_errors_stop_without_discarding_history() {
         let mut model = cube();
-        model
-            .ir
-            .geometry
-            .bodies
-            .push(model.ir.geometry.bodies[0].clone());
+        let twin = model.ir.geometry.bodies[0].clone();
+        model.ir.geometry.bodies.push(twin);
         let error = with_fallback(&mut model.ir, &mut Report::default(), &policy(), 0).unwrap_err();
         assert!(error.to_string().contains("retry was not needed"));
         assert_eq!(error.stage(), Stage::Project);

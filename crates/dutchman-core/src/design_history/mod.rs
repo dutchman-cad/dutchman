@@ -258,7 +258,7 @@ pub fn without_design_history(ir: &CadIr) -> bool {
 
 /// The design layer as the history readers see it. An evaluation is there for what it
 /// evaluates only: its stored records are read typed, and their JSON is many times their size.
-fn history_design(ir: &CadIr) -> Result<Value, serde_json::Error> {
+pub(crate) fn history_design(ir: &CadIr) -> Result<Value, serde_json::Error> {
     let source = &ir.design;
     // Every field is named, so that an arena cadmpeg adds cannot be left out unnoticed.
     let mut design = serde_json::to_value(cadmpeg_ir::document::Design {

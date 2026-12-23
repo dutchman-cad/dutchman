@@ -359,7 +359,7 @@ mod tests {
 
     fn model(ir: cadmpeg_ir::CadIr) -> Model {
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "part".to_owned(),
             source_file: Some("part.par".to_owned()),
@@ -646,7 +646,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(second);
-        part.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        *part.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         let project = Project::new(vec![("part.par", part), ("source.par", cube())]);
         let (model, _) = project.read("part.par");
         let LinkedCopy::Found(other) = &model.linked_copies[SECOND] else {

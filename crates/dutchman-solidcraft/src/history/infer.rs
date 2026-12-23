@@ -1514,7 +1514,7 @@ mod tests {
         wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = serde_json::json!({"kind": "sketch_selection", "value": {
             "sketch": "synthetic:model:sketch#rings", "selections": ["synthetic pick"]
         }});
-        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+        *model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         for delay in [Duration::ZERO, Duration::from_millis(2)] {
             for _ in 0..4 {
                 let mapping = crate::work::with_limit("profile region inference", 0, || {

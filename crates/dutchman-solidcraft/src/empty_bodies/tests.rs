@@ -142,7 +142,7 @@ fn a_surface_model_that_gains_nothing_stays_as_written_and_is_named() {
 fn convert(surfaces: Shape) -> (Vec<u8>, Report) {
     let model = Model {
         preview: None,
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "Synthetic cube".to_owned(),
         source_file: None,

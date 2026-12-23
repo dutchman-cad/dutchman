@@ -47,6 +47,7 @@ pub mod ir_wire;
 mod joints;
 mod locate;
 mod memory;
+mod model_ir;
 pub mod module;
 pub mod module_host;
 pub mod module_package;
@@ -98,6 +99,7 @@ pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
 pub use locate::{PartSearch, MAX_SEARCHED};
 pub use memory::available_memory;
+pub use model_ir::{FeatureRows, History, ModelIr, SKETCH_ARENAS};
 pub use progress::{
     elapsed, FeatureGuard, FeatureStep, MeasureGuard, MemberEvent, MemberObserver, Progress,
     ProgressEvent, RunningStep, StepGuard, StepKind,
@@ -107,8 +109,8 @@ pub use progress::{
 #[derive(Clone, Debug)]
 pub struct Model {
     /// The design as cadmpeg's CADIR: exact B-rep, feature history and product structure, in
-    /// millimeters and radians.
-    pub ir: cadmpeg_ir::CadIr,
+    /// millimeters and radians, with the history rows projected from it.
+    pub ir: ModelIr,
     /// Where each entity came from in the source file, when the decoder recorded it. Writers
     /// that restate geometry through cadmpeg's encoders pass it on.
     pub fidelity: Option<cadmpeg_ir::SourceFidelity>,
@@ -781,7 +783,7 @@ fn missing_linked_component_names(
 /// The part of `model` holding only `bodies` (CADIR body ids) and what they are made of, named
 /// `name`; why it cannot stand alone, else.
 pub fn with_bodies(model: &Model, bodies: &[&str], name: String) -> Result<Model, String> {
-    let document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
+    let document = crate::ir_wire::model_to_value(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_only(model, &document, bodies, name)
 }
 
@@ -1261,7 +1263,7 @@ mod tests {
         }
         wire["geometry"]["bodies"] = json!(bodies);
         wire["model"]["product_definitions"] = json!(definitions);
-        model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         for codes in [
             vec!["f3d/assembly.local-occurrence-path-pose-unresolved"],
             vec!["f3d/assembly.local-occurrence-envelope-native"],
@@ -1342,7 +1344,7 @@ mod tests {
              "parent": {"kind": "root"}, "prototype": prototype,
              "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]], "scale": [1,1,1]}
         ]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         local_components(&mut model, 1, PartPositions::FirstPlaced, &mut report);
         let dropped: Vec<_> = report
@@ -1402,7 +1404,7 @@ mod tests {
                 "parent": {"kind": "root"}, "prototype": prototype,
                 "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]], "scale": [1,1,1]
             }]);
-            model.ir = crate::test_products::read(&wire);
+            *model.ir = crate::test_products::read(&wire);
             let names = missing_linked_components(&model, &assembly::ExternalParts::new());
             assert_eq!(names, if missing { vec!["Component"] } else { vec![] });
             let mut report = Report::default();
@@ -1489,7 +1491,7 @@ mod tests {
                 "binding": {"state": "bound", "occurrence": "f3d:synthetic:occurrence#posed"},
                 "transform": [[1, 0, 0, 30], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
             }]);
-            model.ir = crate::test_products::read(&wire);
+            *model.ir = crate::test_products::read(&wire);
             let mut report = Report::default();
             local_components(&mut model, 1, PartPositions::LastShown, &mut report);
             let completeness = report.completeness().unwrap();
@@ -1524,7 +1526,7 @@ mod tests {
             "prototype": format!("synthetic:assembly:occurrence#{key}/unresolved"),
             "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]], "scale": [1,1,1]
         })));
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         local_components(&mut model, 1, PartPositions::LastShown, &mut report);
         assert!(model.assembly.is_none());

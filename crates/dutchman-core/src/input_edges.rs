@@ -1017,6 +1017,7 @@ mod curved_tests {
         crate::read(Format::InventorPart, &path, &mut Report::default())
             .unwrap()
             .ir
+            .into_inner()
     }
 
     pub(super) fn selection(ir: &cadmpeg_ir::CadIr) -> Value {
