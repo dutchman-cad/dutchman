@@ -3109,7 +3109,10 @@ subject. `design-history/unused-object` says that a hidden object was left out o
 because no shown object uses it. `design-history/grouped-object` says that an object needs no
 step of its own because it only holds one other object. The rows Dutchman adds for a copy, a
 placement, or a second part of a Boolean have the object's id followed by `/copy/`,
-`/placement/`, or `/part/`.
+`/placement/`, or `/part/`. A Degraded note,
+`design-history/compound-may-overlap`, names a compound that is written as a join although its
+objects are not shown to be apart. The rows of that join have the source property
+`unproven_join`.
 
 Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys

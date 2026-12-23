@@ -55,9 +55,10 @@ def rectangle(sketch, low, high):
         sketch.addConstraint(Sketcher.Constraint("Coincident", n, 2, (n + 1) % 4, 1))
 
 
-def save(doc, name, shown, volume):
+def save(doc, name, shown, volume, failing=()):
     doc.recompute()
-    bad = [obj.Name for obj in doc.Objects if not obj.isValid()]
+    bad = [obj.Name for obj in doc.Objects if not obj.isValid() and obj.Name not in failing]
+    bad += [name for name in failing if not doc.getObject(name).Shape.isNull()]
     found = sum(obj.Shape.Volume for obj in shown)
     if bad or abs(found - volume) > 1e-6:
         raise RuntimeError("%s: invalid %s, volume %r" % (name, bad, found))
@@ -92,6 +93,10 @@ shown_names = {
     "part-reuse": ["Cut", "Common"],
     "part-solids": ["Fusion"],
     "part-refused": ["Cut", "Fillet"],
+    "part-failed": ["Cut", "Fillet"],
+    "part-overlap": ["Cut"],
+    "part-skew": ["Cut"],
+    "part-placed": ["Holder", "Cut"],
 }
 
 try:
@@ -157,6 +162,37 @@ try:
     cut = boolean(doc, "Cut", "Cut", box(doc, "Slab", (20, 20, 10)),
                   cylinder(doc, "Tool", 3, 30, (10, 10, -5)))
     save(doc, "part-refused", [cut, fillet], 4000 - 90 * math.pi + 1000 - (4 - math.pi) * 10)
+    # A fillet too large to compute: FreeCAD keeps it shown, with no shape.
+    doc = App.newDocument("Failed")
+    cut = boolean(doc, "Cut", "Cut", box(doc, "A", (10, 10, 10)),
+                  box(doc, "B", (5, 5, 20), (0, 0, -5)))
+    fillet = doc.addObject("Part::Fillet", "Fillet")
+    fillet.Base, fillet.Edges = box(doc, "C", (10, 10, 10), (30, 0, 0)), [(1, 50.0, 50.0)]
+    save(doc, "part-failed", [cut], 1000 - 250, failing=("Fillet",))
+
+    # A compound of two boxes that overlap stays two solids: the cut takes from the first only.
+    doc = App.newDocument("Overlap")
+    compound = doc.addObject("Part::Compound", "Compound")
+    compound.Links = [box(doc, "C", (10, 10, 10)), box(doc, "D", (10, 10, 10), (5, 0, 0))]
+    cut = boolean(doc, "Cut", "Cut", compound, box(doc, "B", (2, 2, 20), (1, 1, -5)))
+    save(doc, "part-overlap", [cut], 2000 - 40)
+
+    # A square hole through a skewed cylinder.
+    doc = App.newDocument("Skew")
+    skewed = cylinder(doc, "Skewed", 5, 10, (0, 0, 0))
+    skewed.FirstAngle = 20
+    cut = boolean(doc, "Cut", "Cut", skewed, box(doc, "B", (2, 2, 20), (0, 0, -5)))
+    save(doc, "part-skew", [cut], 250 * math.pi - 40)
+
+    # A cut inside a placed App::Part.
+    doc = App.newDocument("Placed")
+    holder = doc.addObject("App::Part", "Holder")
+    a, b = box(doc, "A", (10, 10, 10)), box(doc, "B", (5, 5, 20), (0, 0, -5))
+    cut = boolean(doc, "Cut", "Cut", a, b)
+    for obj in (a, b, cut):
+        holder.addObject(obj)
+    placed(holder, (0, 0, 50))
+    save(doc, "part-placed", [cut], 1000 - 250)
     status = 0
 except Exception:
     import traceback

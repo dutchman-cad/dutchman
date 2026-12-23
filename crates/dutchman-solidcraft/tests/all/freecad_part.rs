@@ -169,6 +169,41 @@ fn a_part_object_used_twice_is_copied_before_it_changes() {
 }
 
 #[test]
+fn an_overlapping_compound_is_not_joined_without_a_check() {
+    let _integration_test = crate::parallel_test();
+    let (design, report) = write(&read("part-overlap.FCStd"), &unchecked());
+    assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
+    let line = history_line(&report);
+    assert!(line.contains("not shown to be apart"), "{line}");
+    assert!(steps(&document(&design))
+        .iter()
+        .all(|feature| feature["type"] != "combine"));
+    // Objects with room between them need no check for their join.
+    let (_, report) = write(&read("part-solids.FCStd"), &unchecked());
+    assert_eq!(report.outcome().unwrap().mode, Mode::History);
+}
+
+#[test]
+fn a_skewed_cylinder_and_a_failed_fillet_stop_the_history_with_their_reason() {
+    let _integration_test = crate::parallel_test();
+    for (file, reason) in [
+        ("part-skew.FCStd", "skewed"),
+        ("part-failed.FCStd", "holds no shape"),
+    ] {
+        let (_, report) = write(&read(file), &unchecked());
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(reason)),
+            "{file}: {:?}",
+            report.losses()
+        );
+        assert_ne!(report.outcome().unwrap().mode, Mode::History, "{file}");
+    }
+}
+
+#[test]
 fn part_documents_replay_with_their_own_volumes() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };

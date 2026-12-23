@@ -143,3 +143,98 @@ fn a_refused_part_object_stops_after_the_objects_it_does_not_touch() {
         .collect();
     assert_eq!(native, ["Fillet"]);
 }
+
+/// The projection's own notes on a fixture, beside its rows.
+fn projected(file: &str) -> (Vec<Value>, Report) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(file);
+    let model =
+        dutchman_core::read(Format::FreeCadDocument, &path, &mut Report::default()).unwrap();
+    let mut report = Report::default();
+    let (rows, _) = dutchman_core::design_history::project(&model.ir, &mut report).unwrap();
+    (rows["features"].as_array().unwrap().clone(), report)
+}
+
+fn native_names(rows: &[Value]) -> Vec<&str> {
+    rows.iter()
+        .filter(|row| operation(row)["kind"] == "native")
+        .map(|row| row["name"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_shown_part_object_that_failed_in_freecad_keeps_its_row() {
+    let (rows, report) = projected("part-failed.FCStd");
+    let rows: Vec<&Value> = rows.iter().collect();
+    assert_eq!(names(&rows), ["A", "B", "Cut", "C", "Fillet"]);
+    let fillet = named(&rows, "Fillet");
+    assert_eq!(operation(fillet)["kind"], "native");
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.subject == "Fillet" && loss.detail.contains("holds no shape")),
+        "{:?}",
+        report.losses()
+    );
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("no shown object uses it")));
+}
+
+#[test]
+fn a_part_compound_of_overlapping_objects_is_marked() {
+    use dutchman_core::design_history::{CODE_JOINED_COMPOUND, UNPROVEN_JOIN};
+
+    let marked = |rows: &[Value]| -> Vec<String> {
+        rows.iter()
+            .filter(|row| row["source_properties"][UNPROVEN_JOIN] == "true")
+            .map(|row| row["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (rows, report) = projected("part-overlap.FCStd");
+    assert_eq!(marked(&rows), ["Compound"]);
+    assert!(report.losses().iter().any(
+        |loss| loss.code.as_deref() == Some(CODE_JOINED_COMPOUND) && loss.subject == "Compound"
+    ));
+    // The compound of `part-solids` holds two boxes with room between them.
+    let (rows, report) = projected("part-solids.FCStd");
+    assert!(marked(&rows).is_empty(), "{rows:?}");
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(CODE_JOINED_COMPOUND)));
+}
+
+#[test]
+fn a_skewed_part_cylinder_is_not_written_straight() {
+    let (rows, report) = projected("part-skew.FCStd");
+    assert_eq!(native_names(&rows), ["Skewed", "Cut"]);
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.subject == "Skewed" && loss.detail.contains("skewed")),
+        "{:?}",
+        report.losses()
+    );
+}
+
+#[test]
+fn part_objects_inside_a_placed_part_are_not_arranged_as_a_tree() {
+    // The container places its objects, which the tree does not follow.
+    let (document, _) = read("part-placed.FCStd");
+    for row in document["model"]["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let id = row["id"].as_str().unwrap();
+        assert!(
+            !id.contains("/placement/") && !id.contains("/copy/"),
+            "{row}"
+        );
+    }
+}
