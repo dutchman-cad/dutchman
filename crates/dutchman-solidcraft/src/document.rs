@@ -858,7 +858,6 @@ mod history_tests {
             rest_from: None,
             sources: Default::default(),
             next_ends: Default::default(),
-            frozen: None,
         }
     }
 
