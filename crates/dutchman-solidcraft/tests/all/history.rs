@@ -20746,6 +20746,19 @@ fn bounded_conic_history(geometry: Value, start: [f64; 2], end: [f64; 2]) -> Mod
     model
 }
 
+/// `model` with the source body the elliptical arc from angle 0 to `end` makes with its chord:
+/// radii 4 and 2 mm, extruded 10 mm. An ellipse's area is checked against the source's end cap,
+/// which the example cube's would refute.
+fn with_elliptical_body(model: Model, end: f64) -> Model {
+    let ring: Vec<[f64; 2]> = (0..=64)
+        .map(|step| {
+            let angle = end * f64::from(step) / 64.0;
+            [4.0 * angle.cos(), 2.0 * angle.sin()]
+        })
+        .collect();
+    with_prism_body(model, &ring, 0.0, 10.0, |p| p)
+}
+
 #[test]
 fn bounded_conics_and_weighted_beziers_preserve_their_shape() {
     let _integration_test = crate::parallel_test();
@@ -20785,7 +20798,10 @@ fn bounded_conics_and_weighted_beziers_preserve_their_shape() {
     ];
     let cli = solidcraft();
     for (geometry, start, end, expected_volume) in cases {
-        let model = bounded_conic_history(geometry.clone(), start, end);
+        let mut model = bounded_conic_history(geometry.clone(), start, end);
+        if geometry["kind"] == "ellipse" {
+            model = with_elliptical_body(model, std::f64::consts::FRAC_PI_2);
+        }
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -20996,7 +21012,10 @@ fn major_elliptical_arcs_are_exact_conic_chains_in_a_whole_sketch() {
     let _integration_test = crate::parallel_test();
     let geometry = json!({"kind": "ellipse", "center": {"u": 0.0, "v": 0.0}, "major_angle": 0.0,
         "major_radius": 4.0, "minor_radius": 2.0, "bounds": [0.0, 3.0 * std::f64::consts::FRAC_PI_2]});
-    let model = bounded_conic_history(geometry, [4.0, 0.0], [0.0, -2.0]);
+    let model = with_elliptical_body(
+        bounded_conic_history(geometry, [4.0, 0.0], [0.0, -2.0]),
+        3.0 * std::f64::consts::FRAC_PI_2,
+    );
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -32228,10 +32247,10 @@ fn a_projected_sketch_goes_through_the_same_region_check_as_model_rows() {
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
     );
-    // The line meets the square partway along its sides, so the curves don't settle which
-    // loops are holes, and nothing checks the result.
+    // The line only divides the square, so it can't make a hole: with nothing to check the
+    // result, the extrude is kept.
     assert!(
-        history_line(&unchecked).contains("its sketch doesn't say which of its loops are holes"),
+        history_line(&unchecked).starts_with("2 of 2 features rebuilt"),
         "{}",
         history_line(&unchecked)
     );
@@ -44147,28 +44166,22 @@ fn solidcraft_adds_no_note_when_an_open_cut_meets_one_part_of_the_body() {
 fn solidcraft_builds_both_material_sides_of_an_open_spline_cut() {
     let Some(cli) = solidcraft() else { return };
     const POLES: [[f64; 2]; 4] = [[4.0, 4.0], [5.0, 4.0], [6.0, 5.0], [6.0, 6.0]];
-    // The stored body's curved wall, sampled finely enough for the volume comparison.
-    let wall: Vec<[f64; 2]> = (0..=64)
-        .map(|step| {
-            let t = f64::from(step) / 64.0;
-            let s = 1.0 - t;
-            let weights = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
-            let mut at = [0.0, 0.0];
-            for (pole, weight) in POLES.iter().zip(weights) {
-                at[0] += weight * pole[0];
-                at[1] += weight * pole[1];
-            }
-            at
-        })
-        .collect();
-    let mut left = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [6.0, 10.0]];
-    left.extend(wall.iter().rev().copied());
-    left.push([0.0, 4.0]);
-    let mut right = vec![[0.0, 4.0]];
-    right.extend(wall.iter().copied());
-    right.extend([[6.0, 10.0], [0.0, 10.0]]);
     // The removed region is 36 mm2 less the 0.95 mm2 under the spline, 10 mm deep.
-    for (side, ring, expected) in [("left", left, 649.5), ("right", right, 350.5)] {
+    // Each ring joins the ends of the spline, at corner `wall`, by one side.
+    let left = [
+        [0., 0.],
+        [10., 0.],
+        [10., 10.],
+        [6., 10.],
+        [6., 6.],
+        [4., 4.],
+        [0., 4.],
+    ];
+    let right = [[0., 4.], [4., 4.], [6., 6.], [6., 10.], [0., 10.]];
+    for (side, ring, wall, expected) in [
+        ("left", &left[..], 4, 649.5),
+        ("right", &right[..], 1, 350.5),
+    ] {
         let base = cube_with_history(10.0, whole_sketch(), None);
         let mut wire = unshared_value(&base.ir).unwrap();
         let m = &mut wire["model"];
@@ -44193,8 +44206,40 @@ fn solidcraft_builds_both_material_sides_of_an_open_spline_cut() {
             json!({"id":"synthetic:open:feature#sketch","ordinal":2,"name":"Open sketch","suppressed":false,"dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":{"kind":"sketch","value":{"sketch":{"kind":"planar","sketch":profile}}}}}),
             json!({"id":"synthetic:open:feature#cut","ordinal":3,"name":"Open cut","suppressed":false,"dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":{"kind":"extrude","value":{"profile":{"kind":"planar","value":{"kind":"sketch","value":profile}},"direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},"op":"cut","extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}}}}}}),
         ]);
-        let final_model = with_prism_body(cube_model(&wire), &ring, 0.0, 10.0, |p| p);
+        let final_model = with_prism_body(cube_model(&wire), ring, 0.0, 10.0, |p| p);
         let mut wire = serde_json::to_value(&final_model.ir).unwrap();
+        // The stored body's wall is the sketch's own spline, extruded, not a flat side.
+        let mut poles = POLES;
+        if side == "left" {
+            poles.reverse();
+        }
+        let at = |p: [f64; 2], z: f64| json!({"x": p[0], "y": p[1], "z": z});
+        let knots = [0., 0., 0., 0., 1., 1., 1., 1.];
+        let solved = |value: Value| json!({"kind": "solved", "value": value});
+        let geometry = &mut wire["geometry"];
+        for (key, z) in [("b", 0.0), ("t", 10.0)] {
+            let edge = format!("synthetic:prism0:edge#{key}{wall}");
+            let edges = geometry["edges"].as_array_mut().unwrap();
+            let row = edges.iter_mut().find(|row| row["id"] == edge).unwrap();
+            row["carrier"]["param_range"] = json!([0.0, 1.0]);
+            let curve = format!("synthetic:prism0:curve#{key}{wall}");
+            let curves = geometry["curves"].as_array_mut().unwrap();
+            let row = curves.iter_mut().find(|row| row["id"] == curve).unwrap();
+            row["geometry"] = solved(json!({"kind": "nurbs", "degree": 3, "periodic": false,
+                "knots": knots,
+                "poles": {"kind": "polynomial", "points": poles.map(|p| at(p, z))}}));
+        }
+        let surface = format!("synthetic:prism0:surface#side{wall}");
+        let surfaces = geometry["surfaces"].as_array_mut().unwrap();
+        let row = surfaces
+            .iter_mut()
+            .find(|row| row["id"] == surface)
+            .unwrap();
+        row["geometry"] = solved(json!({"kind": "nurbs", "u_degree": 3, "v_degree": 1,
+            "u_knots": knots, "v_knots": [0., 0., 1., 1.],
+            "u_periodic": false, "v_periodic": false, "normal_reversed": false,
+            "poles": {"kind": "polynomial",
+                "rows": poles.map(|p| [at(p, 0.0), at(p, 10.0)])}}));
         let cut = wire["design"]["features"]
             .as_array_mut()
             .unwrap()
@@ -44207,10 +44252,7 @@ fn solidcraft_builds_both_material_sides_of_an_open_spline_cut() {
             ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
             ..final_model
         };
-        // The stored body's wall is 64 flat strips, so the final check would refuse it for its
-        // count of planes. The volume below, worked out from the poles, checks the result.
-        let writer = outside_replay_writer(&cli).verification(Verification::Off);
-        let (bytes, report) = written_with(&model, &writer);
+        let (bytes, report) = written_with(&model, &outside_replay_writer(&cli));
         assert!(
             history_line(&report).starts_with("4 of 4 features rebuilt"),
             "{report:?}"
