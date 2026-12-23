@@ -12646,6 +12646,41 @@ fn cube_under(features: &[(&str, Value)]) -> Model {
 }
 
 #[test]
+fn a_projected_sheet_rule_needs_no_feature() {
+    let _integration_test = crate::parallel_test();
+    let mut model = cube_under(&[("Rule1", json!({"kind":"tree_node","value":{}}))]);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let record = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "Rule1")
+        .unwrap();
+    record["definition"]["operation"] = json!({"kind":"sheet_metal","value":{
+        "kind":{"kind":"apply_rule","value":{"rule":"test:design:sheet-metal-rule#1"}},
+        "native_options":{},"source_settings":{}}});
+    wire["design"]["sheet_metal_rules"] = json!([{
+        "id":"test:design:sheet-metal-rule#1","scope":"part",
+        "thickness":{"kind":"literal","value":2.0},
+        "bend":{"radius":{"kind":"literal","value":3.0},"radius_side":"inside"},
+        "allowance":{"kind":"k_factor","value":{"kind":"literal","value":0.4}},
+        "native_options":{},"source_settings":{}}]);
+    model.ir = serde_json::from_value(wire).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let row = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Rule1"))
+        .unwrap();
+    assert_eq!(row.status, dutchman_core::FeatureStatus::NotNeeded);
+}
+
+#[test]
 fn a_corner_that_leaves_its_body_unchanged_needs_no_feature() {
     let _integration_test = crate::parallel_test();
     let corner = json!({"kind": "sheet_metal_corner", "value": {"bend": "inventor:model:feature#0", "effect": "unchanged"}});

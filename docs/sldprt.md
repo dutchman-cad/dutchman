@@ -434,3 +434,9 @@ don't change.
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+A SolidWorks Sheet-Metal step that only applies a rule (its thickness, inside bend radius, and
+K-factor) builds nothing, so it counts as `not_needed` and later steps stay editable. A wall or
+flange that names no rule takes the one applied before it. When several different rules are
+applied before it, or a rule applies to selected bodies only, the history stops there and the
+report gives the reason.

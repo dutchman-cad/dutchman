@@ -13,8 +13,10 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    let (sheet, inherited_options) = governed(sheet, feature, plan, binder)?;
+    let sheet = &sheet;
     let source_settings = unread_source_settings(sheet, plan);
-    if source_settings > 0 && !checked_construction(sheet) {
+    if source_settings > 0 && !defers_options(sheet) {
         return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
     }
     let mut row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
@@ -22,7 +24,7 @@ pub(super) fn project(
     } else {
         operation(sheet, feature, sketches, binder, plan)?
     };
-    if unread_options(sheet, plan) || source_settings > 0 {
+    if inherited_options || unread_options(sheet, plan) || source_settings > 0 {
         if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
             fields.insert("unread_sheet_options".into(), json!(true));
             if source_settings > 0 {
@@ -49,6 +51,121 @@ pub(super) fn project(
         dependencies.push(super::ops::carrier(sketch, feature, plan, sketches)?.to_owned());
     }
     Ok((row, dependencies))
+}
+
+/// The sheet operation `kind` states, by name.
+fn sheet_kind(sheet: &Value) -> Option<&str> {
+    sheet.pointer("/kind/kind").and_then(Value::as_str)
+}
+
+/// The rule a sheet operation names, when it names one.
+fn named_rule(sheet: &Value) -> Option<&Value> {
+    sheet
+        .pointer("/kind/value/rule")
+        .filter(|rule| !rule.is_null())
+}
+
+/// `sheet` with the rule that governs it, and whether applying that rule stated options that
+/// are not read. A wall or flange that names no rule takes the one applied before it in its own
+/// history. The rule is named, not copied, so its own options and parameters are still seen.
+fn governed(
+    sheet: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<(Value, bool), String> {
+    let unchanged = || Ok((sheet.clone(), false));
+    if !matches!(sheet_kind(sheet), Some("wall" | "flange")) || named_rule(sheet).is_some() {
+        return unchanged();
+    }
+    let Some(scope) = plan
+        .order
+        .scopes
+        .iter()
+        .find(|scope| scope.members.iter().any(|id| id == feature))
+    else {
+        return unchanged();
+    };
+    let mut applied = Vec::new();
+    for id in scope.members.iter().take_while(|id| *id != feature) {
+        let Some(record) = plan.features.get(id) else {
+            continue;
+        };
+        let Some(application) = record
+            .pointer("/definition/operation")
+            .filter(|operation| kind(operation) == Some("sheet_metal"))
+            .map(payload)
+            .filter(|sheet| sheet_kind(sheet) == Some("apply_rule"))
+        else {
+            continue;
+        };
+        if super::suppressed(record)? == Some(true) {
+            continue;
+        }
+        if plan.owners.get(id) != plan.owners.get(feature) {
+            return Err("a sheet-metal rule is applied in another component, and the file does not state whether it governs this step".into());
+        }
+        applied.push(application);
+    }
+    let Some(first) = applied.first() else {
+        return unchanged();
+    };
+    let rule = named_rule(first);
+    // The same rule applied again changes nothing. Two rules can govern different bodies.
+    if applied.iter().any(|other| named_rule(other) != rule) {
+        return Err("several sheet-metal rules are applied before it, and the file does not state which one governs it".into());
+    }
+    for application in &applied {
+        applied_rule(application, plan, binder)?;
+    }
+    let mut governed = sheet.clone();
+    if let (Some(rule), Some(fields)) = (
+        rule,
+        governed
+            .pointer_mut("/kind/value")
+            .and_then(Value::as_object_mut),
+    ) {
+        fields.insert("rule".into(), rule.clone());
+    }
+    let unread = applied.iter().any(|application| {
+        unread_options(application, plan) || unread_source_settings(application, plan) > 0
+    });
+    Ok((governed, unread))
+}
+
+/// The dimensions of the rule a step applies. The step has to apply one complete rule to the
+/// whole sheet-metal state.
+fn applied_rule(sheet: &Value, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
+    let data = sheet
+        .pointer("/kind/value")
+        .ok_or("the sheet-metal rule it applies is missing")?;
+    super::ops::refuse_stated(
+        data,
+        &["rule"],
+        &[("bodies", "a sheet-metal rule for selected bodies")],
+    )?;
+    if named_rule(sheet).is_none() {
+        return Err("the sheet-metal rule it applies is missing".into());
+    }
+    let mut operands = json!({});
+    rule(data, &mut operands, plan, binder)?;
+    for (field, name) in [
+        ("thickness", "thickness"),
+        ("bend_radius", "bend radius"),
+        ("neutral_factor", "K-factor"),
+    ] {
+        if operands.get(field).is_none() {
+            return Err(format!("its sheet-metal rule states no {name}"));
+        }
+    }
+    Ok(operands)
+}
+
+/// Whether options that are not read can wait. A wall or flange is compared with the source once
+/// it is built, and a step that only applies a rule builds nothing itself: its options reach
+/// every step the rule governs.
+fn defers_options(sheet: &Value) -> bool {
+    checked_construction(sheet) || sheet_kind(sheet) == Some("apply_rule")
 }
 
 // Only constructions whose rebuilt geometry can be checked may defer option maps.
@@ -200,7 +317,7 @@ fn operation(
 ) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
-        if checked_construction(sheet) && sheet.get(key).is_some_and(Value::is_object) {
+        if defers_options(sheet) && sheet.get(key).is_some_and(Value::is_object) {
             continue;
         }
         if sheet
@@ -226,6 +343,9 @@ fn operation(
     let operation = sheet.get("kind").ok_or("a sheet-metal kind is missing")?;
     let data = payload(operation);
     match kind(operation) {
+        Some("apply_rule") => {
+            Ok(json!({"kind":"sheet_metal_rule","value":applied_rule(sheet, plan, binder)?}))
+        }
         Some("hem") => {
             let reason = if data.get("side").is_none() {
                 "a hem with unresolved fold direction is not supported yet"
