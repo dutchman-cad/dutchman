@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::json::{kind, literal, payload, rows, text};
-use super::{sketch_of, states, suppressed, unsupported_envelope, Plan};
+use super::{sketch_of, suppressed, unsupported_envelope, Plan};
 
 /// The option, after its codec prefix, by which a reader states that a step it keeps in its
 /// native form makes one construction body and changes no other body.
@@ -77,10 +77,10 @@ struct Names<'a> {
 }
 
 impl<'a> Names<'a> {
-    fn add(&mut self, step: &'a str, index: &states::StateIndex<'_>) {
+    fn add(&mut self, step: &'a str, made: Option<&BTreeSet<String>>) {
         self.ids.insert(step.to_owned(), step);
-        for id in index.entities_made_by(step) {
-            self.ids.insert(id, step);
+        for id in made.into_iter().flatten() {
+            self.ids.insert(id.clone(), step);
         }
         if let (Some((codec, _)), Some((_, key))) = (step.split_once(':'), step.rsplit_once('#')) {
             if let Ok(number) = key.parse() {
@@ -163,10 +163,9 @@ fn repeats_only(operation: &Value, steps: &BTreeSet<&str>) -> bool {
             .is_some_and(|seeds| seeds.iter().all(|seed| steps.contains(seed.as_str())))
 }
 
-/// Finds the construction steps of the timeline and the later active steps that use one. A
-/// pattern or mirror of construction steps only is a construction step too. A
-/// construction step made from another one is left out as well, so it does not count as a use.
-pub(super) fn find(plan: &Plan, index: &states::StateIndex<'_>) -> Constructions {
+/// The steps that make construction geometry only. A pattern or mirror of such steps only is a
+/// construction step too.
+pub(super) fn steps<'p>(plan: &'p Plan) -> BTreeSet<&'p str> {
     let mut steps: BTreeSet<&str> = BTreeSet::new();
     for id in &plan.order.members {
         let makes_only = plan.features.get(id).is_some_and(|feature| {
@@ -181,12 +180,22 @@ pub(super) fn find(plan: &Plan, index: &states::StateIndex<'_>) -> Constructions
             steps.insert(id);
         }
     }
+    steps
+}
+
+/// Finds the construction steps of the timeline and the later active steps that use one. A
+/// pattern or mirror of construction steps only is a construction step too. A
+/// construction step made from another one is left out as well, so it does not count as a use.
+///
+/// `made` holds what each of [`steps`] made, as [`super::states::StateIndex::entities_made_by`] says.
+pub(super) fn find(plan: &Plan, made: &BTreeMap<String, BTreeSet<String>>) -> Constructions {
+    let steps = self::steps(plan);
     if steps.is_empty() {
         return Constructions::default();
     }
     let mut names = Names::default();
     for &step in &steps {
-        names.add(step, index);
+        names.add(step, made.get(step));
     }
     // The sketch rows a step carries name what they were drawn on or projected from.
     let carriers = sketch_carriers(plan);
