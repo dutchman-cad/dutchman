@@ -964,6 +964,15 @@ with its own inside radius and unfolds by the rule of the sheet. The rebuilt sha
 original. A profile with an arc, one that only extends the sheet, and one attached to the end of
 another flange aren't supported yet.
 
+Where a Solid Edge contour flange's edges meet, the base sheet's rule gets the gap that gives the
+stored corner, unless the source states a gap. Two upright walls outside their edges stop one bend
+radius before the corner: the gap is that radius times the square root of 2, a fixed number. A ring
+of walls, and walls in other positions, close the corner with 0.01 mm, the smallest gap SolidCraft
+takes. An open chain of three or more upright walls outside its edges is refused, because only its
+first and last walls stop short. SolidCraft doesn't miter the bends at a closed corner as Solid Edge
+does; the comparison with the original decides whether that matters. A flange on one edge, or on
+edges that don't meet, leaves the rule as it is, and so do other sources.
+
 A contour flange with its thickness centered
 on the profile, or a drafted, object-ended, oblique, or closed-profile one, keeps
 the source geometry and reports the reason. A sheet rule that doesn't say which bend radius it
