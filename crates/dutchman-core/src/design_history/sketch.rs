@@ -157,43 +157,28 @@ impl<'a> Sketches<'a> {
             .filter_map(|(sketch, list)| Some((*sketch, sketch_text::written(list, sketch)?)))
             .collect();
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
-        let helices: std::collections::BTreeSet<&str> = rows(design, "features")
-            .filter(|feature| {
-                feature
-                    .pointer("/definition/operation")
-                    .is_some_and(|operation| {
-                        kind(operation) == Some("curve")
-                            && payload(operation).pointer("/definition/kind")
-                                == Some(&json!("helix"))
-                    })
-            })
-            .filter_map(|feature| text(feature, "id"))
-            .collect();
+        let taken_whole = taken_whole(design, &sketch_ids);
         for feature in rows(design, "features") {
             let operation = feature
                 .pointer("/definition/operation/value")
                 .unwrap_or(&Value::Null);
-            // A coil's section, stated as a helical sweep or as a sweep along a helix.
-            let coiled = match feature.pointer("/definition/operation").and_then(kind) {
-                Some("helical_sweep") => true,
-                Some("sweep") => operation
-                    .pointer("/path/picks/value/0/target")
-                    .filter(|target| kind(target) == Some("feature_result"))
-                    .and_then(|target| payload(target).as_str())
-                    .is_some_and(|id| helices.contains(id)),
-                _ => false,
-            };
-            let section = operation
-                .get("section")
-                .filter(|_| coiled)
-                .map(|section| section.get("value").unwrap_or(section));
             let selections = operation
                 .get("profile")
                 .into_iter()
-                .chain(section)
                 .chain(operation.pointer("/kind/value/profile"))
-                .chain(rows(operation, "sections").filter_map(|section| section.get("form")));
-            for selection in selections {
+                .chain(rows(operation, "sections").filter_map(|section| section.get("form")))
+                .map(|selection| (selection, false));
+            // A sweep's own section, and a coil's.
+            let section = operation
+                .get("section")
+                .filter(|_| {
+                    matches!(
+                        feature.pointer("/definition/operation").and_then(kind),
+                        Some("sweep" | "helical_sweep")
+                    )
+                })
+                .map(|section| (section.get("value").unwrap_or(section), true));
+            for (selection, swept) in selections.chain(section) {
                 for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
                     let target = pick.get("target").unwrap_or(&Value::Null);
                     if kind(target) == Some("sketch_region") {
@@ -202,6 +187,11 @@ impl<'a> Sketches<'a> {
                             payload(target).get("region"),
                         ) {
                             let canonical = sketch_ids.find(sketch, true).unwrap_or(sketch);
+                            // A feature that takes the whole sketch takes every listed loop,
+                            // so a section adds no loop to that sketch's list.
+                            if swept && taken_whole.contains(canonical) {
+                                continue;
+                            }
                             let list = regions.entry(canonical).or_default();
                             if !list.contains(&region) {
                                 list.push(region);
@@ -2145,6 +2135,12 @@ impl Sketches<'_> {
         }
     }
 
+    /// How many loops the sketch's profile list holds.
+    #[cfg(test)]
+    pub(super) fn listed_loops(&self, sketch: &str) -> usize {
+        self.boundaries(sketch).len()
+    }
+
     fn loop_table(&self, sketch: &str) -> LoopTable {
         self.boundaries(sketch)
             .into_iter()
@@ -2243,6 +2239,44 @@ impl Sketches<'_> {
             .collect();
         json!({"kind":"trimmed", "outer_boundary":outer, "hole_boundaries":holes})
     }
+}
+
+/// The sketches that a feature names whole, directly or by the sketch's own feature.
+fn taken_whole<'a>(design: &'a Value, sketch_ids: &Ids<'a>) -> std::collections::BTreeSet<&'a str> {
+    let owners: BTreeMap<&str, &str> = rows(design, "sketches")
+        .filter_map(|sketch| Some((text(sketch, "owner")?, text(sketch, "id")?)))
+        .collect();
+    let mut whole = std::collections::BTreeSet::new();
+    let mut pending: Vec<&Value> = rows(design, "features")
+        .filter_map(|feature| feature.get("definition"))
+        .collect();
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(values) => pending.extend(values),
+            Value::Object(fields) => {
+                // A pick's anchor names a history state, not geometry it takes.
+                pending.extend(
+                    fields
+                        .iter()
+                        .filter(|(key, _)| key.as_str() != "at")
+                        .map(|(_, value)| value),
+                );
+                let Some(id) = text(value, "value") else {
+                    continue;
+                };
+                let sketch = match kind(value) {
+                    Some("sketch") => Some(id),
+                    Some("feature" | "feature_result") => owners.get(id).copied(),
+                    _ => None,
+                };
+                if let Some(sketch) = sketch {
+                    whole.insert(sketch_ids.find(sketch, true).unwrap_or(sketch));
+                }
+            }
+            _ => {}
+        }
+    }
+    whole
 }
 
 /// Whether two lines or two circles are the same curve. Other curve families must match as

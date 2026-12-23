@@ -965,3 +965,57 @@ fn a_coil_section_may_close_an_arc_but_an_arc_alone_is_no_region() {
     coil_region(vec![arc.clone(), chord], &["arc", "chord"], true).unwrap();
     assert!(coil_region(vec![arc], &["arc"], true).is_err());
 }
+
+/// The listed loops of the sketch, and a sweep's pick of the region bounded by `corners`.
+fn swept_region(entities: Vec<Value>, whole_consumer: bool) -> (usize, Value) {
+    let outer: Vec<Value> = ["bottom", "right", "top", "left"]
+        .iter()
+        .map(|name| json!({"entity":format!("test:model:sketch-entity#{name}"),"reversed":false}))
+        .collect();
+    let section = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"sketch_region","value":{"sketch":SECTION_SKETCH,
+            "region":{"outer":outer,"holes":[]}}}}]}});
+    let mut features = vec![
+        json!({"id":"sweep","definition":{"operation":{"kind":"sweep",
+        "value":{"section":section}}}}),
+    ];
+    if whole_consumer {
+        features.push(
+            json!({"id":"extrude","definition":{"operation":{"kind":"extrude",
+            "value":{"profile":{"kind":"sketch","value":SECTION_SKETCH}}}}}),
+        );
+    }
+    let design = json!({"sketches":[{"id":SECTION_SKETCH}],"sketch_entities":entities,
+        "features":features});
+    let sketches = Sketches::new(&design);
+    let selection = sketches
+        .profile_selection(&section, SECTION_SKETCH)
+        .unwrap();
+    let selected = sketches.selected_regions(&selection, SECTION_SKETCH, true);
+    let listed = sketches.listed_loops(SECTION_SKETCH);
+    (
+        listed,
+        crate::design_history::sketch::whole_loops_as_profiles(selected),
+    )
+}
+
+#[test]
+fn a_sweep_lists_the_one_region_it_picks_among_other_curves() {
+    let mut two = corners();
+    two.extend([
+        line("b2", [5., 0.], [6., 0.]),
+        line("r2", [6., 0.], [6., 4.]),
+        line("t2", [6., 4.], [5., 4.]),
+        line("l2", [5., 4.], [5., 0.]),
+    ]);
+    let mut stray = corners();
+    stray.push(line("stray", [3., 0.], [3., 4.]));
+    for entities in [corners(), two.clone(), stray] {
+        let (listed, selected) = swept_region(entities, false);
+        assert_eq!(listed, 1);
+        assert_eq!(selected["kind"], "sketch_profiles");
+        assert_eq!(selected["value"]["profiles"], json!([0]));
+    }
+    // Another feature takes the whole sketch, so the list stays as it was.
+    assert_eq!(swept_region(two, true).0, 0);
+}
