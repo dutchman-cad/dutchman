@@ -58,15 +58,16 @@ pub(crate) struct GroupNames {
     combine: Option<u64>,
 }
 
-/// The bodies a Combine selects, as (target, tools).
+/// The bodies a Combine selects, as (target, tools), in any form of selection: a list of final
+/// ids, bodies of its input state, or results of the features that made them.
 fn operands(combine: &Value) -> (Vec<&str>, Vec<&str>) {
     let ids = |side: &str| -> Vec<&str> {
-        combine
-            .pointer(&format!("/operands/{side}/value/bodies"))
-            .and_then(Value::as_array)
+        let value = combine.pointer(&format!("/operands/{side}/value"));
+        value
+            .and_then(|value| value.get("bodies").unwrap_or(value).as_array())
             .into_iter()
             .flatten()
-            .filter_map(Value::as_str)
+            .filter_map(|body| body.as_str().or_else(|| body.get("local_id")?.as_str()))
             .collect()
     };
     (ids("target"), ids("tools"))
@@ -163,10 +164,12 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
     let mut colors_left = false;
     for ((id, name), look) in members.iter().zip(looks) {
         let Some(look) = look else { continue };
-        if alike {
+        // The target of a union is known by its id, so its color is its own whatever the rest
+        // have, and a later Combine can take the joined body as a tool.
+        if alike || target.contains(&id.as_str()) {
             ctx.looks.insert(name.clone(), look);
         } else {
-            colors_left |= !target.contains(&id.as_str());
+            colors_left = true;
         }
     }
     let key = ctx.group_names.len();
@@ -671,6 +674,33 @@ mod tests {
             history.unname_body_groups(&mut report);
             history.unname_body_groups(&mut report);
             assert_eq!(report.losses().len(), usize::from(written == 0));
+        }
+    }
+
+    /// A later Combine can take the joined body as a tool, and its color is then read here only.
+    #[test]
+    fn the_target_of_a_union_keeps_its_color_whatever_the_tools_have() {
+        let red = json!({"r": 1.0, "g": 0.0, "b": 0.0});
+        let blue = json!({"r": 0.0, "g": 0.0, "b": 1.0});
+        let mut model = model(definition("join", false, "a", &["b", "c"]));
+        model["bodies"] = json!([{"id": "a", "color": red},
+            {"id": "b", "color": blue}, {"id": "c", "color": blue}]);
+        let (ctx, names) = made(&model);
+        let names = names.unwrap();
+        assert_eq!(ctx.looks.keys().collect::<Vec<_>>(), [&names[0]]);
+        assert!(ctx.group_names[0].colors_left);
+    }
+
+    #[test]
+    fn a_combine_selects_bodies_by_final_id_input_state_or_maker() {
+        for tools in [
+            json!({"kind": "bodies", "value": ["a", "b"]}),
+            operand("s", &["a", "b"]),
+            json!({"kind": "generated", "value": {"bodies": [
+                {"feature": "many", "local_id": "a"}, {"feature": "many", "local_id": "b"}]}}),
+        ] {
+            let combine = json!({"operands": {"target": operand("s", &["o"]), "tools": tools}});
+            assert_eq!(operands(&combine), (vec!["o"], vec!["a", "b"]));
         }
     }
 
