@@ -264,20 +264,71 @@ fn a_joint_naming_an_unplaced_or_foreign_component_is_left_out_alone() {
     );
 }
 
-#[test]
-fn a_joint_named_by_way_of_its_assembly_is_not_blamed_on_another_design() {
+/// A rigid joint whose sides are named from `assembly`, each by the path of occurrences given.
+fn in_context_joint(assembly: &str, targets: [&[&str]; 2]) -> Value {
     let mut value = joint(json!({"kind":"rigid"}));
-    for (index, id) in ["a", "b"].into_iter().enumerate() {
-        let step = |id: &str| json!([{"occurrence":{"kind":"occurrence","value":id}}]);
+    for (index, target) in targets.into_iter().enumerate() {
+        let steps: Vec<_> = target
+            .iter()
+            .map(|id| json!({"occurrence":{"kind":"occurrence","value":id}}))
+            .collect();
+        let mut context = json!({"assembly":{"definition":assembly},
+            "own":[{"occurrence":{"kind":"occurrence","value":"a"}}]});
+        if !steps.is_empty() {
+            context["target"] = json!(steps);
+        }
         value["connectors"][index]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
-            ["context"] = json!({"kind":"in_context","value":{
-            "assembly":{"definition":"assembly"},"own":step("a"),"target":step(id)}});
+            ["context"] = json!({"kind":"in_context","value":context});
     }
+    value
+}
+
+#[test]
+fn a_joint_named_by_way_of_an_assembly_holds_the_same_parts() {
+    let value = in_context_joint("assembly", [&["a"], &["b"]]);
     let result = read_document(document(vec![feature("named", value)]));
     assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows, [expected("named", "fixed")]);
+
+    let value = in_context_joint("assembly", [&["a", "inner"], &["b"]]);
+    let wire = document(vec![feature("nested", value)]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    let side = &result.rows[0]["operands"]["value"]["connectors"][0]["operand"]["container"];
     assert_eq!(
-        result.rows[0]["frame_projection_error"],
-        "its parts are named by way of the assembly they are in, which can't be read yet"
+        side,
+        &json!({"kind":"occurrence","occurrence":"a","occurrence_path":["inner"]})
+    );
+}
+
+#[test]
+fn a_joint_to_the_assembly_it_is_named_from_holds_that_assembly() {
+    let read_side = |assembly: &str, occurrences: Value| {
+        let value = in_context_joint(assembly, [&[], &["b"]]);
+        let mut wire = document(vec![feature("origin", value)]);
+        wire["model"]["occurrences"] = occurrences;
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        let row = result.rows[0].clone();
+        match row.get("frame_projection_error") {
+            Some(reason) => reason.clone(),
+            None => row["operands"]["value"]["connectors"][0]["operand"]["container"].clone(),
+        }
+    };
+    let plain = json!([{"id":"a"},{"id":"b"}]);
+    assert_eq!(read_side("assembly", plain.clone()), json!({"kind":"root"}));
+    // A component inside the design, placed once: its own occurrence, not the design.
+    let once = json!([{"id":"a","prototype":"part"},{"id":"b"}]);
+    assert_eq!(
+        read_side("part", once),
+        json!({"kind":"occurrence","occurrence":"a"})
+    );
+    let twice = json!([{"id":"a","prototype":"part"},{"id":"b"},{"id":"c","prototype":"part"}]);
+    assert_eq!(
+        read_side("part", twice),
+        "it joins the origin of a component placed more than once, and the design does not say which copy"
+    );
+    assert_eq!(
+        read_side("part", plain),
+        "it joins a component the design does not place"
     );
 }
 
