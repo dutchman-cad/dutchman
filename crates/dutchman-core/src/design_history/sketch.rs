@@ -1666,6 +1666,55 @@ impl Sketches<'_> {
         boundaries
     }
 
+    /// Whether a selected profile is proved to be one face: one stated region or loop, or
+    /// lines, arcs, circles and ellipses that close into one outline, with any holes in it.
+    pub(super) fn one_face(&self, selected: &Value) -> bool {
+        let value = payload(selected);
+        let count = |key: &str| value.get(key).and_then(Value::as_array).map(Vec::len);
+        let (sketch, boundary) = match kind(selected) {
+            Some("sketch_profiles") => return count("profiles") == Some(1),
+            Some("sketch_regions") => return count("regions") == Some(1),
+            Some("sketch") => {
+                let Some(sketch) = value.as_str() else {
+                    return false;
+                };
+                let boundary = self.solid_boundary(sketch);
+                (sketch, self.without_helpers(sketch, &boundary))
+            }
+            Some("sketch_entities") => {
+                let Some(sketch) = text(value, "sketch") else {
+                    return false;
+                };
+                let entities: Vec<Value> = rows(value, "entities")
+                    .map(|entity| json!({"entity": entity}))
+                    .collect();
+                (sketch, json!(entities))
+            }
+            _ => return false,
+        };
+        // Other curve families pass the loop proof unread, so they prove nothing here.
+        let readable = boundary.as_array().is_some_and(|edges| {
+            !edges.is_empty()
+                && edges.len() <= 4096
+                && edges.iter().all(|edge| {
+                    text(edge, "entity")
+                        .and_then(|id| self.entity(id))
+                        .and_then(|entity| entity_row(entity, sketch).ok().flatten())
+                        .is_some_and(|row| {
+                            matches!(
+                                row.pointer("/geometry/kind").and_then(Value::as_str),
+                                Some("line" | "arc" | "circle" | "ellipse")
+                            )
+                        })
+                })
+        });
+        readable
+            && matches!(
+                self.prove_curve_boundary(sketch, &boundary),
+                Ok(Loops::One(_) | Loops::Holed { .. })
+            )
+    }
+
     /// A coil currently consumes a whole sketch, so a narrower operand must prove
     /// exactly the same loops. Never broaden a trimmed or partial selection.
     pub(super) fn require_complete_profile(

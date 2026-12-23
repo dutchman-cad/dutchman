@@ -77,9 +77,13 @@ container.
   axis direction, when the selected profile bounds prove one side of the axis (see
   [revolve coverage](guide.md)). Through-all holes omit their inactive drill point on every
   supported target. Blind and to-face entry recesses keep their point on SolidCraft 0.22.1
-  and newer. Thicknesses (shells), bounded entry recesses with drill points on older
-  targets, and unproven revolution sweep sides stop the history; the original geometry
-  stays visible, and the report names the first blocker.
+  and newer. Bounded entry recesses with drill points on older targets and unproven
+  revolution sweep sides stop the history; the original geometry stays visible, and the
+  report names the first blocker.
+  A Thickness in Skin mode with the Intersection join and Intersection off becomes a shell.
+  The Pipe and RectoVerso modes, the Arc join, and Intersection on stop the history.
+  `AllowMultiFace` on a pipe changes nothing when its profile is one face; with a profile
+  that is not proved to be one face, the pipe stops the history.
 
 Hidden container visibility takes precedence over a child's own shown flag, including
 nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.

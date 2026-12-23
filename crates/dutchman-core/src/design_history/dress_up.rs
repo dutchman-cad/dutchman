@@ -14,6 +14,32 @@ pub(super) struct Producer<'p> {
     pub(super) trim: Option<(f64, bool)>,
 }
 
+/// Refuses an offset that is not the plain one-wall offset solid. Trimming neighbouring
+/// offset faces only (`neighbours`) is that solid wherever the source could build it, since
+/// it has no valid result where faces that are not adjacent meet.
+fn shell_offset(op: &Value) -> Result<(), String> {
+    match op.get("face_meeting").map(Value::as_str) {
+        None | Some(Some("neighbours")) => {}
+        Some(Some("all")) => {
+            return Err("a shell that intersects every offset face is not supported yet".to_owned())
+        }
+        _ => return Err("this shell offset mode is not supported yet".to_owned()),
+    }
+    let Some(mode) = op.pointer("/source_settings/fcstd:Mode") else {
+        return Ok(());
+    };
+    match mode
+        .get("value")
+        .and_then(super::json::literal)
+        .and_then(Value::as_i64)
+    {
+        Some(0) => Ok(()),
+        Some(1) => Err("the Pipe shell mode is not supported yet".to_owned()),
+        Some(2) => Err("the two-sided (RectoVerso) shell mode is not supported yet".to_owned()),
+        _ => Err("this shell offset mode is not supported yet".to_owned()),
+    }
+}
+
 pub(super) fn project(
     family: &str,
     op: &Value,
@@ -127,9 +153,7 @@ pub(super) fn project(
                 ],
                 &[],
             )?;
-            if op.get("face_meeting").is_some() {
-                return Err("this shell offset mode is not supported yet".into());
-            }
+            shell_offset(op)?;
             let thickness = op
                 .get("thickness")
                 .ok_or("its shell thickness is not resolved")?;
@@ -189,7 +213,7 @@ pub(super) fn project(
             }
             if let Some(join) = op.get("join") {
                 if kind(join) != Some("sharp") {
-                    return Err("this shell corner continuation is not supported yet".into());
+                    return Err("a shell with rounded corners is not supported yet".into());
                 }
                 row.as_object_mut()
                     .ok_or("its shell is malformed")?
