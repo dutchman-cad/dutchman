@@ -944,6 +944,19 @@ pub(crate) fn import_name(step: &str) -> Option<String> {
     None
 }
 
+/// The entities `step`'s shape representations list, in file order, each once.
+pub(crate) fn listed_items(step: &str) -> Vec<u64> {
+    let mut seen = std::collections::BTreeSet::new();
+    step.lines()
+        .filter_map(|line| line.split_once('=')?.1.split_once('('))
+        .filter(|(kind, _)| kind.trim().ends_with("SHAPE_REPRESENTATION"))
+        .filter_map(|(_, rest)| rest.rsplit_once("),")?.0.rsplit_once('('))
+        .flat_map(|(_, list)| list.split(','))
+        .filter_map(|id| id.trim().strip_prefix('#')?.parse().ok())
+        .filter(|id| seen.insert(*id))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

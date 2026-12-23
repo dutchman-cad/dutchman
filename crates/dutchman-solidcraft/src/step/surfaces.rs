@@ -130,21 +130,25 @@ impl Step<'_> {
 /// The solids and surface models of `text`, in the order of their ids.
 pub(crate) fn items(text: &str) -> Option<Vec<Item>> {
     let step = parse(text)?;
-    Some(
-        step.records
-            .iter()
-            .filter(|(_, record)| record.is_item())
-            .map(|(id, record)| Item {
-                id: *id,
-                name: quoted(record.text)
-                    .and_then(|at| record.text.get(at))
-                    .unwrap_or_default()
-                    .replace("''", "'"),
-                faces: step.faces(*id).len(),
-                solid: record.kind() != SURFACES,
-            })
-            .collect(),
-    )
+    // In the order the representations list them, which is the order of `body_names`.
+    let listed: std::collections::BTreeMap<u64, usize> =
+        super::listed_items(text).into_iter().zip(0..).collect();
+    let mut items: Vec<Item> = step
+        .records
+        .iter()
+        .filter(|(_, record)| record.is_item())
+        .map(|(id, record)| Item {
+            id: *id,
+            name: quoted(record.text)
+                .and_then(|at| record.text.get(at))
+                .unwrap_or_default()
+                .replace("''", "'"),
+            faces: step.faces(*id).len(),
+            solid: record.kind() != SURFACES,
+        })
+        .collect();
+    items.sort_by_key(|item| listed.get(&item.id).copied());
+    Some(items)
 }
 
 /// Whether `text` holds an empty list closing a record, as a shell or surface model without
