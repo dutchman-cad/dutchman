@@ -37508,7 +37508,8 @@ fn through_next_extrudes_require_input_geometry_and_result_replay() {
 /// The through-next design with the outline of its first input face, at height 8, replaced.
 fn next_ended_on(outline: &[[f64; 2]]) -> Model {
     let mut model = next_ended_extrude(false);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Each row's list holds its own entries, not names of the shared ones.
+    let mut wire = unshared_value(&model.ir).unwrap();
     let input = &mut wire["model"]["feature_input_topologies"][0];
     let face = input["faces"][0].clone();
     let mut geometry = input["edge_geometry"].as_array().unwrap().clone();
