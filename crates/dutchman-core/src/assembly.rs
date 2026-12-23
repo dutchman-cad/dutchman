@@ -5395,7 +5395,7 @@ fn slice(
                     keep.remove(id.as_str());
                     taken.left_out.insert(
                         datum.clone(),
-                        format!("a plane, axis or point it uses belongs to another component and isn't taken over: {why}"),
+                        format!("a plane, axis, or point it uses belongs to another component and isn't taken over: {why}"),
                     );
                 }
             }

@@ -37,7 +37,7 @@ offset of the faces that exactly one earlier step copies:
 
 - A flat copy ends at the plane of the body. The report says that the end no longer follows the
   offset.
-- A copy of one cylindrical, spherical or toroidal face ends at that face with the offset
+- A copy of one cylindrical, spherical, or toroidal face ends at that face with the offset
   distance (SolidCraft's To Object with an offset), so the end follows the face. This needs
   SolidCraft 0.65 or newer. SolidCraft refuses a profile that reaches past the offset surface.
 
@@ -766,13 +766,13 @@ profiles) is not mapped yet either: the source can loft the filled outer loop wh
 read as a ring, so whether an inner loop is a hole is not known.
 A loft section that is an open curve chain (a surface loft through arcs, for example) is not
 supported yet: SolidCraft lofts take closed profiles only.
-A loft's free section or guide condition, sharp point end, unflipped section and untrimmed
+A loft's free section or guide condition, sharp point end, unflipped section, and untrimmed
 support ask for nothing more than the section itself, so they are accepted. Merging tangent
 faces changes no shape and is left to SolidCraft. Other controls are not supported yet, and the
 reason names the control and the kind of value it states: tangent, curvature, direction,
 normal-to-profile, default (except Onshape's) and unread source conditions; tangent point
-ends; seams, flipped sections, support trimming and spine points; guide tangency and
-influence; section coupling; style, rebuild, smoothing and section law; extension past the
+ends; seams, flipped sections, support trimming, and spine points; guide tangency and
+influence; section coupling; style, rebuild, smoothing, and section law; extension past the
 end sections; spines; a second direction of sections; and source settings.
 An Inventor loft from a regular polygon to a circle centered on it (two sections, no rails) can
 differ slightly in volume in SolidCraft, which matches points around a circle differently; see the
@@ -817,7 +817,7 @@ on an unchanged rectangular base sheet. An edge flange needs its own CADIR input
 with edge midpoint, tangent, and end vertices, or a straight edge whose two end points the
 source stores with the pick, as Solid Edge does. Each edge must be exactly one whole edge
 of the rebuilt base sheet, and a flange found by stored end points must also rebuild the original
-shape. Fixed heights, angles between zero and 180 degrees, material-inside and material-outside
+shape. Fixed heights, angles between zero and 180 degrees, material-inside bend placement, material-outside
 bend placement, and positive bend radii map. Material outside means that the wall's inner face
 is at the selected edge. It needs SolidCraft 0.60 or newer; older targets keep the geometry and
 report the reason, because their other placements put the wall somewhere else. SolidCraft
