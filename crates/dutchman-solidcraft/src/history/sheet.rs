@@ -1065,9 +1065,17 @@ pub(super) const UNREAD_CORNER: &str = "its two edges were not read from the fil
 pub(super) struct Corner {
     /// Between the two walls, in mm. SolidCraft measures it between the inner corners of their ends.
     gap: f64,
-    relief: CornerRelief,
-    /// Across the relief, in mm: SolidCraft's `corner_relief` is a diameter or a width too.
-    size: f64,
+    /// The relief, and how far it is across in mm: SolidCraft's `corner_relief` is a diameter or
+    /// a width too. `None` when the file states no relief at the corner; only a corner cut in
+    /// the flat is then tried.
+    relief: Option<(CornerRelief, f64)>,
+}
+
+impl Corner {
+    /// The rule's corner relief shape: a corner without a stated relief gets none (`tear`).
+    fn shape(self) -> CornerRelief {
+        self.relief.map_or(CornerRelief::Tear, |(shape, _)| shape)
+    }
 }
 
 /// The corner `definition` states.
@@ -1078,13 +1086,24 @@ fn corner(definition: &Value) -> Result<Option<Corner>, String> {
     let length =
         |path: &str| number(corner.pointer(path)).filter(|value| value.is_finite() && *value > 0.0);
     let gap = length("/gap").ok_or("the gap at its flange's corner is not given")?;
-    let (relief, size) = match corner.pointer("/relief/kind").and_then(Value::as_str) {
+    if corner.get("relief").is_none_or(Value::is_null) {
+        return Ok(Some(Corner { gap, relief: None }));
+    }
+    let (shape, size) = match corner.pointer("/relief/kind").and_then(Value::as_str) {
         Some("round") => (CornerRelief::Round, length("/relief/diameter")),
         Some("square") => (CornerRelief::Rectangular, length("/relief/width")),
         _ => return Err("which relief its flange's corner has is not given".to_owned()),
     };
     let size = size.ok_or("the size of the relief at its flange's corner is not given")?;
-    Ok(Some(Corner { gap, relief, size }))
+    Ok(Some(Corner {
+        gap,
+        relief: Some((shape, size)),
+    }))
+}
+
+/// Whether `definition` states a corner and no relief for it.
+pub(super) fn corner_without_relief(definition: &Value) -> bool {
+    matches!(corner(definition), Ok(Some(Corner { relief: None, .. })))
 }
 
 /// Gives the base sheet's rule the gap and relief of a mapped flange's corner: SolidCraft takes
@@ -1102,7 +1121,7 @@ pub(super) fn apply_corner(
         return Ok(());
     };
     if relief_cut::is_cut(definition) {
-        corner.relief = CornerRelief::Tear;
+        corner.relief = corner.relief.map(|(_, size)| (CornerRelief::Tear, size));
     }
     let old = preceding
         .iter()
@@ -1118,11 +1137,13 @@ pub(super) fn apply_corner(
         .ok_or(MISSING)?;
     rule.corner = Some(corner);
     rule.name = format!(
-        "{old} corner {} {} {}",
+        "{old} corner {} {}",
         corner.gap,
-        corner.relief.schema_name(),
-        corner.size
+        corner.shape().schema_name()
     );
+    if let Some((_, size)) = corner.relief {
+        rule.name.push_str(&format!(" {size}"));
+    }
     for feature in preceding {
         if feature.get("rule").and_then(Value::as_str) == Some(old.as_str()) {
             if let Some(fields) = feature.as_object_mut() {
@@ -2928,12 +2949,9 @@ impl SheetRule {
         let Some(corner) = self.corner else {
             return value;
         };
-        let mut value = with_relief(value, corner.relief);
-        if let Some(fields) = value.as_object_mut() {
-            fields.insert(
-                "corner_relief".to_owned(),
-                json!(format!("{} mm", corner.size)),
-            );
+        let mut value = with_relief(value, corner.shape());
+        if let (Some(fields), Some((_, size))) = (value.as_object_mut(), corner.relief) {
+            fields.insert("corner_relief".to_owned(), json!(format!("{size} mm")));
         }
         value
     }

@@ -5,6 +5,9 @@
 //! SolidCraft's corner relief is centered further out. So the flange is built with a corner that
 //! has no relief of its own (`tear`), the sheet is unfolded, one sketch cuts the relief and both
 //! wall ends through the flat, and the sheet is folded back.
+//!
+//! A corner whose file states no relief is built the same way, and the sketch cuts only the two
+//! wall ends.
 
 use serde_json::{json, Value};
 
@@ -51,12 +54,19 @@ enum Outline {
         points: Vec<P2>,
         arc: bool,
     },
+    /// The two wall ends alone: from the origin through these points and back.
+    WallEnds([P2; 3]),
 }
 
 /// The outline of a relief reaching `half` from its center, with the wall ends: each runs
 /// straight from the center to `end` beside it at the far side of a bend `bend` long in the flat.
-fn outline(relief: CornerRelief, half: f64, bend: f64, end: f64) -> Outline {
+/// Without a relief, only the wall ends are cut.
+fn outline(relief: Option<(CornerRelief, f64)>, bend: f64, end: f64) -> Outline {
     let walls = [[bend, end], [bend, bend], [end, bend]];
+    let Some((relief, size)) = relief else {
+        return Outline::WallEnds(walls);
+    };
+    let half = size / 2.0;
     if relief == CornerRelief::Round {
         let length = bend.hypot(end);
         // The relief covers both wall ends whole.
@@ -90,6 +100,17 @@ fn drawn(outline: &Outline) -> Value {
     match outline {
         Outline::Circle(radius) => curves.push(json!({
             "id": "c1", "type": "circle", "c": 0, "r": radius, "construction": false})),
+        Outline::WallEnds(corners) => {
+            for (at, corner) in (1..).zip(corners) {
+                points.push(point(format!("p{at}"), *corner, false));
+            }
+            curves.extend(
+                [(1, 0, 1), (2, 1, 2), (3, 2, 3), (4, 3, 0)].map(|(id, a, b)| {
+                    json!({"id": format!("l{id}"), "type": "line",
+                    "a": a, "b": b, "construction": false})
+                }),
+            );
+        }
         Outline::Chain {
             points: corners,
             arc,
@@ -157,12 +178,12 @@ pub(in crate::history) fn cut_relief(
     if !is_cut(definition) {
         return Ok(flange);
     }
-    let Corner { gap, relief, size } = corner(definition)?.ok_or(MALFORMED)?;
+    let Corner { gap, relief } = corner(definition)?.ok_or(MALFORMED)?;
     let angle = number(definition.get("angle")).ok_or(MALFORMED)?;
     let radius = number(definition.get("bend_radius")).ok_or(MALFORMED)?;
     if (angle - std::f64::consts::FRAC_PI_2).abs() > 1e-9 {
         return Err(
-            "a relief cut in the flat at a bend that is not 90 degrees is not supported yet"
+            "a corner cut in the flat at a bend that is not 90 degrees is not supported yet"
                 .to_owned(),
         );
     }
@@ -171,7 +192,7 @@ pub(in crate::history) fn cut_relief(
     // The walls stand `radius` past the bend lines, with the gap between their inner corners.
     let end = radius - gap * std::f64::consts::FRAC_1_SQRT_2;
     if !bend.is_finite() || end < 0.0 {
-        return Err("a corner gap that reaches past the bend lines is not supported yet for a relief cut in the flat".to_owned());
+        return Err("a corner gap that reaches past the bend lines is not supported yet for a corner cut in the flat".to_owned());
     }
     let pick = |path: &str| definition.pointer(path).and_then(super::edge_index);
     let first = pick("/edges/value/0").ok_or(MISSING_EDGE)?;
@@ -216,7 +237,7 @@ pub(in crate::history) fn cut_relief(
         "type": "sketch", "suppressed": false,
         "plane": {"type": "custom", "plane": {
             "origin": center, "x_dir": along, "y_dir": beside}},
-        "sketch": drawn(&outline(relief, size / 2.0, bend, end))});
+        "sketch": drawn(&outline(relief, bend, end))});
     let mut cut = json!({"id": cut_id, "name": format!("{title} (corner relief)"),
         "type": "extrude", "suppressed": false, "sketch": sketch_id,
         "profiles": {"type": "all"}, "operation": "cut",
@@ -252,7 +273,7 @@ pub(in crate::history) fn unstated_k_factor(
     let rule = ctx.sheet_rules.iter().find(|known| known.name == rule)?;
     (rule.k_factor.is_none() && !stated(definition.get("neutral_factor"))).then(|| {
         format!(
-            "the file states no K-factor for its sheet; the flat its corner relief is cut in uses \
+            "the file states no K-factor for its sheet; the flat its corner is cut in uses \
              SolidCraft's default, {}",
             super::DEFAULT_K_FACTOR
         )
@@ -271,13 +292,13 @@ mod tests {
     fn chain(outline: &Outline) -> (&[P2], bool) {
         match outline {
             Outline::Chain { points, arc } => (points, *arc),
-            Outline::Circle(_) => panic!("a circle has no corners"),
+            Outline::Circle(_) | Outline::WallEnds(_) => panic!("not a relief's chain"),
         }
     }
 
     #[test]
     fn a_small_round_relief_ends_on_the_straight_wall_ends() {
-        let cut = outline(CornerRelief::Round, 2.0, BEND, END);
+        let cut = outline(Some((CornerRelief::Round, 4.0)), BEND, END);
         let (points, arc) = chain(&cut);
         assert!(arc);
         assert_eq!(points[1..4], [[BEND, END], [BEND, BEND], [END, BEND]]);
@@ -295,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_small_square_relief_keeps_its_sides_along_the_bends() {
-        let cut = outline(CornerRelief::Rectangular, 2.0, BEND, END);
+        let cut = outline(Some((CornerRelief::Rectangular, 4.0)), BEND, END);
         let (points, arc) = chain(&cut);
         assert!(!arc);
         let beside = 2.0 * END / BEND;
@@ -320,14 +341,32 @@ mod tests {
     #[test]
     fn a_relief_past_both_wall_ends_is_the_plain_circle_or_square() {
         assert_eq!(
-            outline(CornerRelief::Round, 4.0, BEND, END),
+            outline(Some((CornerRelief::Round, 8.0)), BEND, END),
             Outline::Circle(4.0)
         );
-        let cut = outline(CornerRelief::Rectangular, 4.0, BEND, END);
+        let cut = outline(Some((CornerRelief::Rectangular, 8.0)), BEND, END);
         assert_eq!(
             chain(&cut).0,
             [[4.0, 4.0], [-4.0, 4.0], [-4.0, -4.0], [4.0, -4.0]]
         );
+    }
+
+    #[test]
+    fn without_a_relief_only_the_two_wall_ends_are_cut() {
+        let cut = outline(None, BEND, END);
+        assert_eq!(
+            cut,
+            Outline::WallEnds([[BEND, END], [BEND, BEND], [END, BEND]])
+        );
+        let sketch = drawn(&cut);
+        assert_eq!(sketch["points"].as_array().unwrap().len(), 4);
+        let ends: Vec<_> = sketch["curves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|curve| (curve["a"].as_u64().unwrap(), curve["b"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(ends, [(0, 1), (1, 2), (2, 3), (3, 0)]);
     }
 
     #[test]

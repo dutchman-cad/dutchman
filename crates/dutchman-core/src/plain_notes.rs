@@ -209,6 +209,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/flange-corner-form-inferred",
+        "The file shows no relief at the corner of a flange, so Dutchman found the form of the corner and its two edges by comparing with the source; check the corner if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
         "history/flange-corner-inferred",
         "Dutchman worked out which two edges a flange with a corner is on, and its bend position or width where those weren't read, and the result matched the source; check it if the shape looks wrong.",
         Shown::Yes,

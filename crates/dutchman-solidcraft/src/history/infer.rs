@@ -557,7 +557,8 @@ fn with_definition(feature: &Value, definition: Value) -> Option<Value> {
 /// neighboring edges, and is kept only when the surfaces were compared too and no other matches:
 /// SolidCraft may center the corner's relief elsewhere, which changes the volume very little. When
 /// SolidCraft's own corner relief matches nowhere, the same candidates are tried with the relief
-/// cut in the flat, where Creo cuts it.
+/// cut in the flat, where Creo cuts it. A corner whose file states no relief has one form to
+/// try, its two wall ends cut in the flat, and the report says the form was found by comparing.
 fn flange_edge(
     feature: &Value,
     ctx: &mut Context,
@@ -570,6 +571,7 @@ fn flange_edge(
     let definition = super::operation(feature);
     let absent = |key: &str| definition.get(key).is_none_or(Value::is_null);
     let corner = !absent("corner");
+    let bare = super::sheet::corner_without_relief(definition);
     let unread = if corner {
         super::sheet::UNREAD_CORNER
     } else {
@@ -595,6 +597,9 @@ fn flange_edge(
         ));
     }
     let mut inferred = vec![if corner { "two edges" } else { "edge" }];
+    if bare {
+        inferred.push("corner form");
+    }
     if absent("bend_position") {
         inferred.push("bend position");
     }
@@ -605,7 +610,10 @@ fn flange_edge(
             "width (the whole edge)"
         });
     }
-    let definitions = super::sheet::edge_candidates(definition, ctx, &history.features)?;
+    let mut definitions = super::sheet::edge_candidates(definition, ctx, &history.features)?;
+    if bare {
+        definitions = super::sheet::cut_candidates(&definitions);
+    }
     let unstated_k_factor = corner
         .then(|| super::sheet::unstated_k_factor(definition, ctx, &history.features))
         .flatten();
@@ -621,7 +629,7 @@ fn flange_edge(
     }
     let (mut found, mut closest) = flange_matches(trials, corner, unread, check)?;
     let mut uncut = None;
-    if corner && found.is_empty() {
+    if corner && !bare && found.is_empty() {
         let cut = super::sheet::cut_candidates(&definitions);
         match flange_trials(feature, &cut, ctx, history, params) {
             Ok(trials) => {
@@ -662,7 +670,16 @@ fn flange_edge(
     let Some((trial, measure)) = found.pop() else {
         let mut none =
             format!("{unread}, and none of {total} candidate flanges matches the original");
-        if corner {
+        if bare {
+            none.push_str(
+                " (the file shows no relief at its corner; tried with each wall ending inside its \
+                 bend along a straight line from where the inner bend lines cross, which is the \
+                 only corner without a relief that Dutchman builds)",
+            );
+            if let Some(why) = &unstated_k_factor {
+                none.push_str(&format!("; {why}"));
+            }
+        } else if corner {
             none.push_str(
                 " (tried with SolidCraft's own corner relief, and with the relief cut in the flat \
                  sheet)",
@@ -702,18 +719,25 @@ fn flange_edge(
             why,
         );
     }
+    let mut found_by = format!(
+        "Dutchman found the flange's {} by comparing every candidate with the original shape",
+        inferred.join(", ")
+    );
+    if bare {
+        found_by.push_str(
+            "; the file shows no relief at the corner, and each wall ends inside its bend along a \
+             straight line from where the inner bend lines cross",
+        );
+    }
     report.push_coded(
         Severity::Degraded,
         describe(feature),
-        if corner {
-            "history/flange-corner-inferred"
-        } else {
-            "history/flange-edge-inferred"
+        match (bare, corner) {
+            (true, _) => "history/flange-corner-form-inferred",
+            (false, true) => "history/flange-corner-inferred",
+            (false, false) => "history/flange-edge-inferred",
         },
-        format!(
-            "Dutchman found the flange's {} by comparing every candidate with the original shape",
-            inferred.join(", ")
-        ),
+        found_by,
     );
     Ok(mapped)
 }
@@ -2516,7 +2540,6 @@ mod flange_edge_tests {
     #[test]
     fn a_corner_that_is_not_complete_is_refused_before_anything_is_compared() {
         for (relief, reason) in [
-            (Value::Null, "which relief"),
             (json!({"kind": "other"}), "which relief"),
             (json!({"kind": "round", "width": 8.0}), "size of the relief"),
             (
@@ -2634,6 +2657,56 @@ mod flange_edge_tests {
         let mut host = Pairs::new(vec![pair]);
         let (_, _, report) = run_on(None, None, &mut host, true, round()).unwrap();
         assert!(codes(&report, "design-history/sheet-metal-assumed").is_empty());
+    }
+
+    #[test]
+    fn a_corner_without_a_relief_is_tried_only_with_its_wall_ends_cut() {
+        let pair = json!([[10.0, 10.0, 2.0], [5.0, 20.0, 2.0]]);
+        let mut host = Pairs::cut(vec![pair.clone()]);
+        let (step, inferred, report) =
+            run_on(None, Some(0.5), &mut host, true, corner(Value::Null)).unwrap();
+        assert_eq!(step["name"], "Flange (refold)");
+        let inferred = inferred.unwrap();
+        assert_eq!((inferred.candidates, inferred.matches), (8, 1));
+        assert!(host.seen.iter().all(|prefix| tried(prefix).1));
+        let notes = codes(&report, "history/flange-corner-form-inferred");
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("corner form"), "{notes:?}");
+        assert!(codes(&report, "history/flange-corner-inferred").is_empty());
+
+        let prefix = host
+            .seen
+            .iter()
+            .find(|prefix| tried(prefix).0["edges"] == pair)
+            .unwrap();
+        // The origin and the two wall ends: no relief is drawn.
+        assert_eq!(
+            prefix.features[4]["sketch"]["curves"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(prefix.sheet_rules[0]["corner_relief_shape"], "tear");
+        assert_eq!(prefix.sheet_rules[0]["gap"], "0.5 mm");
+    }
+
+    #[test]
+    fn two_corners_without_a_relief_that_both_fit_are_refused() {
+        let pairs = vec![
+            json!([[5.0, 0.0, 2.0], [10.0, 10.0, 2.0]]),
+            json!([[10.0, 10.0, 2.0], [5.0, 20.0, 2.0]]),
+        ];
+        let why = run(&mut Pairs::cut(pairs), true, corner(Value::Null)).unwrap_err();
+        assert!(why.contains("2 of 8 candidate flanges match"), "{why}");
+    }
+
+    #[test]
+    fn a_corner_without_a_relief_that_nothing_matches_says_what_was_tried() {
+        let why = run(&mut Pairs::new(Vec::new()), true, corner(Value::Null)).unwrap_err();
+        assert!(why.contains("none of 8 candidate flanges"), "{why}");
+        assert!(why.contains("shows no relief at its corner"), "{why}");
+        assert!(why.contains("surface differs by 1.000000 mm"), "{why}");
     }
 
     /// Refuses to fold the sheet back: such a candidate can't be measured.

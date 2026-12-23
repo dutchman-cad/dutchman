@@ -2147,6 +2147,14 @@ fn a_creo_corner_keeps_its_gap_and_its_round_or_square_relief() {
 }
 
 #[test]
+fn a_creo_corner_without_a_stated_relief_keeps_its_gap_alone() {
+    let options = json!({"creo:corner_gap":length(0.5)});
+    let row = run_as(CREO, &part_width(Value::Null, options)).unwrap();
+    assert_eq!(row["value"]["corner"], json!({"gap":0.5}));
+    assert!(row["value"].get("unread_sheet_options").is_none());
+}
+
+#[test]
 fn a_creo_corner_gap_of_zero_is_no_corner() {
     let plain = run_as(CREO, &part_width(Value::Null, json!({}))).unwrap();
     assert!(plain["value"].get("read_sheet_options").is_none());
@@ -2169,11 +2177,6 @@ fn a_creo_corner_that_is_not_fully_read_is_refused_with_its_reason() {
         options
     };
     for (width, options, reason) in [
-        (
-            Value::Null,
-            json!({"creo:corner_gap":gap()}),
-            "does not show which relief",
-        ),
         (
             Value::Null,
             json!({"creo:corner_gap":gap(),"creo:corner_relief_diameter":length(4.0),

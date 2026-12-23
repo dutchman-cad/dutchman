@@ -923,17 +923,17 @@ whole edge. A distance that was not read or is negative, distances that leave no
 direction keep the geometry and report the reason. SolidCraft's start is the end met first walking
 along the edge with the sheet on the left, seen from the side the sheet grows to.
 
-A Creo flange along two neighboring edges, with a gap and a relief at the corner between them, is
-tried when the gap is positive and the relief is known: round with its diameter, or square with its
-width (SolidCraft 0.60 and newer; older targets keep the geometry). The file does not say which two
+A Creo flange along two neighboring edges, with a gap at the corner between them, is tried when
+the gap is positive. Its relief is round with its diameter, square with its width, or not stated
+(SolidCraft 0.60 and newer; older targets keep the geometry). The file does not say which two
 edges they are, so Dutchman builds the flange on every two neighboring edges of each face of the
 base sheet, never on one edge, with the gap and the relief in a sheet rule of that part's own. It
 keeps the flange only when exactly one pair matches the original shape, with the surfaces compared
 as well as the size and volume; the report then says `history/flange-corner-inferred`. Two pairs
 that both match, no pair that matches, or a comparison that could not be made keep the geometry and
-report the reason. So do a corner whose relief the file does not show, a relief without a gap, a
-corner on a flange that also stops short of the ends of an edge, and a corner on edges the file
-does state. A gap of zero without a relief is no corner.
+report the reason. So do a relief without a size, a relief without a gap, a corner on a flange
+that also stops short of the ends of an edge, and a corner on edges the file does state. A gap of
+zero without a relief is no corner.
 
 SolidCraft and Creo do not put the relief of such a corner in the same place. SolidCraft centers it
 where the middle lines of the two bends cross in the flat pattern; Creo centers it where the inner
@@ -946,6 +946,15 @@ straight line from that crossing to the wall's own end. So Dutchman tries every 
    of the relief and both wall ends, a cut through the flat, and the sheet folded back. They carry
    the feature's name and lie in one timeline folder of that name; in an assembly there is no folder.
    The report counts them as one feature.
+
+A file may state the gap and show no relief face at the corner. Creo then ends each wall inside
+its bend along the same straight line from the crossing of the inner bend lines, and cuts nothing
+else. None of SolidCraft's own corner reliefs has that shape: with `notch` the walls end square
+where the bend lines cross, and with `tear` they end along a curve. So such a corner is tried only
+the second way, with the sketch cutting the two wall ends alone, and it is kept only when exactly
+one pair of edges matches. The report then says `history/flange-corner-form-inferred`: the form of
+the corner was found by comparing, not read from the file. This corner does not depend on the
+K-factor, because a straight line in the flat pattern bends to the same shape for any K-factor.
 
 The second way needs a 90 degree bend. The rule is the same for both: exactly one pair must match
 the original shape, so a relief that SolidCraft can't fold back, or one that lands elsewhere, keeps

@@ -1211,8 +1211,8 @@ const CORNER_RELIEF_DIAMETER: &str = "creo:corner_relief_diameter";
 const CORNER_RELIEF_WIDTH: &str = "creo:corner_relief_width";
 
 /// The corner between the walls of a Creo flange on two neighboring edges: its gap and its
-/// relief. `None` when the flange states none, or a gap of zero and no relief. The reader does
-/// not say which two edges they are.
+/// relief, which is left out where the file states none. `None` when the flange states no corner,
+/// or a gap of zero and no relief. The reader does not say which two edges they are.
 fn corner(sheet: &Value, binder: &Binder<'_>) -> Result<Option<Value>, String> {
     let length = |key: &str| -> Result<Option<f64>, &'static str> {
         let Some(option) = sheet
@@ -1247,13 +1247,9 @@ fn corner(sheet: &Value, binder: &Binder<'_>) -> Result<Option<Value>, String> {
     };
     let relief =
         match (diameter, width) {
+            (None, None) => return Ok(Some(json!({"gap":gap}))),
             (Some(diameter), None) if diameter > 0.0 => json!({"kind":"round","diameter":diameter}),
             (None, Some(width)) if width > 0.0 => json!({"kind":"square","width":width}),
-            (None, None) => return Err(
-                "its flange runs along two edges with a gap at the corner between them, but the \
-                 file does not show which relief that corner has; this is not supported yet"
-                    .into(),
-            ),
             (Some(_), Some(_)) => return Err(
                 "its flange states both a round and a square relief for one corner; this is not \
                  supported yet"
