@@ -623,6 +623,13 @@ fn omitted_sheet(
     if named || !earlier || !one_curve || !untouched(maker, &names, feature, plan) {
         return Ok(None);
     }
+    if unattributed_between(maker, feature, plan) {
+        return Err(
+            "a step between its splitting surface and it picks geometry whose source step is not \
+             stated, so the surface may have changed, which is not supported yet"
+                .into(),
+        );
+    }
     let mut tool = swept_sketch(extrude, extend, maker, plan, sketches)?;
     tool.dependencies.push(maker.to_owned());
     Ok(Some(tool))
@@ -653,22 +660,56 @@ fn sheet_extrude<'a>(maker: &str, plan: &'a Plan) -> Option<&'a Value> {
 /// Whether no step between `maker` and the split names the surface by any of `names`, so it
 /// still is what its sketch sweeps.
 fn untouched(maker: &str, names: &[Option<&str>], feature: &str, plan: &Plan) -> bool {
-    let (Some(made), Some(used)) = (plan.positions.get(maker), plan.positions.get(feature)) else {
-        return false;
-    };
-    !plan.features.iter().any(|(id, row)| {
-        let between = plan
-            .positions
-            .get(id)
-            .is_some_and(|position| position > made && position < used);
-        let operation = row.pointer("/definition/operation").unwrap_or(&Value::Null);
-        if !between || matches!(kind(operation), Some("sketch" | "datum")) {
-            return false;
-        }
-        let mut stated = Vec::new();
-        crate::assembly::strings(operation, &mut stated);
-        stated.iter().any(|name| names.contains(&Some(*name)))
+    between(maker, feature, plan).is_some_and(|operations| {
+        !operations.into_iter().any(|operation| {
+            let mut stated = Vec::new();
+            crate::assembly::strings(operation, &mut stated);
+            stated.iter().any(|name| names.contains(&Some(*name)))
+        })
     })
+}
+
+/// The operations between `maker` and `feature` that can change a body, or `None` when the
+/// place of either step is not known.
+fn between<'a>(maker: &str, feature: &str, plan: &'a Plan) -> Option<Vec<&'a Value>> {
+    let (made, used) = (plan.positions.get(maker)?, plan.positions.get(feature)?);
+    Some(
+        plan.features
+            .iter()
+            .filter(|(id, _)| {
+                plan.positions
+                    .get(*id)
+                    .is_some_and(|position| position > made && position < used)
+            })
+            .filter_map(|(_, row)| row.pointer("/definition/operation"))
+            .filter(|operation| !matches!(kind(operation), Some("sketch" | "datum")))
+            .collect(),
+    )
+}
+
+/// Whether a step between `maker` and `feature` picks something by the source's own id alone.
+/// Such a pick can be the surface under another of its ids: a body has one, each of its faces
+/// has its own, and no stored shape says which belong together.
+fn unattributed_between(maker: &str, feature: &str, plan: &Plan) -> bool {
+    between(maker, feature, plan)
+        .is_none_or(|operations| operations.into_iter().any(picks_unattributed))
+}
+
+fn picks_unattributed(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(picks_unattributed),
+        Value::Object(fields) => {
+            let unattributed = fields.get("target").is_some_and(|target| {
+                kind(target) == Some("native")
+                    && payload(target).get("within").is_none_or(Value::is_null)
+            }) && fields
+                .get("resolved")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty);
+            unattributed || fields.values().any(picks_unattributed)
+        }
+        _ => false,
+    }
 }
 
 /// The sketch curves a surface extrude sweeps, as a tool of their own.

@@ -498,3 +498,33 @@ fn a_sheet_the_stored_shape_leaves_out_is_swept_from_the_step_the_pick_names() {
         assert!(result.is_err(), "an unproven sheet was swept");
     }
 }
+
+#[test]
+fn a_step_that_picks_by_an_unattributed_id_stops_a_split_by_an_omitted_sheet() {
+    // The split names a face of the sheet, and the step between them names something by an id
+    // of its own. That id can be the sheet's body, so the sheet may have been moved.
+    let between = |target: Value| {
+        let mut changed = design();
+        let mut row = feature(
+            5,
+            "Move",
+            json!({"kind": "native", "value": {"bodies": picks(target, "MOVED")}}),
+        );
+        row["id"] = json!("onshape:model:feature#5");
+        changed["features"].as_array_mut().unwrap().push(row);
+        changed["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .insert(
+                4,
+                json!({"kind": "feature", "value": "onshape:model:feature#5"}),
+            );
+        run_with(&split(omitted_wall("SHEET-FACE"), all()), &changed, |_| {})
+    };
+    let of = |step: &str| json!({"kind": "native", "value": {"within": {"kind": "feature", "value": step}}});
+    let stop = between(open()).unwrap_err();
+    assert!(stop.contains("may have changed"), "{stop}");
+    // A pick that names another step is not the sheet; one that names the sheet's step is.
+    assert!(between(of(BLOCK)).is_ok());
+    assert!(between(of(WALL)).is_err());
+}
