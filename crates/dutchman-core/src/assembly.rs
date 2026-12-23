@@ -1456,13 +1456,16 @@ fn local_components_in_document(
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
     let member_joints = per_instance_member_joints(&source_joints, &occurrences);
+    let all: Vec<&Value> = all.iter().collect();
+    // A placement that doesn't read was refused with its part.
+    let stated = Stated::read(&all, world_placements(&all).unwrap_or_default());
     let normalized = joint_container_frames(
         &member_joints,
         &aliases,
         &frame_paths,
         &frame_worlds,
         &inserted,
-        &Stated::read(&all.iter().collect::<Vec<_>>()),
+        &stated,
     );
     // The design reader already traverses the scoped timeline. Sorting its rows by
     // identity here would undo that order (joint features have no model-view row).
@@ -1699,11 +1702,20 @@ struct Stated<'a> {
     parents: BTreeMap<&'a str, &'a str>,
 }
 
+/// What [`Stated::inside`] finds.
+enum Inside {
+    At(Placement3x4),
+    /// The design has no such occurrence there.
+    Nowhere,
+    /// It has several, and nothing says which is meant.
+    Several,
+}
+
 impl<'a> Stated<'a> {
-    fn read(rows: &[&'a Value]) -> Self {
+    /// The occurrences `rows`, placed in the world at `worlds`.
+    fn read(rows: &[&'a Value], worlds: BTreeMap<&'a str, Placement3x4>) -> Self {
         Self {
-            // A placement that doesn't read is refused where the parts are placed.
-            worlds: world_placements(rows).unwrap_or_default(),
+            worlds,
             parents: rows
                 .iter()
                 .filter_map(|row| {
@@ -1716,9 +1728,9 @@ impl<'a> Stated<'a> {
         }
     }
 
-    /// The world placement of the occurrence `key` inside `holder`, when there is one.
-    fn inside(&self, holder: &str, key: &str) -> Option<Placement3x4> {
-        let within = |id: &str| {
+    /// The world placement of the occurrence that `keys` lead to from `holder`, outermost first.
+    fn inside(&self, holder: &str, keys: &[&str]) -> Inside {
+        let within = |id: &str, holder: &str| {
             let mut at = self.parents.get(id);
             for _ in 0..=MAX_DEPTH {
                 match at {
@@ -1729,14 +1741,20 @@ impl<'a> Stated<'a> {
             }
             false
         };
-        let mut found = self
-            .worlds
-            .iter()
-            .filter(|(id, _)| products::is_use_of(id, key) && within(id));
-        match (found.next(), found.next()) {
-            (Some((_, world)), None) => Some(*world),
-            _ => None,
+        let mut reached = (holder, None);
+        for key in keys {
+            let uses = products::Uses::of(key);
+            let mut found = self
+                .worlds
+                .iter()
+                .filter(|(id, _)| uses.include(id) && within(id, reached.0));
+            match (found.next(), found.next()) {
+                (Some((id, world)), None) => reached = (id, Some(*world)),
+                (None, _) => return Inside::Nowhere,
+                _ => return Inside::Several,
+            }
         }
+        reached.1.map_or(Inside::Nowhere, Inside::At)
     }
 }
 
@@ -1761,12 +1779,13 @@ fn joint_container_frames(
         {
             for connector in connectors {
                 let operand = connector.get("operand").unwrap_or(&Value::Null);
-                let key = operand
-                    .pointer("/container/occurrence_path")
-                    .and_then(Value::as_array)
-                    .and_then(|path| path.last())
-                    .and_then(Value::as_str);
-                let Some(key) = key else { continue };
+                let keys: Vec<&str> = listed(operand.pointer("/container/occurrence_path"))
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let Some(key) = keys.last().copied() else {
+                    continue;
+                };
                 let aliased = aliases
                     .iter()
                     .any(|(alias, _)| alias.rsplit('#').next() == Some(key));
@@ -1775,14 +1794,17 @@ fn joint_container_frames(
                     continue;
                 }
                 let frame = connector.get("frame").and_then(matrix);
-                let resolved = side_path(operand, paths, worlds, inserted).ok();
-                let Some((frame, (located, container, leaf))) = frame.zip(resolved) else {
+                let side = side_path(operand, paths, worlds, inserted);
+                unplaced |= side.as_ref().is_err_and(|reason| reason == NOT_PLACED);
+                let Some((frame, (located, container, leaf))) = frame.zip(side.ok()) else {
                     unresolved = true;
                     continue;
                 };
-                let bound = paths
-                    .iter()
-                    .any(|(id, path)| path.own == located.own && products::is_use_of(id, key))
+                let uses = products::Uses::of(key);
+                let bound = paths.get(key).is_some_and(|path| path.own == located.own)
+                    || paths
+                        .iter()
+                        .any(|(id, path)| path.own == located.own && uses.include(id))
                     || aliases.iter().any(|(alias, actual)| {
                         alias.rsplit('#').next() == Some(key)
                             && paths
@@ -1797,14 +1819,14 @@ fn joint_container_frames(
                     let holder = operand
                         .pointer("/container/occurrence")
                         .and_then(Value::as_str);
-                    match holder.and_then(|holder| stated.inside(holder, key)) {
-                        Some(leaf) => leaf,
-                        None if aliased => {
-                            unresolved = true;
+                    match holder.map_or(Inside::Nowhere, |holder| stated.inside(holder, &keys)) {
+                        Inside::At(leaf) => leaf,
+                        Inside::Nowhere if !aliased => {
+                            unplaced = true;
                             continue;
                         }
-                        None => {
-                            unplaced = true;
+                        Inside::Nowhere | Inside::Several => {
+                            unresolved = true;
                             continue;
                         }
                     }
@@ -3683,15 +3705,18 @@ fn side_path(
                     .filter(|(_, located)| within(located))
                     .map(|(id, _)| *id);
                 // A component placed again holds its parts under ids made up from their own.
-                let mut uses = paths
-                    .iter()
-                    .filter(|(id, located)| products::is_use_of(id, key) && within(located));
-                let used = match (uses.next(), uses.next()) {
-                    (Some((id, _)), None) => Some(*id),
-                    _ => None,
+                let used = || {
+                    let uses = products::Uses::of(key);
+                    let mut found = paths
+                        .iter()
+                        .filter(|(id, located)| within(located) && uses.include(id));
+                    match (found.next(), found.next()) {
+                        (Some((id, _)), None) => Some(*id),
+                        _ => None,
+                    }
                 };
                 let nested = exact
-                    .or(used)
+                    .or_else(used)
                     .or_else(|| match (found.next(), found.next()) {
                         (Some((nested, _)), None) => Some(*nested),
                         (None, None) => prefixed,
@@ -5173,7 +5198,9 @@ mod tests {
         // The holder is placed twice and holds a part at x = 10, which carries a made-up id in
         // the second copy. Written, the joint is on that part; if not (its file is missing), on
         // the second holder, where the part is.
+        // A linked part goes by its native key as well.
         let again = "[\"assembly#child\",3]:child";
+        let alias = format!("{again}#GUID");
         let row = |id: &str, parent: Option<&str>, x: f64| {
             json!({"id": id, "transform": at([x, 0.0, 0.0], 0.0),
                 "parent": parent.map_or(json!({"kind": "root"}),
@@ -5186,7 +5213,7 @@ mod tests {
             row(again, Some("assembly#two"), 10.0),
         ];
         let occurrences: Vec<&Value> = occurrences.iter().collect();
-        let stated = Stated::read(&occurrences);
+        let stated = Stated::read(&occurrences, world_placements(&occurrences).unwrap());
         let located = |own: &[usize]| Located {
             path: own.to_vec(),
             own: own.to_vec(),
@@ -5208,6 +5235,7 @@ mod tests {
             if written {
                 paths.insert("assembly#child", located(&[0, 0]));
                 paths.insert(again, located(&[1, 0]));
+                paths.insert(alias.as_str(), located(&[1, 0]));
             }
             let worlds = world_placements(&occurrences).unwrap();
             let none = BTreeMap::new();
@@ -5218,6 +5246,39 @@ mod tests {
             let (side, ..) = side_path(&connector["operand"], &paths, &worlds, &none).unwrap();
             assert_eq!(side.own, if written { vec![1, 0] } else { vec![1] });
         }
+    }
+
+    #[test]
+    fn an_unwritten_part_is_found_through_every_step_of_its_path() {
+        // The holder has a component twice, each with the same unwritten part in it.
+        let again = "[\"a#leaf\",4]:leaf";
+        let row = |id: &str, parent: &str, x: f64| {
+            json!({"id": id, "transform": at([x, 0.0, 0.0], 0.0),
+                "parent": {"kind": "occurrence", "occurrence": parent}})
+        };
+        let rows = [
+            json!({"id": "a#top", "transform": IDENTITY, "parent": {"kind": "root"}}),
+            row("a#one", "a#top", 10.0),
+            row("a#leaf", "a#one", 1.0),
+            row("a#two", "a#top", 20.0),
+            row(again, "a#two", 1.0),
+        ];
+        let rows: Vec<&Value> = rows.iter().collect();
+        let stated = Stated::read(&rows, world_placements(&rows).unwrap());
+        for (step, x) in [("a#one", 11.0), ("a#two", 21.0)] {
+            let Inside::At(world) = stated.inside("a#top", &[step, "a#leaf"]) else {
+                panic!("{step}");
+            };
+            assert!(near(&world, &at([x, 0.0, 0.0], 0.0)));
+        }
+        assert!(matches!(
+            stated.inside("a#top", &["a#leaf"]),
+            Inside::Several
+        ));
+        assert!(matches!(
+            stated.inside("a#top", &["a#gone"]),
+            Inside::Nowhere
+        ));
     }
 
     #[test]
