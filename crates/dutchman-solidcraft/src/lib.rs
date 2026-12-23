@@ -44,6 +44,7 @@ mod preview;
 mod repeats;
 mod replay;
 pub mod saved;
+mod shape;
 mod source_params;
 mod step;
 mod tolerances;
@@ -3669,7 +3670,7 @@ impl SolidCraftWriter {
     /// Opens geometry written as an import in SolidCraft, when a SolidCraft CLI is found, and
     /// reports it as Degraded when SolidCraft shows less of it than the model holds: geometry
     /// that is wrong but opens would otherwise go unnoticed. Returns the design rewritten,
-    /// when it held a body without any geometry ([`empty_bodies`]).
+    /// when it held a body without any geometry ([`empty_bodies`]), and what SolidCraft opens.
     fn check_import(
         &self,
         model: &Model,
@@ -3677,7 +3678,7 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
-    ) -> Option<Vec<u8>> {
+    ) -> (Option<Vec<u8>>, Option<verify::Opened>) {
         let expected = expected_bodies(model);
         let mut notes = Report::default();
         let mut opened = self.check_geometry(
@@ -3712,11 +3713,11 @@ impl SolidCraftWriter {
                 }
             }
         }
-        match opened {
-            Some(opened) => missing::opened(model, &opened, report),
+        match &opened {
+            Some(opened) => missing::opened(model, opened, report),
             None => missing::unchecked(model, report),
         }
-        filled.and_then(|filled| filled.bytes)
+        (filled.and_then(|filled| filled.bytes), opened)
     }
 
     /// Judges a part's history that SolidCraft verified. It matches the original, and the
@@ -3735,6 +3736,22 @@ impl SolidCraftWriter {
             evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
         {
             missing::opened(model, &opened, report);
+            self.compare_shape(model, Some(&opened), report);
+        } else {
+            self.compare_shape(model, None, report);
+        }
+    }
+
+    /// Compares the solids SolidCraft opened with what the source says of their volume. When
+    /// it opened nothing although checking was asked for, and the source has something to
+    /// compare with, says that nothing was compared.
+    fn compare_shape(&self, model: &Model, opened: Option<&verify::Opened>, report: &mut Report) {
+        match opened {
+            Some(opened) => shape::compare(model, opened, report),
+            None if !matches!(self.verification, Verification::Off) => {
+                shape::skipped(model, report, "SolidCraft did not open the result");
+            }
+            None => {}
         }
     }
 
@@ -3950,6 +3967,9 @@ impl SolidCraftWriter {
                 &model.name,
                 final_evaluator.as_ref(),
             );
+            if opened.is_some() {
+                shape::not_compared(report, "the parts of an assembly are not compared yet");
+            }
             self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
             let bytes = self.with_thumbnail(bytes, report);
             if let Some(p) = progress {
@@ -4221,7 +4241,14 @@ impl SolidCraftWriter {
                         self.history_design(model, history, &step, Live::Original, false)?;
                     // The written design embeds the same original, which the final check
                     // rewrites the same way when it holds an empty body.
-                    self.check_import(model, &original, report, progress, final_evaluator.as_ref());
+                    let (_, opened) = self.check_import(
+                        model,
+                        &original,
+                        report,
+                        progress,
+                        final_evaluator.as_ref(),
+                    );
+                    self.compare_shape(model, opened.as_ref(), report);
                     (
                         written,
                         Outcome {
@@ -4247,6 +4274,11 @@ impl SolidCraftWriter {
                         history.frozen.as_deref().unwrap_or_default()
                     );
                     report.push(Severity::Degraded, HISTORY, &message);
+                    // The replay matched our own import; the source's volume is another witness.
+                    let opened = final_evaluator
+                        .as_ref()
+                        .and_then(|cli| verify::opened(cli.as_ref(), self.timeout, &written));
+                    self.compare_shape(model, opened.as_ref(), report);
                     let outcome = Outcome {
                         mode: Mode::PartialHistory,
                         check: Check::Partial(message),
@@ -4367,15 +4399,19 @@ impl SolidCraftWriter {
         drop(step);
         let mut bytes = bytes;
         if outcome.mode == Mode::Import {
-            if let Some(filled) =
-                self.check_import(model, &bytes, report, progress, final_evaluator.as_ref())
-            {
+            let (filled, opened) =
+                self.check_import(model, &bytes, report, progress, final_evaluator.as_ref());
+            if let Some(filled) = filled {
                 bytes = filled;
             }
+            self.compare_shape(model, opened.as_ref(), report);
         } else if outcome.check == Check::Verified {
             self.check_verified(model, &bytes, report, final_evaluator.as_ref());
         } else if matches!(outcome.check, Check::Unverified(_)) {
             missing::unchecked(model, report);
+            if !matches!(self.verification, Verification::Off) {
+                shape::skipped(model, report, "the history could not be verified");
+            }
         }
         state_tolerances(report, &outcome);
         report.set_outcome(outcome);

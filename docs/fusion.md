@@ -74,7 +74,8 @@ component occurrence frames and inserted-component placements resolve, and const
 mirrors read their selected work plane. Known simple and clearance hole forms no longer
 report an assumed diameter; tapped holes still report how their stored bore is interpreted.
 A Fusion coordinate system or joint origin that cadmpeg keeps as a native construction
-reference builds no geometry, so history continues past it when unused. Consumers that
+reference builds no geometry, so history continues past it when unused. The same holds for
+any plane, axis, point, or frame step whose position can't be read. Consumers that
 already carry resolved placements need no separate datum; unresolved consumers remain
 reported with a reason.
 
@@ -1097,6 +1098,8 @@ transform, and each component as a product definition.
   layout) is left out as before.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
+  A joint that is suppressed in the file is written suppressed. It moves no part, and no
+  part is grounded because of it.
   A joint's rest position isn't carried over. A joint whose limits can't be read is written
   without them. The report says both. A joint whose position an expression sets is written
   without the expression, so it can move.
@@ -1169,8 +1172,8 @@ transform, and each component as a product definition.
   it is. A component empty in its source becomes an empty
   SolidCraft component, so the joints to it are kept. A joint is left out, and reported as
   Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
-  another design, or grounds a part inside a component placed more than once (grounding it would
-  ground every copy).
+  another design, names its parts by way of the assembly they are in (not supported yet), or
+  grounds a part inside a component placed more than once (grounding it would ground every copy).
 
 ### Upstream gaps
 

@@ -424,7 +424,7 @@ default material: the decoded model does not establish that no source appearance
   "ok": true,
   "input": {"path": "part.f3d", "format": "fusion_archive", "format_name": "Fusion archive (.f3d)"},
   "output": {"path": "part.sc", "format": "solidcraft/23"},
-  "estimate": {"peak_bytes": 1200000000, "seconds": 90, "seconds_exact": 89.5, "band": 0.5, "memory_band": 0.5, "time_band": null},
+  "estimate": {"peak_bytes": 1200000000, "seconds": 90, "seconds_exact": 89.5, "band": 0.5, "memory_band": 0.5, "time_band": null, "history_memory_uncertain": false},
   "choices": {"preset": "standard", "history": true, "sketches": true, "joints": true, "part_positions": "smart", "stored_placements": false},
   "verify": true,
   "mode": "history",
@@ -477,7 +477,7 @@ Explicit output paths keep their given extension. The container format stays `so
 | Field | Meaning |
 |---|---|
 | `ok` | `true` when the design was written with no unplaced parts and no missing geometry. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI returns exit code 3. See `completeness`. |
-| `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion, and checking costs; other formats keep their combined heuristic. |
+| `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `history_memory_uncertain` is `true` when history is kept and its memory is not measured well for the format (SolidWorks parts and assemblies): the peak can then be far above `peak_bytes` and `memory_band`. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion, and checking costs; other formats keep their combined heuristic. |
 | `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files only (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
 | `threads` | `{requested, used}` records the per-part worker limit (`0`: automatic, `1`: serial) and the bounded maximum used across component slicing and SolidCraft preparation. Counts are limited by part count and available memory, and never below `1`. Present on SolidCraft writes and on assembly reads that reach component slicing, including inspection and other output formats; omitted for pre-read estimates and reads/writers with no part-worker stage. Batch entries and watch reports carry it within each conversion report. Native decoding stays serial. |
 | `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.69`). `status` is `newer`, `too_old`, `older_than_target`, `older_loses_history`, `current`, or `none_found`. `older_than_target` means the installed release meets the 0.18.2 floor but is older than the selected output target; update SolidCraft or select an older target. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.58.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.60) is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). |
@@ -765,7 +765,8 @@ be closed. Missing regions still fail. If replay also splits the regions, the us
 per-piece checks apply. Single-region bodies and designs with multiple source bodies
 keep their existing one-to-one comparisons.
 
-Geometry-only output has no independent source measurements; evaluation errors, unmeshable faces, solids
+Geometry-only output has no history to replay. Its volume is compared with the source's where the
+file has a reliable reference (see [Volume compared with the source](#volume-compared-with-the-source)); evaluation errors, unmeshable faces, solids
 without volume, solids opened as open shells, and bodies inside out still produce `Degraded` losses with subject `geometry` and stage `solidcraft`.
 Sheets remain exempt from volume and closed-shell checks. The GUI, CLI, web app, and MCP
 present these same losses; `verification.status` continues to describe history, and the
@@ -1069,7 +1070,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `completeness.placed_empty` | unsigned integer | Empty leaf placements. | When assembly completeness is recorded. |
 | `completeness.placements` | unsigned integer | Total recorded placements. | When assembly completeness is recorded. |
 | `completeness.unplaced` | object | Map from part names to unsigned unproven-position counts. | When assembly completeness is recorded. |
-| `estimate` | object or null | Pre-read RAM and time estimate. Integers: peak_bytes, seconds. Numbers: seconds_exact, band. Nullable numbers: memory_band, time_band. See estimate details above. | When conversion options are attached; null if unavailable. |
+| `estimate` | object or null | Pre-read RAM and time estimate. Integers: peak_bytes, seconds. Numbers: seconds_exact, band. Nullable numbers: memory_band, time_band. Boolean: history_memory_uncertain. See estimate details above. | When conversion options are attached; null if unavailable. |
 | `history` | object | History mapping outcome. | When an outcome is recorded. |
 | `history.features` | array of objects | One outcome per source feature. | When history is reported. |
 | `history.features[]` | object | Source feature mapping outcome. | For each source feature. |
@@ -1152,7 +1153,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `edge_gaps.bodies[].name` | string | The body's name. | For each affected body. |
 | `edge_gaps.bodies[].partial` | boolean | Whether this gap makes the result partial. | For each affected body. |
 | `edge_gaps.message` | string | The sentences for the bodies that need a look. | When a gap makes the result partial. |
-| `missing_geometry` | object | Faces or bodies of the source that the written design lacks; see [Missing geometry](#missing-geometry). | When the result lacks source geometry. |
+| `missing_geometry` | object | Faces or bodies of the source that the written design lacks, and solids with another volume than in the source; see [Missing geometry](#missing-geometry). | When the result lacks source geometry or a volume differs. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
 | `missing_geometry.parts[]` | object | One part with missing geometry. | For each affected part. |
@@ -1172,6 +1173,12 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].stated_area_mm2` | number or null | Area the file states for the part, when it agrees with the preview. | For each affected part. |
 | `missing_geometry.parts[].written_area_mm2` | number or null | Area of the result, with `preview_area_mm2`. | For each affected part. |
 | `missing_geometry.parts[].written_size_mm` | array or null | X, Y, and Z size of the result, with `preview_size_mm`. | For each affected part. |
+| `missing_geometry.parts[].volume_differences` | array of objects | Solids whose volume differs from the source's; empty when none does. | For each affected part. |
+| `missing_geometry.parts[].volume_differences[]` | object | One solid with another volume. | For each solid whose volume differs. |
+| `missing_geometry.parts[].volume_differences[].body` | string or null | The solid's name in the source. | For each solid whose volume differs. |
+| `missing_geometry.parts[].volume_differences[].source` | string | Where the source's volume comes from: `stated_volume` or `display_mesh`. | For each solid whose volume differs. |
+| `missing_geometry.parts[].volume_differences[].source_mm3` | number | Its volume by the source, in mm³. | For each solid whose volume differs. |
+| `missing_geometry.parts[].volume_differences[].written_mm3` | number | Its volume in the written design, in mm³. | For each solid whose volume differs. |
 | `missing_linked_components` | object | References absent from input. | When missing links are recorded. |
 | `missing_linked_components.count` | unsigned integer | Missing component count. | When missing links are recorded. |
 | `missing_linked_components.design_count` | unsigned integer | Distinct missing designs. | When missing links are recorded. |
@@ -3430,7 +3437,7 @@ cannot raise. No fields or reason codes change.
 ### Missing geometry
 
 `missing_geometry` is present when the written design lacks faces or bodies that the source
-has. `ok` is then `false`, `verification.status` is `partial`, the `reason` code is
+has, or has a solid whose volume clearly differs from the source's. `ok` is then `false`, `verification.status` is `partial`, the `reason` code is
 `missing_geometry` (unless parts are also unplaced), and the exit code is 3.
 
 | Field | Meaning |
@@ -3445,6 +3452,7 @@ has. `ok` is then `false`, `verification.status` is `partial`, the `reason` code
 | `parts[].preview_size_mm`, `parts[].written_size_mm` | X, Y, and Z size of the mesh the file keeps for the screen, and of the result, when a side of the first is longer by more than 1% of its diagonal (at least 0.01 mm). Otherwise null. |
 | `parts[].preview_area_mm2`, `parts[].written_area_mm2` | Area of that mesh, and of the result, when the first is more by over 2% of itself. Otherwise null. |
 | `parts[].stated_area_mm2` | The area saved in the file, when it agrees with `preview_area_mm2` and not with the result. Otherwise null. |
+| `parts[].volume_differences` | Solids with every face whose volume isn't the source's: `body`, `written_mm3`, `source_mm3`, and `source` (`stated_volume` or `display_mesh`). |
 | `parts[].checked` | `false` when SolidCraft didn't open the result, so only what we read is known. |
 
 The opened result decides. Faces that SolidCraft merges or splits are not missing when every
@@ -3480,6 +3488,32 @@ The `reason` code is `edges_off_faces`, or `missing_geometry` when faces or bodi
 missing; its `message` then has both sentences. Where a design's feature lists only its first
 warnings, the CLI reads that STEP import again for the whole list. A host that runs SolidCraft
 itself, such as the plugin, reads only the warnings listed.
+
+### Volume compared with the source
+
+When SolidCraft opens a part, we compare the volume of each solid with what the source file says
+of it. This adds no evaluation, and nothing is compared with `--no-verify` or without
+SolidCraft. Two references count:
+
+- A volume that the file states for checking a transfer (a validation property), for exactly
+  the solids we read.
+- The file's display mesh, when it is closed, has one mesh for each face, meets every corner we
+  read, and belongs to the active configuration.
+
+A saved mass property is not a reference: the file doesn't say whether it is older than the last
+edit. For a mesh, the allowed difference grows with what its facets cut off curved faces, so a
+small error on a coarsely meshed curved part can go unnoticed. The parts of an assembly are not
+compared. A part already reported as smaller than its display mesh gets no second record here.
+`geometry/shape-not-compared` is also given when the file has a reference, but SolidCraft didn't
+open the result or couldn't verify the history.
+
+These codes use subject `geometry` and stage `solidcraft`:
+
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `geometry/volume-differs` | Degraded | A solid's volume clearly differs from the source's. The detail has both volumes, and `missing_geometry` lists the solid. |
+| `geometry/shape-not-compared` | Info | The file has no reliable reference; the detail says why. The exit code doesn't change. |
+| `geometry/mesh-size-differs` | Info | The display mesh has another size than the converted solid, so the mesh may be older than the model and the volume was not compared. The exit code doesn't change. |
 
 ### FreeCAD relationship losses
 

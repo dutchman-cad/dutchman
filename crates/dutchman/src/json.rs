@@ -1016,6 +1016,12 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                     "bodies": part.bodies,
                     "bodies_missing": part.bodies_missing,
                     "checked": !part.unchecked,
+                    "volume_differences": part.volumes.iter().map(|volume| json!({
+                        "body": volume.body,
+                        "written_mm3": volume.written,
+                        "source_mm3": volume.source,
+                        "source": volume.from.id(),
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -2091,7 +2097,8 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
 pub fn estimate(estimate: Option<crate::choices::Estimate>) -> Value {
     estimate.map_or(Value::Null, |e| {
         json!({"peak_bytes": e.peak_bytes, "seconds": e.seconds, "seconds_exact": e.seconds_exact, "band": e.band,
-            "memory_band": e.memory_band, "time_band": e.time_band})
+            "memory_band": e.memory_band, "time_band": e.time_band,
+            "history_memory_uncertain": e.history_memory_uncertain})
     })
 }
 
@@ -2293,6 +2300,12 @@ mod tests {
             bodies_missing: 1,
             bodies: 3,
             unchecked: true,
+            volumes: vec![dutchman_core::VolumeDifference {
+                body: Some("Lid".into()),
+                written: 900.0,
+                source: 1000.0,
+                from: dutchman_core::ShapeSource::DisplayMesh,
+            }],
         });
         report.record_edge_gaps(vec![dutchman_core::EdgeGap {
             name: "Test".into(),
@@ -2673,6 +2686,7 @@ mod tests {
             band: 0.6,
             memory_band: 0.55,
             time_band: None,
+            history_memory_uncertain: false,
         }));
         assert_eq!(value["seconds"], json!(1));
         assert_eq!(value["seconds_exact"], json!(0.17));
@@ -2686,8 +2700,10 @@ mod tests {
             band: 0.25,
             memory_band: 0.25,
             time_band: Some(0.2),
+            history_memory_uncertain: false,
         }));
         assert_eq!(timed["time_band"], json!(0.2));
+        assert_eq!(timed["history_memory_uncertain"], json!(false));
         assert!(estimate(None).is_null());
     }
 

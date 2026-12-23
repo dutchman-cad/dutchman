@@ -20,10 +20,16 @@ pub(super) fn is_imported_solid(stored: &Value) -> bool {
     )
 }
 
-/// Only source-stated markers and proven native kinds may bypass body history.
+/// Only source-stated markers, proven native kinds, and reference geometry the reader could not
+/// place may bypass body history. A plane, axis, point, or frame shapes no body; a step that
+/// needs its position is refused by `unresolved_body_free_reference`.
 pub(super) fn body_free_marker(operation: &Value) -> Option<&'static str> {
-    if kind(operation) != Some("native") {
-        return None;
+    match kind(operation) {
+        Some("native") => {}
+        Some("unresolved") if text(payload(operation), "family") == Some("datum") => {
+            return Some("tree_node");
+        }
+        _ => return None,
     }
     match text(payload(operation), "marker") {
         Some("reference_image") => Some("reference_image"),
@@ -596,7 +602,19 @@ pub(super) fn profile<'a>(
         }
         None => return Err("its profile target does not state its kind".into()),
     }
-    .ok_or("reading this profile sketch reference is not supported yet")?;
+    .ok_or_else(|| {
+        let id = match kind(target) {
+            Some("sketch") => payload(target).as_str(),
+            Some("sketch_region" | "sketch_loop_region") => text(payload(target), "sketch"),
+            _ => None,
+        };
+        if id.is_some_and(|id| !sketches.stated(id)) {
+            "its profile sketch is not part of the history (the sketch was not read from the \
+             source design)"
+        } else {
+            "reading this profile sketch reference is not supported yet"
+        }
+    })?;
     let entity_profile = named
         .iter()
         .any(|pick| pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
@@ -3423,7 +3441,10 @@ fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result
     const CORNER: f64 = 1e-6;
     /// Most edges compared with each other.
     const EDGES: usize = 1024;
-    let mut seen: Vec<(bool, &Value, &Value, [[f64; 3]; 2], bool)> = Vec::new();
+    /// The side of an edge's chamfer, its state, its id, its two ends, and whether it is
+    /// straight between flat faces.
+    type Edge<'a> = (bool, &'a Value, &'a Value, [[f64; 3]; 2], bool);
+    let mut seen: Vec<Edge<'_>> = Vec::new();
     for row in rows {
         let Some(side) = row.get("flip_direction").and_then(Value::as_bool) else {
             continue;

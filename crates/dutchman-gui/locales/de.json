@@ -423,6 +423,10 @@
     "source": "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
     "text": "Einige Teile verwenden eine gespeicherte Position ohne weitere Bestätigung; prüfe diese, wenn ein Teil falsch platziert aussieht."
   },
+  "result.note_27": {
+    "source": "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
+    "text": "Die Quelldatei enthält nichts Verlässliches, mit dem sich das Volumen der konvertierten Form vergleichen lässt; deshalb wurde es nicht verglichen."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"
@@ -3970,6 +3974,10 @@
   "estimate.range": {
     "source": "{low} to {high}",
     "text": "{low} bis {high}"
+  },
+  "estimate.history": {
+    "source": "The design history can need much more memory.",
+    "text": "Der Feature-Verlauf kann deutlich mehr Arbeitsspeicher benötigen."
   },
   "send_to_app.design_unreadable": {
     "source": "Cannot read this file as a SolidCraft design. Check that the file exists, is readable, and was saved as a design in SolidCraft, then send it again.",

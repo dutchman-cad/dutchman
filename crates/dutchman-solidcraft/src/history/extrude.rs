@@ -616,10 +616,13 @@ fn map_ends(
                 Some("from_face" | "from_plane")
             ));
     // A start plane alone is a start offset, which every target takes.
-    let object_ends = extent.contains_key("to")
-        || extent.contains_key(PLANE_END)
-        || extent.contains_key("from")
-        || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face");
+    // Only a face profile needs this: an extrude of a sketch takes object ends on any target
+    // its own gates allow.
+    let object_ends = face_profile
+        && (extent.contains_key("to")
+            || extent.contains_key(PLANE_END)
+            || extent.contains_key("from")
+            || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face"));
     // A face found by its plane is written again on its outward side whether or not that side
     // is the assumed one, so its travel toward a fixed end cannot be restated.
     if carried && object_ends {
@@ -765,6 +768,25 @@ fn map_ends(
             )?;
             start_height = height;
             extent.insert("start_offset".to_owned(), json!(mm(height)));
+            // The height is along the sketch normal, which the replay may turn over: the
+            // plane stays, so its distance changes sign and the offset along the travel
+            // does not.
+            if let Some(face) = ctx
+                .blends
+                .iter_mut()
+                .rev()
+                .filter_map(|pending| pending.face.as_mut())
+                .find(|face| face_profile && face.sketch == sketch_feature)
+            {
+                face.mirrored_start = Some(object_start_height(
+                    point,
+                    normal,
+                    sketch.origin,
+                    sketch.normal.map(|axis| -axis),
+                    object_offset,
+                    forward,
+                )?);
+            }
         } else {
             let slanted = crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version);
             let (point, tilted) =
