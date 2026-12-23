@@ -1157,7 +1157,13 @@ fn group(
                 ctx.blend_order
                     .get_or_init(|| dutchman_core::FeatureOrder::projected(&source.ir))
             };
-            let Some(state) = dutchman_core::resolved_blend_input(&source.ir, id, order)? else {
+            let Some(state) = dutchman_core::resolved_blend_input(
+                &source.ir,
+                id,
+                order,
+                &mut ctx.blend_states.borrow_mut(),
+            )?
+            else {
                 return Err(if selection.get("kind").and_then(Value::as_str) == Some("resolved") {
                     "its resolved edges are not proven members of an earlier stored feature result; that edge selection is not supported yet".to_owned()
                 } else {

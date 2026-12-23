@@ -1680,6 +1680,8 @@ pub(crate) struct Context<'a> {
     states: Option<std::rc::Rc<dutchman_core::design_history::states::StateIndex<'a>>>,
     /// The order of the source's feature rows, projected once for all of its blends.
     blend_order: std::rc::Rc<OnceCell<dutchman_core::FeatureOrder>>,
+    /// The stored state of the source that the last blend read.
+    blend_states: std::rc::Rc<std::cell::RefCell<dutchman_core::BlendStates>>,
     /// The CADIR `model` object.
     model: &'a Value,
     /// Current topology, separate from the model records on CADIR v11.
@@ -1835,6 +1837,7 @@ impl<'a> Context<'a> {
         self.cap_results = Default::default();
         self.source_parameters = Default::default();
         self.blend_order = Default::default();
+        self.blend_states = Default::default();
         self.states = Some(std::rc::Rc::new(
             dutchman_core::design_history::states::StateIndex::new(&source.ir),
         ));
@@ -1868,6 +1871,7 @@ impl<'a> Context<'a> {
             source_parameters: Default::default(),
             states: None,
             blend_order: Default::default(),
+            blend_states: Default::default(),
             model,
             geometry: &Value::Null,
             design: &Value::Null,
