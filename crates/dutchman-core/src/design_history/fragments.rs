@@ -1695,7 +1695,7 @@ mod tests {
             .unwrap_err()
             .contains("the source divides this curve"));
     }
-    /// The rounding of these centres and radii puts each curve a hair inside its neighbour.
+    /// The rounding of these centers and radii puts each curve a hair inside its neighbor.
     #[test]
     fn a_curve_that_only_touches_cuts_once() {
         let round = |u: f64, v: f64, radius: f64| json!({"kind":"circle","center":{"u":u,"v":v},"radius":radius});
@@ -1728,7 +1728,7 @@ mod tests {
         ]);
         assert!(ring(&json!([edge("a", 0, 1)]), &circles).is_ok());
     }
-    /// A chord of half a thousandth of a millimetre is a crossing, not a touch.
+    /// A chord of half a thousandth of a millimeter is a crossing, not a touch.
     #[test]
     fn a_shallow_crossing_still_cuts_twice() {
         let circle = Curve::Round((0., 0.), 5., 0., TAU, true);

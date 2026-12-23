@@ -408,7 +408,7 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
     assert!(found_step);
 }
 
-/// A box between two corners, in metres, as a rollback `bodydetails` body states it: each face
+/// A box between two corners, in meters, as a rollback `bodydetails` body states it: each face
 /// lists its boundary counterclockwise seen from outside. The face at the high z is `top`.
 fn stored_box(id: &str, low: [f64; 3], high: [f64; 3]) -> Value {
     let xyz = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});

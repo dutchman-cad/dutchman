@@ -457,7 +457,7 @@ fn an_assembly_with_stored_states_keeps_its_subassemblies() {
     }
 }
 
-/// A connector on the instance at `path`, `origin` metres in that part, its z axis along the
+/// A connector on the instance at `path`, `origin` meters in that part, its z axis along the
 /// part's z and its x axis along `x`.
 fn mated(path: &[&str], origin: [f64; 3], x: [f64; 3]) -> Value {
     let y = [-x[1], x[0], 0.0];
