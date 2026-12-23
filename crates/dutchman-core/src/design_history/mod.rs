@@ -2074,6 +2074,14 @@ impl<'a> Plan<'a> {
                     "the zero helix taper is kept as its resolved angle; later changes to its parameter do not carry over",
                 );
             }
+            if sweep::binds_extent(&normalized) {
+                report.push_coded(
+                    Severity::Degraded,
+                    &header.name,
+                    "design-history/sweep-extent-fixed",
+                    "the sweep runs along its whole path, and SolidCraft has no setting for a part of it; later changes to the parameter that sets how far it runs do not carry over",
+                );
+            }
             header.bound = bound;
             if let Some(Ok((_, note))) = self.base_copies.get(id) {
                 report.push(Severity::Info, &header.name, note.clone());

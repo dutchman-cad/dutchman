@@ -30,6 +30,8 @@ pub(super) struct End {
 #[derive(Debug)]
 pub(super) struct Section {
     diameter: f64,
+    /// The written parameter the source binds the diameter to.
+    parameter: Option<String>,
     center: V3,
     normal: V3,
 }
@@ -39,6 +41,11 @@ pub(super) fn place(section: &Value, path: &Value, ctx: &Context) -> Result<Sect
     let diameter = number(section.pointer("/value/diameter"))
         .filter(|diameter| diameter.is_finite() && *diameter > 0.0)
         .ok_or("the diameter of its circular section is not stated")?;
+    let parameter = section
+        .pointer("/value/diameter_parameter")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.params.get(id))
+        .cloned();
     let start = free_end(&ends(path, ctx)?)?;
     let normal = start
         .along
@@ -46,6 +53,7 @@ pub(super) fn place(section: &Value, path: &Value, ctx: &Context) -> Result<Sect
         .ok_or("its path has no line or arc at either end to square its circular section to")?;
     Ok(Section {
         diameter,
+        parameter,
         center: start.at,
         normal,
     })
@@ -74,12 +82,14 @@ impl Section {
         let circle = mapped
             .curve("section")
             .ok_or("its circular section could not be drawn")?;
-        // The one size the source states stays a dimension to edit.
+        // The one size the source states stays a dimension to edit, driven by its parameter.
+        let mut dimension =
+            json!({"id": "k1", "type": "diameter", "c": circle.index, "value": self.diameter});
+        if let (Some(parameter), Some(fields)) = (self.parameter, dimension.as_object_mut()) {
+            fields.insert("param".to_owned(), json!(parameter));
+        }
         if let Some(fields) = sketch.get_mut("sketch").and_then(Value::as_object_mut) {
-            fields.insert(
-                "constraints".to_owned(),
-                json!([{"id": "k1", "type": "diameter", "c": circle.index, "value": self.diameter}]),
-            );
+            fields.insert("constraints".to_owned(), json!([dimension]));
         }
         let profiles = json!({"type": "curves", "loops": [circle.ids()]});
         ctx.extra.push(sketch);
@@ -235,6 +245,30 @@ fn free_end(curves: &[[End; 2]]) -> Result<End, String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diameter_bound_to_a_parameter_is_drawn_as_that_parameter() {
+        let model = json!({"spatial_sketch_entities": [{"id": "e", "sketch": "s",
+            "geometry": {"kind": "line", "start": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "end": {"x": 0.0, "y": 0.0, "z": 30.0}}}]});
+        let path = json!({"kind": "spatial_sketch_curves",
+            "value": {"sketch": "s", "curves": ["e"]}});
+        for (parameter, name) in [
+            (json!("p"), json!("Bore")),
+            (json!("not written"), Value::Null),
+            (Value::Null, Value::Null),
+        ] {
+            let mut ctx = Context::testing(&model);
+            ctx.params.insert("p".to_owned(), "Bore".to_owned());
+            let section = json!({"kind": "generated", "value": {"kind": "circle",
+                "diameter": 4.0, "diameter_parameter": parameter}});
+            let placed = place(&section, &path, &ctx).unwrap();
+            placed.draw(&json!({"name": "Pipe"}), &mut ctx).unwrap();
+            let dimension = &ctx.extra.first().unwrap()["sketch"]["constraints"][0];
+            assert_eq!(dimension["value"], 4.0);
+            assert_eq!(dimension["param"], name);
+        }
+    }
 
     fn line(a: V3, b: V3) -> [End; 2] {
         let along = Some([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);

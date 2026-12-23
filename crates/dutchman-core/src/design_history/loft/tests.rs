@@ -977,3 +977,60 @@ fn a_lofted_flange_joins_the_only_body_before_it() {
     let refusal = settled(&doc).unwrap_err();
     assert!(refusal.contains("combination targets"), "{refusal}");
 }
+
+#[test]
+fn curves_of_a_3d_sketch_stop_the_loft_for_a_stated_reason() {
+    let line = |a: [f64; 3], b: [f64; 3]| {
+        let xyz = |p: [f64; 3]| json!({"x":p[0],"y":p[1],"z":p[2]});
+        json!({"kind":"free","value":{"kind":"line","value":{"start":xyz(a),"end":xyz(b)}}})
+    };
+    let (a, b, c) = ([0.0, 0.0, 9.0], [4.0, 0.0, 9.0], [0.0, 3.0, 9.0]);
+    let circle = json!({"kind":"free","value":{"kind":"bounded","value":{"carrier":{
+        "kind":"circle","center":{"x":0.0,"y":0.0,"z":9.0},"axis":{"x":0.0,"y":0.0,"z":1.0},
+        "ref_direction":{"x":1.0,"y":0.0,"z":0.0},"radius":2.0}}}});
+    let stop = |curves: &[Value], path: bool| {
+        let rows: Vec<Value> = (0..)
+            .zip(curves)
+            .map(|(key, curve): (u32, _)| json!({"id":format!("curve{key}"),"definition":curve}))
+            .collect();
+        let picks: Vec<Value> = rows
+            .iter()
+            .map(|row| json!({"target":{"kind":"spatial_sketch_entity","value":row["id"]}}))
+            .collect();
+        let doc = document();
+        let projected = Sketches::new(&doc["design"]);
+        let selections = Selections {
+            input_after: None,
+            own: &[],
+            profile: &|_| Err("no profile".to_owned()),
+            faces: &|_| Err("no faces".to_owned()),
+            projected: &projected,
+            sketches: &BTreeMap::new(),
+            entities: &index(&rows).unwrap(),
+            positions: &BTreeMap::new(),
+            consumer: 2,
+        };
+        let form = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+        selections.selection(&form, path).unwrap_err()
+    };
+    for closed in [
+        vec![line(a, b), line(b, c), line(c, a)],
+        vec![circle.clone()],
+    ] {
+        assert!(stop(&closed, false).contains("flat sketches and faces only"));
+    }
+    for unclosed in [
+        vec![line(a, b), line(b, c)],
+        // A longer line runs on past the corner, so only a piece of it bounds the section.
+        vec![line(a, b), line(b, c), line(c, [0.0, -5.0, 9.0])],
+        vec![line(a, b), line(b, c), line(c, a), line(a, [9.0, 0.0, 9.0])],
+    ] {
+        assert!(stop(&unclosed, false).contains("which piece of each curve"));
+    }
+    let unread = json!({"kind":"free","value":{"kind":"ellipse","value":{}}});
+    assert_eq!(
+        stop(&[unread], false),
+        "a loft section picked from a 3D sketch is not supported yet"
+    );
+    assert!(stop(&[circle], true).contains("guided by curves of a 3D sketch"));
+}

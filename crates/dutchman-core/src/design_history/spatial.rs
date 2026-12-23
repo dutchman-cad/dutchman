@@ -500,6 +500,44 @@ fn curve_row(solved: &Value, fusion: bool) -> Result<Value, String> {
     }
 }
 
+/// How far apart (mm) two ends may be and still meet.
+const MEET: f64 = 1e-6;
+
+/// The most curves [`closes`] compares end by end.
+const MAX_OUTLINE: usize = 2048;
+
+/// Whether the whole curves `entities` form closed outlines: each end of a line meets exactly
+/// one other end. A full circle is closed by itself. `None` when a curve is of another kind.
+pub(super) fn closes(entities: &[&Value]) -> Option<bool> {
+    if entities.is_empty() || entities.len() > MAX_OUTLINE {
+        return None;
+    }
+    let mut ends = Vec::new();
+    for entity in entities {
+        let definition = entity.get("definition")?;
+        let solved = match kind(definition)? {
+            "free" => payload(definition),
+            "defined" => payload(definition).get("solved")?,
+            _ => return None,
+        };
+        let row = curve(solved).ok()?;
+        match kind(&row)? {
+            "circle" => {}
+            "line" => {
+                ends.push(row.get("start").and_then(vector)?);
+                ends.push(row.get("end").and_then(vector)?);
+            }
+            _ => return None,
+        }
+    }
+    let meet = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= MEET);
+    // An end always meets itself.
+    Some(
+        ends.iter()
+            .all(|end| ends.iter().filter(|other| meet(end, other)).count() == 2),
+    )
+}
+
 fn curve(curve: &Value) -> Result<Value, String> {
     let body = payload(curve);
     match kind(curve) {

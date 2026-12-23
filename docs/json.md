@@ -3361,6 +3361,10 @@ The Info code `design-history/plane-limit-fixed`, with the feature name as subje
 that an extrude starts or ends at a plane made from other geometry or placement steps. The plane
 keeps its stored position; the link to what it was made from is not kept.
 
+The Degraded code `design-history/sweep-extent-fixed`, with the feature name as subject, says
+that a parameter sets how far a sweep runs along its path or guide rail. The sweep is rebuilt
+along the whole path, and later changes to that parameter do not carry over.
+
 The Info code `history/next-end-as-all`, with the feature name as subject, says that a cut
 ends at the next face in the source and is written as a cut through everything. A comparison
 with the source's bodies confirmed the same shape. The link to the next face is not kept, so
