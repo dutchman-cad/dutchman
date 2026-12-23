@@ -3376,3 +3376,78 @@ fn a_window_ends_at_the_next_state_that_resolves() {
         assert_eq!(window.bodies.is_empty(), !unknown, "{at}");
     }
 }
+
+/// A state right after the first step holding the final cube proves it stood there as the
+/// design ends; one point elsewhere, or another body, proves nothing.
+#[test]
+fn a_body_stands_as_final_only_when_every_record_matches() {
+    for (moved, renamed, expected) in [
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let ir = history(|earlier, _| {
+            let mut records = earlier.clone();
+            if !renamed {
+                let text = serde_json::to_string(earlier).unwrap();
+                records =
+                    serde_json::from_str(&text.replace("synthetic:earlier:", "synthetic:cube:"))
+                        .unwrap();
+            }
+            if moved {
+                records["points"][0]["position"] = records["points"][1]["position"].clone();
+            }
+            vec![state(1, 1, &records)]
+        });
+        let index = super::StateIndex::new(&ir);
+        assert_eq!(
+            index.stands_as_final(&feature_id(1), &["synthetic:cube:body#0"]),
+            expected,
+            "moved {moved}, renamed {renamed}"
+        );
+        assert!(!index.stands_as_final(&feature_id(2), &["synthetic:cube:body#0"]));
+        assert!(!index.stands_as_final(&feature_id(1), &[]));
+    }
+}
+
+#[test]
+fn the_bodies_each_step_changes_are_found_from_states_composed_at_most_twice() {
+    let steps: Vec<String> = (1..=STEPS).map(feature_id).collect();
+    let mut expected = None;
+    for stored in [Stored::Whole, Stored::Forward, Stored::Backward] {
+        let ir: crate::ModelIr = long_history(stored).into();
+        work();
+        let reasons = crate::assembly::unclaimed_steps(&ir, &steps);
+        let done = work();
+        assert!(done.composed.len() > super::KEPT_STATES, "{stored:?}");
+        // Once for what each step made, and once for where a sketch of another part lies.
+        assert!(done.composed.values().all(|n| *n <= 2), "{stored:?}");
+        assert_eq!(
+            *expected.get_or_insert_with(|| reasons.clone()),
+            reasons,
+            "{stored:?}"
+        );
+    }
+}
+
+#[test]
+fn large_states_make_room_by_their_records() {
+    let ir = long_history(Stored::Whole);
+    let mut index = super::StateIndex::new(&ir);
+    let size = index
+        .resolve(&ir.design.evaluations[0])
+        .unwrap()
+        .held_records();
+    assert!(size > 0);
+    index.record_room = size * 6;
+    for evaluation in &ir.design.evaluations[1..20] {
+        index.resolve(evaluation).unwrap();
+    }
+    assert_eq!(index.resolved.borrow().len(), 6);
+    // The states on both sides of a step stay whatever their size.
+    index.record_room = 0;
+    for evaluation in &ir.design.evaluations[20..30] {
+        index.resolve(evaluation).unwrap();
+    }
+    assert_eq!(index.resolved.borrow().len(), super::FEWEST_KEPT_STATES);
+}

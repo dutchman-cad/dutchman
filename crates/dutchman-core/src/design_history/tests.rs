@@ -6007,7 +6007,7 @@ fn a_part_of_a_sketch_with_one_region_is_that_region() {
 }
 
 #[test]
-fn a_part_of_a_sketch_that_may_hold_two_regions_is_refused() {
+fn a_part_of_a_sketch_that_may_hold_two_regions_waits_for_a_body_check() {
     let line = |k: u32, a: [f64; 2], b: [f64; 2]| {
         json!({"id": format!("test:design:sketch-entity#9{k}"), "sketch": sketch_id(1),
             "definition": {"kind": "free", "value": {"kind": "line", "value": {
@@ -6018,9 +6018,12 @@ fn a_part_of_a_sketch_that_may_hold_two_regions_is_refused() {
     operation["value"]["profile"] = picked(vec![part_of_sketch(1)]);
     let (sketch, mut entities) = square_sketch(1, 1);
     entities.push(line(0, [0.0, 0.0], [10.0, 10.0]));
-    let (_, unprojected, refusal) = one_feature(operation.clone(), vec![(sketch, entities)]);
-    assert_eq!(unprojected, 1);
-    assert!(refusal.contains("exactly one closed region"), "{refusal}");
+    let (ir, unprojected, refusal) = one_feature(operation.clone(), vec![(sketch, entities)]);
+    assert_eq!(unprojected, 0, "{refusal}");
+    // No region is chosen here: the mapper keeps the step only if a measured replay matches.
+    let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+    let written = rows.to_string();
+    assert!(written.contains("\"needs_body_check\":true"), "{written}");
 
     // Two sketches leave the profile's own sketch open.
     operation["value"]["profile"] = picked(vec![part_of_sketch(1), part_of_sketch(2)]);

@@ -119,6 +119,13 @@ thread_local! {
 /// The most resolved states kept at once.
 const KEPT_STATES: usize = 64;
 
+/// The most records the kept states hold together. A state is a whole copy of the model at one
+/// step, so a large design reaches this long before [`KEPT_STATES`].
+const KEPT_RECORDS: usize = 600_000;
+
+/// The states kept whatever their size: a step is read with the states on both sides of it.
+const FEWEST_KEPT_STATES: usize = 4;
+
 pub(super) use hole_change::{HoleChange, NoChange};
 
 /// A body only a stored state of the history holds.
@@ -620,8 +627,10 @@ pub struct StateIndex<'a> {
     omitted: OmittedBodies,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
-    /// The resolved states read last, at most [`KEPT_STATES`] of them.
+    /// The resolved states read last, at most [`KEPT_STATES`] of them and, past
+    /// [`FEWEST_KEPT_STATES`], at most `record_room` records.
     resolved: RefCell<BTreeMap<&'a str, Rc<StoredState>>>,
+    record_room: usize,
     /// The ids in `resolved`, the one read last at the end.
     cache_order: RefCell<VecDeque<&'a str>>,
     /// The evaluations whose state cannot be composed, or whose base cannot.
@@ -658,6 +667,16 @@ struct StoredState {
 }
 
 impl StoredState {
+    /// The records this state holds in memory, a shared copy of them included.
+    fn held_records(&self) -> usize {
+        let held = record_count(self.state.records());
+        if self.shared_records.get().is_some() {
+            held.saturating_mul(2)
+        } else {
+            held
+        }
+    }
+
     /// Whether the state is small enough for its names to be read.
     fn reads_names(&self) -> bool {
         self.state.records().bodies.len() <= SAMPLED_EDGES
@@ -729,6 +748,7 @@ impl<'a> StateIndex<'a> {
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
+            record_room: KEPT_RECORDS,
             cache_order: RefCell::new(VecDeque::new()),
             failed: RefCell::new(BTreeSet::new()),
             chains: OnceCell::new(),
@@ -786,7 +806,7 @@ impl<'a> StateIndex<'a> {
     }
 
     /// When both states around `feature` are at hand, in the order of [`Self::visit`].
-    pub(super) fn step_visit(&self, feature: &str) -> usize {
+    pub(crate) fn step_visit(&self, feature: &str) -> usize {
         self.outputs.places.get(feature).map_or(0, |place| {
             [&place.before, &place.after]
                 .into_iter()
@@ -814,7 +834,7 @@ impl<'a> StateIndex<'a> {
     }
 
     /// When the state [`Self::result_topology_of`] samples is at hand.
-    pub(super) fn result_visit(&self, evaluation: &Evaluation) -> usize {
+    pub(crate) fn result_visit(&self, evaluation: &Evaluation) -> usize {
         self.visit(Some(evaluation))
     }
 
@@ -923,10 +943,13 @@ impl<'a> StateIndex<'a> {
         let mut kept = self.resolved.borrow_mut();
         let mut order = self.cache_order.borrow_mut();
         // Bound retained states, including those that share one, to the resolver's own ceiling.
-        if kept.len() >= KEPT_STATES {
-            if let Some(oldest) = order.pop_front() {
-                kept.remove(oldest);
-            }
+        while kept.len() >= KEPT_STATES
+            || (kept.len() >= FEWEST_KEPT_STATES && kept_records(&kept, state) > self.record_room)
+        {
+            let Some(oldest) = order.pop_front() else {
+                break;
+            };
+            kept.remove(oldest);
         }
         if kept.insert(id, state.clone()).is_none() {
             order.push_back(id);
@@ -1197,6 +1220,28 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         Some((body, self.records(&evaluation)?))
+    }
+
+    /// Whether each body of `ids` stood right after `feature` exactly as the final geometry holds
+    /// it, with every record it reaches. A later step that lists such a body as its result left
+    /// it, in the end, as this feature made it. `false` when no state says.
+    pub fn stands_as_final(&self, feature: &str, ids: &[&str]) -> bool {
+        if ids.is_empty() || self.omits_bodies(feature) {
+            return false;
+        }
+        let Some((then, last)) = self
+            .records_after(feature)
+            .and_then(|then| body_records(&then))
+            .zip(body_records(&self.ir.geometry))
+        else {
+            return false;
+        };
+        ids.iter().all(|id| {
+            // A body without faces states no shape to compare.
+            then.get(*id).is_some_and(|records| {
+                !faces(&self.ir.geometry, id).is_empty() && last.get(*id) == Some(records)
+            })
+        })
     }
 
     /// The records of the state right after `feature`. `None` when no state says.
@@ -2602,6 +2647,39 @@ fn reference_links<'a, T: EntitySchema>(
             .ok()?;
     }
     Some(())
+}
+
+/// The number of records in `topology`.
+fn record_count(topology: &Topology) -> usize {
+    [
+        topology.bodies.len(),
+        topology.regions.len(),
+        topology.shells.len(),
+        topology.faces.len(),
+        topology.loops.len(),
+        topology.coedges.len(),
+        topology.edges.len(),
+        topology.vertices.len(),
+        topology.points.len(),
+        topology.surfaces.len(),
+        topology.curves.len(),
+        topology.subds.len(),
+        topology.pcurves.len(),
+        topology.procedural_surfaces.len(),
+        topology.procedural_curves.len(),
+    ]
+    .into_iter()
+    .fold(0, usize::saturating_add)
+}
+
+/// The records `kept` and `state` hold together. States that share one count once.
+fn kept_records(kept: &BTreeMap<&str, Rc<StoredState>>, state: &Rc<StoredState>) -> usize {
+    let mut seen = BTreeSet::new();
+    kept.values()
+        .chain(std::iter::once(state))
+        .filter(|state| seen.insert(Rc::as_ptr(state)))
+        .map(|state| state.held_records())
+        .fold(0, usize::saturating_add)
 }
 
 /// The ids of the faces of `body` in `topology`.

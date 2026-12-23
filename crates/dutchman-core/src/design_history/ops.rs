@@ -2472,35 +2472,48 @@ pub(super) fn extrude(
         operation.get("profile"),
         operation.get("output").unwrap_or(&Value::Null),
     )?;
-    let operation = &with_sole_region(operation, sketches, plan.stored_regions.get(feature))?;
+    let unsettled = unsettled_parts(
+        operation.get("profile"),
+        feature,
+        plan,
+        sketches,
+        plan.stored_regions.get(feature),
+    )?;
+    let operation = &match unsettled {
+        Some(_) => operation.clone(),
+        None => with_sole_region(operation, sketches, plan.stored_regions.get(feature))?,
+    };
     // A profile the source did not read is an unresolved profile, as for a revolve: the
     // mapper names it, and may stand in the stored result when the source proves the sketch
     // absent from its design.
-    let (selected, dependencies) = match operation.get("profile") {
-        Some(profile)
-            if profile.pointer("/picks/kind").and_then(Value::as_str) == Some("unread") =>
-        {
-            (json!({"kind": "unresolved"}), Vec::new())
-        }
-        profile => match profile
-            .filter(|_| plan.unevaluated.contains(feature))
-            .and_then(super::carrier::faces)
-            .transpose()?
-        {
-            Some(face) => {
-                if face
-                    .pointer("/value/faces")
-                    .and_then(Value::as_array)
-                    .is_none_or(|faces| faces.len() != 1)
-                {
-                    return Err(
+    let (selected, dependencies) = match unsettled {
+        Some(found) => found,
+        None => match operation.get("profile") {
+            Some(profile)
+                if profile.pointer("/picks/kind").and_then(Value::as_str) == Some("unread") =>
+            {
+                (json!({"kind": "unresolved"}), Vec::new())
+            }
+            profile => match profile
+                .filter(|_| plan.unevaluated.contains(feature))
+                .and_then(super::carrier::faces)
+                .transpose()?
+            {
+                Some(face) => {
+                    if face
+                        .pointer("/value/faces")
+                        .and_then(Value::as_array)
+                        .is_none_or(|faces| faces.len() != 1)
+                    {
+                        return Err(
                         "an extrude of several faces the design states only by their planes is not supported yet"
                             .to_owned(),
                     );
+                    }
+                    (face, Vec::new())
                 }
-                (face, Vec::new())
-            }
-            None => swept_profile(profile, feature, plan, sketches, true)?,
+                None => swept_profile(profile, feature, plan, sketches, true)?,
+            },
         },
     };
     // A face has no sketch side to default to, so the design must state the travel.
@@ -2752,13 +2765,10 @@ pub(super) fn extrude(
         if let Some(fields) = draft.as_object_mut().filter(|_| from_profile) {
             fields.insert("neutral".to_owned(), json!("origin"));
         }
-        extrude_draft(
-            &draft,
-            operation.get("span"),
-            &mut row,
-            binder,
-            may_omit_holes,
-        )?;
+        let span = operation
+            .get("span")
+            .map(|span| extent::settle_zero_side(span, binder));
+        extrude_draft(&draft, span.as_deref(), &mut row, binder, may_omit_holes)?;
     } else if let Some(draft) = unsettled_draft(operation, binder)? {
         if draft.get("start").is_some()
             && row
@@ -3140,6 +3150,57 @@ fn axis_curves<'a>(
         .get_key_value(sketch)
         .ok_or("its axis sketch is not part of the history")?;
     Ok((sketch.as_str(), carrier, curves))
+}
+
+/// A profile that picks parts of a sketch which neither the sketch nor a stored body settles,
+/// as a selection the mapper may keep only after measuring its replay against the source: it
+/// takes the one region that matches, and refuses the step without one. `None` where the sketch
+/// or the stored bodies answer, which [`with_sole_region`] then reads.
+fn unsettled_parts(
+    selection: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    stored: Option<&Result<Vec<Value>, String>>,
+) -> Result<Option<(Value, Vec<String>)>, String> {
+    let Some(selection) = selection.filter(|selection| native_profile(selection).is_none()) else {
+        return Ok(None);
+    };
+    let Some((named, parts)) = super::stored_profile::unnamed_parts(selection)? else {
+        return Ok(None);
+    };
+    // A pick the source records nothing of, by name or by point, is left as it is.
+    let recorded = parts.iter().all(|pick| {
+        ["native", "witness"]
+            .iter()
+            .any(|key| pick.get(*key).is_some_and(|value| !value.is_null()))
+    });
+    // A measurement tells apart the choices of one or two picks and no more.
+    if stored.is_some()
+        || !recorded
+        || parts.len() > 2
+        || sketches.has_one_region(named)
+        || super::stored_profile::settled(named, &parts, sketches)
+    {
+        return Ok(None);
+    }
+    let Some(sketch) = sketches.resolve(named) else {
+        return Ok(None);
+    };
+    let carrier = carrier(sketch, feature, plan, sketches)?;
+    sketches
+        .build(sketch)
+        .map_err(|reason| format!("its profile sketch {sketch} is not projected: {reason}"))?;
+    // The source's names say nothing outside its own files; the mapper reads how many there are.
+    let selections: Vec<&str> = parts
+        .iter()
+        .map(|pick| super::json::native_pick_text(pick).unwrap_or("unnamed"))
+        .collect();
+    Ok(Some((
+        json!({"kind":"sketch_selection","value":{
+            "sketch":sketch,"selections":selections,"needs_body_check":true}}),
+        vec![carrier.to_owned()],
+    )))
 }
 
 /// Restates a profile that picks a part of a sketch without saying which region: as the whole

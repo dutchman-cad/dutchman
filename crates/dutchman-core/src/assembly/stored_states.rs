@@ -45,6 +45,14 @@ pub(super) struct Index {
     extents: BTreeMap<usize, Extent>,
 }
 
+/// One question to the stored states.
+enum Read<'a> {
+    /// The records of a state.
+    State(&'a Evaluation),
+    /// The bodies a step made.
+    Step(&'a str),
+}
+
 /// The current state a chain of evaluations starts from.
 struct Extent {
     records: Vec<usize>,
@@ -188,6 +196,34 @@ impl Index {
     /// its endpoints. Shared record identities follow historical bodies to final bodies;
     /// carrier geometry shared by adjacent bodies never establishes that relationship.
     fn attribute_features(&mut self, ir: &CadIr) {
+        let Some(histories) = crate::design_history::histories(&ir.design) else {
+            return;
+        };
+        let shape: BTreeSet<&str> = ir
+            .design
+            .features
+            .iter()
+            .filter(|f| {
+                serde_json::to_value(f).ok().is_some_and(|row| {
+                    !matches!(
+                        row.pointer("/definition/operation/kind")
+                            .and_then(Value::as_str),
+                        Some(
+                            "sketch"
+                                | "spatial_sketch"
+                                | "datum"
+                                | "assembly_joint"
+                                | "insert_component"
+                                | "component_transfer"
+                        )
+                    ) && !row
+                        .pointer("/definition/operation/value/kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(crate::is_native_occurrence_item)
+                })
+            })
+            .map(|f| f.id.as_str())
+            .collect();
         let stored = crate::design_history::states::StateIndex::new(ir);
         let mut record_bodies: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut observe = |topology: &Topology| {
@@ -209,15 +245,35 @@ impl Index {
             }
         };
         observe(&ir.geometry);
-        for evaluation in &ir.design.evaluations {
-            if !ir.design.scopes.iter().any(|scope| {
-                scope.definition == evaluation.scope
-                    && scope.active_configuration == evaluation.configuration
-            }) {
-                continue;
-            }
-            if let Some(records) = stored.records(evaluation.id.as_str()) {
-                observe(&records);
+        // A state is a copy of the whole model, composed from the one it is stored as a change
+        // of. All questions about one are asked while it is at hand.
+        let states = ir
+            .design
+            .evaluations
+            .iter()
+            .filter(|evaluation| {
+                ir.design.scopes.iter().any(|scope| {
+                    scope.definition == evaluation.scope
+                        && scope.active_configuration == evaluation.configuration
+                })
+            })
+            .map(|evaluation| (stored.result_visit(evaluation), Read::State(evaluation)));
+        let steps = shape
+            .iter()
+            .map(|&feature| (stored.step_visit(feature), Read::Step(feature)));
+        let mut reads: Vec<(usize, Read<'_>)> = states.chain(steps).collect();
+        reads.sort_by_key(|(visit, _)| *visit);
+        let mut readable: BTreeSet<&str> = BTreeSet::new();
+        let mut made = Vec::new();
+        for (_, read) in reads {
+            match read {
+                Read::State(evaluation) => {
+                    if let Some(state) = stored.resolved_state(evaluation) {
+                        observe(state.records());
+                        readable.insert(evaluation.id.as_str());
+                    }
+                }
+                Read::Step(feature) => made.push((feature, stored.proven_made_by(feature))),
             }
         }
         let mut links: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -264,51 +320,17 @@ impl Index {
                 },
             );
         }
-        let Some(histories) = crate::design_history::histories(&ir.design) else {
-            return;
-        };
-        let shape: BTreeSet<&str> = ir
-            .design
-            .features
-            .iter()
-            .filter(|f| {
-                serde_json::to_value(f).ok().is_some_and(|row| {
-                    !matches!(
-                        row.pointer("/definition/operation/kind")
-                            .and_then(Value::as_str),
-                        Some(
-                            "sketch"
-                                | "spatial_sketch"
-                                | "datum"
-                                | "assembly_joint"
-                                | "insert_component"
-                                | "component_transfer"
-                        )
-                    ) && !row
-                        .pointer("/definition/operation/value/kind")
-                        .and_then(Value::as_str)
-                        .is_some_and(crate::is_native_occurrence_item)
-                })
-            })
-            .map(|f| f.id.as_str())
-            .collect();
         let evaluations: BTreeMap<&str, &Evaluation> = ir
             .design
             .evaluations
             .iter()
             .map(|e| (e.id.as_str(), e))
             .collect();
-        for feature in &ir.design.features {
-            if !shape.contains(feature.id.as_str()) {
-                continue;
-            }
-            for body in stored.proven_made_by(feature.id.as_str()) {
-                if stored.topology(&body).is_none() {
-                    continue;
-                }
+        for (feature, bodies) in made {
+            for body in bodies {
                 let targets = self.ids.get(&body.id).and_then(|id| descendants.get(id));
                 self.feature_bodies
-                    .entry(feature.id.as_str().to_owned())
+                    .entry(feature.to_owned())
                     .or_default()
                     .extend(
                         targets
@@ -347,7 +369,7 @@ impl Index {
                 let Some(content) = &evaluation.content else {
                     continue;
                 };
-                if stored.records(evaluation.id.as_str()).is_none() {
+                if !readable.contains(evaluation.id.as_str()) {
                     continue;
                 }
                 let Evaluated::State(position) = &evaluation.of else {
@@ -392,7 +414,9 @@ impl Index {
                 }
             }
         }
-        for feature in &ir.design.features {
+        let mut features: Vec<_> = ir.design.features.iter().collect();
+        features.sort_by_cached_key(|feature| stored.step_visit(feature.id.as_str()));
+        for feature in &features {
             let id = feature.id.as_str();
             if !matches!(
                 feature.definition.operation,
@@ -438,7 +462,7 @@ impl Index {
             })
             .collect();
         let mut evidence = BTreeMap::new();
-        for feature in &ir.design.features {
+        for feature in features {
             let id = feature.id.as_str();
             if !matches!(
                 feature.definition.operation,

@@ -12596,6 +12596,70 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|reason| reason.contains("stored only as the design ends")));
 }
 
+/// `based_cube_changed_later` with a stored state right after the base feature: the cube as the
+/// design ends, or with one point elsewhere.
+fn based_cube_with_a_state_after(as_final: bool) -> Model {
+    let model = based_cube_changed_later(false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let mut records = wire["geometry"].clone();
+    if !as_final {
+        records["points"][0]["position"] = records["points"][1]["position"].clone();
+    }
+    let body = records["bodies"][0]["id"].as_str().unwrap().to_owned();
+    let mut delta =
+        serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+    delta["records"] = records;
+    delta["owners"][&body] = scope.clone();
+    let of = json!({"kind":"state","value":{"kind":"after",
+        "value":{"kind":"feature","value":"f3d:model:feature#1"}}});
+    let evaluations = wire["design"]["evaluations"].as_array_mut().unwrap();
+    evaluations.retain(|row| row["of"] != of);
+    evaluations.push(
+        json!({"id":"test:design:evaluation#after-base", "scope":scope, "of":of,
+        "status":"current", "content":{"base":{"kind":"empty"},"delta":delta}}),
+    );
+    evaluations.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model.clone()
+    }
+}
+
+#[test]
+fn a_base_feature_imports_a_body_that_stands_as_final_after_it() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for as_final in [true, false] {
+        let (document, report) = convert(&based_cube_with_a_state_after(as_final), &writer);
+        let base = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+            .unwrap();
+        if as_final {
+            // The shell lists the body, yet it was already this shape: nothing applies twice.
+            assert_eq!(
+                base.status,
+                dutchman_core::FeatureStatus::Mapped,
+                "{}",
+                history_line(&report)
+            );
+            assert!(!base.final_body && !base.reapplied);
+            assert_eq!(document["features"][0]["type"], "import");
+        } else {
+            assert_ne!(
+                base.status,
+                dutchman_core::FeatureStatus::Mapped,
+                "{}",
+                history_line(&report)
+            );
+        }
+    }
+}
+
 fn base_reader_extrude() -> Value {
     json!({"op": "new_body", "profile": {"kind": "planar", "value": {"kind": "sketch", "value": HOLES}},
         "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
