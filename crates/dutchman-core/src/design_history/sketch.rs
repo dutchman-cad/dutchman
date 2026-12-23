@@ -10,8 +10,12 @@ mod fragments;
 #[path = "sketch_loci.rs"]
 mod loci;
 
+#[path = "sketch_text.rs"]
+mod letters;
+
 use super::json::{kind, payload, rows, text, vector, xyz};
 use fragments::Loops;
+pub(super) use letters::Fate;
 
 /// Two rings closer than this, in millimeters, may be joined into one when they are built.
 const RING_GAP: f64 = 1e-3;
@@ -23,6 +27,8 @@ pub(super) struct Sketches<'a> {
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
     entities: BTreeMap<&'a str, Vec<&'a Value>>,
     entity_by_id: BTreeMap<&'a str, &'a Value>,
+    /// The numbers of the design's parameters, for a text whose height is bound to one.
+    numbers: BTreeMap<&'a str, Option<f64>>,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -96,6 +102,7 @@ impl<'a> Sketches<'a> {
             entities,
             regions,
             entity_by_id,
+            numbers: letters::numbers(design),
         }
     }
 
@@ -162,10 +169,12 @@ impl<'a> Sketches<'a> {
         if edges.iter().any(|edge| {
             text(edge, "entity")
                 .and_then(|id| self.entity(id))
-                .and_then(|entity| entity.get("definition"))
-                .is_some_and(|definition| form_name(definition) == "sldprt:text")
+                .is_some_and(letters::is_text)
         }) {
-            return Err("the sketch contains text, which is not projected yet".into());
+            return Err(
+                "its picked boundary names a sketch text, whose letters are not supported there yet"
+                    .into(),
+            );
         }
         let is_point = |edge: &Value| {
             text(edge, "entity")
@@ -233,6 +242,10 @@ impl<'a> Sketches<'a> {
         let entity_picks = picks
             .iter()
             .all(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
+        if entity_picks && self.picks_all_letters(sketch, picks)? {
+            *picks = vec![json!({"target":{"kind":"sketch","value":sketch}})];
+            return Ok(selected);
+        }
         if entity_picks && !picks.is_empty() {
             let boundary = json!(picks
                 .iter()
@@ -259,6 +272,9 @@ impl<'a> Sketches<'a> {
             if let Some(region) = pick.pointer_mut("/target/value/region") {
                 self.clean_region(sketch, region)?;
             } else if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch") {
+                if self.takes_letters(sketch)? {
+                    continue;
+                }
                 let boundary = self.solid_boundary(sketch);
                 // Only exact native helper forms may be omitted from a whole-sketch
                 // pick. An explicit entity pick must retain its stated operand.
@@ -517,6 +533,10 @@ impl<'a> Sketches<'a> {
                 .get("construction")
                 .and_then(Value::as_bool)
                 .is_none();
+            if letters::is_text(entity) {
+                rows.extend(self.text_row(entity, sketch));
+                continue;
+            }
             if let Some(row) = entity_row(entity, sketch)? {
                 rows.push(row);
             }
@@ -528,6 +548,13 @@ impl<'a> Sketches<'a> {
         let mut row = json!({"id": sketch, "placement": self.placement(record), "profiles": self.boundaries(sketch)});
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
+        }
+        // The profile table holds every loop of the drawn letters, and nothing else is drawn.
+        let letters = self.letter_loops(sketch).map(|loops| json!(loops));
+        if letters.is_some() && letters.as_ref() == row.get("profiles") {
+            if let Some(object) = row.as_object_mut() {
+                object.insert("letter_loops".to_owned(), json!(true));
+            }
         }
         Ok((row, rows, unstated))
     }
@@ -654,7 +681,8 @@ pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Ve
         .get(sketch)
         .into_iter()
         .flatten()
-        .filter(|entity| unsolved(entity))
+        // A text is reported by what becomes of its letters.
+        .filter(|entity| unsolved(entity) && !letters::is_text(entity))
         .filter_map(|entity| {
             let definition = entity.get("definition")?;
             Some(format!(
@@ -674,12 +702,15 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
         Some("defined") => {
             let body = payload(definition);
             let form = body.get("form").unwrap_or(&Value::Null);
-            // Text and block instances put more than a curve on the sketch.
-            if matches!(kind(form), Some("text" | "block_instance")) {
+            // A block instance puts more than a curve on the sketch.
+            if kind(form) == Some("block_instance") {
                 return Err(format!(
-                    "the entity {id} is defined by a {}, which is not projected yet",
-                    kind(form).unwrap_or("form")
+                    "the entity {id} is defined by a block_instance, which is not projected yet"
                 ));
+            }
+            // A text is no curve: `build` gives it its own row.
+            if letters::is_text(entity) {
+                return Ok(None);
             }
             // A defined entity without a solved curve carries no geometry.
             if unsolved(entity) {
@@ -1135,6 +1166,9 @@ impl Sketches<'_> {
             }
         }
         if boundaries.is_empty() {
+            if let Some(loops) = self.letter_loops(sketch) {
+                return loops;
+            }
             let boundary = self.solid_boundary(sketch);
             let helpers_removed = self.without_helpers(sketch, &boundary);
             let Ok(filtered) = self.curve_boundary(sketch, &helpers_removed) else {
@@ -2637,10 +2671,9 @@ mod native_helper_tests {
         assert!(selected(with_point.clone(), "creo:unknown")
             .unwrap_err()
             .contains("no solved geometry"));
-        assert_eq!(
-            selected(with_point, "sldprt:text").unwrap_err(),
-            "the sketch contains text, which is not projected yet"
-        );
+        assert!(selected(with_point, "sldprt:text")
+            .unwrap_err()
+            .ends_with("which states no content"));
     }
     #[test]
     fn dividing_lines_and_separate_rings_keep_whole_sketch_selection() {

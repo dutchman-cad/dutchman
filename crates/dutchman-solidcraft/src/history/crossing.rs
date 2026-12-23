@@ -334,7 +334,9 @@ pub(super) fn stray_curves(
         .filter(|entity| {
             !matches!(
                 entity.pointer("/geometry/kind").and_then(Value::as_str),
-                None | Some("point")
+                // A text can't be construction: a step that picks regions beside one takes a
+                // copy of the sketch without it (`profile::without_text`).
+                None | Some("point" | "text")
             )
         })
         .filter_map(|entity| entity.get("id").and_then(Value::as_str))
@@ -2411,8 +2413,18 @@ pub(super) fn nesting(
     entities: &[&Value],
     wanted: &[usize],
 ) -> Option<Vec<(usize, Vec<usize>)>> {
+    arrangement(sketch, entities, wanted)
+        .filter(|regions| regions.iter().any(|(_, holes)| !holes.is_empty()))
+}
+
+/// [`nesting`], also when no loop lies inside another: every loop is then its own region.
+pub(super) fn arrangement(
+    sketch: &Value,
+    entities: &[&Value],
+    wanted: &[usize],
+) -> Option<Vec<(usize, Vec<usize>)>> {
     let loops = loops(sketch);
-    if wanted.len() < 2 || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
+    if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
         return None;
     }
     let boundaries = wanted
@@ -2461,9 +2473,6 @@ pub(super) fn nesting(
                 .collect()
         })
         .collect();
-    if around.iter().all(Vec::is_empty) {
-        return None;
-    }
     let mut out = Vec::new();
     for (i, containing) in around.iter().enumerate() {
         if containing.len() % 2 == 0 {

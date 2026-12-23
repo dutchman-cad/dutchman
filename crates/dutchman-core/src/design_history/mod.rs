@@ -250,6 +250,7 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
                 return None;
             }
         };
+        report_texts(&sketches, id, text(record, "name").unwrap_or(id), report);
         rows.push(row);
         entities.extend(built_entities);
     }
@@ -546,6 +547,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         }
         match sketches.build(id) {
             Ok((row, entities, _)) => {
+                report_texts(&sketches, id, text(record, "name").unwrap_or(id), report);
                 out.sketches.push(row);
                 out.entities.extend(entities);
             }
@@ -1270,6 +1272,35 @@ fn sort_scopes(
     Ok(())
 }
 
+/// Says which texts of a sketch are left out, and what the others lose.
+fn report_texts(sketches: &sketch::Sketches<'_>, sketch: &str, subject: &str, report: &mut Report) {
+    for (id, fate) in sketches.texts(sketch) {
+        match fate {
+            sketch::Fate::Set { notes, .. } => {
+                for note in notes {
+                    report.push(
+                        Severity::Degraded,
+                        subject.to_owned(),
+                        format!("sketch text {id}: {note}"),
+                    );
+                }
+            }
+            sketch::Fate::Drawn => report.push(
+                Severity::Info,
+                subject.to_owned(),
+                format!(
+                    "the letters of the sketch text {id} are written as the curves the source draws, not as editable text"
+                ),
+            ),
+            sketch::Fate::LeftOut(reason) => report.push(
+                Severity::Degraded,
+                subject.to_owned(),
+                format!("the sketch text {id} {reason}, so its letters are left out"),
+            ),
+        }
+    }
+}
+
 /// Says which entities of a sketch the design defines without a curve: they carry no
 /// geometry, so the sketch has no row for them (not needed, rather than lost).
 fn report_without_geometry(
@@ -1278,6 +1309,7 @@ fn report_without_geometry(
     subject: &str,
     report: &mut Report,
 ) {
+    report_texts(sketches, sketch, subject, report);
     let unsolved = sketch::unsolved_entities(sketches, sketch);
     if unsolved.is_empty() {
         return;

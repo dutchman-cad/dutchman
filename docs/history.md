@@ -599,8 +599,17 @@ profiles) is not mapped yet either: the source can loft the filled outer loop wh
 read as a ring, so whether an inner loop is a hole is not known.
 A loft section that is an open curve chain (a surface loft through arcs, for example) is not
 supported yet: SolidCraft lofts take closed profiles only.
-Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
-and text without solved outlines still prevent history replay.
+Selected multi-piece elliptical arcs, unbounded conics, and other weighted splines still
+prevent history replay.
+Sketch text stays editable: SolidCraft sets the letters from the content, font, height,
+position, and angle the source states. A text that states no content, font, height, or position
+is left out of its sketch with a Degraded note that names the missing field, and a step that
+takes its letters is refused for the same reason. A step can take the letters when they are all
+its sketch draws. It is refused when it takes letters together with other curves, because the
+check against the original could miss missing letters, and when the letters would differ, as with
+width scaling or a medium weight. An extrude of a region picked beside a text uses a copy of the
+sketch without the text; other steps with such a pick are not supported yet. When the source
+draws the letters as curves, those curves are used in place of the text.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
 relations carry across. Static sketch patterns retain point and radius associations;
 driving count or span parameters are not supported yet. Constraints that cannot carry
