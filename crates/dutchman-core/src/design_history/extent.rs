@@ -1552,7 +1552,7 @@ mod constructed_limit_tests {
     }
 
     #[test]
-    fn face_surface_limits_preserve_provenance_and_refuse_extra_constraints() {
+    fn face_surface_limits_keep_provenance_and_extra_constraints_keep_the_stored_position() {
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"feature_result","value":"test:design:feature#1"},
             "resolved":[{"kind":"face","value":"test:shape:face#1"}]}]}});
@@ -1602,6 +1602,10 @@ mod constructed_limit_tests {
             .push(json!({}));
         let (row, _) = extrude_selected(&constrained, &binder, |_| Ok(Value::Null)).unwrap();
         assert!(row["side"]["termination"].get("source").is_none());
+        assert_eq!(
+            row["side"]["termination"]["plane"]["origin"],
+            construction["resolved"]["origin"]
+        );
         let mut configured = span.clone();
         configured["end"]["value"]["resolved_in"] =
             json!({"test:design:configuration#1":construction["resolved"]});

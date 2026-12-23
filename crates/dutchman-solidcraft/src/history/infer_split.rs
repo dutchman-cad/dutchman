@@ -12,7 +12,7 @@ use crate::history::{
 use dutchman_core::{Model, Report, Severity};
 use serde_json::{json, Value};
 
-pub(in crate::history) const REFUSAL: &str = "split native_options is not supported yet";
+pub(in crate::history) const REFUSAL: &str = "split options are not read yet";
 
 /// The refusal with the names of the options and settings that are not read.
 pub(in crate::history) fn refusal(definition: &Value) -> String {
