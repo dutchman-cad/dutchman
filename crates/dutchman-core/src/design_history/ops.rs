@@ -3294,6 +3294,27 @@ fn refuse_blend_stated(
     refuse_stated(operation, &known, named)
 }
 
+/// Whether a reference selection identifies no face at all: its picks are unread, or each
+/// is the source's own record, with no face target, resolved face or witness.
+fn unidentified(reference: &Value) -> bool {
+    match reference.get("picks").and_then(super::json::kind) {
+        Some("unread") => true,
+        Some("named") => reference
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .filter(|picks| !picks.is_empty() && picks.len() <= 10_000)
+            .is_some_and(|picks| {
+                picks.iter().all(|pick| {
+                    pick.get("target").and_then(super::json::kind) == Some("native")
+                        && ["resolved", "witness"]
+                            .iter()
+                            .all(|key| pick.get(*key).is_none_or(Value::is_null))
+                })
+            }),
+        _ => false,
+    }
+}
+
 /// Preserve resolved blend groups; never infer historical picks from the final body.
 fn blend(
     kind: &str,
