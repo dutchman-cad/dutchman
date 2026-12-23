@@ -417,7 +417,7 @@ mod budget_tests {
 }
 
 /// The evaluator of one search whose candidates share an original: the first answer to a
-/// measurement labelled `original` answers the later ones, whose archives differ only in the
+/// measurement labeled `original` answers the later ones, whose archives differ only in the
 /// candidate they carry suppressed.
 #[derive(Debug)]
 pub(crate) struct OneOriginal {

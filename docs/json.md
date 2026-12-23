@@ -3231,9 +3231,9 @@ It also records a Solid Edge reference plane that names how it was made (its con
 method, the object that selects the method, or its parent objects): the plane keeps its
 stored position, and the link to what it was made from is not kept.
 
-When the target body of a hole, or of an extrude, revolution, sweep, or loft that joins, cuts,
-or intersects, isn't stated and the source stores no bodies for that point in the history, the
-step takes the only body that the earlier steps leave. `losses[]` then holds an
+A hole, or an extrude, revolution, sweep, or loft that joins, cuts, or intersects, can lack a
+stated target body. If the source also stores no bodies for that point in the history, the step
+takes the only body that the earlier steps leave. `losses[]` then holds an
 `Info` note with code `design-history/target-body-inferred` and the step's name in `subject`.
 The schema is unchanged. The step stops with a reason when the earlier steps leave several
 bodies or a sheet, when one of them doesn't say whether it is active, or when another component
