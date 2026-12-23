@@ -904,30 +904,7 @@ pub(crate) fn resolve(
             "the assembly places no parts: it is empty, as Inventor's assembly templates are",
         );
     } else if placements.is_empty() {
-        let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
-        for left in &left_out {
-            // Remove the per-file prefix so repeated failures count together.
-            let reason = left
-                .file
-                .as_ref()
-                .and_then(|file| left.reason.strip_prefix(file))
-                .unwrap_or(&left.reason)
-                .trim_start_matches(": ")
-                .to_owned();
-            *reasons.entry(reason).or_default() += 1;
-        }
-        let mut reasons: Vec<_> = reasons.into_iter().collect();
-        reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let summary = reasons
-            .iter()
-            .take(5)
-            .map(|(reason, count)| format!("{count}: {reason}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(Error::Assembly(format!(
-            "none of the assembly's parts could be found or read ({summary}); if they are elsewhere, \
-             give the project folder that holds them"
-        )));
+        return Err(nothing_placed(&left_out));
     }
     Ok(Assembly {
         own_part: None,
@@ -941,6 +918,40 @@ pub(crate) fn resolve(
         identities,
         definitions: Vec::new(),
     })
+}
+
+/// The refusal of an assembly that places nothing because every part is in `left_out`: a file
+/// without any part would pass for a finished conversion.
+pub fn nothing_placed(left_out: &[LeftOut]) -> Error {
+    let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
+    for left in left_out {
+        // Remove the per-file prefix so repeated failures count together.
+        let reason = left
+            .file
+            .as_ref()
+            .and_then(|file| left.reason.strip_prefix(file))
+            .unwrap_or(&left.reason)
+            .trim_start_matches(": ")
+            .to_owned();
+        *reasons.entry(reason).or_default() += 1;
+    }
+    let mut reasons: Vec<_> = reasons.into_iter().collect();
+    reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let summary = reasons
+        .iter()
+        .take(5)
+        .map(|(reason, count)| format!("{count}: {reason}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    // Only parts in files of their own can lie in another folder.
+    let elsewhere = if left_out.iter().any(|left| left.file.is_some()) {
+        "; if they are elsewhere, give the project folder that holds them"
+    } else {
+        ""
+    };
+    Error::Assembly(format!(
+        "none of the assembly's parts could be found or read ({summary}){elsewhere}"
+    ))
 }
 
 /// Reports the placement `who` (its loss subject, its name and the file it places) left out

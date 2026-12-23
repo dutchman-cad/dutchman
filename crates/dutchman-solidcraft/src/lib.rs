@@ -540,6 +540,9 @@ impl SolidCraftWriter {
             return self.convertible(&flat);
         }
         match &model.assembly {
+            Some(assembly) if assembly.placements.is_empty() && !assembly.left_out.is_empty() => {
+                Err(dutchman_core::nothing_placed(&assembly.left_out).to_string())
+            }
             Some(assembly)
                 if any_part(assembly)
                     || assembly.placements.is_empty()
@@ -3921,6 +3924,9 @@ impl SolidCraftWriter {
         }
         report.set_threads(self.threads, 1);
         if empty_assembly(model) {
+            if let Some(assembly) = model.assembly.as_ref().filter(|a| !a.left_out.is_empty()) {
+                return Err(dutchman_core::nothing_placed(&assembly.left_out));
+            }
             report.push(
                 Severity::Info,
                 GEOMETRY,

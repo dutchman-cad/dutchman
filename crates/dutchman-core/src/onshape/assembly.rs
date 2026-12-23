@@ -215,7 +215,7 @@ pub(crate) fn placed_parts(
                         }
                     };
                     if bodies.is_empty() {
-                        return Err("The referenced part is not available in this bundle; fetch its Part Studio and try again".to_owned());
+                        return Err("No body in this bundle could be matched to the part; if the bundle lacks its Part Studio, fetch it again".to_owned());
                     }
                     studios
                         .part(ir, template, definition, &bodies, label)
@@ -471,7 +471,7 @@ impl Adapter<'_> {
             return Ok(());
         }
         if product.bodies.is_empty() {
-            self.left_out(product.label.clone(), "The referenced part is not available in this bundle; fetch its Part Studio and try again".into());
+            self.left_out(product.label.clone(), "No body in this bundle could be matched to the part; if the bundle lacks its Part Studio, fetch it again".into());
             return Ok(());
         }
         let part = if let Some(index) = self.selected.get(definition) {

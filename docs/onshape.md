@@ -44,7 +44,7 @@ Rotations and translations are retained (cadmpeg normalizes meters to millimeter
 Subassembly placements compose through their parents. Instances keep their stored positions,
 and mates become joints there; see [mates](#assembly-mates). Missing studios, unavailable external documents,
 and parts that cannot be matched are reported as losses while the remaining instances
-convert. Captured external parts use cadmpeg's decoded geometry and supported history.
+convert. When no part at all can be placed, conversion stops and names the reasons. Captured external parts use cadmpeg's decoded geometry and supported history.
 Single-Part-Studio bundles retain their existing conversion behavior.
 
 ### Assembly mates
