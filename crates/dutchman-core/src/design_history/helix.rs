@@ -331,7 +331,7 @@ fn normalize(
                     || payload(option).get("value").and_then(Value::as_bool) != Some(false)
                 {
                     return Err(format!(
-                        "helix {local} is on or unread and is not supported yet"
+                        "helix {key} is on or unread and is not supported yet"
                     ));
                 }
             } else if matches!(
@@ -340,12 +340,12 @@ fn normalize(
                     | "start_flat_angle"
                     | "end_transition_angle"
                     | "end_flat_angle"
-            ) {
-                if kind(option) != Some("angle") || binder.number(payload(option)) != Ok(0.0) {
-                    return Err(format!(
-                        "helix {local} is non-zero or unread and is not supported yet"
-                    ));
-                }
+            ) && (kind(option) != Some("angle")
+                || binder.number(payload(option)) != Ok(0.0))
+            {
+                return Err(format!(
+                    "helix {key} is non-zero or unread and is not supported yet"
+                ));
             }
         }
     }
@@ -443,9 +443,11 @@ fn normalize(
     let law = payload(shape)
         .get("law")
         .ok_or("its helix parameter law is not supported yet")?;
+    // A spiral law states its values beside its tag, a helix law inside `value`.
+    let values = if spiral { law } else { payload(law) };
     let positive = |key| -> Result<f64, String> {
         let n = binder.number(
-            payload(law)
+            values
                 .get(key)
                 .ok_or_else(|| format!("its helix {key} is malformed"))?,
         )?;
