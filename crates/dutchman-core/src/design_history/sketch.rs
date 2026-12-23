@@ -666,6 +666,13 @@ pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Ve
         .collect()
 }
 
+/// The solved geometry of one design sketch entity, as its model row states it, or nothing for
+/// an entity without a curve the mappers read.
+#[cfg(feature = "onshape")]
+pub(crate) fn solved_geometry(entity: &Value) -> Option<Value> {
+    entity_row(entity, "").ok()??.get("geometry").cloned()
+}
+
 fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
     let id = text(entity, "id").ok_or("a sketch entity has no id")?;
     let definition = entity.get("definition").unwrap_or(&Value::Null);

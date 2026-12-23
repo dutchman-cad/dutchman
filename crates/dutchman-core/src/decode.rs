@@ -717,6 +717,7 @@ fn decode_onshape(
         );
         return onshape_in_tree(path, bytes, &policy, planning, report, progress);
     }
+    let original = report.clone();
     let mut refusal = None;
     let routed = decode_native(
         format,
@@ -732,7 +733,34 @@ fn decode_onshape(
         &mut refusal,
     );
     let reason = match routed {
-        Ok(model) => return Ok(model),
+        Ok(model) if !onshape_reads_drawn_sizes(bytes, &policy, &model) => return Ok(model),
+        // The pinned codec reads each sketch curve from its authored record only. Where a
+        // variable or a configuration drives a dimension, that is not the design's size.
+        Ok(model) => {
+            let codec_report = std::mem::replace(report, original);
+            report.push_coded_at(
+                Stage::Decode,
+                Severity::Info,
+                "history",
+                crate::report::ONSHAPE_IN_TREE_READER,
+                "cadmpeg's Onshape decoder reads this bundle's sketches at the sizes they were drawn with, not the solved ones; the Part Studio history is read by Dutchman's own Onshape reader instead",
+            );
+            return match onshape_in_tree(path, bytes, &policy, planning, report, progress) {
+                Ok(solved) => Ok(solved),
+                Err(error @ Error::MemoryBudget(_)) => Err(error),
+                Err(error) => {
+                    *report = codec_report;
+                    report.push_coded_at(
+                        Stage::Decode,
+                        Severity::Degraded,
+                        "history",
+                        "onshape/sketch.drawn-size",
+                        format!("sketch curves keep the sizes they were drawn with, not the solved ones, because the solved sketches could not be read ({error}); check the sketch sizes before editing"),
+                    );
+                    Ok(model)
+                }
+            };
+        }
         Err(error) => match refusal {
             Some(reason) => reason,
             None => return Err(error),
@@ -748,6 +776,15 @@ fn decode_onshape(
         ),
     );
     onshape_in_tree(path, bytes, &policy, planning, report, progress)
+}
+
+/// Whether the codec's `model` holds sketch curves at sizes the bundle's solved sketches differ
+/// from. The bundle is read in a session of its own, under the same limits.
+#[cfg(feature = "onshape")]
+fn onshape_reads_drawn_sizes(bytes: &[u8], policy: &DecodePolicy, model: &Model) -> bool {
+    let arena = DecodeArena::new();
+    DecodeContext::from_root_bytes(bytes, &arena, policy)
+        .is_ok_and(|(ctx, _)| crate::onshape::reads_drawn_sizes(&ctx, bytes, &model.ir))
 }
 
 /// Reads an Onshape bundle with Dutchman's own REST reader alone, bypassing cadmpeg's codec. For

@@ -53,7 +53,7 @@ mod reference;
 pub mod retention;
 mod shape_binder;
 mod sheet;
-mod sketch;
+pub(crate) mod sketch;
 mod spatial;
 mod spatial_profiles;
 pub mod states;

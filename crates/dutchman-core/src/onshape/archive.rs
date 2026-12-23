@@ -20,6 +20,8 @@ pub(super) struct Bundle {
     members: BTreeMap<String, Vec<u8>>,
     json: BTreeMap<String, Value>,
     failures: BTreeMap<String, String>,
+    /// Sketches whose solved records could not be read, by Part Studio folder and feature id.
+    unsolved: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 pub(crate) fn failure(detail: impl std::fmt::Display) -> Error {
@@ -244,6 +246,7 @@ impl Bundle {
             members,
             json,
             failures,
+            unsolved: BTreeMap::new(),
         })
     }
 
@@ -381,6 +384,36 @@ impl Bundle {
             }
         }
     }
+    /// Gives every authored sketch the geometry its `sketches.json` record solved, and lists
+    /// the entities that changed. The members' own bytes stay as fetched.
+    pub(super) fn apply_solved_sketches(&mut self) -> Vec<super::solved::Moved> {
+        let mut moved = Vec::new();
+        let studios: Vec<String> = self
+            .json
+            .keys()
+            .filter_map(|path| path.strip_suffix("/sketches.json"))
+            .map(str::to_owned)
+            .collect();
+        for prefix in studios {
+            let path = format!("{prefix}/sketches.json");
+            let Some(sketches) = self.json.remove(&path) else {
+                continue;
+            };
+            if let Some(features) = self.json.get_mut(&format!("{prefix}/features.json")) {
+                let mut refused = BTreeMap::new();
+                moved.extend(super::solved::apply(features, &sketches, &mut refused));
+                self.unsolved.insert(prefix, refused);
+            }
+            self.json.insert(path, sketches);
+        }
+        moved
+    }
+
+    /// Why the solved record of sketch `native` could not be read, if it could not.
+    pub(super) fn unsolved(&self, prefix: &str, native: &str) -> Option<&str> {
+        self.unsolved.get(prefix)?.get(native).map(String::as_str)
+    }
+
     pub(super) fn report_losses(&self, report: &mut crate::Report) {
         for (path, reason) in &self.failures {
             report.push_coded(

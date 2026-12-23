@@ -3018,7 +3018,12 @@ the detail lists the option keys.
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.
-It is also reported for an assembly bundle, whose Part Studios that reader places.
+It is also reported for an assembly bundle, whose Part Studios that reader places, and for
+a Part Studio whose solved sketch sizes the codec does not read.
+
+The loss code `onshape/sketch.drawn-size` has stage `decode`, severity `degraded`, and subject
+`history`. The bundle stores solved sketch sizes that differ from the drawn ones and neither
+reader could use them, so sketch curves keep the drawn sizes; the detail gives the reason.
 
 The loss code `body.check-failed` has stage `project` and severity `dropped`.
 Its subject names the omitted body (its CADIR identity if unnamed); its detail says

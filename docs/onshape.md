@@ -4,6 +4,8 @@ Part Studio bundles are decoded by cadmpeg and their editable history follows th
 design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
 legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
 Incomplete rollback evidence and unsupported history operands keep the codec's history.
+The legacy reader also takes over a Part Studio whose sketches the codec reads at the sizes they
+were drawn with while the bundle stores different, solved ones.
 A feature with a named missing-evidence diagnostic stops editable replay at that feature;
 earlier features remain editable. An unscoped diagnostic alone does not stop history.
 Malformed containers and resource limits do not trigger the legacy reader.
@@ -75,6 +77,17 @@ and microversion, with a bundle-level `consistent` flag. A bundle marked
 `consistent: false` is refused: fetch it again, or use an immutable version link.
 Older v1 bundles without these fields still convert; response microversion checks
 continue to apply. A present consistency flag must be a JSON boolean.
+
+`features.json` states each sketch curve as it was last drawn. Where a variable or a
+configuration drives a dimension, that size is out of date and can even be zero. When the
+bundle also has the solved sketch in `sketches.json`, lines, circles, arcs, and points take
+their solved geometry from it, matched by entity id. A sketch whose solved form differs from
+the drawn one and cannot be read completely (a moved spline or ellipse, for example) stops
+with the entity's name. Without `sketches.json` the drawn sizes are all the bundle states.
+A construction circle with no radius is left out with a loss that names it, and a constraint
+on its center moves to the point where it sits; constraints on the circle itself are dropped,
+counted, and named. A profile circle with no radius, or one whose own radius or diameter
+dimension states a size, still stops the sketch.
 
 Face-attached sketches use their stored `sketches.json` record, matched by
 `featureId`. Onshape's sixteen-value, row-major `sketchMatrix` supplies the sketch's
@@ -329,6 +342,7 @@ their stages and subjects:
 | Loss | What to check or do next |
 |---|---|
 | `onshape/history.not-supported` | Read the feature's reason. Unsupported features, selections, or missing placement evidence can stop history; inspect the final shape and retained prefix. |
+| `onshape/sketch.drawn-size` | The solved sketches could not be read, so sketch curves keep the sizes they were drawn with. Check the sketch sizes before editing. |
 | `onshape/sketch.constraint-not-supported` | A relation was dropped; solved sketch curves remain. Review the named constraint before editing. |
 | `onshape/history.part-not-matched` | Some part names and colors could not be paired with source features. Older bundles may need fetching again. |
 | `onshape/history.variable-evaluated` | The named value was written as its evaluated number; it no longer follows edits to the source variable. |

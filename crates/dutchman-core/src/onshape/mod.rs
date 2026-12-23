@@ -11,6 +11,7 @@ mod intersection;
 mod query;
 mod regions;
 mod sketch;
+mod solved;
 mod topology;
 
 use serde_json::{json, Value};
@@ -450,6 +451,48 @@ fn admit_history(
     Ok(())
 }
 
+/// Whether `ir`, decoded from the bundle in `bytes`, states a sketch curve at the size it was
+/// drawn with where the bundle also stores the different size Onshape solved. A decoder that
+/// reads the solved sketches never does.
+pub(crate) fn reads_drawn_sizes(
+    ctx: &cadmpeg_core::decode::DecodeContext<'_>,
+    bytes: &[u8],
+    ir: &cadmpeg_ir::CadIr,
+) -> bool {
+    // Member names are stored as plain text, so most bundles need no second reading.
+    const SOLVED: &[u8] = b"/sketches.json";
+    if !bytes.windows(SOLVED.len()).any(|name| name == SOLVED) {
+        return false;
+    }
+    let Ok(mut bundle) = Bundle::open(ctx, bytes) else {
+        return false;
+    };
+    let Some(mid) = bundle
+        .json("manifest.json")
+        .ok()
+        .and_then(|manifest| manifest.pointer("/document/microversion")?.as_str())
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    bundle.validate_microversions(&mid);
+    let moved = bundle.apply_solved_sketches();
+    if moved.is_empty() {
+        return false;
+    }
+    let moved: std::collections::BTreeMap<String, Value> = moved.into_iter().collect();
+    ir.design.sketch_entities.iter().any(|entity| {
+        let Some(solved) = moved.get(entity.id.as_str()) else {
+            return false;
+        };
+        // An authored circle of no radius has no curve in the design at all.
+        serde_json::to_value(entity)
+            .ok()
+            .and_then(|entity| crate::design_history::sketch::solved_geometry(&entity))
+            .is_none_or(|read| !solved::same(&read, solved))
+    })
+}
+
 pub(super) fn read(
     ctx: &cadmpeg_core::decode::DecodeContext<'_>,
     path: &std::path::Path,
@@ -470,6 +513,7 @@ pub(super) fn read(
     bundle.validate_microversions(&mid);
     bundle.admit_topology(ctx)?;
     bundle.admit_records();
+    bundle.apply_solved_sketches();
     bundle.report_losses(report);
     let manifest = bundle.json("manifest.json")?;
     if rows(manifest, "elements")
