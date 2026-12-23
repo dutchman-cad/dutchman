@@ -69,6 +69,7 @@ impl SolidCraftWriter {
                 rejected: None,
                 choices: Default::default(),
                 clock: Default::default(),
+                remedies: Default::default(),
             },
             progress,
             source_losses,

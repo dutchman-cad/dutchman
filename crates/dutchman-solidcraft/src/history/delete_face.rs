@@ -5,19 +5,26 @@
 //! on the body as it rebuilds it before the feature, so each face is written as a point inside
 //! it. A face the source states only by its plane is found on that body
 //! ([`face_profile::carried`]). A selection cadmpeg leaves native or unresolved is refused for that reason.
+//!
+//! Where SolidCraft refused the picked faces, a later pass picks every face the source's stored
+//! states show the step removed ([`super::remedy`]).
 
 use serde_json::{json, Map, Value};
 
-use super::{face_profile, name, Context};
+use super::{face_profile, name, remedy::Remedy, Context};
 
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let selection = definition.get("faces").ok_or("its faces are not given")?;
     let points = match selection.get("kind").and_then(Value::as_str) {
-        Some("historical") => face_profile::interior_points(
-            feature,
-            selection.get("value").unwrap_or(&Value::Null),
-            ctx,
-        )?,
+        Some("historical") => {
+            let picked = selection.get("value").unwrap_or(&Value::Null);
+            match ctx.remedy(feature) {
+                Some(Remedy::RemovedFaces) => {
+                    face_profile::interior_points(feature, &removed(feature, picked, ctx)?, ctx)?
+                }
+                _ => face_profile::interior_points(feature, picked, ctx)?,
+            }
+        }
         Some("carrier_face") => {
             face_profile::carried::queue(
                 selection,
@@ -54,4 +61,27 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             .unwrap_or_else(|| format!("DeleteFace{id}"))),
     );
     Ok(Value::Object(out))
+}
+
+/// `picked` with every other face the step removed after it, by the states the source stores
+/// before and after the step. The picked faces must be among those.
+fn removed(feature: &Value, picked: &Value, ctx: &Context) -> Result<Value, String> {
+    const UNPROVEN: &str = "the file does not store which faces it removed besides the picked ones";
+    let mut faces = picked
+        .get("faces")
+        .and_then(Value::as_array)
+        .cloned()
+        .ok_or(UNPROVEN)?;
+    let mut others = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states()?.removed_faces(id))
+        .ok_or(UNPROVEN)?;
+    for face in &faces {
+        if !face.as_str().is_some_and(|face| others.remove(face)) {
+            return Err(UNPROVEN.to_owned());
+        }
+    }
+    faces.extend(others.into_iter().map(Value::String));
+    Ok(json!({"state": picked.get("state"), "faces": faces}))
 }

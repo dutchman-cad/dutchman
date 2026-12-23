@@ -2034,6 +2034,69 @@ impl<'a> StateIndex<'a> {
         Some(self.state_body(evaluation, body))
     }
 
+    /// The one body `feature` changed, as the state right after it stores it: the only body
+    /// there ([`Self::stored_result`]), or the only one of several that differs from the state
+    /// before the feature while the same bodies stand on both sides.
+    pub fn changed_body(&self, feature: &str) -> Result<StateBody, ResultGap> {
+        let gap = match self.stored_result(feature) {
+            Err(gap @ ResultGap::Several(_)) => gap,
+            found => return found,
+        };
+        let place = self.outputs.places.get(feature).ok_or(ResultGap::Missing)?;
+        let (evaluation, after) = self.state_after(place)?;
+        let before = self.state_before(feature).ok_or(gap)?;
+        let earlier = body_records(before.state.records()).ok_or(gap)?;
+        let held = body_records(after.state.records()).ok_or(gap)?;
+        if !earlier.keys().eq(held.keys()) {
+            return Err(gap);
+        }
+        let mut changed = held
+            .iter()
+            .filter(|(body, records)| earlier.get(*body) != Some(*records))
+            .map(|(body, _)| body.as_str());
+        let id = changed.next().ok_or(ResultGap::Unchanged)?;
+        if changed.next().is_some() {
+            return Err(gap);
+        }
+        let faces = after.faces(id);
+        if faces.is_empty() {
+            return Err(ResultGap::NoBody);
+        }
+        if self.is_final_shape(&faces) {
+            return Err(ResultGap::FinalShape);
+        }
+        let body = after
+            .state
+            .records()
+            .bodies
+            .iter()
+            .find(|body| body.id.as_str() == id)
+            .ok_or(ResultGap::NoBody)?;
+        Ok(self.state_body(evaluation, body))
+    }
+
+    /// Every face `feature` took off the one body it changed, by the states stored before and
+    /// after it. `None` when either is missing, or when the body also has a face it did not have
+    /// before: then the step did more than remove faces.
+    pub fn removed_faces(&self, feature: &str) -> Option<BTreeSet<String>> {
+        let body = self.changed_body(feature).ok()?;
+        let place = self.outputs.places.get(feature)?;
+        let (_, after) = self.state_after(place).ok()?;
+        let earlier = self.state_before(feature)?.faces(&body.id);
+        let held = after.faces(&body.id);
+        if !held.is_subset(&earlier) {
+            return None;
+        }
+        Some(earlier.difference(&held).cloned().collect())
+    }
+
+    /// The current state `feature` works on, when it leaves no body out.
+    fn state_before(&self, feature: &str) -> Option<Rc<StoredState>> {
+        let evaluation =
+            input_evaluation(self, feature, None).filter(|earlier| self.complete(earlier))?;
+        self.resolve(evaluation)
+    }
+
     /// The only state stored right after the feature at `place`, when it is current.
     fn state_after(
         &self,

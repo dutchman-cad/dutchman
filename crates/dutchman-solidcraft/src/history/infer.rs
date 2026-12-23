@@ -124,6 +124,12 @@ pub(crate) trait Host {
         None
     }
 
+    /// The steps SolidCraft refused in an earlier pass over the same design, and what is
+    /// written for each instead.
+    fn remedies(&self) -> super::remedy::Remedies {
+        Default::default()
+    }
+
     /// The time left for measuring which profiles the extrudes of this design take.
     fn sketch_time(&mut self) -> Duration {
         MEASURE_BUDGET

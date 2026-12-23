@@ -1072,6 +1072,7 @@ fn a_flange_search_evaluates_the_original_once() {
         rejected: None,
         choices: Default::default(),
         clock: Default::default(),
+        remedies: Default::default(),
     };
     // With no time left for sketch profiles, nothing more is measured.
     measuring.clock.budget = Duration::ZERO;

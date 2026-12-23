@@ -2765,6 +2765,71 @@ fn a_sole_addition_leaves_every_earlier_body_as_it_was() {
 }
 
 #[test]
+fn a_changed_body_is_the_only_one_that_differs_between_the_states() {
+    let (first, second) = ("synthetic:earlier:", "synthetic:second:");
+    let changing = |bodies: &[&str]| {
+        history(|earlier, _| {
+            let before = with_second(earlier, first);
+            let mut after = before.clone();
+            for body in bodies {
+                move_body(&mut after, body);
+            }
+            vec![state(1, 1, &before), state(2, 2, &after)]
+        })
+    };
+    let ir = changing(&[second]);
+    let body = super::StateIndex::new(&ir)
+        .changed_body(&feature_id(2))
+        .unwrap();
+    assert_eq!(body.id, "synthetic:second:body#0");
+    assert_eq!(body.evaluation, "test:design:evaluation#2");
+    for (bodies, gap) in [
+        (&[][..], super::ResultGap::Unchanged),
+        (&[first, second][..], super::ResultGap::Several(2)),
+    ] {
+        assert_eq!(
+            super::StateIndex::new(&changing(bodies)).changed_body(&feature_id(2)),
+            Err(gap)
+        );
+    }
+    // Without the state before it, nothing says which of the two it changed.
+    let ir = history(|earlier, _| vec![state(2, 2, &with_second(earlier, first))]);
+    assert_eq!(
+        super::StateIndex::new(&ir).changed_body(&feature_id(2)),
+        Err(super::ResultGap::Several(2))
+    );
+}
+
+#[test]
+fn removed_faces_are_the_ones_the_state_after_a_step_lacks() {
+    let removing = |count: usize, added: bool, before_stored: bool| {
+        let ir = history(|earlier, _| {
+            let mut after = earlier.clone();
+            let faces = after["faces"].as_array_mut().unwrap();
+            let mut new = faces[0].clone();
+            new["id"] = json!("synthetic:changed:face#1");
+            faces.drain(..count);
+            if added {
+                faces.push(new);
+            }
+            let mut states = vec![state(2, 2, &after)];
+            if before_stored {
+                states.insert(0, state(1, 1, earlier));
+            }
+            states
+        });
+        super::StateIndex::new(&ir)
+            .removed_faces(&feature_id(2))
+            .map(|faces| faces.len())
+    };
+    assert_eq!(removing(1, false, true), Some(1));
+    assert_eq!(removing(3, false, true), Some(3));
+    // A face the body did not have before, and a missing state before it.
+    assert_eq!(removing(3, true, true), None);
+    assert_eq!(removing(3, false, false), None);
+}
+
+#[test]
 fn the_current_geometry_is_the_output_state_of_the_last_step() {
     let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();

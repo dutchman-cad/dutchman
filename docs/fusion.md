@@ -117,6 +117,10 @@ Face, Replace Face, or Delete Face pick states its surface and the picked point,
 faces lie on that surface, the one face whose boundary holds the point is taken. A point in no face
 or in two, or a face whose boundary is not read, stops the step with the same reason.
 
+A Delete Face that SolidCraft refuses is tried again with every face the stored states show it
+removed, and otherwise kept as the body stored right after it, not rebuilt; see
+[Feature history](history.md#a-face-deletion-solidcraft-refuses).
+
 The reader also retains more box, Pipe, unequal-wall Shell, and UnStitch definitions in
 neutral history. These still need the operands and feature forms Dutchman supports;
 UnStitch remains a blocker, with the final shape preserved. A box maps when its frame lies along the model axes (cadmpeg places a box by its minimum corner); one turned off them stays a blocker, since SolidCraft's box is axis-aligned.

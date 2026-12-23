@@ -53,6 +53,7 @@ mod produced;
 mod profile;
 mod reference;
 mod refusal;
+pub(crate) mod remedy;
 mod revolve;
 mod several_sketches;
 mod sheet;
@@ -1826,6 +1827,8 @@ pub(crate) struct Context<'a> {
     /// Set by the feature being mapped: the source names only its sketch, and measuring found
     /// which of the sketch's profiles it takes, so it doesn't wait for the whole replay.
     profiles_measured: bool,
+    /// What is written for the steps SolidCraft refused in an earlier pass.
+    remedies: remedy::Remedies,
 }
 
 impl<'a> Context<'a> {
@@ -1967,7 +1970,13 @@ impl<'a> Context<'a> {
             stated: BTreeMap::new(),
             measured: None,
             profiles_measured: false,
+            remedies: Default::default(),
         }
+    }
+
+    /// What is written for `feature` when SolidCraft refused it in an earlier pass.
+    fn remedy(&self, feature: &Value) -> Option<&remedy::Remedy> {
+        self.remedies.get(feature.get("id")?.as_str()?)
     }
 
     /// The timeline name `feature` keeps: its own, numbered when an earlier feature has it,
@@ -3091,6 +3100,7 @@ fn map_into(
     ctx.linked = Some((&model.linked_copies, linked));
     ctx.params = param_names;
     ctx.stated = stated;
+    ctx.remedies = check.remedies();
     let modern_spatial = target_version >= crate::SolidCraftVersion::V0_44_0;
     let is_sketch = |feature: &Value| {
         kind(feature) == "sketch"
@@ -3420,7 +3430,14 @@ fn map_into(
         let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_chain(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
-        let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
+        // SolidCraft refused this step in an earlier pass, and its stored body stands in for it.
+        let held = match ctx.remedy(feature) {
+            Some(remedy::Remedy::StoredBody(reason)) => Some(reason.clone()),
+            _ => None,
+        };
+        let mapped = if let Some(reason) = held
+            .clone()
+            .or_else(|| base::undecoded_wall(feature, source_losses))
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
             .or_else(|| assumed.clone().filter(|_| !judged))
         {
@@ -3576,7 +3593,7 @@ fn map_into(
                     Err(why) => no_body(why),
                 });
             }
-            if !freeze || (!custom && !history.frozen.is_empty()) {
+            if held.is_none() && (!freeze || (!custom && !history.frozen.is_empty())) {
                 return Err(reason);
             }
             ctx.builds = builds;
@@ -3587,7 +3604,13 @@ fn map_into(
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
             history.features.truncate(before);
-            let (imported, replaces) = if custom {
+            let mut changed = None;
+            let (imported, replaces) = if held.is_some() {
+                let (imported, body) = base::freeze_changed(feature, &mut ctx)
+                    .map_err(|why| format!("{reason}; no stored body can stand in for it: {why}"))?;
+                changed = Some(body);
+                (imported, false)
+            } else if custom {
                 base::freeze_custom(feature, &mut ctx).map_err(no_body)?
             } else {
                 match base::freeze(feature, &mut ctx) {
@@ -3603,7 +3626,11 @@ fn map_into(
             let mut losses = vec![(
                 describe(feature),
                 "history/frozen-step",
-                if custom {
+                if let Some(body) = &changed {
+                    format!(
+                        "Kept as a frozen shape, not rebuilt, because SolidCraft can't make this step ({reason}). It holds body \"{body}\" as the file stores it right after the step, and later features build on it. The steps before it that build this body are cut off: editing them no longer changes its shape after this step. Other bodies stay as they are built"
+                    )
+                } else if custom {
                     format!(
                         "Custom feature kept as a fixed body, because the file doesn't say how it is built ({reason}). It holds the body the file stores right after the step, and later features build on it"
                     )
