@@ -586,6 +586,26 @@ fn after_a_step_without_a_state_only_bodies_the_design_ends_with_are_compared() 
 }
 
 #[test]
+fn from_a_step_without_every_component_on_only_the_final_bodies_are_compared() {
+    // The second step makes several components, and its state lacks some of them.
+    let part = model(design(|cube, _| {
+        vec![
+            state(2, &moved(cube, "synthetic:second:", 100.0), &current()),
+            state(1, &moved(cube, "synthetic:third:", 200.0), &after(2)),
+        ]
+    }));
+    let two = feature_id(2);
+    let text = format!("the state after feature {two} is not stated for every component that it makes: unread. The item takes no state of such a component.");
+    let unread = states(&part, &[("history.state-unread", &text)]);
+    let second = unread.after(&part, &two).unwrap();
+    assert_eq!(ids(&second), [CUBE]);
+    assert!(!second.counted && !second.complete);
+    let first = unread.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(first.bodies.len(), 3);
+    assert!(first.counted);
+}
+
+#[test]
 fn steps_before_a_body_nothing_accounts_for_are_unknown() {
     let part = model(chain());
     let two = feature_id(2);

@@ -536,8 +536,17 @@ impl Timeline {
             .filter(|(short, _)| self.ranks.get(short).is_none_or(|short| step.rank > *short))
             .collect();
         // A feature without a state may have deleted a body that the later states still hold.
-        // One the design ends with was not.
-        let after_gap = assumed.missing && self.first_gap.is_none_or(|gap| step.rank > gap);
+        // One the design ends with was not. The same holds at and after a feature whose own state
+        // lacks some of its components.
+        let after_partial = |rank: usize| {
+            assumed.partial.iter().any(|partial| {
+                self.ranks
+                    .get(partial)
+                    .is_none_or(|partial| rank >= *partial)
+            })
+        };
+        let after_gap = assumed.missing && self.first_gap.is_none_or(|gap| step.rank > gap)
+            || after_partial(step.rank);
         step.counted = !assumed.too_few
             && assumed.bodies.is_empty()
             && !after_gap
@@ -549,7 +558,13 @@ impl Timeline {
         step.owners_unsure |= self.last_giver.is_some_and(|giver| step.rank < giver);
         step.bodies.retain_mut(|held| {
             let id = held.body.id.as_str();
-            held.born = self.born.get(id).cloned().flatten();
+            // From such a feature on, a body can show up later than it was made.
+            held.born = self.born.get(id).cloned().flatten().filter(|born| {
+                !self
+                    .ranks
+                    .get(born)
+                    .is_some_and(|born| after_partial(*born))
+            });
             let ends = || ir.geometry.bodies.iter().any(|body| body.id.as_str() == id);
             !assumed.bodies.contains(id)
                 && !inferred

@@ -303,6 +303,8 @@ fn a_new_code_of_a_known_family_is_never_ignored() {
         "f3d/history.rollback-moved",
         "f3d/history.record-skipped",
         "f3d/assembly.component-body-owner-swapped",
+        "f3d/history.derived-base-history-moved",
+        "f3d/design.consumed-body-end-guessed",
     ] {
         let scoped = format!("scope {SCOPE}: something new.");
         for detail in [scoped.as_str(), "something new."] {
@@ -338,4 +340,64 @@ fn a_loss_about_another_design_is_left_to_that_design() {
     let bare = text("other:definition#1");
     assert_eq!(read(&[(code, &bare)], true).of(SCOPE, |_| true), None);
     assert!(read(&[(code, &bare)], false).of(SCOPE, |_| true).is_some());
+}
+
+#[test]
+fn a_state_without_every_component_names_its_feature() {
+    let one = feature_id(1);
+    let text = format!("the state after feature {one} is not stated for every component that it makes: the state of a part is not stated: unread. The item takes no state of such a component.");
+    let found = of("f3d/history.state-unread", &text).unwrap();
+    assert_eq!(found.partial, set(&[&one]));
+    assert!(!found.missing && found.inferred.is_empty());
+    let text = text.replace(&one, "test:design:feature#none");
+    assert_eq!(of("f3d/history.state-unread", &text), None);
+}
+
+#[test]
+fn an_assumed_end_of_a_used_up_body_leaves_only_the_count_unusable() {
+    let code = "f3d/design.consumed-body-end-assumed";
+    let text = "Design body 12 in Design/BulkStream.dat: the consumed-body run of scope(s) 1, 2 omits the body.";
+    let found = read(&[(code, text)], true).of(SCOPE, |_| true).unwrap();
+    assert_eq!(
+        found,
+        Assumed {
+            too_few: true,
+            ..Assumed::default()
+        }
+    );
+    let other = format!("xref Bracket: {text}");
+    assert_eq!(
+        read(&[(code, &other)], true).of(SCOPE, |_| true),
+        Some(Assumed::default())
+    );
+}
+
+#[test]
+fn an_assumed_history_is_tied_to_the_feature_of_its_record() {
+    let code = "f3d/history.derived-base-history-assumed";
+    let record = "f3d:Design/BulkStream.dat:design-parameter-scope#7";
+    let text = |record: &str| {
+        format!("scope {record}: it is taken to commit its states to h, and the Design body map does not name the BREP blob of that history for each of its saved result bodies.")
+    };
+    let mut ir = block(None);
+    let one = feature_id(1);
+    for feature in &mut ir.design.features {
+        if feature.id.as_str() == one {
+            feature.native_ref = Some(serde_json::from_value(serde_json::json!(record)).unwrap());
+        }
+    }
+    let found = |detail: &str| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Qualifiers::read(report.losses(), &ir, "Synthetic", true).of(SCOPE, |_| true)
+    };
+    let known = found(&text(record)).unwrap();
+    assert_eq!(known.inferred, BTreeSet::from([(one, None)]));
+    // A record no feature has: any state may be meant.
+    assert_eq!(
+        found(&text("f3d:Design/BulkStream.dat:design-parameter-scope#8")),
+        None
+    );
+    let other = format!("xref Bracket: {}", text(record));
+    assert_eq!(found(&other), Some(Assumed::default()));
 }

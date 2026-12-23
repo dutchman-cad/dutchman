@@ -21,6 +21,8 @@ enum Names {
     Inferred,
     /// Features with no state, though they may change bodies.
     Missing,
+    /// A feature that makes several components, whose state lacks what it does in some of them.
+    Partial,
     /// Features before which a stored history holds a body that no step accounts for.
     Unborn,
     /// The feature named after ` of feature `, whose state may lack its last changes: its history
@@ -59,6 +61,11 @@ enum Reading {
     Timeline,
     /// Which component owns a body is not known for certain.
     Owners,
+    /// The number of bodies in the states of the document is no evidence.
+    Count,
+    /// The state after one feature is assumed. The loss names it by its native record, as
+    /// `scope <record>: `.
+    Record,
     /// The text says which features or bodies are meant.
     Named(&'static [Form]),
     /// The same in a loss about the states. The code has other texts, which are read as
@@ -68,17 +75,22 @@ enum Reading {
 
 /// The families of codes that can qualify a state. One of them that [`reading`] doesn't list
 /// is new, and what it takes away is not known.
-const FAMILIES: [&str; 4] = [
+const FAMILIES: [&str; 6] = [
     "f3d/history.state",
     "f3d/history.rollback",
     "f3d/history.record-",
+    "f3d/history.derived-base-history",
+    "f3d/design.consumed-body-end",
     "f3d/assembly.component-body-owner",
 ];
 
 /// Every code of those families that cadmpeg 0.7.11 has (`cadmpeg-codec-f3d`, `loss.rs`; the
-/// texts are in `design_v11/states.rs`, `design_v11/mod.rs` and `f3z.rs`).
+/// texts are in `design_v11/states.rs`, `design_v11/mod.rs` and `f3z.rs`), and newer ones where
+/// a comment says so.
 fn reading(code: &str) -> Option<Reading> {
-    use Names::{Bodies, BodiesOfStream, Inferred, Missing, NoStates, Short, TooFew, Unborn};
+    use Names::{
+        Bodies, BodiesOfStream, Inferred, Missing, NoStates, Partial, Short, TooFew, Unborn,
+    };
     const HELD: &str = "the states after its timeline items hold the current bodies ";
     Some(match code {
         // Only names of entities, which nothing here reads.
@@ -94,6 +106,11 @@ fn reading(code: &str) -> Option<Reading> {
         "f3d/history.record-framing-failed" => Reading::Document,
         "f3d/history.rollback-unread" | "f3d/history.rollback-bound-unread" => Reading::Timeline,
         "f3d/assembly.component-body-owner-unresolved" => Reading::Owners,
+        // Newer than 0.7.11: of several items that may have used a body up, the first is taken,
+        // so the states between them may lack the body.
+        "f3d/design.consumed-body-end-assumed" => Reading::Count,
+        // Newer than 0.7.11: which stored history a derived base feature adds to is assumed.
+        "f3d/history.derived-base-history-assumed" => Reading::Record,
 
         "f3d/history.state-tail-assumed" => {
             Reading::Named(const { &[form("no timeline position joins the states ", ". ", Short)] })
@@ -117,6 +134,12 @@ fn reading(code: &str) -> Option<Reading> {
             const {
                 &[
                     form("the states after features ", " are not stated: ", Missing),
+                    // Newer than 0.7.11. Before the next form, whose words its reason may hold.
+                    form(
+                        "the state after feature ",
+                        " is not stated for every component that it makes: ",
+                        Partial,
+                    ),
                     form("the state after feature ", " is not stated: ", Missing),
                     form("the state before feature ", " is not stated: ", Unborn),
                 ]
@@ -224,6 +247,8 @@ pub(super) struct Assumed {
     pub inferred: BTreeSet<At>,
     /// Some features that may change bodies have no state.
     pub missing: bool,
+    /// Features whose state lacks what they do in some components.
+    pub partial: BTreeSet<String>,
     /// The features before which a history holds a body that no step accounts for.
     pub unborn: BTreeSet<At>,
     /// The bodies whose presence or owner is assumed, in every state.
@@ -245,6 +270,10 @@ pub(super) struct Qualifiers {
     unusable: bool,
     /// Which component owns a body is not known for certain, in any state.
     pub(super) owners_unsure: bool,
+    /// The number of bodies in a state is no evidence, in any scope.
+    uncounted: bool,
+    /// The features after which the state is inferred, whatever scope holds them.
+    inferred: BTreeSet<At>,
     /// The losses that were not understood, which made states unusable for that reason alone.
     unreadable: Vec<String>,
 }
@@ -304,6 +333,25 @@ impl Qualifiers {
                 (Some(Reading::Harmless), _) => {}
                 (Some(Reading::Document), _) => read.unusable |= ours,
                 (Some(Reading::Owners), _) => read.owners_unsure |= ours,
+                (Some(Reading::Count), _) => read.uncounted |= ours,
+                (Some(Reading::Record), _) if !ours => {}
+                (Some(Reading::Record), _) => {
+                    let feature = text
+                        .strip_prefix("scope ")
+                        .and_then(|text| text.split_once(": "))
+                        .and_then(|(record, _)| {
+                            ir.design.features.iter().find(|feature| {
+                                feature.native_ref.as_ref().map(|id| id.as_str()) == Some(record)
+                            })
+                        });
+                    match feature {
+                        Some(feature) => {
+                            read.inferred.insert((feature.id.as_str().to_owned(), None));
+                        }
+                        // The record is a part of an item, and nothing here says of which.
+                        None => read.unusable = true,
+                    }
+                }
                 (Some(Reading::Timeline), _) => {
                     let scope =
                         text.strip_prefix("timeline ")
@@ -355,7 +403,9 @@ impl Qualifiers {
         if self.unusable {
             return None;
         }
-        let assumed = self.scopes.get(scope).cloned().unwrap_or_default();
+        let mut assumed = self.scopes.get(scope).cloned().unwrap_or_default();
+        assumed.too_few |= self.uncounted;
+        assumed.inferred.extend(self.inferred.iter().cloned());
         (!assumed.unusable && assumed.bodies.iter().all(|body| held(body))).then_some(assumed)
     }
 
@@ -377,7 +427,7 @@ impl Assumed {
         let owned = |ids: Vec<&str>| ids.into_iter().map(str::to_owned).collect::<Vec<_>>();
         if matches!(
             names,
-            Names::Inferred | Names::Missing | Names::Unborn | Names::Short
+            Names::Inferred | Names::Missing | Names::Partial | Names::Unborn | Names::Short
         ) && !ids.iter().all(|id| features.contains(id))
         {
             return false;
@@ -389,6 +439,7 @@ impl Assumed {
                 self.inferred.extend(at);
             }
             Names::Missing => self.missing = true,
+            Names::Partial => self.partial.extend(owned(ids)),
             Names::Unborn => {
                 let history = stream_history(text, " holds a body");
                 let at = owned(ids).into_iter().map(|id| (id, history.clone()));
