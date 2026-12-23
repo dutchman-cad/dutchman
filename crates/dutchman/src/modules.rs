@@ -114,7 +114,14 @@ pub fn run(command: &Command) -> Result<String, Failure> {
             json,
         } => {
             let mut chosen = Chosen::default();
-            match write_with(input, with, out.as_deref(), *force, &mut chosen) {
+            match write_with(
+                input,
+                with,
+                out.as_deref(),
+                *force,
+                &mut chosen,
+                &module_host::WriteLimits::default(),
+            ) {
                 Ok(written) => Ok(if *json {
                     write_report(input, &chosen, &written).to_string()
                 } else {
@@ -131,21 +138,23 @@ pub fn run(command: &Command) -> Result<String, Failure> {
 
 /// What a `module write` has settled on so far, for the report.
 #[derive(Default)]
-struct Chosen {
-    module: Option<module_host::ModuleInfo>,
-    output: Option<PathBuf>,
+pub struct Chosen {
+    pub module: Option<module_host::ModuleInfo>,
+    pub output: Option<PathBuf>,
 }
 
-/// Finds the module, exports the design for it, and has it write the file.
-fn write_with(
+/// Finds the module, exports the design for it, and has it write the file. The desktop app runs
+/// the same steps with its own limits, so it can stop the module.
+pub fn write_with(
     input: &Path,
     with: &str,
     out: Option<&Path>,
     force: bool,
     chosen: &mut Chosen,
+    limits: &module_host::WriteLimits,
 ) -> Result<Written, String> {
     let program = module_host::find(with)?;
-    write_program(input, &program, out, force, chosen)
+    write_program(input, &program, out, force, chosen, limits)
 }
 
 /// Exports the design for the module at `program`, and has it write the file.
@@ -155,6 +164,7 @@ fn write_program(
     out: Option<&Path>,
     force: bool,
     chosen: &mut Chosen,
+    limits: &module_host::WriteLimits,
 ) -> Result<Written, String> {
     let name = module_host::program_name(program)?;
     let info = module_host::info(program, &name)?;
@@ -194,14 +204,7 @@ fn write_program(
         .map_err(|err| format!("could not make a temporary folder: {err}"))?;
     let folder = scratch.path().join("handover");
     export(input, &folder)?;
-    module_host::write(
-        program,
-        &info,
-        &folder,
-        &output,
-        force,
-        &module_host::WriteLimits::default(),
-    )
+    module_host::write(program, &info, &folder, &output, force, limits)
 }
 
 /// The program of a module that Dutchman installed and that has not changed since: a regular file
@@ -246,12 +249,19 @@ pub fn write_installed(
     force: bool,
 ) -> Result<Value, String> {
     let mut chosen = Chosen::default();
-    let written = write_program(input, program, Some(out), force, &mut chosen)?;
+    let written = write_program(
+        input,
+        program,
+        Some(out),
+        force,
+        &mut chosen,
+        &module_host::WriteLimits::default(),
+    )?;
     Ok(write_report(input, &chosen, &written))
 }
 
 /// How many steps ended each way: mapped, frozen, dropped, not reported.
-fn counts(written: &Written) -> [usize; 4] {
+pub fn counts(written: &Written) -> [usize; 4] {
     let count = |wanted: Outcome| written.steps.iter().filter(|s| s.outcome == wanted).count();
     [
         count(Outcome::Mapped),

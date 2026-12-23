@@ -791,7 +791,7 @@ impl Panel {
 // Words
 
 /// Makes a line a live region, so a screen reader reads it out when it appears or changes.
-fn live(response: egui::Response) {
+pub(crate) fn live(response: egui::Response) {
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_live(egui::accesskit::Live::Polite);
     });
@@ -852,7 +852,7 @@ pub(crate) fn age_text(locale: Locale, seconds: u64) -> String {
 }
 
 /// A message from the module code, safe and short enough to show.
-fn tidy(text: &str) -> String {
+pub(crate) fn tidy(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control())
         .take(MAX_DETAIL)

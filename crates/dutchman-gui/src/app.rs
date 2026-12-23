@@ -358,6 +358,8 @@ pub struct App {
     sync_add: fn(&Path, &Path) -> Result<(), String>,
     /// The state file that switch writes.
     sync_state_path: Option<PathBuf>,
+    /// "Write this design for another program": the button for an installed module that writes.
+    module_write: crate::module_write::Panel,
 }
 
 #[derive(PartialEq)]
@@ -946,6 +948,7 @@ impl App {
             page_scrolls: false,
             left_scroll_clip: egui::Rect::NOTHING,
             sync: SyncList::default(),
+            module_write: crate::module_write::Panel::default(),
             keep_switch: std::env::current_exe().ok().is_some_and(|app| {
                 sync_helper_installed(&app, std::env::var_os("PATH").as_deref())
             }),
@@ -3284,6 +3287,7 @@ impl App {
             .show(ui, |ui| {
                 self.unfinished_notice(ui);
                 self.inputs_panel(ui);
+                self.module_write_panel(ui);
                 ui.add_space(theme::SPACE_4);
                 self.output_panel(ui, ctx);
                 self.sync_panel(ui, ctx);
@@ -3320,6 +3324,7 @@ impl App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     self.inputs_panel(ui);
+                    self.module_write_panel(ui);
                     ui.add_space(theme::SPACE_2);
                     self.output_panel(ui, ctx);
                     self.sync_panel(ui, ctx);
@@ -3932,6 +3937,13 @@ impl App {
         response.response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), &label)
         });
+    }
+
+    /// The card that writes a picked design with an installed module. Draws nothing when no
+    /// installed module writes.
+    fn module_write_panel(&mut self, ui: &mut egui::Ui) {
+        self.module_write
+            .ui(ui, crate::i18n::current_locale(), &self.inputs);
     }
 
     fn inputs_panel(&mut self, ui: &mut egui::Ui) {

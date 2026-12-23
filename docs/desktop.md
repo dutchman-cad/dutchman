@@ -727,6 +727,37 @@ the command instead. To replace one, run `dutchman module install NAME --force`.
 run `dutchman module remove NAME --force`. An update to an installed module needs
 `--force` on the command line when we didn't install it. The Electronics module keeps its own updater, in **Updates**.
 
+### Write a design for another program
+
+When you have a design listed under **1. Add your designs** and you installed a [module that
+writes](modules.md#modules-that-write) with **Settings > Community modules**, a card under the
+list offers **Write with NAME…**. It is not drawn when no installed module writes, or when none of
+the listed files is a design a module can be given (a folder, a ZIP, a link, a drawing). It uses the same steps as
+`dutchman module write`.
+
+What is offered comes from the record of what Dutchman installed, which names the file types a
+module writes. Looking at the record starts no module. A module is started only when you press the
+button, and only if it is still the program that was installed. For a module installed before the
+record kept this, one quiet line says we don't know what it writes and to update or reinstall it
+in **Settings > Community modules**.
+
+1. Choose the design (when several are listed) and the module (when several write).
+2. Press **Write with NAME…** and choose where to save in the window that opens. The name starts
+   as the design's name with the module's file type.
+3. A file that is already there is replaced only after you answer **Replace it** to a question
+   that starts on **Keep it**. Choosing the design itself is refused.
+4. The card shows the time so far, and **Cancel** stops the module and keeps nothing; a file that
+   was there is left as it was.
+5. The result says what became of each step, as `module write` does: how many steps were mapped,
+   frozen, dropped, or not reported, how much of the history is in the file, the steps that are not
+   mapped with the module's reason, and its notes (the first 20 of each, and how many more). A
+   module that failed, or a file that could not be put in place, is reported as not written, with
+   the reason. Whatever the module said is shown without control characters and cut to 600
+   characters.
+
+The card's text is in English and German. Its controls have labels for screen readers that name
+the design and the module.
+
 ## Privacy
 
 The first time the app starts it asks whether to send daily conversion counts: formats and

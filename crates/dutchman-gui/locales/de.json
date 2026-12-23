@@ -4566,5 +4566,161 @@
   "modules.changed_remove": {
     "source": "The program changed since we installed it, so we left it alone. To remove it anyway, run `dutchman module remove {name} --force`.",
     "text": "Das Programm hat sich seit der Installation geändert, deshalb haben wir es in Ruhe gelassen. Zum Entfernen führe trotzdem `dutchman module remove {name} --force` aus."
+  },
+  "module_write.heading": {
+    "source": "Write this design for another program",
+    "text": "Dieses Design für ein anderes Programm schreiben"
+  },
+  "module_write.explain": {
+    "source": "A module you installed can write the design as a file of its own program. It starts only when you press the button.",
+    "text": "Ein installiertes Modul kann das Design als Datei seines eigenen Programms schreiben. Es startet erst, wenn du auf die Schaltfläche drückst."
+  },
+  "module_write.design_label": {
+    "source": "Design",
+    "text": "Design"
+  },
+  "module_write.module_label": {
+    "source": "Module",
+    "text": "Modul"
+  },
+  "module_write.option": {
+    "source": "{name} ({list})",
+    "text": "{name} ({list})"
+  },
+  "module_write.button": {
+    "source": "Write with {name}…",
+    "text": "Mit {name} schreiben…"
+  },
+  "module_write.button_accessible": {
+    "source": "Write {design} with the {name} module. A window opens to choose where to save the file.",
+    "text": "{design} mit dem Modul {name} schreiben. Ein Fenster zum Wählen des Speicherorts öffnet sich."
+  },
+  "module_write.dialog_title": {
+    "source": "Save {design} as",
+    "text": "{design} speichern unter"
+  },
+  "module_write.choosing": {
+    "source": "Choose where to save the file in the window that opened.",
+    "text": "Wähle im geöffneten Fenster, wo die Datei gespeichert wird."
+  },
+  "module_write.ask_title": {
+    "source": "Replace {path}?",
+    "text": "{path} ersetzen?"
+  },
+  "module_write.ask_body": {
+    "source": "A file with that name is already there. If you replace it, what is in it now is gone.",
+    "text": "Eine Datei mit diesem Namen ist schon vorhanden. Wenn du sie ersetzt, geht ihr jetziger Inhalt verloren."
+  },
+  "module_write.keep": {
+    "source": "Keep it",
+    "text": "Behalten"
+  },
+  "module_write.keep_accessible": {
+    "source": "Keep {path} and do not write",
+    "text": "{path} behalten und nichts schreiben"
+  },
+  "module_write.replace": {
+    "source": "Replace it",
+    "text": "Ersetzen"
+  },
+  "module_write.replace_accessible": {
+    "source": "Replace {path} with the file the module writes",
+    "text": "{path} durch die Datei ersetzen, die das Modul schreibt"
+  },
+  "module_write.working": {
+    "source": "Writing {path} with the {name} module. {seconds} s so far.",
+    "text": "{path} wird mit dem Modul {name} geschrieben. Bisher {seconds} s."
+  },
+  "module_write.cancel": {
+    "source": "Cancel",
+    "text": "Abbrechen"
+  },
+  "module_write.cancel_accessible": {
+    "source": "Cancel writing {path}",
+    "text": "Schreiben von {path} abbrechen"
+  },
+  "module_write.stopping": {
+    "source": "Stopping the module. Nothing will be kept.",
+    "text": "Das Modul wird angehalten. Es wird nichts behalten."
+  },
+  "module_write.canceled": {
+    "source": "Canceled. {path} was not changed.",
+    "text": "Abgebrochen. {path} wurde nicht verändert."
+  },
+  "module_write.failed": {
+    "source": "{path} was not written. {detail}",
+    "text": "{path} wurde nicht geschrieben. Meldung auf Englisch: {detail}"
+  },
+  "module_write.stopped": {
+    "source": "The work stopped unexpectedly, so nothing was written.",
+    "text": "Die Arbeit wurde unerwartet beendet, deshalb wurde nichts geschrieben."
+  },
+  "module_write.the_design": {
+    "source": "That would replace the design itself. Choose another name.",
+    "text": "Das würde das Design selbst ersetzen. Wähle einen anderen Namen."
+  },
+  "module_write.wrote": {
+    "source": "Wrote {path} with the {name} module.",
+    "text": "{path} wurde mit dem Modul {name} geschrieben."
+  },
+  "module_write.counts": {
+    "source": "{total} steps: {mapped} mapped, {frozen} frozen, {dropped} dropped, {unreported} not reported.",
+    "text": "{total} Schritte: {mapped} übernommen, {frozen} eingefroren, {dropped} weggelassen, {unreported} nicht gemeldet."
+  },
+  "module_write.history_all": {
+    "source": "History: all of it is in the file.",
+    "text": "Verlauf: Er ist ganz in der Datei."
+  },
+  "module_write.history_partly": {
+    "source": "History: part of it is in the file.",
+    "text": "Verlauf: Ein Teil ist in der Datei."
+  },
+  "module_write.history_none": {
+    "source": "History: none of it is in the file.",
+    "text": "Verlauf: Nichts davon ist in der Datei."
+  },
+  "module_write.unmapped": {
+    "source": "Steps that are not mapped:",
+    "text": "Schritte, die nicht übernommen wurden:"
+  },
+  "module_write.step_frozen": {
+    "source": "{step}: frozen (kept as imported geometry)",
+    "text": "{step}: eingefroren (als importierte Geometrie behalten)"
+  },
+  "module_write.step_dropped": {
+    "source": "{step}: dropped",
+    "text": "{step}: weggelassen"
+  },
+  "module_write.step_unreported": {
+    "source": "{step}: not reported",
+    "text": "{step}: nicht gemeldet"
+  },
+  "module_write.step_reason": {
+    "source": "{line}. {reason}",
+    "text": "{line}. {reason}"
+  },
+  "module_write.more": {
+    "source": "and {count} more",
+    "text": "und {count} weitere"
+  },
+  "module_write.notes": {
+    "source": "Notes:",
+    "text": "Hinweise:"
+  },
+  "module_write.note_line": {
+    "source": "{severity}: {message}",
+    "text": "{severity}: {message}"
+  },
+  "module_write.close": {
+    "source": "Close",
+    "text": "Schließen"
+  },
+  "module_write.close_accessible": {
+    "source": "Close the result of writing",
+    "text": "Ergebnis des Schreibens schließen"
+  },
+  "module_write.unknown": {
+    "source": "We don't know which files these modules write: {list}. Update or reinstall them in Settings > Community modules.",
+    "text": "Wir wissen nicht, welche Dateien diese Module schreiben: {list}. Aktualisiere oder installiere sie erneut unter Einstellungen > Community-Module."
   }
 }

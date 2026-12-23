@@ -233,6 +233,8 @@ mod i18n;
 
 mod module_update;
 
+mod module_write;
+
 pub mod send_to_app;
 
 pub mod desktop_instance;

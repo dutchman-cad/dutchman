@@ -488,6 +488,12 @@ than the limit. Only then does it move the file to the output through the same a
 every other file it makes, and it replaces an existing file only when the person asked
 (`--force`). When anything fails, the output is as it was and nothing is left behind.
 
+The desktop app has the same steps behind a button (see [Write a design for another
+program](desktop.md#write-a-design-for-another-program)). It offers a module only when the record
+of what Dutchman installed says it writes something, starts nothing until the button is pressed,
+asks before replacing a file, and has a **Cancel** that stops the module: the module is killed
+the way it is at the time limit, and nothing is kept.
+
 ### Limits
 
 | Limit | Value |

@@ -11,7 +11,8 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -224,6 +225,7 @@ fn ask_info(program: &Path, name: &str) -> Result<ModuleInfo, String> {
             dir: folder.path(),
             bytes: INFO_SCRATCH_BYTES,
         }),
+        cancel: None,
     };
     let run = run_with(
         program,
@@ -504,7 +506,13 @@ pub struct WriteLimits {
     pub output_bytes: u64,
     /// The most of its reply Dutchman reads.
     pub reply_bytes: u64,
+    /// Set by the caller to stop the write: the module is stopped, nothing is kept, and `write`
+    /// fails with [`WRITE_CANCELED`].
+    pub cancel: Option<Arc<AtomicBool>>,
 }
+
+/// What `write` says when its [`WriteLimits::cancel`] stopped it.
+pub const WRITE_CANCELED: &str = "the write was canceled and nothing was kept";
 
 impl Default for WriteLimits {
     fn default() -> Self {
@@ -512,6 +520,7 @@ impl Default for WriteLimits {
             timeout: Duration::from_secs(600),
             output_bytes: MAX_OUTPUT_BYTES,
             reply_bytes: MAX_STDOUT_BYTES,
+            cancel: None,
         }
     }
 }
@@ -672,7 +681,15 @@ pub fn write(
             dir: folder.path(),
             bytes: limits.output_bytes,
         }),
+        cancel: limits.cancel.clone(),
     };
+    if limits
+        .cancel
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    {
+        return Err(WRITE_CANCELED.to_owned());
+    }
     let run = run_with(
         program,
         &args,
@@ -681,6 +698,9 @@ pub fn write(
         &options,
     )
     .map_err(|err| cannot_start(program, &err, &label))?;
+    if run.cancelled {
+        return Err(WRITE_CANCELED.to_owned());
+    }
     if run.timed_out {
         return Err(format!(
             "the {label} did not finish writing within {} seconds and was stopped",
@@ -1175,5 +1195,79 @@ mod tests {
         assert!(find("no-such-module-anywhere")
             .unwrap_err()
             .contains("no module named"));
+    }
+
+    /// A program that answers `write` by sleeping, so only a cancel can end it early.
+    #[cfg(unix)]
+    fn sleeper(dir: &Path) -> PathBuf {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("dutchman-sleeper");
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(b"#!/bin/sh\nsleep 30\n").unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    fn sleeper_info() -> ModuleInfo {
+        ModuleInfo {
+            name: "sleeper".to_owned(),
+            display_name: None,
+            version: semver::Version::new(1, 0, 0),
+            interface: 1,
+            reads: Vec::new(),
+            writes: vec!["abc".to_owned()],
+            author: None,
+            homepage: None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_stops_the_module_and_keeps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = sleeper(dir.path());
+        let handover = dir.path().join("handover");
+        std::fs::create_dir(&handover).unwrap();
+        std::fs::write(handover.join("history.json"), r#"{"steps": []}"#).unwrap();
+        let output = dir.path().join("out.abc");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let limits = WriteLimits {
+            cancel: Some(Arc::clone(&cancel)),
+            ..WriteLimits::default()
+        };
+        let stopper = Arc::clone(&cancel);
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            stopper.store(true, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let result = write(
+            &program,
+            &sleeper_info(),
+            &handover,
+            &output,
+            false,
+            &limits,
+        );
+        thread.join().unwrap();
+        assert_eq!(result.unwrap_err(), WRITE_CANCELED);
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(!output.exists());
+        // A flag that is already set stops the write before the module is started.
+        let started = std::time::Instant::now();
+        let result = write(
+            &program,
+            &sleeper_info(),
+            &handover,
+            &output,
+            false,
+            &limits,
+        );
+        assert_eq!(result.unwrap_err(), WRITE_CANCELED);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
