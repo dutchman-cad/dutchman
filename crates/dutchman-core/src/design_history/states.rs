@@ -2927,14 +2927,29 @@ impl<'a> StateIndex<'a> {
         self.sampled_after(feature, 1)
     }
 
-    /// The sampled shape just after a step that uses up edges or faces, with all its bodies.
+    /// The sampled shape just after a fillet or chamfer, with all its bodies.
     pub(super) fn blend_result(&self, feature: &str) -> Option<Value> {
         self.sampled_after(feature, SAMPLED_EDGES)
+    }
+
+    /// The faces just after a step that uses faces up, with all its bodies. A face with an edge
+    /// that is not sampled is in it by its surface, among the `unsampled_faces`.
+    pub(super) fn faces_result(&self, feature: &str) -> Option<Value> {
+        let (sampled, faces) = self.shape_after(feature, SAMPLED_EDGES)?;
+        let count = |key: &str| Some(sampled.get(key)?.as_array()?.len());
+        (count("face_geometry")? + count("unsampled_faces")? == faces).then_some(sampled)
     }
 
     /// The sampled shape of the one current state stored right after `feature`, when it holds
     /// between one and `bodies` bodies and every face of it was sampled.
     fn sampled_after(&self, feature: &str, bodies: usize) -> Option<Value> {
+        let (sampled, faces) = self.shape_after(feature, bodies)?;
+        (sampled.get("faces")?.as_array()?.len() == faces).then_some(sampled)
+    }
+
+    /// What could be sampled of the one current state stored right after `feature`, when it
+    /// holds between one and `bodies` bodies, and how many faces that state has.
+    fn shape_after(&self, feature: &str, bodies: usize) -> Option<(Value, usize)> {
         let place = self.outputs.places.get(feature)?;
         let mut evaluations = self.ir.design.evaluations.iter().filter(|evaluation| {
             evaluation.scope == place.scope.definition
@@ -2955,8 +2970,7 @@ impl<'a> StateIndex<'a> {
         {
             return None;
         }
-        let sampled = self.sampled_input(&state)?;
-        (sampled.get("faces")?.as_array()?.len() == records.faces.len()).then_some(sampled)
+        Some((self.sampled_input(&state)?, records.faces.len()))
     }
 
     /// The surfaces of `faces` in the state after another feature that `at` pins a pick of

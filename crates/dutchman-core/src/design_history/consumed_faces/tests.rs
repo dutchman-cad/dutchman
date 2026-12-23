@@ -142,6 +142,22 @@ fn a_deleted_face_that_could_not_be_sampled_still_counts() {
 }
 
 #[test]
+fn a_kept_face_that_could_not_be_sampled_does_not_hide_the_deleted_one() {
+    let mut states = states(with(walls(), vec![round("hole", 5.)]), walls());
+    let bent = round("bent", 9.);
+    let owner = json!({"face": "bent", "body": "body"});
+    for at in ["", "/blend_result"] {
+        let shape = states[0].pointer_mut(at).unwrap();
+        shape["unsampled_faces"] = json!([bent]);
+        shape["face_owners"]
+            .as_array_mut()
+            .unwrap()
+            .push(owner.clone());
+    }
+    assert_eq!(named(&delete(vec![unread(1)]), &states).unwrap(), ["hole"]);
+}
+
+#[test]
 fn another_count_or_change_proves_no_deleted_face() {
     let holes = || with(walls(), vec![round("a", 5.), round("b", 9.)]);
     // Two faces are gone for one pick: healing can take a neighbor away.

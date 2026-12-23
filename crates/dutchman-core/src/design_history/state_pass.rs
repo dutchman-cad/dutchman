@@ -61,6 +61,7 @@ enum Read<'r> {
     Extent(usize),
     ShellResult(usize),
     BlendResult(usize),
+    FacesResult(usize),
     Result(usize, &'r Evaluation),
     Flats(usize),
     Hole(usize),
@@ -127,10 +128,11 @@ pub(super) fn read(
         if operation(plan, id).and_then(kind) == Some("shell") {
             reads.push((index.after_visit(id), Read::ShellResult(at)));
         }
-        if operation(plan, id).is_some_and(|operation| {
-            consumed_picks::needed(operation) || consumed_faces::needed(operation)
-        }) {
+        if operation(plan, id).is_some_and(consumed_picks::needed) {
             reads.push((index.after_visit(id), Read::BlendResult(at)));
+        }
+        if operation(plan, id).is_some_and(consumed_faces::needed) {
+            reads.push((index.after_visit(id), Read::FacesResult(at)));
         }
     }
     reads.extend(holes);
@@ -253,6 +255,12 @@ pub(super) fn read(
             }
             Read::BlendResult(at) => {
                 if let Some(mut result) = members.get(at).and_then(|id| index.blend_result(id)) {
+                    parts.share(&mut result);
+                    blend_results.insert(at, result);
+                }
+            }
+            Read::FacesResult(at) => {
+                if let Some(mut result) = members.get(at).and_then(|id| index.faces_result(id)) {
                     parts.share(&mut result);
                     blend_results.insert(at, result);
                 }
