@@ -897,7 +897,7 @@ pub enum InferredSelection {
     ProfileRegion,
     /// The inward or outward direction of a one-sided shell.
     ShellDirection,
-    /// The edges a fillet or chamfer rounds.
+    /// The edges a fillet or chamfer rounds, or a flange stands on.
     Edges,
 }
 

@@ -17,6 +17,8 @@ const WHOLE_SKETCH: &str = "it takes the whole of a sketch with several profiles
                             check confirms the result while converting";
 const UNSIDED: &str = "the file does not state on which side of its sketch the sheet lies; \
                        SolidCraft's check confirms the result while converting";
+const FLANGE_EDGE: &str = "its edge was not read from the file; it is found by comparing with \
+                           the original shape while converting";
 const BLEND: &str = "its input edges are found on SolidCraft's replay of the history before it, \
                      while converting";
 const NEXT_END: &str = "it ends at the next face and is written as a cut through everything; \
@@ -72,6 +74,10 @@ struct AcceptEvery {
 }
 
 impl history::infer::Host for AcceptEvery {
+    fn assumes_match(&self) -> bool {
+        true
+    }
+
     fn fit(
         &mut self,
         prefix: &history::History,
@@ -254,7 +260,11 @@ impl SolidCraftWriter {
             }
             for id in &inferred {
                 if let Some(&row) = history.sources.get(id) {
-                    checks.insert(row, INFERRED);
+                    let flange = history.features.iter().any(|feature| {
+                        feature.get("id").and_then(Value::as_u64) == Some(*id)
+                            && feature.get("type").and_then(Value::as_str) == Some("sheet_flange")
+                    });
+                    checks.insert(row, if flange { FLANGE_EDGE } else { INFERRED });
                 }
             }
         }

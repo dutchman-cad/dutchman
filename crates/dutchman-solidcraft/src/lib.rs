@@ -1154,6 +1154,7 @@ impl SolidCraftWriter {
             step: &step,
             progress,
             stored: &stored,
+            search: None,
         };
         Ok(measuring.extent_fit(
             prefix.as_ref().unwrap_or(history),
@@ -1242,6 +1243,51 @@ impl SolidCraftWriter {
             Ok(verify::Outcome::Differs(why)) => Ok(Fit::Differs(why)),
             Ok(verify::Outcome::Unverified(why)) => Err(why),
             Err(_) => Err("the final solid could not be prepared for comparison".to_owned()),
+        }
+    }
+    /// Writes the parameter names the mapping offers, each only where SolidCraft's replay
+    /// with it gives the bodies the replay with its number gives. Without a replay every
+    /// number stays, as it does for a name not proven within the check's time.
+    fn settle_names(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &mut Report,
+    ) {
+        let kept = history::settle(history, self.timeout, |trial, timeout| {
+            let started = dutchman_core::time::Instant::now();
+            let replay = || {
+                if self.memory_refusal().is_some() {
+                    return None;
+                }
+                let cli = self.selected_evaluator(&self.verification).ok()?;
+                let design = self
+                    .history_design(model, trial, step, Live::History, false)
+                    .ok()?;
+                let _checking = progress.map(|p| {
+                    p.step(
+                        dutchman_core::StepKind::CheckingHistory,
+                        Some(&model.name),
+                        Some(timeout),
+                        Some(work::TRANSPORT_STOP),
+                    )
+                });
+                verify::replay(cli.as_ref(), timeout, &design).1
+            };
+            let bodies = replay();
+            (bodies, started.elapsed())
+        });
+        if kept > 0 {
+            report.push(
+                Severity::Info,
+                HISTORY,
+                format!(
+                    "{kept} feature value(s) kept as numbers: not confirmed to rebuild the same \
+                     with the parameter's name"
+                ),
+            );
         }
     }
 
@@ -2604,6 +2650,7 @@ impl SolidCraftWriter {
                 step,
                 progress,
                 stored,
+                search: None,
             },
             progress,
             report.losses(),
@@ -2796,11 +2843,51 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) progress: Option<&'a dutchman_core::Progress<'p>>,
     /// The states the design stores, `model`'s own or those of the design it is a slice of.
     pub(crate) stored: &'a DesignStates<'a>,
+    /// The search under way: a writer whose evaluator counts its calls and evaluates the
+    /// original once, and that count.
+    pub(crate) search: Option<(SolidCraftWriter, std::sync::Arc<evaluator::Budgeted>)>,
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
     fn stored(&mut self, feature: &str) -> Option<Vec<verify::StoredBody>> {
         history::stored_states::exact(&self.stored.after(self.model, feature)?)
+    }
+
+    fn start_search(&mut self, budget: Duration) -> bool {
+        self.search = None;
+        if self.writer.memory_refusal().is_some() {
+            return false;
+        }
+        let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
+            return false;
+        };
+        let mut writer = self.writer.clone();
+        writer.timeout = writer.timeout.min(budget);
+        let bounded = std::sync::Arc::new(evaluator::Budgeted::new(cli, budget));
+        writer.evaluator = Some(std::sync::Arc::new(evaluator::OneOriginal::new(
+            bounded.clone(),
+        )));
+        self.search = Some((writer, bounded));
+        true
+    }
+
+    fn search_fit(&mut self, prefix: &history::History) -> history::infer::Fit {
+        let Some((writer, bounded)) = &self.search else {
+            return history::infer::Fit::Unknown;
+        };
+        let fit = writer.profile_check(
+            self.model,
+            prefix,
+            self.step,
+            None,
+            true,
+            true,
+            self.progress,
+        );
+        bounded
+            .refusal()
+            .map(history::infer::Fit::Exhausted)
+            .unwrap_or(fit)
     }
 
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
@@ -3906,6 +3993,7 @@ impl SolidCraftWriter {
                     step: &step,
                     progress,
                     stored: &stored,
+                    search: None,
                 },
                 progress,
                 report.losses(),
@@ -3959,6 +4047,11 @@ impl SolidCraftWriter {
 
             note_circle_lofts(model, &mapping, checked.as_ref(), report);
             mapping.withdraw_notes(&mut history_report);
+            // Last, on the history as it will be written: everything above ran on numbers.
+            if let Ok(history) = &mut mapping.result {
+                self.settle_names(model, history, &step, progress, report);
+            }
+
             report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
             let flat = |reason: String| Outcome {
@@ -4300,9 +4393,12 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         feature.output = Default::default();
     }
     MappedHistory {
-        features: mapping.result.and_then(|history| match history.stop {
+        features: mapping.result.and_then(|mut history| match history.stop {
             Some(why) => Err(why),
-            None => Ok(history.features),
+            None => {
+                history::drop_names(&mut history.features);
+                Ok(history.features)
+            }
         }),
         sketches: mapping.references.features,
         outcomes: mapping.features,

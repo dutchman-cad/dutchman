@@ -106,7 +106,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             return Err(format!("the parameter id {id} is repeated"));
         }
         let definition = text(row, "scope").ok_or("a parameter has no scope")?;
-        if definition != scope.definition {
+        if definition != scope.definition || unheld(id, || declared_kind(row)) {
             continue;
         }
         let owner = match row.get("owner") {
@@ -230,6 +230,9 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             return Err("a parameter name is too long".into());
         }
         let (value, unit) = amount(row)?;
+        // The user parameters a Creo relation names stay in a design with no sketch to drive.
+        let relation_parameter =
+            text(row, "id").is_some_and(|id| id.starts_with("creo:relsym:parameter#"));
         let definition = row
             .get("definition")
             .ok_or("a parameter has no definition")?;
@@ -281,10 +284,11 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             } else {
                 None
             },
-            retain_without_sketches: row
-                .pointer("/source_settings/dutchman:retain_without_sketches/value/value")
-                .and_then(Value::as_bool)
-                == Some(true),
+            retain_without_sketches: relation_parameter
+                || row
+                    .pointer("/source_settings/dutchman:retain_without_sketches/value/value")
+                    .and_then(Value::as_bool)
+                    == Some(true),
             entry: ParameterEntry {
                 name: name.into(),
                 value,
@@ -295,6 +299,26 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         });
     }
     Ok(out)
+}
+
+/// Whether a parameter is left out on its own: a Creo file states dimensions of a kind that is
+/// not read, and relations of quantities no parameter here can hold, beside parameters and
+/// formulas that are complete. Any other source's parameters are stated all or none.
+pub(super) fn unheld(id: &str, kind: impl FnOnce() -> Option<ValueKind>) -> bool {
+    id.starts_with("creo:")
+        && !match kind() {
+            Some(ValueKind::Quantity(quantity)) => {
+                [Quantity::LENGTH, Quantity::ANGLE, Quantity::REAL].contains(&quantity)
+            }
+            Some(ValueKind::Integer | ValueKind::Boolean | ValueKind::Text) => true,
+            Some(ValueKind::Native(_)) | None => false,
+        }
+}
+
+fn declared_kind(row: &Value) -> Option<ValueKind> {
+    row.get("kind")
+        .cloned()
+        .and_then(|kind| serde_json::from_value(kind).ok())
 }
 
 /// The value a parameter states. Onshape stores `0.0` beside an expression as a placeholder,
@@ -309,13 +333,10 @@ pub(super) fn stated_value(row: &Value) -> Option<&Value> {
 
 /// Whether the parameter is a length or an angle.
 fn dimensioned(row: &Value) -> bool {
-    row.get("kind")
-        .cloned()
-        .and_then(|declared| serde_json::from_value::<ValueKind>(declared).ok())
-        .is_some_and(|declared| {
-            matches!(declared, ValueKind::Quantity(quantity)
+    declared_kind(row).is_some_and(|declared| {
+        matches!(declared, ValueKind::Quantity(quantity)
                 if quantity == Quantity::LENGTH || quantity == Quantity::ANGLE)
-        })
+    })
 }
 
 /// Whether `expression` is source text that names neither a unit nor a parameter. The source

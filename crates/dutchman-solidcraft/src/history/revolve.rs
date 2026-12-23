@@ -10,6 +10,7 @@ use std::f64::consts::TAU;
 use serde_json::{json, Value};
 
 use super::extrude::{body_names, first_body, operation};
+use super::live::Slot;
 use super::profile::profile;
 use super::sketch::{cross, dot, number, p2, unit, v3, Mapped};
 use super::{name, Context};
@@ -20,7 +21,7 @@ use super::{name, Context};
 pub(super) const FACE_SIDE: &str = "_face_side";
 
 /// How far from a full turn (radians) a one-sided revolve may be and still be one.
-const FULL_TURN: f64 = 1e-9;
+pub(super) const FULL_TURN: f64 = 1e-9;
 
 /// How far from the sketch plane (mm, and as a cosine for the direction) the axis may lie.
 const IN_PLANE: f64 = 1e-6;
@@ -141,6 +142,15 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             .bound_parameter(feature, angle.abs())
             .or_else(|| ctx.owned_parameter(feature, "AlongAngle", angle.abs()));
     }
+    // Where names are compared before they are written, a binding found above is offered
+    // like any other. The stored angle's own comes first: it covers symmetric turns, and
+    // does not rest on two numbers being equal.
+    let offered = if super::live::follows_parameters(ctx) {
+        let found = bound.take();
+        super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()).or(found)
+    } else {
+        None
+    };
     if surface && TAU - angle.abs() <= FULL_TURN {
         return Err(
             "full-turn surface revolves are not supported yet (SolidCraft closes them into a solid)"
@@ -185,6 +195,14 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         if face_side {
             fields.insert(FACE_SIDE.to_owned(), json!(true));
+        }
+        if let Some(name) = offered {
+            let signed = if angle < 0.0 {
+                format!("-({name})")
+            } else {
+                name
+            };
+            super::live::offer(fields, "angle", signed);
         }
         if let Some(names) = body_names {
             fields.insert("body_names".to_owned(), json!(names));

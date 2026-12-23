@@ -98,6 +98,19 @@ fn recorded_dependencies_do_not_stop_a_loft() {
 }
 
 #[test]
+fn a_creo_recipe_setting_is_named_and_other_settings_are_refused() {
+    let mut doc = document();
+    let recipe = json!({"kind":"text","value":{"kind":"literal","value":"protblend"}});
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"creo:recipe": recipe});
+    let row = operand(&doc).unwrap();
+    assert_eq!(row["native_option_names"], json!(["creo:recipe"]));
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"]
+        ["creo:other"] = recipe;
+    assert!(operand(&doc).is_err());
+}
+
+#[test]
 fn unread_topological_edge_rails_keep_the_named_refusal() {
     let mut doc = document();
     let path =

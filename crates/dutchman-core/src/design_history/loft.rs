@@ -50,17 +50,28 @@ pub(super) fn project(
         input_after: plan.input_after(feature),
         own: plan.owned.get(feature).map_or(&[][..], Vec::as_slice),
     };
-    let mut operation = operation.clone();
-    if let Some(output) = operation.get("output") {
+    let mut settled = operation.clone();
+    // The body form comes first: the proof of a first body needs a stated solid.
+    let unstated_body = super::sweep::settle_unstated_body(&mut settled, plan);
+    if let Some(output) = settled.get_mut("output") {
         let first = super::ops::first_body_output(output, feature, plan);
-        if let Some(fields) = operation.as_object_mut() {
-            fields.insert("output".into(), first);
-        }
+        *output = super::ops::settle_sole_body(&first, feature, plan);
     }
     if feature.starts_with("onshape:") {
-        drop_default_conditions(&mut operation);
+        drop_default_conditions(&mut settled);
     }
-    let row = normalize(&operation, &selections)?;
+    let mut row = normalize(&settled, &selections)?;
+    super::sweep::held_sections(
+        operation,
+        &entities,
+        &["sections", "cross", "guides", "spine"],
+        "its loft holds a sketch that none of its sections or paths names",
+    )?;
+    if unstated_body {
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("unstated_body".into(), json!(true));
+        }
+    }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
@@ -387,22 +398,30 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         sections.push(point(end)?);
     }
     let mut out = json!({"sections":sections});
-    if let Some(options) = value
+    let mut names: Vec<&String> = value
         .get("native_options")
         .and_then(Value::as_object)
-        .filter(|m| !m.is_empty())
-    {
-        let names = json!(options.keys().collect::<Vec<_>>());
-        out.as_object_mut()
-            .ok_or("a loft row cannot be formed")?
-            .insert("native_option_names".into(), names);
-    }
-    if value
+        .into_iter()
+        .flat_map(serde_json::Map::keys)
+        .collect();
+    for (key, setting) in value
         .get("source_settings")
         .and_then(Value::as_object)
-        .is_some_and(|m| m.keys().any(|key| !super::json::records_dependencies(key)))
+        .into_iter()
+        .flatten()
     {
-        return Err("loft native options are not supported yet".into());
+        if super::json::records_dependencies(key) {
+            continue;
+        }
+        if !super::sweep::creo_record("source_settings", key, setting) {
+            return Err("loft native options are not supported yet".into());
+        }
+        names.push(key);
+    }
+    if !names.is_empty() {
+        out.as_object_mut()
+            .ok_or("a loft row cannot be formed")?
+            .insert("native_option_names".into(), json!(names));
     }
     let object = out.as_object_mut().ok_or("a loft row cannot be formed")?;
     let shape = value

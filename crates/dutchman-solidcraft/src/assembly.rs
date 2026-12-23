@@ -1035,6 +1035,7 @@ fn prepare_history(
             step,
             progress,
             stored,
+            search: None,
         },
         progress,
         &own_losses(&part.name, source_losses),
@@ -2134,6 +2135,8 @@ impl Builder<'_> {
                 .map(|body| (component, body.clone())),
         );
         self.next_id = history.next_id;
+        // No replay compares an assembly part's names, so its numbers stay.
+        history::drop_names(&mut history.features);
         debug_assert_eq!(
             history::order::forward(&history.features),
             None,

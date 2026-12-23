@@ -31,6 +31,8 @@ mod helix;
 mod helpers;
 mod hole;
 pub(crate) mod infer;
+mod live;
+pub(crate) use live::{drop_names, settle, NAMES};
 mod loft;
 mod modify;
 mod move_body;
@@ -2682,17 +2684,7 @@ fn map_into(
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
-    let last_builder = features.iter().take(live).rposition(|feature| {
-        let kind = kind(feature);
-        feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-            && !unchanged_geometry(feature)
-            && !construction_only(feature)
-            && !(is_sketch(feature)
-                || kind.starts_with("datum")
-                || matches!(kind.as_str(), "tree_node" | "reference_image")
-                || is_assembly_feature(feature)
-                || helpers::is_helper(feature))
-    });
+    let last_builder = features.iter().take(live).rposition(builds_geometry);
     let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
@@ -3072,6 +3064,8 @@ fn map_into(
             frozen = Some(reason);
             Ok(Mapped::Feature(imported))
         });
+        // Set for a flat sheet whose unstated side the saved body's faces show.
+        let mut side_read = false;
         match mapped {
             Ok(Mapped::Nothing) => {
                 history.mapped += 1;
@@ -3233,6 +3227,21 @@ fn map_into(
                         },
                     );
                 }
+                if !imported_body && unsided_sheet(feature) {
+                    if let Some(against) = sheet::side_from_body(&ctx, &history.features, &mapped) {
+                        side_read = true;
+                        if let (true, Some(fields)) = (against, mapped.as_object_mut()) {
+                            fields.insert("flip".to_owned(), Value::Bool(true));
+                        }
+                        report.push_coded(
+                            Severity::Info,
+                            describe(feature),
+                            "history/sheet-side-from-body",
+                            "The file doesn't state on which side of its sketch the sheet lies; \
+                             the saved body's flat faces show it",
+                        );
+                    }
+                }
                 history.features.push(mapped);
                 if operation(feature).get("additional_sweeps").is_some() {
                     let written = history.features.get(before..).unwrap_or_default();
@@ -3389,7 +3398,7 @@ fn map_into(
                     history.unconfirmed.insert(id);
                     history.only_bodies.insert(id, why);
                 }
-                if !imported_body && unsided_sheet(feature) {
+                if !imported_body && !side_read && unsided_sheet(feature) {
                     let thickness = sketch::number(operation(feature).get("thickness"));
                     history.unsided.insert(id, thickness.unwrap_or(0.0));
                 }
@@ -4286,6 +4295,14 @@ fn prove_blend_inputs(
                         if let Some(angle) = fields.get("angle").and_then(Value::as_str) {
                             let flipped = revolve::negated(angle);
                             fields.insert("angle".to_owned(), json!(flipped));
+                        }
+                        let offered = fields
+                            .get(live::NAMES)
+                            .and_then(|names| names.get("angle"))
+                            .and_then(Value::as_str)
+                            .map(revolve::negated);
+                        if let Some(offered) = offered {
+                            live::offer(fields, "angle", offered);
                         }
                     }
                     let start = pending.face.as_ref().and_then(|face| face.mirrored_start);
@@ -5757,6 +5774,30 @@ fn unchanged_geometry(feature: &Value) -> bool {
         || (kind == "base_feature" && base::holds_none(definition)))
 }
 
+/// Whether `feature` can change the source's bodies, so that no earlier feature's state is
+/// the final one.
+fn builds_geometry(feature: &Value) -> bool {
+    let kind = kind(feature);
+    feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        && !unchanged_geometry(feature)
+        && !is_flat_pattern(feature)
+        && !construction_only(feature)
+        && !(is_sketch(feature)
+            || kind.starts_with("datum")
+            || matches!(kind.as_str(), "tree_node" | "reference_image")
+            || is_assembly_feature(feature)
+            || helpers::is_helper(feature))
+}
+
+/// A flat-pattern record describes the flattened sheet; it changes no solid.
+fn is_flat_pattern(feature: &Value) -> bool {
+    operation_kind(feature) == Some("native")
+        && matches!(
+            operation(feature).get("kind").and_then(Value::as_str),
+            Some("FlatPattern" | "FlatPatternDefinition")
+        )
+}
+
 /// One source feature as a SolidCraft feature, or why it cannot be.
 /// CADIR supplies placed tessellations, rather than a separate mesh transform.
 fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
@@ -6085,15 +6126,7 @@ fn map_feature(
         {
             Err("a Fusion body-state change has no resolved timeline position; not supported yet: cadmpeg must associate the trailing body states with their owning feature before this history can continue".to_owned())
         }
-        // A flat-pattern record describes the flattened sheet; it changes no solid.
-        Some("native")
-            if matches!(
-                definition.get("kind").and_then(Value::as_str),
-                Some("FlatPattern" | "FlatPatternDefinition")
-            ) =>
-        {
-            Ok(Mapped::Nothing)
-        }
+        Some("native") if is_flat_pattern(feature) => Ok(Mapped::Nothing),
         Some("native")
             if definition
                 .get("kind")
@@ -8058,6 +8091,17 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_pattern_is_not_a_later_body_step() {
+        let row = |name: &str| {
+            json!({"definition": {"kind": "operation", "value":
+                {"kind": "native", "value": {"kind": name}}}})
+        };
+        assert!(!builds_geometry(&row("FlatPattern")));
+        assert!(!builds_geometry(&row("FlatPatternDefinition")));
+        assert!(builds_geometry(&row("FlatPatternSomethingElse")));
+    }
+
+    #[test]
     fn inventor_flat_patterns_stop_the_history() {
         // Without a proven no-op transition, this synthetic native flat-pattern
         // row stops history and names the feature in its plain-language refusal.
@@ -8297,6 +8341,11 @@ mod tests {
 
     #[test]
     fn a_shell_finds_a_face_of_the_extrude_mapped_before_it() {
+        let design = json!({"features": [{"id": "shell", "definition": {"operation":
+                {"kind": "shell", "value": {"thickness": {"kind": "one_side", "value":
+                    {"value": {"kind": "parameter", "value": "p"}}}}}}}],
+            "parameters": [{"id": "p", "value": {"kind": "number", "value": 1.0},
+                "kind": {"kind": "quantity", "value": {"length": 1}}}]});
         let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let entities: Vec<Value> = corners
             .iter()
@@ -8313,6 +8362,7 @@ mod tests {
             .collect();
         let source = json!({"sketches": [{"id": "a", "profiles": [ring]}],
             "sketch_entities": entities});
+        let creo = crate::testing::from_format("creo");
         let mut ctx = with_sketches(&source, &[("a", 1)]);
         let block = json!({"id": "block", "name": "Block"});
         let definition = json!({"profile": {"kind": "sketch", "value": "a"},
@@ -8335,6 +8385,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(row["faces"][0][2], 4.0);
+        assert_eq!(row["thickness"], "1 mm");
+
+        // The same shell, its thickness bound to a parameter the history writes.
+        ctx.source = Some(&creo);
+        ctx.design = &design;
+        ctx.params = BTreeMap::from([("p".to_owned(), "wall".to_owned())]);
+        let row = shell::map(
+            &json!({"id": "shell", "name": "Shell"}),
+            &definition,
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(row["thickness"], "1 mm");
+        assert_eq!(row[live::NAMES]["thickness"], "wall");
     }
 
     #[test]

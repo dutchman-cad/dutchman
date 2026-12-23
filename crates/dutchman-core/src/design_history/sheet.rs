@@ -623,7 +623,7 @@ fn operation(
                     )
                 }
             };
-            let attachment = attachment(data, feature, plan, binder)?;
+            let attachment = attachment(data, feature, plan)?;
             Ok(json!({"kind":"sheet_metal_attached_plate","value":{
                 "profile":profile,"thickness":binder.number(data.get("thickness").ok_or("its attached-plate thickness is missing")?)?,
                 "side":side,"attachment":attachment}}))
@@ -646,7 +646,7 @@ fn operation(
             rule(data, &mut json!({}), plan, binder)?;
             let plate =
                 text(data, "plate").ok_or("its attached bend plate reference is missing")?;
-            let attachment = attachment(data, feature, plan, binder)?;
+            let attachment = attachment(data, feature, plan)?;
             let mut row = json!({"plate":plate,"attachment":attachment,
                 "inside_radius":binder.number(data.get("inside_radius").ok_or("its attached bend inside_radius is missing")?)?});
             if data.get("transition_form").is_some() || data.get("transition_radius").is_some() {
@@ -700,21 +700,11 @@ fn operation(
 }
 
 // Use the same complete named selection and input-state membership proof as a flange.
-fn attachment(
-    data: &Value,
-    feature: &str,
-    plan: &Plan,
-    binder: &Binder<'_>,
-) -> Result<Value, String> {
+fn attachment(data: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     let edges = data
         .get("attachment")
         .ok_or("its attached sheet attachment selection is missing")?;
-    let sheet = json!({"kind":{"kind":"flange","value":{"edges":edges,"bend":{"radius_side":"inside"}}},
-        "native_options":{},"source_settings":{}});
-    let row = flange(&sheet, feature, plan, binder)?;
-    row.pointer("/value/edges")
-        .cloned()
-        .ok_or_else(|| "its attachment edges are missing".into())
+    input_edges(edges, feature, plan)
 }
 
 // Require named, local sketch operands before using the shared region proof.
@@ -755,50 +745,14 @@ fn profile(
     Ok(selected)
 }
 
-fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
-    super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
-    for key in ["native_options", "source_settings"] {
-        if checked_construction(sheet) && sheet.get(key).is_some_and(Value::is_object) {
-            continue;
-        }
-        if sheet
-            .get(key)
-            .and_then(Value::as_object)
-            .is_none_or(|v| !v.is_empty())
-        {
-            let names = sheet
-                .get(key)
-                .and_then(Value::as_object)
-                .map(|fields| {
-                    fields
-                        .keys()
-                        .take(8)
-                        .map(|key| key.chars().take(128).collect::<String>())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_else(|| "unresolved fields".into());
-            return Err(format!("sheet-metal {key} ({names}) are not supported yet; their construction has no established SolidCraft equivalent"));
-        }
-    }
-    let data = sheet
-        .pointer("/kind/value")
-        .ok_or("its flange operands are missing")?;
-    super::ops::refuse_stated(
-        data,
-        &[
-            "rule",
-            "edges",
-            "height",
-            "angle",
-            "width",
-            "bend",
-            "height_datum",
-            "position",
-        ],
-        &[],
-    )?;
-    let selection = data.get("edges").ok_or("its flange edges are missing")?;
+fn unstated(selection: &Value) -> bool {
+    selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
+        && selection.pointer("/picks/kind").and_then(Value::as_str) == Some("unread")
+        && selection.get("native").is_none()
+}
+
+/// The named edges of a selection, proven to belong to `feature`'s own input state.
+fn input_edges(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return Err("its edge pick can't be matched to the model before it".into());
     }
@@ -924,8 +878,64 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let state_id = state
         .get("id")
         .ok_or("its flange input state is missing; it needs this feature's input edge geometry")?;
+    Ok(
+        json!({"kind":"historical","value":{"state":state_id,"edges":edges,"native":"design input edges"}}),
+    )
+}
+
+fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
+    super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
+    for key in ["native_options", "source_settings"] {
+        if checked_construction(sheet) && sheet.get(key).is_some_and(Value::is_object) {
+            continue;
+        }
+        if sheet
+            .get(key)
+            .and_then(Value::as_object)
+            .is_none_or(|v| !v.is_empty())
+        {
+            let names = sheet
+                .get(key)
+                .and_then(Value::as_object)
+                .map(|fields| {
+                    fields
+                        .keys()
+                        .take(8)
+                        .map(|key| key.chars().take(128).collect::<String>())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_else(|| "unresolved fields".into());
+            return Err(format!("sheet-metal {key} ({names}) are not supported yet; their construction has no established SolidCraft equivalent"));
+        }
+    }
+    let data = sheet
+        .pointer("/kind/value")
+        .ok_or("its flange operands are missing")?;
+    super::ops::refuse_stated(
+        data,
+        &[
+            "rule",
+            "edges",
+            "height",
+            "angle",
+            "width",
+            "bend",
+            "height_datum",
+            "position",
+        ],
+        &[],
+    )?;
+    let selection = data.get("edges").ok_or("its flange edges are missing")?;
+    // An edge pick not read at all is left to the mapper, which keeps an edge only when
+    // the rebuilt body matches the original. A partial or native selection is refused.
+    let edges = if unstated(selection) {
+        json!({"kind":"unread"})
+    } else {
+        input_edges(selection, feature, plan)?
+    };
     let mut row = serde_json::Map::new();
-    row.insert("edges".into(), json!({"kind":"historical","value":{"state":state_id,"edges":edges,"native":"design input edges"}}));
+    row.insert("edges".into(), edges);
     if let Some(height) = data.get("height") {
         if kind(height) != Some("distance") {
             return Err("a flange height ending at an object is not supported yet".into());

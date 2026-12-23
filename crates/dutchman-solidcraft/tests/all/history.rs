@@ -1358,6 +1358,69 @@ fn solidcraft_native_option_loft_keeps_only_matching_geometry() {
     }
 }
 
+/// `model` with `change` applied to its one `family` operation, before any conversion.
+fn change_design_operation(mut model: Model, family: &str, change: impl Fn(&mut Value)) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["operation"]["kind"] == family)
+        .unwrap();
+    change(&mut feature["definition"]["operation"]["value"]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_sweep_or_loft_with_unread_records_waits_for_the_comparison() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let without_body_form = |operation: &mut Value| {
+        operation["output"].as_object_mut().unwrap().remove("body");
+    };
+    let with_recipe = |operation: &mut Value| {
+        operation["source_settings"] = json!({"creo:recipe":
+            {"kind":"text","value":{"kind":"literal","value":"synthetic"}}});
+    };
+    let cases = [
+        ("sweep", sweep_history(|_| {})),
+        ("loft", loft_history(4.0, |_| {})),
+    ];
+    for (family, model) in cases {
+        let (_, report) = convert(&model, &writer);
+        assert!(
+            !history_line(&report).contains("kept hidden"),
+            "{family}: {}",
+            history_line(&report)
+        );
+        for (changed, code) in [
+            (
+                change_design_operation(model.clone(), family, without_body_form),
+                "design-history/body-form-unstated",
+            ),
+            (
+                change_design_operation(model.clone(), family, with_recipe),
+                "design-history/native-options-unread",
+            ),
+        ] {
+            let (_, report) = convert(&changed, &writer);
+            assert!(
+                history_line(&report).contains("kept hidden beside the original"),
+                "{family} {code}: {}",
+                history_line(&report)
+            );
+            assert!(
+                report
+                    .losses()
+                    .iter()
+                    .any(|loss| loss.code.as_deref() == Some(code)),
+                "{family} {code}"
+            );
+        }
+    }
+}
+
 /// Audit only decoded CADIR settings; this does not infer Inventor's native end conditions.
 #[test]
 fn loft_settings_audit_preserves_source_order_and_two_section_mode() {
@@ -13548,6 +13611,73 @@ fn an_edge_flange_takes_its_rules_values_unless_it_states_its_own() {
 }
 
 #[test]
+fn edge_flange_heights_from_the_inner_faces_are_written_from_the_outer_ones() {
+    let _integration_test = crate::parallel_test();
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["height_datum"] =
+        json!("inner_faces");
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    // The sheet is 1 mm thick and the flange stands square to it.
+    assert_eq!(document["features"][2]["height"], "31 mm");
+}
+
+#[test]
+fn a_flange_with_an_unread_edge_waits_for_the_comparison() {
+    let _integration_test = crate::parallel_test();
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["edges"] =
+        json!({"kind":"unread"});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let line = history_line(&report);
+    assert!(line.contains("only by comparing"), "{line}");
+    let parts = SolidCraftWriter::new().verdicts(&model);
+    let verdict = parts[0].features.last().unwrap().verdict;
+    assert!(
+        matches!(verdict, dutchman_solidcraft::Verdict::NeedsCheck(why)
+            if why.starts_with("its edge was not read")),
+        "{verdict:?}"
+    );
+}
+
+#[test]
+fn only_an_outer_face_flange_height_follows_its_parameter() {
+    let _integration_test = crate::parallel_test();
+    for (datum, height) in [("outer_faces", "d1"), ("inner_faces", "31 mm")] {
+        let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["parameters"] = json!([{"id": "f3d:model:parameter#1", "owner": "f3d:model:feature#3", "name": "d1", "expression": "30 mm", "dependencies": [], "value": {"kind": "length", "value": 30.0}, "properties": {}, "ordinal": 0}]);
+        wire["model"]["features"][2]["definition"]["value"]["value"]["height_datum"] = json!(datum);
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        // The design states which parameter sets an operand; a matching value does not.
+        let mut design = serde_json::to_value(&model.ir).unwrap();
+        let flange = design["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == "f3d:model:feature#3")
+            .unwrap();
+        flange["definition"]["operation"]["value"]["kind"]["value"]["height"]["value"] =
+            json!({"kind":"parameter","value":"f3d:model:parameter#1"});
+        model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+        let (document, _) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert_eq!(document["features"][2]["height"], height, "{datum}");
+    }
+}
+
+#[test]
 fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
     let _integration_test = crate::parallel_test();
     let mutations = [
@@ -13585,11 +13715,6 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
             "/model/feature_input_topologies/0/edge_geometry/0/tangent",
             json!({"x": 0.0, "y": 1.0, "z": 0.0}),
             "vertices or tangent",
-        ),
-        (
-            "/model/features/2/definition/value/value/height_datum",
-            json!("inner_faces"),
-            "inner faces",
         ),
         (
             "/model/features/2/definition/value/value/bend_position",

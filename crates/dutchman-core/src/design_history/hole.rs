@@ -51,6 +51,7 @@ pub(super) fn project(
     // rebuilt entry-face proof, never by selecting every input body.
     let infer_body = unread_target_body(operation.get("targets"), feature, plan)?;
     let design_body = !infer_body && design_target_body(operation, feature, plan)?;
+    let on_entry_plane = restates_entry_plane(operation, feature);
     let infer_target = !infer_body
         && operation.pointer("/targets/kind").and_then(Value::as_str) == Some("selected")
         && operation
@@ -64,7 +65,7 @@ pub(super) fn project(
         && operation.pointer("/positions/kind").and_then(Value::as_str) == Some("placed")
         && operation.pointer("/shape/kind").and_then(Value::as_str) == Some("bore")
         && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
-        && operation.get("start").is_none_or(Value::is_null);
+        && (on_entry_plane || operation.get("start").is_none_or(Value::is_null));
     if let Some(targets) = operation.get("targets").filter(|targets| {
         !design_body && !infer_target && !infer_body && super::ops::stated(targets)
     }) {
@@ -101,7 +102,7 @@ pub(super) fn project(
     let positions = operation.get("positions").ok_or("it states no positions")?;
     let face = operation
         .get("start")
-        .filter(|start| !restates_sketch_plane(start, positions, feature))
+        .filter(|start| !on_entry_plane && !restates_sketch_plane(start, positions, feature))
         .map(|start| start_face(start, feature, plan));
     let aim = match direction {
         Some(direction) => Ok(Aim::Directed(direction)),
@@ -170,6 +171,16 @@ pub(super) fn project(
     }
     if let Some(face) = face {
         row.insert("face".to_owned(), face?);
+    }
+
+    // The Creo reader takes a placed hole's direction from the sign of its stored axis,
+    // which nothing in the file confirms. The writer must not keep a sense that drills
+    // away from the body.
+    if feature.starts_with("creo:")
+        && kind(positions) == Some("placed")
+        && !row.contains_key("face")
+    {
+        row.insert("direction_assumed".to_owned(), json!(true));
     }
 
     let shape = operation.get("shape").ok_or("it states no shape")?;
@@ -817,6 +828,67 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
         "faces": faces, "native": "design input faces"}}))
 }
 
+/// Whether a Creo hole's entry face says no more than its placements do: one face the
+/// reader names by its producer, with the plane it lies on, where every placed entry
+/// starts on that plane and drills into it, against its normal. The reader states no input
+/// faces to bind the name to, and the positions and direction already fix the cut.
+fn restates_entry_plane(operation: &Value, feature: &str) -> bool {
+    let entry = || -> Option<bool> {
+        let start = operation.get("start")?;
+        if !feature.starts_with("creo:")
+            || start.pointer("/at/kind")?.as_str()? != "input"
+            || start.pointer("/picks/kind")?.as_str()? != "named"
+        {
+            return Some(false);
+        }
+        let [pick] = start.pointer("/picks/value")?.as_array()?.as_slice() else {
+            return Some(false);
+        };
+        if pick.pointer("/target/value/kind")?.as_str()? != "generated"
+            || pick.pointer("/target/value/value/kind")?.as_str()? != "face"
+            || ["context", "domain", "resolved"]
+                .iter()
+                .any(|field| pick.get(*field).is_some())
+        {
+            return Some(false);
+        }
+        let surface = pick.pointer("/witness/surface")?;
+        if kind(surface) != Some("plane") {
+            return Some(false);
+        }
+        let origin = vector(surface.get("origin")?)?;
+        let normal = vector(surface.get("normal")?)?;
+        let direction = vector(operation.pointer("/direction/resolved")?)?;
+        let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let length = dot(normal, normal).sqrt() * dot(direction, direction).sqrt();
+        if !(length > 0.0 && dot(direction, normal) <= -(1.0 - 1e-9) * length) {
+            return Some(false);
+        }
+        let on_plane = |position: [f64; 3]| {
+            let from: f64 = position
+                .iter()
+                .zip(origin)
+                .zip(normal)
+                .map(|((p, o), n)| (p - o) * n)
+                .sum();
+            from.abs() <= 1e-7 * dot(normal, normal).sqrt()
+        };
+        let positions = operation.get("positions")?;
+        let placements = payload(positions).as_array()?;
+        Some(
+            kind(positions) == Some("placed")
+                && !placements.is_empty()
+                && placements.iter().all(|placement| {
+                    placement
+                        .get("resolved")
+                        .and_then(vector)
+                        .is_some_and(on_plane)
+                }),
+        )
+    };
+    entry() == Some(true)
+}
+
 /// Whether a SolidWorks hole's start only names what its own location sketch lies on. The
 /// reader takes the start from that sketch's plane, so where a pick found no face, or names the
 /// plane's datum, it says no more than the sketch the hole is drilled from already does.
@@ -1238,8 +1310,8 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
     }
 }
 
-/// Whether the hole picks bodies before it that the source doesn't state.
-fn unread_input(targets: &Value) -> bool {
+/// Whether a feature picks bodies before it that the source doesn't state.
+pub(super) fn unread_input(targets: &Value) -> bool {
     kind(targets) == Some("selected")
         && targets.get("at").and_then(kind) == Some("input")
         && targets.get("picks").and_then(kind) == Some("unread")

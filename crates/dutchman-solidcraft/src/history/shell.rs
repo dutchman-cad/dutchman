@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 
+use super::live::Slot;
 use super::sketch::number;
 use super::{face_profile, name, Context};
 
@@ -69,6 +70,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             _ => return Err("its shell target is not a unique earlier named body".to_owned()),
         }
     };
+    let offered = super::live::expression(ctx, feature, Slot::ShellThickness, thickness);
     let id = ctx.id();
     let mut out = json!({"id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Shell{id}")),
@@ -77,6 +79,9 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         "direction": direction, "tangent_chain": false});
     if let (Some(body), Some(fields)) = (body, out.as_object_mut()) {
         fields.insert("body".to_owned(), json!(body));
+    }
+    if let (Some(name), Some(fields)) = (offered, out.as_object_mut()) {
+        super::live::offer(fields, "thickness", name);
     }
     Ok(out)
 }

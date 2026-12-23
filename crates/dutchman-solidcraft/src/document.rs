@@ -1463,6 +1463,7 @@ fn strip_outside_marks(features: &mut [Value]) {
         fields.remove(crate::history::SEVERAL_RESULT);
         fields.remove(crate::history::OUTSIDE_NOTE);
         fields.remove(crate::history::NEXT_RESULT);
+        fields.remove(crate::history::NAMES);
     }
 }
 

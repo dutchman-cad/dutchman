@@ -750,10 +750,22 @@ You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file 
 Sheet-metal history includes base flanges (not of symmetric thickness) and full-edge flanges
 on an unchanged rectangular base sheet. An edge flange needs its own CADIR input topology
 with edge midpoint, tangent, and end vertices; each midpoint must identify exactly one edge
-of the rebuilt base sheet. Fixed outer-face heights, angles between zero and 180 degrees,
-inside/outside bend placement, and positive bend radii map. Inner-face heights, partial widths,
+of the rebuilt base sheet. Fixed heights, angles between zero and 180 degrees,
+inside/outside bend placement, and positive bend radii map. A height measured from the inner
+faces is written as the outer-face height, longer by the thickness times the tangent of half
+the angle. Partial widths,
 object-ended heights, adjacent/tangent bend placement, and picks on already modified sheets
 keep the geometry and report the reason. Final-body edges alone never select a flange.
+A flange's height, angle and radius can be read from a file whose edge for it was not. Dutchman
+then builds the flange along each edge of the base sheet's two faces, inside and outside when
+the bend position was not read either, over the whole edge when the width was not. It keeps a
+flange only when the source's final solid matches exactly one of them, so no later step may
+change the body, the body must be a single solid, and every candidate must be measured. The
+height, angle, radius and the faces the height is measured from must have been read. The report
+says
+`history/flange-edge-inferred`. A narrower flange, two flanges made in one step, or a base that
+is not one plain rectangle keep the geometry and report the reason.
+
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
 stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's

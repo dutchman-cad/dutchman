@@ -1110,3 +1110,153 @@ fn an_unread_target_stops_when_another_component_builds_a_body() {
         .iter()
         .any(|loss| loss.subject == "Hole" && loss.detail.contains("a body of another component")));
 }
+
+#[test]
+fn an_unread_join_takes_the_only_body_and_says_so() {
+    let (row, report) = unread_target(|features| {
+        let mut boss = features[0].clone();
+        boss["id"] = json!(feature_id(2));
+        boss["name"] = json!("Hole");
+        boss["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind": "apply",
+            "op": {"kind": "join"}, "targets": {"kind": "selected", "at": {"kind": "input"},
+            "picks": {"kind": "unread"}}});
+        features[1] = boss;
+    });
+    assert_eq!(row["kind"], "extrude", "{report:?}");
+    assert_eq!(row["value"]["op"], "join");
+    assert!(inferred(&report));
+}
+
+/// A Creo entry pick: a generated face with the plane it lies on.
+fn entry_start(normal: [f64; 3]) -> Value {
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+        "target": {"kind": "entity", "value": {"kind": "generated",
+            "value": {"kind": "face", "feature": feature_id(1)}}},
+        "native": {"codec": "creo", "value": {"kind": "integers", "value": [1]}},
+        "witness": {"curves": [], "surface": {"kind": "plane",
+            "origin": xyz([0.0, 0.0, 10.0]), "normal": xyz(normal),
+            "u_axis": xyz([1.0, 0.0, 0.0])}}}]},
+        "native": ["synthetic:surface#1"]})
+}
+
+#[test]
+fn an_unread_target_of_a_creo_hole_with_a_restated_entry_face_is_inferred() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let plan = super::Plan::new(&design).unwrap();
+    let operation = hole(bore(4.0), |v| {
+        v["positions"] = json!({"kind": "placed", "value": [{"inputs": [], "after": [],
+            "resolved_in": {}, "resolved": xyz([3.0, 4.0, 10.0])}]});
+        v["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
+            "picks": {"kind": "unread"}});
+        v["start"] = entry_start([0.0, 0.0, 1.0]);
+    });
+    let (row, _) = super::project(
+        &operation["value"],
+        "creo:model:feature#2",
+        &plan,
+        &super::Sketches::new(&design),
+        &super::Binder::new(&design),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["infer_target_face"], true, "{row:?}");
+}
+
+#[test]
+fn a_creo_entry_face_that_restates_its_placements_is_not_bound() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let plan = super::Plan::new(&design).unwrap();
+    let project = |feature: &str, start: Value, at: [f64; 3]| {
+        let mut operation = hole(bore(4.0), |v| {
+            v["positions"] = json!({"kind": "placed", "value": [{"inputs": [], "after": [],
+                "resolved_in": {}, "resolved": xyz(at)}]});
+            v["extent"] = json!({"kind": "amount", "value": lit(json!(10.0))});
+        });
+        if !start.is_null() {
+            operation["value"]["start"] = start;
+        }
+        super::project(
+            &operation["value"],
+            feature,
+            &plan,
+            &super::Sketches::new(&design),
+            &super::Binder::new(&design),
+        )
+        .map(|(row, _)| row["value"].clone())
+    };
+    let creo = "creo:model:feature#2";
+    let on_top = [3.0, 4.0, 10.0];
+    let up = [0.0, 0.0, 1.0];
+    let row = project(creo, entry_start(up), on_top).unwrap();
+    assert!(row.get("face").is_none());
+    // The dropped face leaves the direction to the writer's check.
+    assert_eq!(row["direction_assumed"], true);
+    let row = project(creo, Value::Null, on_top).unwrap();
+    assert_eq!(row["direction_assumed"], true);
+    // Another source, a position off the plane, or a face the hole does not enter.
+    for (feature, start, at) in [
+        (feature_id(2).as_str(), entry_start(up), on_top),
+        (creo, entry_start(up), [3.0, 4.0, 9.0]),
+        (creo, entry_start([0.0, 0.0, -1.0]), on_top),
+        (creo, entry_start([1.0, 0.0, 0.0]), on_top),
+    ] {
+        assert!(project(feature, start, at)
+            .unwrap_err()
+            .contains("native selection"));
+    }
+}
+
+#[test]
+fn a_later_blind_hole_takes_the_only_body_only_beside_a_saved_solid() {
+    fn step(key: u32, name: &str, operation: Value) -> Value {
+        let mut row = feature(key, name, operation);
+        row["suppressed"] = lit(json!(false));
+        row
+    }
+    fn blind_hole() -> Value {
+        hole(bore(4.0), |value| {
+            value["extent"] = json!({"kind": "amount", "value": lit(json!(5.0))});
+        })
+    }
+    fn only_body(plan: &super::Plan, key: u32) -> bool {
+        super::super::ops::sole_body_without_state(&feature_id(key), plan)
+    }
+    let ir = design_only(
+        vec![
+            step(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            step(2, "First", blind_hole()),
+            step(3, "Later", blind_hole()),
+        ],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
+
+    plan.final_body_count = Some(1);
+    assert!(only_body(&plan, 2));
+    assert!(only_body(&plan, 3));
+
+    // A general body can be a piece the first hole left, so it confirms no count.
+    plan.final_body_count = Some(0);
+    plan.saved_general_count = 1;
+    assert!(only_body(&plan, 2));
+    assert!(!only_body(&plan, 3));
+}

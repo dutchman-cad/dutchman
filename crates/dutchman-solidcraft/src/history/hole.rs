@@ -264,10 +264,17 @@ pub(crate) fn map(
         to = Some(add(position, direction, length));
         depth = None;
     }
+    // A kept open side removes nothing. That is the source's hole only where the source
+    // states the direction.
+    if direction_assumed(definition) && keeps_open_side(points.as_ref()) {
+        return Err(UNCONFIRMED_OPEN_SIDE.to_owned());
+    }
     if definition.get("taper_angle").is_some_and(|t| !t.is_null()) {
         return Err("a tapered hole is not mapped yet".to_owned());
     }
 
+    // Without a finished check, an unconfirmed direction stays beside the original.
+    ctx.native_loft_replay_required |= direction_assumed(definition);
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
@@ -321,6 +328,22 @@ pub(crate) fn map(
         report.push(Severity::Degraded, describe(feature), note);
     }
     Ok(out)
+}
+
+const UNCONFIRMED_OPEN_SIDE: &str = "its drilling direction is not confirmed by the file, and as \
+                                     read it points away from the body and would remove nothing";
+
+/// Whether nothing in the file confirms the sense the hole drills in.
+fn direction_assumed(definition: &Value) -> bool {
+    definition.get("direction_assumed").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether sketch locations are flipped to the side away from the body.
+fn keeps_open_side(points: Option<&Value>) -> bool {
+    points
+        .and_then(|points| points.get("flip"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 /// A datum supplies the start plane only when no entry face was selected.
@@ -872,6 +895,10 @@ fn spatial_placements(
     }
     let mut entries = Vec::new();
     let mut single = definition.clone();
+    // Each placement is read alone. The sketch it may add for its own side is dropped, as
+    // one sketch of all the locations replaces it, but the side it found still counts.
+    let sketches = ctx.extra.len();
+    let mut open_side = false;
     for item in placements {
         // An axis takes its side from the entry face, as a single one does.
         if !matches!(
@@ -883,8 +910,13 @@ fn spatial_placements(
         *single
             .get_mut("placements")
             .ok_or("its placements are missing")? = json!([item]);
-        let (position, direction, _) = placement(feature, &single, ctx)?;
+        let (position, direction, points) = placement(feature, &single, ctx)?;
+        open_side |= keeps_open_side(points.as_ref());
         entries.push((position, direction));
+    }
+    ctx.extra.truncate(sketches);
+    if open_side && direction_assumed(definition) {
+        return Err(UNCONFIRMED_OPEN_SIDE.to_owned());
     }
     let &(origin, direction) = entries.first().ok_or("its placements are missing")?;
     // Match an entry sketch's outward-facing normal; drilling runs against it.
@@ -3207,6 +3239,80 @@ mod tests {
                 assert_eq!(out["points"]["flip"], true);
             } else {
                 assert!(out.get("points").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn an_assumed_direction_never_keeps_the_open_side() {
+        for (z, outward) in [(1.0, true), (-1.0, false)] {
+            let directed = hole(json!({"direction_assumed": true,
+                "placements": [{"kind": "directed",
+                    "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+                    "direction": {"x": 0.0, "y": 0.0, "z": z}}]}));
+            let model = json!({"features": [
+                {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                    "kind": "block", "value": {"op": "new_body",
+                        "dimensions": [10.0, 10.0, 10.0],
+                        "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                      [0.0, 0.0, 1.0, 0.0]]}}}},
+            ]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.60.0".parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            ctx.sketches.insert("s".to_owned(), sketch());
+            let out = map(
+                &json!({"name": "Hole", "ordinal": 2}),
+                &directed,
+                &mut ctx,
+                &mut Report::default(),
+            );
+            if outward {
+                assert!(out.unwrap_err().contains("would remove nothing"));
+            } else {
+                assert!(out.unwrap().get("points").is_none());
+                // Only a finished comparison may show this hole as the model.
+                assert!(ctx.native_loft_replay_required);
+            }
+        }
+    }
+
+    #[test]
+    fn an_assumed_direction_never_keeps_the_open_side_at_several_placements() {
+        let model = json!({"features": [
+            {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body",
+                    "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}},
+        ]});
+        for (assumed, z, refused) in [(true, 1.0, true), (true, -1.0, false), (false, 1.0, false)] {
+            let placements: Vec<_> = [3.0, 6.0]
+                .into_iter()
+                .map(|x| {
+                    json!({"kind": "directed", "position": {"x": x, "y": 4.0, "z": 10.0},
+                        "direction": {"x": 0.0, "y": 0.0, "z": z}})
+                })
+                .collect();
+            let definition = hole(json!({"profile": null, "direction_assumed": assumed,
+                "placements": placements}));
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.60.0".parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            let out = map(
+                &json!({"name": "Hole", "ordinal": 2}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            );
+            if refused {
+                assert!(out.unwrap_err().contains("would remove nothing"));
+            } else {
+                assert!(out.is_ok(), "{out:?}");
+                // The one sketch of both locations.
+                assert_eq!(ctx.extra.len(), 1);
             }
         }
     }
