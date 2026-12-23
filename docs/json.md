@@ -3291,3 +3291,10 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+When an unread Boolean target is inferred from the only body existing at that
+point in history, `losses[]` includes an `Info` note with code
+`design-history/target-body-inferred`, the feature name in `subject`, and the
+inference explanation in `message`. This uses existing report fields; the schema
+is unchanged. A first join that starts an empty part and refused ambiguous targets
+do not receive this note.

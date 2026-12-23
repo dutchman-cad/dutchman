@@ -666,9 +666,27 @@ pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Ve
         .collect()
 }
 
+/// Whether an entity is a Solid Edge arc that is not a full turn. The pinned Solid Edge
+/// reader does not state which way an arc runs, so the arc can be the other part of its circle.
+fn undirected_arc(definition: &Value, sketch: &str) -> bool {
+    let body = payload(definition);
+    let stated = match kind(definition) {
+        Some("defined") => body.get("solved").unwrap_or(&Value::Null),
+        _ => body,
+    };
+    let angle = |key| payload(stated).get(key).and_then(Value::as_f64);
+    let full_turn = angle("start")
+        .zip(angle("end"))
+        .is_some_and(|(start, end)| (end - start).abs() >= std::f64::consts::TAU - 1e-9);
+    sketch.starts_with("solidedge:") && kind(stated) == Some("arc") && !full_turn
+}
+
 fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
     let id = text(entity, "id").ok_or("a sketch entity has no id")?;
     let definition = entity.get("definition").unwrap_or(&Value::Null);
+    if undirected_arc(definition, sketch) {
+        return Err("the direction of its arc isn't read yet".to_owned());
+    }
     let geometry = match kind(definition) {
         Some("free") => curve(payload(definition)),
         Some("defined") => {
@@ -2582,6 +2600,43 @@ mod curve_kind_audit_tests {
                 accepted
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod undirected_arc_tests {
+    use super::*;
+
+    fn built(sketch: &str, curve: &Value, defined: bool) -> Result<Built, String> {
+        let definition = if defined {
+            json!({"kind":"defined","value":{"form":{"kind":"native","value":"x"},"solved":curve}})
+        } else {
+            json!({"kind":"free","value":curve})
+        };
+        let design = json!({"sketches":[{"id":sketch}],
+            "sketch_entities":[{"id":"e","sketch":sketch,"definition":definition}]});
+        Sketches::new(&design).build(sketch)
+    }
+
+    #[test]
+    fn a_solid_edge_arc_without_a_direction_is_refused() {
+        let arc = |end: f64| {
+            json!({"kind":"arc","value":{"center":{"u":0.0,"v":0.0},
+            "radius":2.0,"start":0.0,"end":end}})
+        };
+        let circle = json!({"kind":"circle","value":{"center":{"u":0.0,"v":0.0},"radius":2.0}});
+        let solid_edge = "solidedge:model:sketch#1";
+        assert_eq!(
+            built(solid_edge, &arc(1.0), false).unwrap_err(),
+            "the direction of its arc isn't read yet"
+        );
+        // A full turn is the same curve in both directions.
+        assert!(built(solid_edge, &arc(std::f64::consts::TAU), false).is_ok());
+        assert!(built(solid_edge, &circle, false).is_ok());
+        assert!(built("test:model:sketch#1", &arc(1.0), false).is_ok());
+        assert!(built(solid_edge, &arc(1.0), true).is_err());
+        assert!(built("test:model:sketch#1", &arc(1.0), true).is_ok());
     }
 }
 

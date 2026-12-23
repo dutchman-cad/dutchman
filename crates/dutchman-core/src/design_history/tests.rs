@@ -1594,14 +1594,17 @@ fn unread_join_targets_create_the_first_solid() {
 }
 
 #[test]
-fn unread_join_targets_after_a_possible_body_are_refused_by_name() {
+fn unread_join_targets_accept_one_proven_body_and_refuse_unknown_predecessors() {
     for preceding in [
         extrude(1, Some(blind(5.0)), new_body()),
         native("test:unknown"),
     ] {
+        let known_body = preceding["kind"] == "extrude";
+        let mut earlier = feature(1, "Earlier", preceding);
+        earlier["suppressed"] = json!({"kind":"literal","value":false});
         let mut ir = design_only(
             vec![
-                feature(1, "Earlier", preceding),
+                earlier,
                 feature(2, "Join", extrude(2, Some(blind(3.0)), unread_join())),
             ],
             vec![square_sketch(1, 1), square_sketch(2, 2)],
@@ -1609,6 +1612,28 @@ fn unread_join_targets_after_a_possible_body_are_refused_by_name() {
         );
         let mut report = Report::default();
         project(&mut ir, &mut report).unwrap();
+        if known_body {
+            let projected = rows(&ir);
+            let op = operation(projected.last().unwrap());
+            assert_eq!(op["kind"], "extrude");
+            assert_eq!(op["value"]["op"], "join");
+            let notes: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some(super::CODE_INFERRED_TARGET))
+                .collect();
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0].severity, crate::Severity::Info);
+            assert_eq!(notes[0].subject, "Join");
+            assert!(notes[0]
+                .detail
+                .contains("only body that exists at this point"));
+            continue;
+        }
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(super::CODE_INFERRED_TARGET)));
         assert_eq!(operation(rows(&ir).last().unwrap())["kind"], "native");
         assert!(report
             .losses()
@@ -1616,6 +1641,159 @@ fn unread_join_targets_after_a_possible_body_are_refused_by_name() {
             .any(|loss| loss.code.as_deref() == Some(CODE_FEATURE)
                 && loss.subject == "Join"
                 && loss.detail.contains("unread join targets")));
+    }
+}
+
+#[test]
+fn an_unread_target_stays_unread_when_another_component_builds_a_body() {
+    let active = |n, name, op| {
+        let mut row = feature(n, name, op);
+        row["suppressed"] = json!({"kind":"literal","value":false});
+        row
+    };
+    let unread_cut = || {
+        let mut boolean = unread_join();
+        boolean["op"]["kind"] = json!("cut");
+        boolean
+    };
+    let sketch = || json!({"kind":"sketch","value":sketch_id(2)});
+    let body = || extrude(2, Some(blind(6.0)), new_body());
+    let cut = |n| extrude(n, Some(blind(3.0)), unread_cut());
+    // The other component makes its own body, cuts this one's body, or only holds a sketch.
+    for (theirs, mapped) in [(body(), false), (cut(2), false), (sketch(), true)] {
+        let ir = design_only(
+            vec![
+                active(1, "Arm", extrude(1, Some(blind(5.0)), new_body())),
+                active(2, "Theirs", theirs),
+                active(3, "Cut", cut(3)),
+            ],
+            vec![
+                square_sketch(1, 1),
+                square_sketch(2, 2),
+                square_sketch(3, 3),
+            ],
+            None,
+        );
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["component"] = json!("test:design:product-definition#3");
+        let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let projected = rows(&ir);
+        let last = projected.iter().find(|row| row["name"] == "Cut").unwrap();
+        assert_eq!(operation(last)["kind"] == "extrude", mapped);
+        assert_eq!(
+            codes(&report).contains(&super::CODE_INFERRED_TARGET.to_owned()),
+            mapped
+        );
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.subject == "Cut"
+                    && loss.detail.contains("a body of another component")),
+            !mapped
+        );
+    }
+}
+
+#[test]
+fn unread_join_after_an_active_seed_and_apply_needs_no_evaluations() {
+    let active = |n, name, op| {
+        let mut row = feature(n, name, op);
+        row["suppressed"] = json!({"kind":"literal","value":false});
+        row
+    };
+    let mut ir = design_only(
+        vec![
+            active(1, "Seed", extrude(1, Some(blind(5.0)), new_body())),
+            active(2, "First join", extrude(2, Some(blind(3.0)), unread_join())),
+            active(
+                3,
+                "Second join",
+                extrude(3, Some(blind(2.0)), unread_join()),
+            ),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    assert!(ir.design.evaluations.is_empty());
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let projected = rows(&ir);
+    assert_eq!(operation(projected.last().unwrap())["value"]["op"], "join");
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(super::CODE_INFERRED_TARGET))
+        .collect();
+    assert_eq!(notes.len(), 2);
+    assert!(notes
+        .iter()
+        .all(|note| note.severity == crate::Severity::Info));
+}
+
+#[test]
+fn unread_join_refuses_unexplained_saved_bodies_but_keeps_later_new_bodies() {
+    for later_body in [false, true] {
+        let active = |n, name, op| {
+            let mut row = feature(n, name, op);
+            row["suppressed"] = json!({"kind":"literal","value":false});
+            row
+        };
+        let mut features = vec![
+            active(1, "Seed", extrude(1, Some(blind(5.0)), new_body())),
+            active(2, "Join", extrude(2, Some(blind(3.0)), unread_join())),
+        ];
+        let mut sketches = vec![square_sketch(1, 1), square_sketch(2, 2)];
+        if later_body {
+            features.push(active(
+                3,
+                "Later body",
+                extrude(3, Some(blind(2.0)), new_body()),
+            ));
+            sketches.push(square_sketch(3, 3));
+        }
+        let ir = design_only(features, sketches, None);
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        let mut body = wire["geometry"]["bodies"][0].clone();
+        body["id"] = json!("test:geometry:body#second");
+        wire["geometry"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(body);
+        let mut ir = crate::ir_wire::from_value(wire).unwrap();
+        assert_eq!(ir.geometry.bodies.len(), 2);
+        assert!(ir.design.evaluations.is_empty());
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let projected = rows(&ir);
+        let join = projected.iter().find(|row| row["name"] == "Join").unwrap();
+        if later_body {
+            assert_eq!(operation(join)["value"]["op"], "join");
+            assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some(super::CODE_INFERRED_TARGET)
+                && loss.subject == "Join"));
+        } else {
+            assert_eq!(operation(join)["kind"], "native");
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.subject == "Join"
+                    && loss.detail.contains("source keeps more bodies")));
+            assert!(!report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some(super::CODE_INFERRED_TARGET)));
+            assert_eq!(
+                operation(projected.iter().find(|row| row["name"] == "Seed").unwrap())["kind"],
+                "extrude"
+            );
+        }
     }
 }
 

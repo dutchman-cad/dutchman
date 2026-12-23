@@ -7170,6 +7170,73 @@ mod tests {
         }
     }
 
+    /// A cut that one component owns can change the other's body. The part split out of the
+    /// design holds one body and no trace of the other, so it must not take its own.
+    #[test]
+    fn a_split_out_part_does_not_take_its_own_body_for_an_unread_cut() {
+        use crate::design_history::{project, tests as design, CODE_INFERRED_TARGET};
+        let step = |n, boolean| {
+            let mut row = design::feature(
+                n,
+                &format!("Step {n}"),
+                design::extrude(1, Some(design::blind(2.0)), boolean),
+            );
+            row["suppressed"] = json!({"kind":"literal","value":false});
+            row
+        };
+        let unread_cut = json!({"kind":"apply","op":{"kind":"cut"},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+        let mut model = component_histories(
+            design::scopes(
+                vec![
+                    step(1, design::new_body()),
+                    step(2, design::new_body()),
+                    step(3, unread_cut),
+                ],
+                vec![design::square_sketch(1, 1)],
+                &[],
+            ),
+            "other",
+            true,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let definitions = wire["model"]["product_definitions"].clone();
+        for (at, owner) in [(0, 0), (1, 1), (2, 0)] {
+            wire["design"]["features"][at]["component"] = definitions[owner]["id"].clone();
+        }
+        wire["design"]["scopes"][0]["definition"] = json!("synthetic:fixture:definition#file");
+        model.ir = crate::test_products::read(&wire);
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut part = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap()
+            .clone();
+        assert_eq!(part.ir.design.features.len(), 2);
+        let inferred = |ir: &cadmpeg_ir::CadIr| {
+            let mut report = Report::default();
+            project(ir, &mut report).unwrap();
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some(CODE_INFERRED_TARGET))
+        };
+        assert!(!inferred(&part.ir));
+        // The part's own rows show one body before the cut: only the split tells them apart.
+        part.ir.fragment = false;
+        assert!(inferred(&part.ir));
+    }
+
     /// One timeline of two components: Block's step, Other's step, then a second step of Block.
     /// The states run back from the current bodies of both, as a Fusion design stores them.
     #[test]
