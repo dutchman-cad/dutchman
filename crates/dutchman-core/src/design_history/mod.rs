@@ -271,6 +271,8 @@ pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 
 /// A sweep or loft whose source states no body form was written as a solid.
 pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
+/// A sweep follows stored edges that name no sketch curve, written as fixed lines.
+pub const CODE_STORED_PATH: &str = "design-history/path-edges-fixed";
 /// A step's target body is taken together with the copies a pattern made of it.
 pub const CODE_TARGET_COPIES: &str = "design-history/target-with-copies";
 /// A sketch entity defined by a form that states no solved curve has no row.
@@ -2702,6 +2704,7 @@ impl Rows {
                             .collect()
                     });
                 let unstated_body = definition.pointer("/value/unstated_body").is_some();
+                let stored_path = definition.pointer("/value/path/value/stored").is_some();
                 let assumptions: Vec<String> = definition
                     .pointer("/value/assumptions")
                     .and_then(Value::as_array)
@@ -2783,6 +2786,14 @@ impl Rows {
                             &header.name,
                             CODE_BODY_FORM,
                             "the source does not state whether this makes a solid or a surface; it was written as a solid because every saved body is one; only a comparison of the rebuilt geometry with the original confirms the result",
+                        );
+                    }
+                    if stored_path {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            CODE_STORED_PATH,
+                            "the source states the sweep's path as stored straight edges and names no sketch curve for them; they were written as fixed lines in a 3D sketch of their own, so a change to the original path sketch does not move the sweep; only a comparison of the rebuilt geometry with the original confirms the result",
                         );
                     }
                     if let Some(shape) = unread_bend_relief {

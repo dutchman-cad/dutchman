@@ -362,9 +362,13 @@ impl Selections<'_> {
     }
 
     fn read(&self, selection: &Value, what: &str) -> Result<Value, String> {
-        if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-            || selection.get("native").is_some()
-        {
+        let at_input = selection.pointer("/at/kind").and_then(Value::as_str) == Some("input");
+        if at_input && what == "path" {
+            if let Some(path) = super::wire_path::stored(selection) {
+                return path;
+            }
+        }
+        if !at_input || selection.get("native").is_some() {
             return Err(format!("its {what} has no resolved input selection"));
         }
         let picks = selection

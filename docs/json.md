@@ -3371,6 +3371,10 @@ every saved body is a solid, and reports the Info code
 `design-history/body-form-unstated`, with the feature name as subject. It needs the same
 verification.
 
+A sweep whose path is stored as straight edges that name no sketch curve reports the Info code
+`design-history/path-edges-fixed`, with the feature name as subject. Its path is written as fixed
+lines in a 3D sketch of its own. It needs the same verification.
+
 The `design-history/construction-unstated` informational note also applies to 3D
 sketches. Its detail is "the source did not state which sketch entities are
 construction geometry; they were read as profile geometry". The projected

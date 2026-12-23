@@ -1481,6 +1481,85 @@ fn change_design_operation(mut model: Model, family: &str, change: impl Fn(&mut 
     model
 }
 
+/// The path of [`sweep_history`] as the straight edges an Inventor sweep stores: one edge, or two
+/// of which the second ends `corner` to the side.
+fn with_stored_path(corner: Option<f64>) -> impl Fn(&mut Value) {
+    move |operation| {
+        let point = |x: f64, z: f64| json!({"x": x, "y": 0.0, "z": z});
+        let edge = |name: i64, x: f64, from: f64, to: f64| {
+            json!({"target": {"kind": "native", "value": {}},
+                "native": {"codec": "inventor", "value": {"kind": "integers", "value": [name]}},
+                "witness": {"point": point(x / 2.0, f64::midpoint(from, to)),
+                    "endpoints": [point(0.0, from), point(x, to)], "curves": []}})
+        };
+        let edges = match corner {
+            None => vec![edge(1, 0.0, 0.0, 10.0)],
+            Some(corner) => vec![edge(1, 0.0, 0.0, 6.0), edge(2, corner, 6.0, 10.0)],
+        };
+        operation["path"] = json!({"at": {"kind": "input"}, "native": ["test:record#1"],
+            "picks": {"kind": "named", "value": edges}});
+    }
+}
+
+#[test]
+fn a_sweep_along_stored_edges_follows_a_3d_sketch_of_its_own() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model =
+        change_design_operation(sweep_history(|_| {}), "sweep", with_stored_path(Some(3.0)));
+    let (document, report) = convert(&model, &writer);
+    let features = document["features"].as_array().unwrap();
+    let sweep = features.iter().find(|f| f["type"] == "sweep").unwrap();
+    let path = features
+        .iter()
+        .find(|f| f["id"] == sweep["path_sketch"])
+        .unwrap();
+    assert_eq!(path["sketch"]["view"]["three_d"], true);
+    assert_eq!(path["sketch"]["wires"].as_array().unwrap().len(), 2);
+    assert_eq!(sweep["path"].as_array().unwrap().len(), 2);
+    // Nothing states how the section passes from edge to edge, so the comparison decides.
+    assert!(
+        history_line(&report).contains("kept hidden beside the original"),
+        "{}",
+        history_line(&report)
+    );
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("design-history/path-edges-fixed")));
+
+    // A stated corner that SolidCraft does not make is named.
+    let mitred = change_design_operation(model, "sweep", |operation| {
+        operation["transition"] = json!({"kind": "mitre"});
+    });
+    let (_, report) = convert(&mitred, &writer);
+    assert!(
+        history_line(&report).contains("right corner transitions are not mapped yet"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_keeps_a_sweep_along_stored_edges_only_when_it_matches() {
+    let Some(cli) = solidcraft() else { return };
+    for (corner, matches) in [(None, true), (Some(3.0), false)] {
+        let model =
+            change_design_operation(sweep_history(|_| {}), "sweep", with_stored_path(corner));
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
+        );
+        let outcome = report.outcome().unwrap();
+        assert_eq!(
+            matches!(outcome.check, Check::Verified),
+            matches,
+            "{corner:?}"
+        );
+        assert!(matches || outcome.mode != Mode::History, "{corner:?}");
+    }
+}
+
 #[test]
 fn a_sweep_or_loft_with_unread_records_waits_for_the_comparison() {
     let _integration_test = crate::parallel_test();

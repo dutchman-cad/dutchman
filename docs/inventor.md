@@ -358,6 +358,12 @@ meaning, unread picks, selection rules, contexts, and ambiguous sketch picks rem
 not supported yet, with separate reasons. Face sections still require their input
 topology proof; a face, face loop, or point is not inferred to be a sketch profile.
 
+A sweep path that the file stores as straight edges, with no link to the sketch they were drawn
+in, becomes fixed lines in a new 3D sketch in front of the sweep. The edges must run end to end in
+their stored order; otherwise the original geometry stays and the reason names what is missing.
+Editing the original path sketch does not move such a sweep: edit the new one. See
+[history](history.md).
+
 Sweep Boolean targets preserve explicit, unqualified body picks at the feature input.
 “All bodies” keeps its existing conversion behavior. When the file doesn't state the target
 body of a sweep that joins, cuts, or intersects, Dutchman uses the one body in the sweep's
