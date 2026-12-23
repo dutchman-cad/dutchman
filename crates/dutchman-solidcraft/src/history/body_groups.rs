@@ -228,7 +228,6 @@ impl History {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
-    use serde_json::json;
 
     fn operand(state: &str, bodies: &[&str]) -> Value {
         json!({"kind": "historical", "value": {"state": state, "bodies": bodies}})
