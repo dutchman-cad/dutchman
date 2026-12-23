@@ -5511,6 +5511,7 @@ mod tests {
                     merge_bodies: false,
                     openscad: None,
                     configuration_geometry: BTreeMap::new(),
+                    preview: None,
                 })
             },
             &Finder::new(&PartSearch::default()),
