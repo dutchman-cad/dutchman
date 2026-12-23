@@ -138,7 +138,7 @@ pub(crate) fn map(
     ctx: &mut Context,
     preceding: &mut Vec<Value>,
 ) -> Result<Value, String> {
-    let targets = super::extrude::boolean_targets(feature, definition, ctx)?;
+    let targets = super::extrude::boolean_targets_after(feature, definition, preceding, ctx)?;
     let guidance = definition.get("guidance").unwrap_or(&Value::Null);
     let guides = match guidance.get("kind").and_then(Value::as_str) {
         None => &[][..],

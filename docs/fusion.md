@@ -538,6 +538,11 @@ plane, and a stated depth or a hole through all. Holes of different sketches mus
 other. Patterns of the step repeat all of its holes; another later step that names the hole is
 refused. Whole sketches picked for the points of one hole are not supported yet.
 
+An extrude or loft that joins, cuts, or intersects only some of the bodies present is written
+with those bodies, on SolidCraft 0.69 or newer. Each one is named by the earlier step that made
+it, or as the only body left when every other body present is named. When two names stay
+possible, or the body behind the name left may be gone, the step is refused.
+
 A hole that names only some of the bodies it could drill is written with those bodies, on
 SolidCraft 0.69 or newer; older targets retain the original geometry. One body pick can list
 several bodies, when each is a body the model holds just before the feature.
