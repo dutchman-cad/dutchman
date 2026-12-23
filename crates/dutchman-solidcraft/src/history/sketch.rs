@@ -657,14 +657,14 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
     ))
 }
 
-// SolidWorks and Solid Edge supply the sketch's own model-space origin, even when
-// it coincides with a datum anchor. The Fusion correction would erase its
-// in-plane offset and move the profile.
+// Only a Fusion sketch can carry its plane's anchor in place of its own origin. Every other
+// source supplies the sketch's own model-space origin, even when it coincides with a datum
+// anchor: the correction would erase its in-plane offset and move the profile.
 fn source_plane_origin(id: &str, plane: Value, frame: Frame, ctx: &Context) -> (Value, Frame) {
-    if id.starts_with("sldprt:") || id.starts_with("solidedge:") {
-        (plane, frame)
-    } else {
+    if id.starts_with("f3d:") {
         at_projected_origin(plane, frame, ctx)
+    } else {
+        (plane, frame)
     }
 }
 
@@ -2020,6 +2020,10 @@ mod tests {
         for (id, expected) in [
             ("sldprt:design:sketch#section", origin),
             ("solidedge:model:sketch#section", origin),
+            ("creo:model:sketch#section", origin),
+            ("inventor:model:sketch#section", origin),
+            ("onshape:model:sketch#section", origin),
+            ("freecad:model:sketch#section", origin),
             ("f3d:design:sketch#section", [0.0; 3]),
         ] {
             let frame = Frame {
