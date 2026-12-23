@@ -171,7 +171,7 @@ pub(crate) fn map(
     let stray_count = stray.difference(&crossing).count();
     let crossing_count = crossing.len();
     crossing.extend(stray);
-    let mut builder = Builder::default();
+    let mut builder = Builder::on_plane([origin, x, y]);
     for source in &entities {
         let moved = turn.and_then(|turn| turned(source, turn));
         let entity: &Value = moved.as_ref().unwrap_or(source);
@@ -825,6 +825,10 @@ pub(crate) struct Builder {
     pub(crate) point_displacement: f64,
     /// What each source entity became, by its id.
     pub(crate) shapes: BTreeMap<String, Shape>,
+    /// The model origin and the x and y directions of the sketch's plane, where it has one.
+    pub(crate) frame: Option<[V3; 3]>,
+    /// The fixed lines drawn to mirror about. They hold no profile to the sketch origin.
+    pub(crate) axes: Vec<usize>,
 }
 
 impl Default for Builder {
@@ -839,11 +843,21 @@ impl Default for Builder {
             counters: BTreeMap::new(),
             point_displacement: 0.0,
             shapes: BTreeMap::new(),
+            frame: None,
+            axes: Vec::new(),
         }
     }
 }
 
 impl Builder {
+    /// An empty sketch on the plane with this model origin and these x and y directions.
+    pub(crate) fn on_plane(frame: [V3; 3]) -> Self {
+        Builder {
+            frame: Some(frame),
+            ..Builder::default()
+        }
+    }
+
     /// The curve at `index`, as written.
     pub(crate) fn curve_json(&self, index: usize) -> Option<&Value> {
         self.curves.get(index)
@@ -974,9 +988,10 @@ impl Builder {
             .iter()
             .skip(1)
             .any(|p| p.get("fixed").and_then(Value::as_bool) == Some(true))
-            || self.curves.iter().any(|c| {
-                c.get("fixed").and_then(Value::as_bool) == Some(true)
-                    || c.get("infinite").and_then(Value::as_bool) == Some(true)
+            || self.curves.iter().enumerate().any(|(index, c)| {
+                !self.axes.contains(&index)
+                    && (c.get("fixed").and_then(Value::as_bool) == Some(true)
+                        || c.get("infinite").and_then(Value::as_bool) == Some(true))
             });
         let on_origin = constraints.iter().any(|c| {
             ["p", "q"]

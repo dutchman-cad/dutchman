@@ -718,6 +718,8 @@ pub enum VersionGate {
     /// Trimmed regions whose boundary is pinched where a hole touches the outer boundary from
     /// inside, named by one interior point; older releases pick a different region there.
     PinchedRegion,
+    /// Sketch dimensions from a point or circle to the edge of a circle or arc.
+    SketchCircleDistance,
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
     /// Linked Insert Design with cached bodies and a source file.
@@ -862,6 +864,7 @@ impl VersionGate {
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
             Self::DirectedThroughHoleSide => SolidCraftVersion::V0_60_0,
+            Self::SketchCircleDistance => SolidCraftVersion::V0_60_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
