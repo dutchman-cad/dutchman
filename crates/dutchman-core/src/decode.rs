@@ -4192,6 +4192,14 @@ pub fn body_owners(
     body_owners_within(ir, 256, 1_000_000, 20_000_000)
 }
 
+/// [`body_owners`] with the wider bounds of failed-check recovery, for a design whose
+/// conversion depends on it.
+pub fn recovery_body_owners(
+    ir: &cadmpeg_ir::CadIr,
+) -> Option<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> {
+    body_owners_within(ir, RECOVERY_BODIES, RECOVERY_SCAN, RECOVERY_SPREAD)
+}
+
 /// Failed-check recovery decides whether a large design converts at all, so its bounds are
 /// wider: the scan is one walk of geometry that is already in memory.
 const RECOVERY_BODIES: usize = 4096;

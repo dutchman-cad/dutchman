@@ -65,7 +65,9 @@ the source application and convert that file instead.
 Only a solid's own cavities count. When cadmpeg names the solid whose shells it could not close
 and that solid has no cavities, the part converts: the solid with cavities stays whole, the open
 one is written as an open surface, and the result is partial (exit code 3). When cadmpeg doesn't
-name the solid, the part is refused as above.
+name the solid, Dutchman settles it from what gets written: every solid with cavities is either
+there whole, or is planned on its own to find which ones lose theirs (up to 32 such solids). Only
+those count as above. When that can't be shown, every solid with cavities does.
 
 
 | What the codec gives | What Dutchman does |
