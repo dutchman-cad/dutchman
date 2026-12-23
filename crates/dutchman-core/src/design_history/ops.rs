@@ -109,7 +109,8 @@ fn project_operation(
     // Every reader of this feature's input rows takes them whole.
     let inputs = plan.whole_inputs(feature);
     let normalized = super::native_picks::normalize(operation, feature, &inputs);
-    let operation = &normalized;
+    let settled = super::consumed_picks::settle(&normalized, feature, &inputs);
+    let operation = settled.as_ref().unwrap_or(&normalized);
     if kind(operation) == Some("native")
         && text(payload(operation), "kind") == Some("dutchman:validation-refused")
     {
@@ -3898,7 +3899,11 @@ pub(super) fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
                 {
                     return Err(super::native_picks::DISAGREEMENT.to_owned());
                 }
-                return Err("one of its edge picks did not resolve to a single edge in its input state, which is not supported yet".to_owned());
+                let candidates = pick
+                    .pointer("/resolution/candidates")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                return Err(format!("one of its edge picks did not resolve to a single edge in its input state ({candidates} candidates), which is not supported yet"));
             }
             Some(_) => {
                 return Err(

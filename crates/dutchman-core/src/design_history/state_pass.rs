@@ -16,8 +16,8 @@ use crate::state_parts::Parts;
 use super::json::{kind, payload, state_input_after, text};
 use super::states::StateIndex;
 use super::{
-    body, construction, extent, hole, imported, ops, pattern, pinned_selections, Plan,
-    EXTRUDE_FACE_SELECTIONS,
+    body, construction, consumed_picks, extent, hole, imported, ops, pattern, pinned_selections,
+    Plan, EXTRUDE_FACE_SELECTIONS,
 };
 
 /// What the states around one step say of it.
@@ -60,6 +60,7 @@ enum Read<'r> {
     Pinned(usize),
     Extent(usize),
     ShellResult(usize),
+    BlendResult(usize),
     Result(usize, &'r Evaluation),
     Flats(usize),
     Hole(usize),
@@ -126,6 +127,9 @@ pub(super) fn read(
         if operation(plan, id).and_then(kind) == Some("shell") {
             reads.push((index.after_visit(id), Read::ShellResult(at)));
         }
+        if operation(plan, id).is_some_and(consumed_picks::needed) {
+            reads.push((index.after_visit(id), Read::BlendResult(at)));
+        }
     }
     reads.extend(holes);
     if members.iter().any(|id| id.starts_with("onshape:")) {
@@ -178,6 +182,7 @@ pub(super) fn read(
     let mut pinned: BTreeMap<usize, Value> = BTreeMap::new();
     let mut extent_faces = BTreeMap::new();
     let mut shell_results = BTreeMap::new();
+    let mut blend_results = BTreeMap::new();
     let mut corner_changes = BTreeSet::new();
     let mut result_samples = BTreeMap::new();
     let mut result_bodies: BTreeMap<usize, Vec<String>> = BTreeMap::new();
@@ -240,6 +245,12 @@ pub(super) fn read(
                 if let Some(mut result) = members.get(at).and_then(|id| index.shell_result(id)) {
                     parts.share(&mut result);
                     shell_results.insert(at, result);
+                }
+            }
+            Read::BlendResult(at) => {
+                if let Some(mut result) = members.get(at).and_then(|id| index.blend_result(id)) {
+                    parts.share(&mut result);
+                    blend_results.insert(at, result);
                 }
             }
             Read::Result(at, evaluation) => {
@@ -337,6 +348,9 @@ pub(super) fn read(
         };
         if let Some(result) = shell_results.remove(at) {
             fields.insert("shell_result".into(), result);
+        }
+        if let Some(result) = blend_results.remove(at) {
+            fields.insert(consumed_picks::RESULT.into(), result);
         }
         if corner_changes.contains(at) {
             fields.insert("corner_changes".into(), json!(true));
