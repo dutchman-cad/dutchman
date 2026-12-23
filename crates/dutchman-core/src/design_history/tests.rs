@@ -15,7 +15,7 @@ use super::{
 use crate::Report;
 
 /// Projects the design's history; the rows themselves are read back through the document view.
-fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
+pub(crate) fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
     super::project(ir, report).map(|(_, projected)| projected)
 }
 
