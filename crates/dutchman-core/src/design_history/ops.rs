@@ -942,8 +942,9 @@ pub(super) fn only_body(output: &Value, feature: &str, plan: &Plan) -> Option<On
         return (plan.final_solids == 1 && one_body_before(feature, plan))
             .then_some(OnlyBody::Target);
     }
-    (extrude_op(output, feature, plan) == Ok("new_body")
-        && output.pointer("/boolean").and_then(kind) == Some("apply")
+    // `extrude_op` asks this for named targets, so only an unread join may ask it back.
+    (unread_join_output(output)
+        && extrude_op(output, feature, plan) == Ok("new_body")
         && other_components_may_build(feature, plan))
     .then_some(OnlyBody::First)
 }

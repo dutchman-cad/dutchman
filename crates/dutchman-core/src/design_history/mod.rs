@@ -476,6 +476,18 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                                 .insert("shell_result".into(), result);
                         }
                     }
+                    if plan
+                        .features
+                        .get(id)
+                        .and_then(|f| f.pointer("/definition/operation/value/kind/kind"))
+                        .and_then(Value::as_str)
+                        == Some("unchanged_corner")
+                        && outputs_index.changes_topology(id)
+                    {
+                        topology
+                            .as_object_mut()?
+                            .insert("corner_changes".into(), json!(true));
+                    }
                     if let Some(operation) = plan
                         .features
                         .get(id)
@@ -2341,6 +2353,7 @@ impl Rows {
         {
             fields.remove("shell_complete");
             fields.remove("shell_result");
+            fields.remove("corner_changes");
         }
         let constraints = sketch::constraints(plan.design, &self.sketches);
         let rows: serde_json::Map<String, Value> = [

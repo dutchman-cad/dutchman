@@ -2963,6 +2963,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_unchecked_corner_is_marked_and_counts_as_no_rebuilt_step() {
+        let mut corner = feature("sheet_metal_corner", FeatureStatus::NotNeeded);
+        corner.body_unchecked = true;
+        let outcome = outcome_fields(&Outcome {
+            mode: Mode::PartialHistory,
+            check: Check::Partial("Synthetic stop".into()),
+            features: vec![corner],
+        });
+        let fields = &outcome["history"];
+        assert_eq!(fields["features"][0]["body_unchecked"], json!(true));
+        assert_eq!(fields["features"][0]["status"], json!("not_needed"));
+        assert_eq!(fields["unchecked"], json!(0));
+        assert_eq!(fields["rebuilt"], json!(0));
+    }
+
     fn feature(kind: &str, status: FeatureStatus) -> FeatureOutcome {
         FeatureOutcome {
             source_id: None,

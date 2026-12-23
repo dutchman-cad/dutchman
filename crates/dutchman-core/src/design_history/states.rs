@@ -1438,6 +1438,36 @@ impl<'a> StateIndex<'a> {
         Some(topology)
     }
 
+    /// Whether the states stored exactly before and after `feature` hold different numbers of
+    /// bodies, faces, edges or vertices. `false` where either state is not stored.
+    pub(super) fn changes_topology(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let counts = |at: &Position| {
+            let mut evaluations = self.ir.design.evaluations.iter().filter(|evaluation| {
+                evaluation.scope == place.scope.definition
+                    && evaluation.configuration == place.scope.active_configuration
+                    && evaluation.of == Evaluated::State(at.clone())
+            });
+            let evaluation = evaluations.next()?;
+            if evaluations.next().is_some()
+                || evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+            {
+                return None;
+            }
+            let state = self.resolve(evaluation)?;
+            let records = state.state.records();
+            Some([
+                records.bodies.len(),
+                records.faces.len(),
+                records.edges.len(),
+                records.vertices.len(),
+            ])
+        };
+        matches!((counts(&place.before), counts(&place.after)), (Some(a), Some(b)) if a != b)
+    }
+
     /// Complete sampled geometry at the shell's own stored endpoint. Never use
     /// the final model as a substitute for a missing evaluation.
     pub(super) fn shell_result(&self, feature: &str) -> Option<Value> {

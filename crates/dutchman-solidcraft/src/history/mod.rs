@@ -4414,6 +4414,40 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> us
     count
 }
 
+/// The source rows before the first stop that a corner read as changing no shape has.
+pub(crate) fn unchanged_corners(mapping: &Mapping) -> Vec<usize> {
+    mapping
+        .features
+        .iter()
+        .take_while(|feature| feature.status != FeatureStatus::Blocked)
+        .enumerate()
+        .filter(|(_, feature)| {
+            feature.kind == "sheet_metal_corner" && feature.status == FeatureStatus::NotNeeded
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Marks each corner of [`unchanged_corners`] whose body no check compared, and counts them.
+pub(crate) fn mark_unchecked_corners(mapping: &mut Mapping, confirmed: &Confirmed) -> usize {
+    if mapping.result.is_err() {
+        return 0;
+    }
+    let mut count = 0;
+    for index in unchanged_corners(mapping) {
+        if confirmed.contains(&index) {
+            continue;
+        }
+        if let Some(feature) = mapping.features.get_mut(index) {
+            feature.body_unchecked = true;
+            feature.reason =
+                Some("read as changing no shape; its body was not compared".to_owned());
+            count += 1;
+        }
+    }
+    count
+}
+
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
     let first_blocker = mapping
@@ -6241,6 +6275,17 @@ mod tests {
                 .collect();
             assert_eq!((count, found), (marked.len(), marked));
         }
+        // A corner read as changing no shape stays unchecked until its body was compared, and
+        // one after the stop is not looked at.
+        for index in [1, 3] {
+            mapping.features[index].kind = "sheet_metal_corner".into();
+            mapping.features[index].status = FeatureStatus::NotNeeded;
+        }
+        mapping.features[2].status = FeatureStatus::Blocked;
+        assert_eq!(unchanged_corners(&mapping), [1]);
+        assert_eq!(mark_unchecked_corners(&mut mapping, &[1].into()), 0);
+        assert_eq!(mark_unchecked_corners(&mut mapping, &Confirmed::new()), 1);
+        assert!(mapping.features[1].body_unchecked);
     }
 
     /// The reference sketches map the same from the arenas they read as from the whole
