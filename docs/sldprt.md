@@ -112,7 +112,7 @@ own historical input topology and one earlier named target body. Native selectio
 final-body faces, unsupported offset modes, and unresolved historical boundaries remain
 specific blockers. The selected input faces must exist before shelling removes them.
 When a one-sided shell leaves its direction unstated, Dutchman tries both directions in
-SolidCraft. Each is compared by volume, area, box and surface with the original shape for the
+SolidCraft. Each is compared by volume, area, box, and surface with the original shape for the
 last body-changing step, and otherwise with the state the file stores right after the shell.
 Body centers never decide. The direction is reported as inferred only when exactly one matches.
 When both or neither match, one can't be measured, or there is nothing to compare with, the
@@ -176,11 +176,11 @@ source properties and conversion report carry an expansion note.
 This projection currently retains dimensions only at unit scale. Axis constraints
 require an axis-preserving placement (horizontal/vertical line constraints also
 support quarter turns). Other constraint placements retain the final geometry with
-a named reason rather than dropping the constraint. Missing rotation, scale or
+a named reason rather than dropping the constraint. Missing rotation, scale, or
 insertion data is not assumed to be an identity placement. A stated whole placement
-is used as it is, and needs no separate rotation, scale or insertion point. A mirrored or unevenly
+is used as it is, and needs no separate rotation, scale, or insertion point. A mirrored or unevenly
 scaled block, statements of one placement that disagree, a curve the sketch shows somewhere other
-than where the placement puts it, and a block held to the sketch's origin, an axis or model
+than where the placement puts it, and a block held to the sketch's origin, an axis, or model
 geometry that the placement moves it off are not supported yet; the report names which. Such a
 constraint is kept where the placement leaves it true: an origin that stays put, or an axis
 mapped onto itself. Where the sketch shows every curve of a block that has no constraints of its

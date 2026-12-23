@@ -692,7 +692,7 @@ design, names up to three of them, and gives the first reason.
 `history/shell-direction-inferred` has level `Degraded` and names the shell in
 `subject`. The file does not state whether the shell grows inward or outward;
 for SolidCraft 0.69 or newer, Dutchman builds both and keeps the only one whose
-volume, area, box and surface match the original shape at the final
+volume, area, box, and surface match the original shape at the final
 body-building step, or else the state the file stores right after the shell.
 The step's `inferred.selection` is `shell_direction`. When both or neither
 match, one can't be measured, or there is nothing to compare with, the shell is
@@ -3553,7 +3553,7 @@ has, or has a solid whose volume clearly differs from the source's. `ok` is then
 The opened result decides. Faces that SolidCraft merges or splits are not missing when every
 solid is closed and, where the source states a volume, has that volume. A surface body can't
 close, so the surface bodies are compared on their own: together they may open with fewer faces
-only by as many as can be merged, that is, neighbouring faces on one surface that share an edge.
+only by as many as can be merged, that is, neighboring faces on one surface that share an edge.
 When that is all that is wrong, `faces_missing` counts the surface faces gone beyond that. When
 they can't be compared, the loss `geometry/faces-not-compared` says so. In an assembly, the faces
 of all placed surfaces are first compared together; when too many are gone, the parts with

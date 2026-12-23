@@ -554,7 +554,7 @@ curvature-continuous and weighted fillets that stop the history carry the Degrad
 
 Solid Edge stores every edge a round or chamfer takes. When SolidCraft refuses such a blend
 because its tangent chains reach past those edges, the blend is tried again with only its listed
-edges (`tangent_chain: false`, targets 0.69 or newer) and reported with the Degraded loss
+edges (`tangent_chain: false`, SolidCraft 0.69 or newer) and reported with the Degraded loss
 `history/blend-listed-edges`. This needs more than one edge, and does not apply to a
 variable-radius fillet. The other blends of the same source step, one for each further body,
 take their listed edges only too. The replays that prove an earlier step, such as an outside cut
@@ -728,7 +728,7 @@ inside divide it), so it is written as the ring around them plus the disc of eac
 material, in regions SolidCraft knows.
 
 Some readers state the curves of a sketch and no profile loops. Where those curves are closed
-rings of lines, arcs and circles and one ring lies inside another, Dutchman states the rings, so
+rings of lines, arcs, and circles, and one ring lies inside another, Dutchman states the rings, so
 the rules above apply.
 
 A whole-sketch selection needs a curve that can bound a profile. When a sketch holds only
