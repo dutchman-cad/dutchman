@@ -2436,7 +2436,8 @@ pub(super) fn extrude(
             span
         };
         let (extent, against) = extent::extrude_selected(span, binder, |selection| {
-            extent::faces(Some(selection), feature, plan)
+            extent::datum_plane(selection, plan)
+                .unwrap_or_else(|| extent::faces(Some(selection), feature, plan))
         })?;
         row.insert("extent".to_owned(), extent);
         if against {
