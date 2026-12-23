@@ -197,6 +197,22 @@ fn residuals(sketch: &Sketch, constraint: &Value, v: &[f64]) -> Option<Vec<f64>>
             let d = sub(point(v, y), point(v, x));
             vec![cross(d, sub(point(v, p()?), point(v, x))) / norm(d).max(1e-12)]
         }
+        "point_circle_distance" => {
+            let shape = sketch.shape(index(constraint, "c")?)?;
+            vec![norm(sub(point(v, p()?), point(v, centre(shape)?))) - radius(shape, v)?]
+        }
+        "circle_circle_distance" => {
+            let (x, y) = (a()?, b()?);
+            let between = norm(sub(point(v, centre(x)?), point(v, centre(y)?)));
+            let (rx, ry) = (radius(x, v)?, radius(y, v)?);
+            vec![match constraint.get("circles").and_then(Value::as_str) {
+                Some("nested") => {
+                    let start = radius(x, &sketch.start)? - radius(y, &sketch.start)?;
+                    (rx - ry) * start.signum() - between
+                }
+                _ => between - rx - ry,
+            }]
+        }
         "point_on_curve" => {
             let shape = sketch.shape(index(constraint, "c")?)?;
             let at = point(v, p()?);

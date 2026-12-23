@@ -5,7 +5,7 @@
 //! reason to flatten. A dimension's value is measured from the solved geometry, so the solver
 //! starts satisfied, and it is linked to its SolidCraft parameter where the source names one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
 use dutchman_core::{Report, Severity};
@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use super::sketch::{distance, number, Builder, Curve, Shape, P2};
 use super::Context;
+use crate::VersionGate;
 
 /// The constraints of sketch `sketch_id`, mapped onto `builder`'s points and curves. What does
 /// not map is reported under `label`.
@@ -193,6 +194,8 @@ impl Mapper<'_, '_> {
             }
             "rectangular_pattern" => self.rectangular_pattern(field("pattern")),
             "circular_pattern" => self.circular_pattern(field("pattern")),
+            "linear_pattern" => self.linear_pattern(definition),
+            "offset" => self.offset(definition),
             "same_coordinate" => self.same_coordinate(field("relation")),
             "point_coordinate_values" => self.point_coordinate_values(definition),
             "at_intersection" => self.intersection(definition),
@@ -318,12 +321,15 @@ impl Mapper<'_, '_> {
                 "midpoint_coordinate" => "requires two resolved point loci and a matching solved coordinate",
                 "equal_distance" => "requires two resolved point pairs for equal-length construction carriers",
                 "polar_distance" => "requires resolved points and a displacement matching their solved positions",
-                "rectangular_pattern" | "circular_pattern" => "requires resolved matching instances, no driving count or span parameters, and at most 500 instances per direction",
-                "offset" => "source offset pairs are not bound to a SolidCraft offset association",
+                "rectangular_pattern" | "circular_pattern" | "linear_pattern" => "requires resolved matching instances, no driving count or span parameters, and at most 500 instances per direction",
+                "offset" => "requires pairs of parallel lines, or of concentric circles or arcs, at the stated distance; concentric pairs need SolidCraft 0.60.0 or newer",
                 "projected_copy" => "requires matching resolved point or curve carriers; no external projection link can be reconstructed",
                 "spline_group" => "SolidCraft has no source spline helper group constraint",
                 "text_frame" | "text_path" | "text" => "the source text has no mapped SolidCraft text link",
                 "group" => "SolidCraft has no source construction handle constraint",
+                "native" if definition.get("outside").is_some() =>
+                    "SolidCraft holds no link from this sketch to that geometry",
+                "distance_loci" => "its operands or value cannot be expressed; a distance to a circle or arc must match the solved gap and needs SolidCraft 0.60.0 or newer",
                 "native" if matches!(definition.get("native_kind").and_then(Value::as_str),
                     Some("angle_difference" | "scalar_equality")) =>
                     "solver scalar identities have no sketch entity binding",
@@ -619,7 +625,12 @@ impl Mapper<'_, '_> {
         {
             return None;
         }
-        let center = self.point(&json!({"kind": "entity", "value": pattern.get("center")?}))?;
+        let center = pattern.get("center")?;
+        let center = if center.is_string() {
+            self.point(&json!({"kind": "entity", "value": center}))?
+        } else {
+            self.point(center)?
+        };
         let seed = pattern.get("seed")?.as_array()?;
         let instances = pattern.get("instances")?.as_array()?;
         if instances.len() >= 500 {
@@ -636,7 +647,183 @@ impl Mapper<'_, '_> {
                 out.extend(self.copy_relation(a, b, Some(center), angle, [0.0, 0.0])?);
             }
         }
-        Some(out)
+        Some(unique(out))
+    }
+
+    /// Copies in equal steps along a sketch line. Each copied point is stated as a displacement
+    /// along that line, so the copies follow it when it turns.
+    fn linear_pattern(&self, pattern: &Value) -> Option<Vec<Value>> {
+        let line = self.curve(pattern.get("line")?, &["line"])?;
+        let [u, v] = self.direction(line)?;
+        let length = u.hypot(v);
+        let reversed = pattern.get("reversed").and_then(Value::as_bool) == Some(true);
+        let pitch = number(pattern.get("pitch"))? * if reversed { -1.0 } else { 1.0 };
+        let seed = pattern.get("seed")?.as_array()?;
+        let instances = pattern.get("instances")?.as_array()?;
+        if length <= 1e-12 || instances.len() >= 500 {
+            return None;
+        }
+        let mut out = Vec::new();
+        for instance in instances {
+            let along = pitch * number(instance.get("index"))?;
+            let offset = [u / length * along, v / length * along];
+            let entities = instance.get("entities")?.as_array()?;
+            if entities.len() != seed.len() {
+                return None;
+            }
+            for (a, b) in seed.iter().zip(entities) {
+                for mut constraint in self.copy_relation(a, b, None, 0.0, offset)? {
+                    let fields = constraint.as_object_mut()?;
+                    if fields.contains_key("offset") {
+                        fields.insert("offset".to_owned(), json!([0.0, 0.0]));
+                        fields.insert(
+                            "directions".to_owned(),
+                            json!([[line.index, [along, 0.0]], null]),
+                        );
+                    }
+                    out.push(constraint);
+                }
+            }
+        }
+        Some(unique(out))
+    }
+
+    /// The center point and radius of the circle or arc the source entity `id` became.
+    fn round(&self, id: &Value) -> Option<(usize, usize, f64)> {
+        let c = self.curve(id, &["circle", "arc"])?;
+        let center = c.center?;
+        let radius = if c.kind == "circle" {
+            number(self.builder_curve(c.index)?.get("r"))?
+        } else {
+            distance(self.position(center)?, self.position(c.start?)?)
+        };
+        Some((c.index, center, radius))
+    }
+
+    /// Whether the dimension's parameter states what the solved sketch measures.
+    fn states(&self, definition: &Value, measured: f64) -> Option<()> {
+        ((self.distance_value(definition)? - measured).abs() <= super::sketch::COINCIDENT)
+            .then_some(())
+    }
+
+    /// A distance to the edge of a circle or arc, from a point or from another circle or arc.
+    /// It is written only when the stated value is the gap the solved sketch shows.
+    fn circle_distance(
+        &self,
+        first: &Value,
+        second: &Value,
+        definition: &Value,
+    ) -> Option<Vec<Value>> {
+        if !VersionGate::SketchCircleDistance.supported(self.ctx.target_version) {
+            return None;
+        }
+        let whole = |locus: &Value| {
+            (locus.get("kind")?.as_str()? == "entity")
+                .then(|| self.round(locus.get("value")?))
+                .flatten()
+        };
+        let near = super::sketch::COINCIDENT;
+        let (constraint, measured) = match (whole(first), whole(second)) {
+            (Some((a, center_a, ra)), Some((b, center_b, rb))) => {
+                let between = distance(self.position(center_a)?, self.position(center_b)?);
+                let (circles, gap) = if between >= ra + rb - near {
+                    ("apart", between - ra - rb)
+                } else if between <= (ra - rb).abs() + near {
+                    ("nested", (ra - rb).abs() - between)
+                } else {
+                    return None;
+                };
+                let gap = gap.max(0.0);
+                let mut row =
+                    json!({"type": "circle_circle_distance", "a": a, "b": b, "value": gap});
+                if circles != "apart" {
+                    row.as_object_mut()?
+                        .insert("circles".to_owned(), json!(circles));
+                }
+                (row, gap)
+            }
+            (Some(round), None) | (None, Some(round)) => {
+                let (c, center, radius) = round;
+                let p = self.point(if whole(first).is_some() {
+                    second
+                } else {
+                    first
+                })?;
+                let away = distance(self.position(p)?, self.position(center)?);
+                // Every point of the circle is nearest to its center, which fixes no direction.
+                if away <= near {
+                    return None;
+                }
+                let value = (away - radius).abs();
+                let mut row =
+                    json!({"type": "point_circle_distance", "p": p, "c": c, "value": value});
+                if away < radius {
+                    row.as_object_mut()?
+                        .insert("inside".to_owned(), json!(true));
+                }
+                (row, value)
+            }
+            (None, None) => return None,
+        };
+        self.states(definition, measured)?;
+        Some(self.dimension(constraint, definition))
+    }
+
+    /// The pairs of an offset, each held at the distance the solved sketch shows: parallel
+    /// lines by their spacing, concentric circles or arcs by the gap between them. A pair that
+    /// does not show the stated distance refuses the whole relation.
+    fn offset(&self, definition: &Value) -> Option<Vec<Value>> {
+        let near = super::sketch::COINCIDENT;
+        let bound = definition.get("parameter").is_some_and(|v| !v.is_null());
+        let mut out = Vec::new();
+        for pair in definition.get("pairs")?.as_array()? {
+            let [source, result] = pair.as_array()?.as_slice() else {
+                return None;
+            };
+            let (constraint, measured) = if let (Some(a), Some(b)) =
+                (self.curve(source, &["line"]), self.curve(result, &["line"]))
+            {
+                let (from, to) = (self.position(a.start?)?, self.position(a.end?)?);
+                let value = point_line(self.position(b.start?)?, from, to)?;
+                let other = point_line(self.position(b.end?)?, from, to)?;
+                let (u, v) = (self.direction(a)?, self.direction(b)?);
+                let scale = u[0].hypot(u[1]) * v[0].hypot(v[1]);
+                if scale <= 1e-12
+                    || (u[0] * v[1] - u[1] * v[0]).abs() > scale * 1e-9
+                    || (value - other).abs() > near
+                {
+                    return None;
+                }
+                out.push(json!({"type": "parallel", "a": a.index, "b": b.index}));
+                let row = json!({"type": "point_line_distance", "p": b.start?, "l": a.index,
+                    "value": value});
+                (row, value)
+            } else {
+                if !VersionGate::SketchCircleDistance.supported(self.ctx.target_version) {
+                    return None;
+                }
+                let (a, center_a, ra) = self.round(source)?;
+                let (b, center_b, rb) = self.round(result)?;
+                if distance(self.position(center_a)?, self.position(center_b)?) > near {
+                    return None;
+                }
+                if center_a != center_b {
+                    out.push(json!({"type": "concentric", "a": a, "b": b}));
+                }
+                let value = (ra - rb).abs();
+                let row = json!({"type": "circle_circle_distance", "a": a, "b": b,
+                    "value": value, "circles": "nested"});
+                (row, value)
+            };
+            if measured <= near {
+                return None;
+            }
+            if bound {
+                self.states(definition, measured)?;
+            }
+            out.extend(self.dimension(constraint, definition));
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     /// A construction carrier lets SolidCraft express relations between existing loci
@@ -737,6 +924,14 @@ impl Mapper<'_, '_> {
         let q = self.point(relation.get("second")?)?;
         if p == q {
             return Some(Vec::new());
+        }
+        // A point level with the origin was proven by nothing but the solved sketch.
+        if p == 0 || q == 0 {
+            let coordinate = usize::from(relation.get("axis")?.as_str()? == "v");
+            let apart = self.position(p)?.get(coordinate)? - self.position(q)?.get(coordinate)?;
+            if apart.abs() > super::sketch::COINCIDENT {
+                return None;
+            }
         }
         let kind = match relation.get("axis")?.as_str()? {
             "u" => "vertical_points",
@@ -1206,6 +1401,15 @@ impl Mapper<'_, '_> {
     fn loci_distance(&self, kind: &str, definition: &Value) -> Option<Vec<Value>> {
         let first = definition.get("first")?;
         let second = definition.get("second")?;
+        let round = |locus: &Value| {
+            locus.get("kind").and_then(Value::as_str) == Some("entity")
+                && locus
+                    .get("value")
+                    .is_some_and(|id| self.round(id).is_some())
+        };
+        if kind == "distance_loci" && (round(first) || round(second)) {
+            return self.circle_distance(first, second, definition);
+        }
         let (p, q) = (self.point(first), self.point(second));
         let constraint = match (kind, p, q) {
             ("distance_loci", Some(p), Some(q)) => {
@@ -1555,6 +1759,14 @@ impl Mapper<'_, '_> {
     fn builder_curve(&self, index: usize) -> Option<&Value> {
         self.builder.curve_json(index)
     }
+}
+
+/// Rows that name an end of a curve beside the curve itself would hold that point twice.
+fn unique(rows: Vec<Value>) -> Vec<Value> {
+    let mut seen = BTreeSet::new();
+    rows.into_iter()
+        .filter(|row| seen.insert(row.to_string()))
+        .collect()
 }
 
 /// How far apart (radians) two angles may be and still be the same.
@@ -2528,5 +2740,208 @@ mod tests {
                 "native {kind}: solver scalar identities have no sketch entity binding"
             )));
         }
+    }
+
+    /// The relations `rows` against a sketch of `shapes`, with one length parameter of `stated`.
+    fn run_on(
+        shapes: &[Value],
+        rows: Vec<Value>,
+        stated: f64,
+        target: &str,
+    ) -> (Vec<Value>, Report) {
+        let rows: Vec<Value> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, definition)| {
+                json!({"id": format!("f3d:model:sketch-constraint#{i}"), "sketch": SKETCH,
+                       "definition": definition})
+            })
+            .collect();
+        let model = json!({"sketch_constraints": rows, "parameters": [
+            {"id":"d", "value":{"kind":"length", "value":stated}}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = target.parse().unwrap();
+        ctx.params.insert("d".to_owned(), "gap".to_owned());
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        for e in shapes {
+            builder.entity(e, &mut report).unwrap();
+        }
+        let out = map(SKETCH, "sketch", &ctx, &mut builder, &mut report);
+        (out, report)
+    }
+
+    fn circle(key: &str, u: f64, v: f64, radius: f64) -> Value {
+        entity(
+            key,
+            json!({"kind": "circle", "center": {"u": u, "v": v}, "radius": radius}),
+        )
+    }
+
+    fn dot(key: &str, u: f64, v: f64) -> Value {
+        entity(key, json!({"kind": "point", "position": {"u": u, "v": v}}))
+    }
+
+    fn types(out: &[Value]) -> Vec<&str> {
+        out.iter().map(|c| c["type"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn an_offset_holds_line_and_circle_pairs_at_the_stated_distance() {
+        let shapes = [
+            line("a", [0.0, 0.0], [10.0, 0.0]),
+            line("b", [1.0, 2.0], [9.0, 2.0]),
+            circle("inner", 30.0, 0.0, 5.0),
+            circle("outer", 30.0, 0.0, 7.0),
+            line("slanted", [0.0, 5.0], [10.0, 6.0]),
+            circle("aside", 31.0, 0.0, 7.0),
+        ];
+        let offset = |a: &str, b: &str| json!({"kind":"offset","pairs":[[a,b]],"parameter":"d"});
+        let (out, report) = run_on(
+            &shapes,
+            vec![offset("a", "b"), offset("inner", "outer")],
+            2.0,
+            "0.60.0",
+        );
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(
+            types(&out),
+            ["parallel", "point_line_distance", "circle_circle_distance"]
+        );
+        assert_eq!(out[1]["value"], 2.0);
+        assert_eq!(out[1]["param"], "gap");
+        assert_eq!(out[2]["circles"], "nested");
+        for (pair, stated, target) in [
+            (offset("a", "b"), 3.0, "0.60.0"),
+            (offset("a", "slanted"), 5.0, "0.60.0"),
+            (offset("inner", "aside"), 2.0, "0.60.0"),
+            (offset("inner", "outer"), 2.0, "0.59.0"),
+            (offset("a", "inner"), 2.0, "0.60.0"),
+        ] {
+            let (out, report) = run_on(&shapes, vec![pair.clone()], stated, target);
+            assert!(out.is_empty(), "{pair} {out:?}");
+            assert_eq!(report.losses().len(), 1);
+        }
+    }
+
+    #[test]
+    fn distances_to_circle_edges_are_written_only_at_the_solved_gap() {
+        let shapes = [
+            circle("c", 0.0, 0.0, 5.0),
+            circle("far", 20.0, 0.0, 3.0),
+            circle("in", 1.0, 0.0, 2.0),
+            dot("p", 8.0, 0.0),
+            dot("q", 2.0, 0.0),
+            dot("middle", 0.0, 0.0),
+        ];
+        let between = |a: &str, b: &str| {
+            json!({"kind":"distance_loci","first":locus("entity",a),"second":locus("entity",b),
+                "parameter":"d"})
+        };
+        for (a, b, stated, written) in [
+            ("p", "c", 3.0, "point_circle_distance"),
+            ("c", "q", 3.0, "point_circle_distance"),
+            ("c", "far", 12.0, "circle_circle_distance"),
+            ("in", "c", 2.0, "circle_circle_distance"),
+        ] {
+            let (out, report) = run_on(&shapes, vec![between(a, b)], stated, "0.60.0");
+            assert!(report.losses().is_empty(), "{:?}", report.losses());
+            assert_eq!(types(&out), [written]);
+            assert_eq!(out[0]["value"], stated);
+            assert_eq!(out[0]["param"], "gap");
+        }
+        for (a, b, stated, target) in [
+            // The farthest distance, not the gap.
+            ("p", "c", 13.0, "0.60.0"),
+            ("middle", "c", 5.0, "0.60.0"),
+            ("p", "c", 3.0, "0.59.0"),
+        ] {
+            let (out, report) = run_on(&shapes, vec![between(a, b)], stated, target);
+            assert!(out.is_empty(), "{out:?}");
+            assert_eq!(report.losses().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_linear_pattern_follows_its_line_and_holds_each_point_once() {
+        let shapes = [
+            line("seed", [0.0, 0.0], [0.0, 1.0]),
+            line("copy", [4.0, 0.0], [4.0, 1.0]),
+            line("rail", [0.0, -2.0], [5.0, -2.0]),
+            dot("end", 0.0, 1.0),
+            dot("end1", 4.0, 1.0),
+        ];
+        let pattern = |pitch: f64| {
+            json!({"kind":"linear_pattern","line":"rail","reversed":false,"pitch":pitch,
+                "seed":["seed","end"],"instances":[{"index":1,"entities":["copy","end1"]}]})
+        };
+        let (out, report) = run_on(&shapes, vec![pattern(4.0)], 0.0, "0.60.0");
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(types(&out), ["pattern_point", "pattern_point"]);
+        assert_eq!(out[0]["directions"][0][1], json!([4.0, 0.0]));
+        assert_eq!(out[0]["offset"], json!([0.0, 0.0]));
+        let (out, report) = run_on(&shapes, vec![pattern(5.0)], 0.0, "0.60.0");
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(report.losses().len(), 1);
+    }
+
+    #[test]
+    fn a_circular_pattern_about_the_origin_turns_its_seed() {
+        let shapes = [
+            circle("seed", 3.0, 0.0, 1.0),
+            circle("copy", -3.0, 0.0, 1.0),
+        ];
+        let pattern = json!({"kind":"circular_pattern","pattern":{"center":{"kind":"origin"},
+            "seed":["seed"],"instances":[{"angle":PI,"entities":["copy"]}]}});
+        let (out, report) = run_on(&shapes, vec![pattern], 0.0, "0.60.0");
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(types(&out), ["pattern_radius", "pattern_point"]);
+    }
+
+    #[test]
+    fn a_point_level_with_the_origin_must_be_solved_there() {
+        let shapes = [dot("level", 3.0, 0.0), dot("above", 3.0, 1.0)];
+        let level = |p: &str| {
+            json!({"kind":"same_coordinate","relation":{"axis":"v",
+                "first":locus("entity",p),"second":{"kind":"origin"}}})
+        };
+        let (out, _) = run_on(&shapes, vec![level("level")], 0.0, "0.60.0");
+        assert_eq!(types(&out), ["horizontal_points"]);
+        let (out, report) = run_on(&shapes, vec![level("above")], 0.0, "0.60.0");
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(report.losses().len(), 1);
+    }
+
+    #[test]
+    fn a_relation_to_outside_geometry_says_why_it_is_not_carried() {
+        let (out, report) = run(vec![json!({"kind":"native",
+            "native_kind":"tangent to an entity of another sketch",
+            "entities":[],"operands":[],"native_properties":{},"outside":true})]);
+        assert!(out.is_empty());
+        let losses = format!("{:?}", report.losses());
+        assert!(
+            losses.contains("tangent to an entity of another sketch"),
+            "{losses}"
+        );
+        assert!(losses.contains("holds no link"), "{losses}");
+    }
+
+    #[test]
+    fn an_end_of_an_elliptical_arc_is_a_point_of_its_conic() {
+        let shapes = [
+            entity(
+                "e",
+                json!({"kind":"ellipse","center":{"u":0.0,"v":0.0},"major_angle":0.0,
+                    "major_radius":4.0,"minor_radius":2.0,
+                    "bounds":[0.0, std::f64::consts::FRAC_PI_2]}),
+            ),
+            line("l", [4.0, 0.0], [6.0, 0.0]),
+        ];
+        let tie = json!({"kind":"coincident_loci",
+            "loci":[locus("start","e"), locus("start","l")]});
+        let (out, report) = run_on(&shapes, vec![tie], 0.0, "0.60.0");
+        // The conic's end and the line's end are one point already.
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert!(out.is_empty(), "{out:?}");
     }
 }
