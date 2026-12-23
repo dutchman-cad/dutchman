@@ -1,6 +1,6 @@
 ---
 name: dutchman-converting
-description: Use when someone wants a CAD file (Fusion, Inventor, SolidWorks, FreeCAD, CATIA, NX, Creo View, Alibre Design, Rhino, ACIS, STEP, OpenSCAD scripts or offline Onshape bundle) turned into a SolidCraft design (.sc) with Dutchman, through the dutchman-mcp tools or the dutchman command. Covers inspecting first, reader status and refusals (including IGES and Creo), converting one file or a folder, checking the result in SolidCraft, explaining losses in plain words, and making private minimum reproductions of failures.
+description: Use when someone wants a CAD file (Fusion, Inventor, SolidWorks, FreeCAD, CATIA, NX, Creo View, eDrawings, Alibre Design, Rhino, ACIS, STEP, OpenSCAD scripts or offline Onshape bundle) turned into a SolidCraft design (.sc) with Dutchman, through the dutchman-mcp tools or the dutchman command. Covers inspecting first, reader status and refusals (including IGES and Creo), converting one file or a folder, checking the result in SolidCraft, explaining losses in plain words, and making private minimum reproductions of failures.
 ---
 
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
@@ -327,11 +327,12 @@ only, not the sketch or joint choices.
 
 Before a costly conversion, call `convert` with `dry_run: true`; omit `output` if desired.
 This pre-reads metadata and bounded ZIP directory information without decoding or
-writing. Read `estimate` (`peak_bytes`, integer `seconds`, fractional `seconds_exact`, legacy `band`, `memory_band`, nullable `time_band`, or `null`), `choices`
+writing. Read `estimate` (`peak_bytes`, integer `seconds`, fractional `seconds_exact`, legacy `band`, `memory_band`, nullable `time_band`, boolean `history_memory_uncertain`, or `null`), `choices`
 (`preset`, `history`, `sketches`, `joints`), and `fits` (boolean or unknown `null`).
 Estimates use measured read, conversion and checking costs where calibrated, with fixed process overhead separated from content growth.
 Calibrated read, conversion and check costs add to the existing numeric totals; no JSON
-split fields are added. The desktop shows the read peak and extra conversion and checking
+split fields are added. When `history_memory_uncertain` is `true` (SolidWorks files with
+history kept), warn that the conversion can need far more memory than `peak_bytes`. The desktop shows the read peak and extra conversion and checking
 memory separately, with time for each and the same total in the file row. Whole-second
 times round up only after adding the stages. Assembly parts
 stored in separate files are not pre-read, and archive assembly structure is confirmed
@@ -403,7 +404,7 @@ workers, reduced for dense parts or a large retained preparation queue.
 Call `formats` for the installed build's formats, status `words` and `converts`.
 Its `level` adds cadmpeg's published headline (`L0`–`L9`), or `null` when none is
 published; reader status still determines whether conversion can be attempted.
-Fusion, Inventor, SolidWorks parts, FreeCAD, CATIA, NX, Creo View, Alibre Design, Rhino, ACIS, STEP, OpenSCAD scripts and offline Onshape bundles
+Fusion, Inventor, SolidWorks parts, FreeCAD, CATIA, NX, Creo View, eDrawings, Alibre Design, Rhino, ACIS, STEP, OpenSCAD scripts and offline Onshape bundles
 can convert geometry. Creo and NX parts are identified by contents
 (they share `.prt`); both convert their geometry, without feature history. SolidWorks
 assemblies are recognized without a reader. `input.words` appears on

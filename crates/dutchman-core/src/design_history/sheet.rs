@@ -246,7 +246,7 @@ fn operation(
             rule(data, &mut rule_operands, plan, binder)?;
             super::ops::profile(data.get("profile"), feature, plan, sketches)?;
             let (profile, _) =
-                super::ops::swept_profile(data.get("profile"), feature, plan, sketches)?;
+                super::ops::swept_profile(data.get("profile"), feature, plan, sketches, false)?;
             let mut row = json!({"profile":profile});
             if let Some(v) = data.get("thickness") {
                 if let Some(fields) = row.as_object_mut() {
@@ -520,6 +520,15 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
                 .unwrap_or_else(|| "unresolved fields".into());
             return Err(format!("sheet-metal {key} ({names}) are not supported yet; their construction has no established SolidCraft equivalent"));
         }
+    }
+    if sheet
+        .pointer("/native_options/f3d:flange_flipped")
+        .is_some()
+    {
+        return Err(
+            "its flange is flipped to the other side of the sheet; this is not supported yet"
+                .into(),
+        );
     }
     let data = sheet
         .pointer("/kind/value")
