@@ -834,6 +834,9 @@ pub enum VersionGate {
     /// had them since 0.52.0; the gate starts at the default target, which is inside the support
     /// window.
     SlantedPlaneExtent,
+    /// Blind holes with a drill point that start on a datum, written to end at their shoulder.
+    /// Flat-bottomed ones have ended there since 0.60, so they keep that gate.
+    DatumPointedHoleEnd,
     /// Edge flanges whose inner faces meet at the picked edge (`position: material_outside`).
     /// SolidCraft has the value since design format 37, which is before 0.28 (format 45); the gate
     /// starts at the default target, which is inside the support window. Older targets keep the
@@ -892,6 +895,7 @@ impl VersionGate {
             | Self::MirroredPartCopy
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
+            | Self::DatumPointedHoleEnd
             | Self::FlangeMaterialOutside => SolidCraftVersion::V0_69_0,
         }
     }
@@ -7526,6 +7530,7 @@ mod version_tests {
             VersionGate::ThinLoft,
             VersionGate::SlantedPlaneExtent,
             VersionGate::FlangeMaterialOutside,
+            VersionGate::DatumPointedHoleEnd,
         ] {
             assert!(!gate.supported(older));
             assert!(gate.supported(SolidCraftVersion::V0_69_0));

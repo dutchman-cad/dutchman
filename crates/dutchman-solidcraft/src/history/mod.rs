@@ -1710,6 +1710,8 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
+    /// Mirrors whose copy goes without a name only because the target is too old to give it one.
+    unnamed_mirror_copies: Vec<String>,
     /// The source names of split bodies whose extrude could only number them.
     split_names: Vec<SplitName>,
     /// Bodies an earlier feature makes that the final model leaves out, under their names:
@@ -1872,6 +1874,7 @@ impl<'a> Context<'a> {
             removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
+            unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,

@@ -1052,12 +1052,9 @@ fn map_ends(
         {
             // A row that only names a target states no result, so it leaves nothing ambiguous.
             let results = ctx.arena("feature_result_topologies");
-            let sole_target = ctx.target_version >= crate::SolidCraftVersion::V0_69_0
-                && results.iter().all(only_names_a_target)
-                && sole_unnamed_seed(preceding);
-            if !sole_target {
-                return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
-            }
+            let targets_only =
+                results.iter().all(only_names_a_target) && sole_unnamed_seed(preceding);
+            sole_target_cut(targets_only, results.is_empty(), ctx.target_version)?;
         }
     }
     let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
@@ -1426,6 +1423,42 @@ fn target_body(pick: &Value, ctx: &Context) -> Result<String, String> {
             .map(str::to_owned)
             .ok_or_else(|| "a target body's feature output is malformed".to_owned()),
         _ => Err("a target body's feature does not make exactly one body".to_owned()),
+    }
+}
+
+/// A through-all cut of the sole unnamed body, where the result rows only name targets
+/// (`targets_only`): taken from 0.69, and below it refused with that release where a row is all
+/// that stands in the way.
+fn sole_target_cut(
+    targets_only: bool,
+    no_rows: bool,
+    target: crate::SolidCraftVersion,
+) -> Result<(), String> {
+    if targets_only && target >= crate::SolidCraftVersion::V0_69_0 {
+        return Ok(());
+    }
+    if targets_only && !no_rows {
+        return Err("its through-all cut has no earlier named body; cutting the only body before it needs SolidCraft 0.69 or newer".to_owned());
+    }
+    Err(
+        "its through-all cut has no earlier named body; resolve its body-producing feature first"
+            .to_owned(),
+    )
+}
+
+#[cfg(test)]
+mod sole_target_tests {
+    #[test]
+    fn a_through_all_cut_of_a_body_only_named_as_a_target_names_the_release_below_0_69() {
+        let older: crate::SolidCraftVersion = "0.68.0".parse().unwrap();
+        let why = super::sole_target_cut(true, false, older).unwrap_err();
+        assert!(why.contains("needs SolidCraft 0.69 or newer"), "{why}");
+        assert!(super::sole_target_cut(true, false, "0.69.0".parse().unwrap()).is_ok());
+        let why = super::sole_target_cut(false, false, older).unwrap_err();
+        assert!(
+            why.ends_with("resolve its body-producing feature first"),
+            "{why}"
+        );
     }
 }
 

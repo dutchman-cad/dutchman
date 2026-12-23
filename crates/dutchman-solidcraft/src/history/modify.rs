@@ -159,6 +159,12 @@ fn generated_names(
         ) else {
             return Err("its generated body reference is malformed".to_owned());
         };
+        if ctx.unnamed_mirror_copies.iter().any(|id| id == feature) {
+            return Err(
+                "it selects a mirrored copy, and naming that copy needs SolidCraft 0.69 or newer"
+                    .to_owned(),
+            );
+        }
         // A decoded input identity can alias an already named final body.
         // Legacy whole-body naming needs no scoped-body feature, but still
         // requires the sole-result proof below and a globally unique name.
@@ -757,6 +763,21 @@ pub(super) fn mirror(
         .then(|| super::extrude::body_names(source, ctx, "new_body"))
         .flatten()
     });
+    // Whether only the target's age keeps the copy from being named, for the step that selects it.
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0
+        && names.is_none()
+        && !combine
+        && bodies.len() == 1
+        && source
+            .get("outputs")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+        && super::extrude::body_names(source, &mut ctx.clone(), "new_body").is_some()
+    {
+        if let Some(id) = source.get("id").and_then(Value::as_str) {
+            ctx.unnamed_mirror_copies.push(id.to_owned());
+        }
+    }
     // A copy kept beside its seed is a body the history did not name.
     if names.is_none() && !combine {
         ctx.unnamed_bodies = true;
@@ -2587,6 +2608,41 @@ mod tests {
         assert_eq!(removed["bodies"], json!(["Kept", "Omitted"]));
         assert!(ctx.named_bodies.is_empty());
         assert!(ctx.generated_bodies.is_empty());
+    }
+
+    #[test]
+    fn selecting_a_mirrored_copy_names_the_release_below_0_69() {
+        let model = json!({
+            "feature_result_topologies": [{"id": "result", "output_of": "mirror",
+                "members": [{"kind": "body", "id": "copy"}]}]
+        });
+        let definition = json!({
+            "seeds": [{"kind": "bodies", "value": {"kind": "bodies", "value": ["seed"]}}],
+            "pattern": {"plane_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}
+        });
+        let selected = json!({"kind": "generated", "value": {"bodies": [
+            {"feature": "mirror", "local_id": "copy"}]}});
+        for (target, named) in [("0.68.0", false), ("0.69.0", true)] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            ctx.named_bodies.push(("seed".into(), "Block".into()));
+            mirror(
+                &json!({"id": "mirror", "name": "Mirror"}),
+                &definition,
+                &mut ctx,
+            )
+            .unwrap();
+            ctx.feature_names.insert("mirror".into(), "Mirror".into());
+            let found = body_names(&json!({"id": "use"}), &selected, &ctx);
+            if named {
+                assert_eq!(found.unwrap(), ["Body 1"]);
+            } else {
+                assert!(found
+                    .unwrap_err()
+                    .contains("needs SolidCraft 0.69 or newer"));
+            }
+        }
     }
 }
 

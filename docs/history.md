@@ -1435,6 +1435,10 @@ features differ between those targets: extrusions ending at an offset of a curve
 editable from 0.65, fillets with a different size on each face from 0.68, and the history steps
 added since 0.60 left the window from 0.69.
 
+A blind hole that starts on a datum is written to end at its stated position, on SolidCraft 0.60
+and newer when its bottom is flat and on 0.69 and newer when it has a drill point. An older target
+keeps the original geometry and the report names the release.
+
 Through-next profile bounds can use stored spline control points when the knot domain is resolved and every rational weight is positive. Projected curves and text without resolved bounded geometry remain unsupported. Existing profile enclosures and next-face proofs are preserved.
 
 An extrusion along the axis of its selected terminal cylinder can retain an exact

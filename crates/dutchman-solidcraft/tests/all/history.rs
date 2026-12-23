@@ -17861,6 +17861,28 @@ fn an_extrude_along_its_terminal_cylinder_ends_at_the_stored_plane() {
 }
 
 #[test]
+fn an_extrude_along_its_terminal_cylinder_names_the_release_below_0_69() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = convert(
+        &axial_cylinder_join(0.0, Some(("current", &[16.0][..]))),
+        &trim_extent_writer().target_version(Some("0.68.0".parse().unwrap())),
+    );
+    let row = &report.outcome().unwrap().features[2];
+    assert_eq!(
+        row.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    assert!(
+        row.reason
+            .as_deref()
+            .is_some_and(|why| why.contains("needs SolidCraft 0.69 or newer")),
+        "{:?}",
+        row.reason
+    );
+}
+
+#[test]
 fn an_offset_extrude_along_its_terminal_cylinder_ends_at_the_stored_plane() {
     let _integration_test = crate::parallel_test();
     // 4 mm above the sketch plus 12 mm of travel is the same plane at z = 16.
@@ -40007,7 +40029,7 @@ fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::Off)
-            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0)),
     );
     assert!(
         history_line(&report).starts_with("4 of 4 features rebuilt"),
@@ -40022,6 +40044,19 @@ fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
         .unwrap();
     assert_eq!(hole["to"], json!([5.0, 5.0, 6.0]));
     assert!(hole.get("depth").is_none(), "{hole}");
+    let (_, older) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.68.0".parse().unwrap())),
+    );
+    assert!(
+        history_line(&older).contains(
+            "a blind hole with a drill point starting on a datum needs SolidCraft 0.69 or newer"
+        ),
+        "{}",
+        history_line(&older)
+    );
     let Some(cli) = datum_hole_cli() else { return };
     let got = volumes(&cli, &written(&model).0);
     let expected = 6000.0 - std::f64::consts::PI * 4.0 * (4.0 + 2.0 / 3.0);
