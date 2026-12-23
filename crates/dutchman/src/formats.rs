@@ -40,7 +40,7 @@ pub fn converts(format: Format) -> &'static str {
             "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report"
         }
         Format::SketchUp => {
-            "groups and components as placed parts; closed groups as solids, open ones as surfaces, all with flat faces; colors are kept, tags and textures are not carried yet"
+            "groups and components as placed parts; closed groups as solids, open ones as surfaces; faces are flat, and round holes, rods, and rounded edges drawn with arcs are true cylinders; colors are kept, tags and textures are not carried yet"
         }
         Format::InventorAssembly | Format::SolidWorksAssembly => {
             "placed parts and sub-assemblies, read from their files in the project"

@@ -1,10 +1,12 @@
 //! SketchUp files (`.skp`), read by the `dutchman-skp` crate.
 //!
 //! The crate returns planar faces, parts, and placements in millimeters. This module states them
-//! as the neutral model: every body is a planar B-rep, solid when its faces close (its cavities
-//! as inner shells) and a sheet when they don't. Colors are appearance bindings on faces, tags are
-//! presentation layers, and hidden bodies and placements are marked not visible. The unit the file
-//! shows lengths in is stated on each component definition; every length stays in millimeters.
+//! as the neutral model: every body is a B-rep, solid when its faces close (its cavities as inner
+//! shells) and a sheet when they don't. Its faces are flat, except where the file's own arcs say
+//! that a row of flat strips is a cylinder, which then takes their place. Colors are appearance
+//! bindings on faces, tags are presentation layers, and hidden bodies and placements are marked not
+//! visible. The unit the file shows lengths in is stated on each component definition; every length
+//! stays in millimeters.
 //!
 //! A component is one definition however often it is placed, except where placements give its
 //! unpainted faces different colors: the model has no color for one placement that a writer
@@ -13,6 +15,8 @@
 //! The crate marks the outside of a body, and each cavity, hidden or tagged only when all faces there
 //! agree. A body here is hidden when its outside and all its cavities are, so a single hidden face
 //! shows. It has the tag of its outside and those of its cavities.
+
+mod round;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -42,6 +46,8 @@ use cadmpeg_ir::{identity_key, identity_namespace, CadIr};
 
 use crate::{Error, Report, Severity, MAX_INPUT_BYTES};
 
+use round::{corner, RoundFace, Rounds};
+
 /// Code for a face too thin to have a plane.
 pub const FACE_DEGENERATE: &str = "sketchup/face-degenerate";
 /// Code for tags, which a SolidCraft design has no place for.
@@ -58,6 +64,8 @@ pub const OPEN_BODIES: &str = "sketchup/open-bodies";
 pub const COPIED_FOR_COLOR: &str = "sketchup/copied-for-color";
 /// Code for placements that could not be given their own color.
 pub const COLOR_LIMIT: &str = "sketchup/color-limit";
+/// Code for round holes, rods, and rounded edges written as true cylinders.
+pub const ROUND_FACES: &str = "sketchup/round-faces";
 
 /// Faces that copies made for their colors may add, as painted copies multiply a small file.
 const MOST_REPAINTED_FACES: usize = 1_000_000;
@@ -77,7 +85,8 @@ pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<CadIr, Error> {
         max_bytes: MAX_INPUT_BYTES,
         ..Default::default()
     };
-    let document = dutchman_skp::read(bytes, &limits)
+    let options = dutchman_skp::Options { cylinders: true };
+    let document = dutchman_skp::read_with(bytes, &limits, &options)
         .and_then(|document| with_rigid_placements(&document, &limits))
         .map_err(refusal)?;
     build(&document, report)
@@ -389,6 +398,7 @@ struct Definitions {
     paints: BTreeSet<Paint>,
     tagged: Vec<(BodyId, String)>,
     degenerate: usize,
+    round: usize,
     copies: usize,
     repainted_faces: usize,
     unpainted_copies: usize,
@@ -448,7 +458,9 @@ impl Definitions {
         let number = self.list.len();
         for (at, body) in source.bodies.iter().enumerate() {
             let key = IdentityKey::from(number as u64).colon(at as u64);
-            self.degenerate += add_body(ir, &key, body, paint, &mut self.paints)?;
+            let (dropped, round) = add_body(ir, &key, body, paint, &mut self.paints)?;
+            self.degenerate += dropped;
+            self.round += round;
             let body_id = id!(BodyId, "body", key);
             let hollows = body.cavities.iter().map(|cavity| &cavity.layer);
             for tag in std::iter::once(&body.layer).chain(hollows).flatten() {
@@ -475,6 +487,14 @@ impl Definitions {
             FACE_DEGENERATE,
             "face left out, counting each copy written: too thin to have a plane",
             "faces left out, counting each copy written: too thin to have a plane",
+        );
+        say(
+            self.round,
+            Severity::Info,
+            "faces",
+            ROUND_FACES,
+            "round hole, rod, or rounded edge, counting each copy written, is a true cylinder, read from SketchUp's own arcs, so the volume differs slightly from SketchUp's faceted model",
+            "round holes, rods, or rounded edges, counting each copy written, are true cylinders, read from SketchUp's own arcs, so the volume differs slightly from SketchUp's faceted model",
         );
         say(
             ir.model.presentation_layers.len(),
@@ -543,24 +563,31 @@ fn transform(m: &[f64; 16]) -> Result<Transform, Error> {
 #[derive(Default)]
 struct Shared {
     vertices: HashMap<[u64; 3], usize>,
-    /// Edge number and its lower-numbered corner first, by its two corners.
+    /// Number of each straight edge, by its two corners, the lower-numbered one first.
     edges: HashMap<(usize, usize), usize>,
+    /// What takes the place of flat strips.
+    rounds: Rounds,
+    /// Edge number by arc number.
+    arcs: HashMap<usize, usize>,
     /// The coedges around each edge, as places in the model's coedge list.
     around: Vec<Vec<usize>>,
 }
 
-/// Adds a body and returns how many faces had no plane. Unpainted faces take `paint`.
+/// Adds a body and returns how many faces had no plane, and how many cylinders were written.
+/// Unpainted faces take `paint`.
 fn add_body(
     ir: &mut CadIr,
     key: &IdentityKey,
     body: &dutchman_skp::Body,
     paint: Option<Paint>,
     paints: &mut BTreeSet<Paint>,
-) -> Result<usize, Error> {
+) -> Result<(usize, usize), Error> {
     let region = id!(RegionId, "region", key.clone());
     let body_id = id!(BodyId, "body", key.clone());
     let mut shells = Vec::with_capacity(body.cavities.len() + 1);
-    let mut dropped = 0;
+    let (mut dropped, mut round) = (0, 0);
+    let mut cylinders = cylinders_by_shell(body).into_iter();
+    let mut start = 0;
     // The outside first, then each cavity, whose faces already look into the hollow.
     for (number, faces) in std::iter::once(&body.faces)
         .chain(body.cavities.iter().map(|cavity| &cavity.faces))
@@ -572,7 +599,11 @@ fn add_body(
             key.clone().colon(number as u64)
         };
         let shell = id!(ShellId, "shell", shell_key.clone());
-        let lost = add_shell(ir, &shell_key, &shell, faces, paint, paints)?;
+        let on_shell = cylinders.next().unwrap_or_default();
+        let rounds = Rounds::of(faces, start, body.closed, &on_shell);
+        start += faces.len();
+        round += rounds.count;
+        let lost = add_shell(ir, &shell_key, &shell, faces, (paint, &mut *paints), rounds)?;
         dropped += lost;
         if number == 0 || lost < faces.len() {
             ir.geometry
@@ -597,7 +628,31 @@ fn add_body(
         visible: Some(!(body.hidden && body.cavities.iter().all(|cavity| cavity.hidden))),
         unstated: None,
     });
-    Ok(dropped)
+    Ok((dropped, round))
+}
+
+/// The cylinders on each shell of a body, the outside first.
+fn cylinders_by_shell(body: &dutchman_skp::Body) -> Vec<Vec<&dutchman_skp::Cylinder>> {
+    if body.cylinders.is_empty() {
+        return Vec::new();
+    }
+    // Where the faces of each shell start among all of the body.
+    let mut starts = vec![0];
+    let mut end = body.faces.len();
+    for cavity in &body.cavities {
+        starts.push(end);
+        end += cavity.faces.len();
+    }
+    let mut shells = vec![Vec::new(); starts.len()];
+    for cylinder in &body.cylinders {
+        let first = cylinder.faces.first();
+        let after = first.map_or(0, |&face| starts.partition_point(|&start| start <= face));
+        let shell = after.checked_sub(1).and_then(|at| shells.get_mut(at));
+        if let Some(on_shell) = shell {
+            on_shell.push(cylinder);
+        }
+    }
+    shells
 }
 
 /// Adds the faces of one shell, joined along their edges, and returns how many had no plane.
@@ -606,14 +661,25 @@ fn add_shell(
     key: &IdentityKey,
     shell: &ShellId,
     faces: &[dutchman_skp::Face],
-    paint: Option<Paint>,
-    paints: &mut BTreeSet<Paint>,
+    (paint, paints): (Option<Paint>, &mut BTreeSet<Paint>),
+    rounds: Rounds,
 ) -> Result<usize, Error> {
-    let mut shared = Shared::default();
+    let mut shared = Shared {
+        rounds,
+        ..Shared::default()
+    };
     let mut dropped = 0;
     for (index, face) in faces.iter().enumerate() {
         let face_key = key.clone().colon(index as u64);
-        if !add_face(ir, key, face_key.clone(), shell, face, &mut shared)? {
+        if shared.rounds.is_strip(index) {
+            let Some(round) = shared.rounds.take_face(index) else {
+                continue;
+            };
+            add_round_face(ir, key, face_key.clone(), shell, &round, &mut shared)?;
+            if let Some(color) = face.color.or(paint) {
+                paint_face(ir, face_key, color, paints);
+            }
+        } else if !add_face(ir, key, face_key.clone(), shell, face, &mut shared)? {
             dropped += 1;
         } else if let Some(color) = face.color.or(paint) {
             paint_face(ir, face_key, color, paints);
@@ -693,9 +759,58 @@ fn add_face(
         geometry: SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(plane)),
         source_object: None,
     });
+    let loops = std::iter::once(&face.outer).chain(&face.holes);
+    add_bounded(
+        ir,
+        body,
+        key,
+        (shell, surface, Sense::Forward),
+        loops,
+        shared,
+    )
+}
+
+/// Adds a face on a cylinder. Its surface is stated with the first face on it.
+fn add_round_face(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    key: IdentityKey,
+    shell: &ShellId,
+    round: &RoundFace,
+    shared: &mut Shared,
+) -> Result<(), Error> {
+    let named_after = body.clone().colon(round.named_after as u64);
+    let surface = id!(SurfaceId, "surface", named_after.clone());
+    if named_after == key {
+        ir.geometry.surfaces.push(Surface {
+            id: surface.clone(),
+            geometry: SurfaceGeometry::Solved(SolvedSurfaceGeometry::Cylinder(round.surface)),
+            source_object: None,
+        });
+    }
+    // The surface looks away from its axis.
+    let sense = if round.outward {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let outer = std::iter::once(&round.outer);
+    add_bounded(ir, body, key, (shell, surface, sense), outer, shared)?;
+    Ok(())
+}
+
+/// Adds a face with its loops, the outer one first, or returns false when that has no area.
+fn add_bounded<'a>(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    key: IdentityKey,
+    (shell, surface, sense): (&ShellId, SurfaceId, Sense),
+    outlines: impl Iterator<Item = &'a Vec<dutchman_skp::Point>>,
+    shared: &mut Shared,
+) -> Result<bool, Error> {
     let face_id = id!(FaceId, "face", key.clone());
-    let mut loops = Vec::with_capacity(face.holes.len() + 1);
-    for (index, points) in std::iter::once(&face.outer).chain(&face.holes).enumerate() {
+    let mut loops = Vec::new();
+    for (index, points) in outlines.enumerate() {
         let loop_key = key.clone().colon(index as u64);
         if let Some(added) = add_loop(ir, body, loop_key, &face_id, points, shared)? {
             loops.push(added);
@@ -709,7 +824,7 @@ fn add_face(
         id: face_id,
         shell: shell.clone(),
         surface,
-        sense: Sense::Forward,
+        sense,
         loops: FaceLoops::Classified {
             outer,
             inner: loops.collect(),
@@ -729,24 +844,36 @@ fn add_loop(
     points: &[dutchman_skp::Point],
     shared: &mut Shared,
 ) -> Result<Option<LoopId>, Error> {
-    let mut corners = Vec::with_capacity(points.len());
+    let mut corners: Vec<dutchman_skp::Point> = Vec::with_capacity(points.len());
     for &at in points {
-        let corner = (vertex(ir, body, at, shared)?, at);
-        if corners.last().map(|last: &(usize, _)| last.0) != Some(corner.0) {
-            corners.push(corner);
+        if corners.last().map(|&last| corner(last)) != Some(corner(at)) {
+            corners.push(at);
         }
     }
-    while corners.len() > 1 && corners.first().map(|c| c.0) == corners.last().map(|c| c.0) {
+    while corners.len() > 1
+        && corners.first().map(|&at| corner(at)) == corners.last().map(|&at| corner(at))
+    {
         corners.pop();
     }
     if corners.len() < 3 {
         return Ok(None);
     }
+    let spans = shared.rounds.spans(&corners);
+    let mut places = Vec::with_capacity(spans.len());
+    for span in &spans {
+        places.push(vertex(ir, body, span.start, shared)?);
+    }
     let loop_id = id!(LoopId, "loop", key.clone());
-    let mut ring = Vec::with_capacity(corners.len());
-    let next = corners.iter().cycle().skip(1);
-    for (index, (&start, &end)) in corners.iter().zip(next).enumerate() {
-        let edge = edge(ir, body, start, end, shared)?;
+    let mut ring = Vec::with_capacity(spans.len());
+    let next = places.iter().cycle().skip(1);
+    for (index, (span, (&start, &end))) in spans.iter().zip(places.iter().zip(next)).enumerate() {
+        let (edge, forward) = match span.arc {
+            Some((arc, forward)) => (arc_edge(ir, body, arc, shared)?, forward),
+            None => {
+                let edge = edge(ir, body, (start, span.start), (end, span.end), shared)?;
+                (edge, start < end)
+            }
+        };
         let coedge = id!(CoedgeId, "coedge", key.clone().colon(index as u64));
         if let Some(around) = shared.around.get_mut(edge) {
             around.push(ir.geometry.coedges.len());
@@ -756,7 +883,7 @@ fn add_loop(
             owner_loop: loop_id.clone(),
             edge: id!(EdgeId, "edge", body.clone().colon(edge as u64)),
             radial_next: coedge.clone(),
-            sense: if start.0 < end.0 {
+            sense: if forward {
                 Sense::Forward
             } else {
                 Sense::Reversed
@@ -781,9 +908,7 @@ fn vertex(
     shared: &mut Shared,
 ) -> Result<usize, Error> {
     let count = shared.vertices.len();
-    // Adding zero makes the two zeros one.
-    let bits = at.map(|value| (value + 0.0).to_bits());
-    let index = *shared.vertices.entry(bits).or_insert(count);
+    let index = *shared.vertices.entry(corner(at)).or_insert(count);
     if index == count {
         let key = body.clone().colon(index as u64);
         let position = FinitePoint3::new(point(at)).ok_or_else(|| geometry("no position"))?;
@@ -800,7 +925,7 @@ fn vertex(
     Ok(index)
 }
 
-/// The edge between two corners, running from the lower-numbered one.
+/// The straight edge between two corners, running from the lower-numbered one.
 fn edge(
     ir: &mut CadIr,
     body: &IdentityKey,
@@ -813,31 +938,69 @@ fn edge(
     } else {
         (end, start)
     };
-    let count = shared.edges.len();
+    let count = shared.around.len();
     let index = *shared.edges.entry((from.0, to.0)).or_insert(count);
     if index == count {
         shared.around.push(Vec::new());
         let along = minus(to.1, from.1);
         let length = along.norm();
         let unit = Vector3::new(along.x / length, along.y / length, along.z / length);
-        let key = body.clone().colon(index as u64);
-        let curve = id!(CurveId, "curve", key.clone());
         let line = LineCurve::try_new(point(from.1), unit).map_err(geometry)?;
-        ir.geometry.curves.push(Curve {
-            id: curve.clone(),
-            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Line(line)),
-            parameter_range: None,
-            source_object: None,
-        });
-        let corner = |at: usize| id!(VertexId, "vertex", body.clone().colon(at as u64));
-        ir.geometry.edges.push(Edge {
-            id: id!(EdgeId, "edge", key),
-            carrier: EdgeCarrier::new(Some(curve), Some([0.0, length])).map_err(geometry)?,
-            ends: Some(EdgeEnds::new(corner(from.0), corner(to.0))),
-            tolerance: None,
-        });
+        let line = SolvedCurveGeometry::Line(line);
+        add_edge(ir, body, index, (line, [0.0, length]), [from.0, to.0])?;
     }
     Ok(index)
+}
+
+/// The edge along an arc, running the way the arc does.
+fn arc_edge(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    number: usize,
+    shared: &mut Shared,
+) -> Result<usize, Error> {
+    if let Some(&index) = shared.arcs.get(&number) {
+        return Ok(index);
+    }
+    let arc = shared.rounds.arcs.get(number).copied();
+    let arc = arc.ok_or_else(|| geometry("an arc is missing"))?;
+    let [from, to] = arc.ends;
+    let ends = [
+        vertex(ir, body, from, shared)?,
+        vertex(ir, body, to, shared)?,
+    ];
+    let index = shared.around.len();
+    shared.arcs.insert(number, index);
+    shared.around.push(Vec::new());
+    let circle = SolvedCurveGeometry::Circle(arc.circle);
+    add_edge(ir, body, index, (circle, arc.range), ends)?;
+    Ok(index)
+}
+
+/// Adds edge number `index` with its curve, between two vertices.
+fn add_edge(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    index: usize,
+    (geometry_of, range): (SolvedCurveGeometry, [f64; 2]),
+    [from, to]: [usize; 2],
+) -> Result<(), Error> {
+    let key = body.clone().colon(index as u64);
+    let curve = id!(CurveId, "curve", key.clone());
+    ir.geometry.curves.push(Curve {
+        id: curve.clone(),
+        geometry: CurveGeometry::Solved(geometry_of),
+        parameter_range: None,
+        source_object: None,
+    });
+    let corner = |at: usize| id!(VertexId, "vertex", body.clone().colon(at as u64));
+    ir.geometry.edges.push(Edge {
+        id: id!(EdgeId, "edge", key),
+        carrier: EdgeCarrier::new(Some(curve), Some(range)).map_err(geometry)?,
+        ends: Some(EdgeEnds::new(corner(from), corner(to))),
+        tolerance: None,
+    });
+    Ok(())
 }
 
 /// The unit normal a loop winds counterclockwise about.
