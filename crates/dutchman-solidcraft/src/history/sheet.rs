@@ -8,6 +8,9 @@ use super::profile::profile;
 use super::sketch::{cross, dot, number, v3, Shape, P2, V3};
 use super::{name, Context};
 
+/// The K-factor of a sheet rule whose source gives none: SolidCraft's own default.
+const DEFAULT_K_FACTOR: f64 = 0.44;
+
 /// Adapt the typed CADIR sheet-metal operation to the existing, proven mappers.
 /// Native source labels alone never supply construction parameters.
 pub(super) fn typed(
@@ -72,7 +75,7 @@ pub(super) fn typed(
             }
             let position = match value.get("position").and_then(Value::as_str) {
                 Some("material_inside") => "inside",
-                Some("material_outside") => "outside",
+                Some("material_outside") => "material_outside",
                 Some("at_edge") => "at_edge",
                 Some("tangent_to_side") => "tangent_to_side",
                 _ => return Err("its flange bend position is not supported yet".into()),
@@ -217,6 +220,7 @@ pub(super) fn contour_flange(
     feature: &Value,
     definition: &Value,
     ctx: &mut Context,
+    preceding: &[Value],
 ) -> Result<Value, String> {
     let definition = definition
         .get("construction")
@@ -247,35 +251,21 @@ pub(super) fn contour_flange(
         .sketches
         .get(sketch_id)
         .ok_or("its sketch is not an earlier mapped sketch")?;
+    if definition.get("edges").is_some_and(|v| !v.is_null()) {
+        let sketch = sketch.clone();
+        return attached_contour(feature, definition, &sketch, entities, ctx, preceding);
+    }
     let chain = open_chain(sketch, entities)?;
 
     let extent = definition.get("extent").ok_or("its extent is not given")?;
-    let length = match extent.get("kind").and_then(Value::as_str) {
-        Some("one_sided") => {
-            let side = extent.get("side").ok_or("its extent is malformed")?;
-            if number(side.get("draft")).is_some_and(|draft| draft != 0.0) {
-                return Err("a drafted contour flange is not supported yet".to_owned());
-            }
-            match side.pointer("/termination/kind").and_then(Value::as_str) {
-                Some("blind") => number(side.pointer("/termination/length"))
-                    .filter(|length| *length != 0.0)
-                    .ok_or("its flange length is not given")?,
-                Some(other) => {
-                    return Err(format!(
-                        "a contour flange whose length ends {other} is not supported yet; \
-                         SolidCraft takes a distance"
-                    ))
-                }
-                None => return Err("its extent is malformed".to_owned()),
-            }
-        }
-        Some(other) => {
-            return Err(format!(
-                "a {other} contour flange is not supported yet; SolidCraft sweeps one distance on one side"
-            ))
-        }
-        None => return Err("its extent is malformed".to_owned()),
-    };
+    let (low, high) = travel(extent)?;
+    // SolidCraft measures a symmetric width from the sketch plane to each side.
+    let symmetric = extent.get("kind").and_then(Value::as_str) == Some("symmetric");
+    if symmetric && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("a symmetric contour flange is not supported yet for this SolidCraft version; choose SolidCraft 0.60.0 or newer".to_owned());
+    }
+    let low = if symmetric { 0.0 } else { low };
+    let length = high - low;
     let direction = v3(definition.get("direction")).ok_or("its travel direction is not given")?;
     let norm = dot(direction, direction).sqrt();
     if norm < 1e-9 {
@@ -286,7 +276,7 @@ pub(super) fn contour_flange(
         return Err("a contour flange oblique to its sketch is not supported yet".to_owned());
     }
     // The signed length runs from the profile plane along the stated direction.
-    let reverse = length * along < 0.0;
+    let reverse = !symmetric && length * along < 0.0;
     let flip = match definition.get("side").and_then(Value::as_str) {
         // SolidCraft puts the sheet to the right of the chain's travel by default.
         Some("right") => false,
@@ -306,7 +296,26 @@ pub(super) fn contour_flange(
         .filter(|r| *r >= 0.0)
         .ok_or("its inside bend radius is not given")?;
     let k_factor = number(definition.get("neutral_factor"));
-    let sketch = sketch.feature;
+    // SolidCraft sweeps two different widths only from one end, so such a flange starts from a
+    // copy of the profile on the plane where the width begins.
+    let copied = if low == 0.0 {
+        None
+    } else {
+        let origin = [0, 1, 2].map(|i| {
+            let at = |v: &V3| v.get(i).copied().unwrap_or(0.0);
+            at(&sketch.origin) + at(&direction) / norm * low
+        });
+        Some(profile_copy(sketch, origin, preceding)?)
+    };
+    let mut sketch = sketch.feature;
+    if let Some(mut copy) = copied {
+        sketch = ctx.id();
+        if let Some(fields) = copy.as_object_mut() {
+            fields.insert("id".to_owned(), json!(sketch));
+        }
+        ctx.extra.push(copy);
+        ctx.topological_replay_required = true;
+    }
     let rule = ctx.sheet_rule_of(thickness, Some(radius), k_factor);
     let id = ctx.id();
     ctx.builds = true;
@@ -327,14 +336,431 @@ pub(super) fn contour_flange(
         if reverse {
             fields.insert("reverse".to_owned(), Value::Bool(true));
         }
+        if symmetric {
+            fields.insert("symmetric".to_owned(), Value::Bool(true));
+        }
     }
     Ok(out)
+}
+
+/// Maps a contour flange attached to edges of the base sheet: one edge flange for each bend of
+/// its profile, on every picked edge at once. The first grows from the picked edges and each
+/// next one from the end of the flange before it.
+fn attached_contour(
+    feature: &Value,
+    definition: &Value,
+    sketch: &super::sketch::Mapped,
+    entities: &[Value],
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Value, String> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("a contour flange attached to an edge is not supported yet for this SolidCraft version; choose SolidCraft 0.60.0 or newer".to_owned());
+    }
+    let thickness = number(definition.get("thickness"))
+        .filter(|t| *t > 0.0)
+        .ok_or("its thickness is not given")?;
+    let radius = number(definition.get("inside_radius"))
+        .filter(|r| *r > 0.0)
+        .ok_or("its inside bend radius is not given")?;
+    let mut right = match definition.get("side").and_then(Value::as_str) {
+        Some("right") => true,
+        Some("left") => false,
+        _ => return Err("the side of its profile the sheet lies on is not given".to_owned()),
+    };
+    let base = base_edges(ctx, preceding, true).map_err(|why| {
+        why.replacen("an attached plate", "an attached contour flange", 1)
+            .replacen("an edge flange", "an attached contour flange", 1)
+    })?;
+    if (thickness - base.thickness).abs() > 1e-6 {
+        return Err(
+            "its thickness differs from the sheet it is attached to; this is not supported yet"
+                .to_owned(),
+        );
+    }
+    let selection = definition
+        .get("edges")
+        .ok_or("its edge selection is missing")?;
+    let picks = if selection.get("kind").and_then(Value::as_str) == Some("stored_edges") {
+        let state = stored_state(selection)?;
+        let selected = state
+            .get("edges")
+            .and_then(Value::as_array)
+            .ok_or("a flange needs one to four resolved input edges")?;
+        prove_picks(&state, selected, &base)?
+    } else {
+        let (state, selected) = selected_edges(feature, selection, ctx)?;
+        prove_picks(&ctx.whole(state), selected, &base)?
+    };
+    let first = picks
+        .first()
+        .ok_or("a flange needs one to four resolved input edges")?;
+    if picks
+        .iter()
+        .any(|pick| pick.face == 2 || pick.face != first.face)
+    {
+        return Err("a contour flange attached to edges of different faces, or to the end of a flange, is not supported yet".to_owned());
+    }
+    let along = difference(first.ends.1, first.ends.0);
+    let length = dot(along, along).sqrt();
+    if dot(along, sketch.normal).abs() < (1.0 - 1e-9) * length {
+        return Err("an attached contour flange whose profile is not square to its first edge is not supported yet".to_owned());
+    }
+
+    let mut corners = Vec::new();
+    for (index, (curve, _, from, to)) in walked_chain(sketch, entities)?.into_iter().enumerate() {
+        if curve.kind != "line" || !curve.pieces.is_empty() {
+            return Err(
+                "an attached contour flange whose profile has an arc is not supported yet"
+                    .to_owned(),
+            );
+        }
+        let at = |point: usize| {
+            sketch
+                .points
+                .get(point)
+                .map(|(_, at)| sketch.world(*at))
+                .ok_or("its profile uses a curve whose ends are not known")
+        };
+        if index == 0 {
+            corners.push(at(from)?);
+        }
+        corners.push(at(to)?);
+    }
+    let at_edge = |corner: Option<&V3>| {
+        corner.and_then(|corner| {
+            [first.ends.0, first.ends.1]
+                .into_iter()
+                .find(|end| near(*corner, *end))
+        })
+    };
+    let start = if let Some(end) = at_edge(corners.first()) {
+        end
+    } else if let Some(end) = at_edge(corners.last()) {
+        // The same sheet, walked away from the edge.
+        corners.reverse();
+        right = !right;
+        end
+    } else {
+        return Err("an attached contour flange whose profile doesn't start at an end of its first edge is not supported yet".to_owned());
+    };
+    // The section across the edge: outward from the sheet, and up from the picked face.
+    if dot(cross(first.outward, first.rise), sketch.normal) < 0.0 {
+        right = !right;
+    }
+    let section: Vec<P2> = corners
+        .iter()
+        .map(|corner| {
+            let from = difference(*corner, start);
+            [dot(from, first.outward), dot(from, first.rise)]
+        })
+        .collect();
+    let bends = section_bends(&section, right, thickness, radius)?;
+
+    // The comparison with the original decides whether the picked edges meet the same way.
+    ctx.topological_replay_required = true;
+    ctx.builds = true;
+    let title = name(feature).map(str::to_owned);
+    let mut out = Value::Null;
+    let count = bends.len();
+    for (index, bend) in bends.into_iter().enumerate() {
+        let id = ctx.id();
+        let title = title
+            .clone()
+            .unwrap_or_else(|| format!("ContourFlange{id}"));
+        let title = if index + 1 == count {
+            title
+        } else {
+            format!("{title} (bend {})", index + 1)
+        };
+        let [u, v] = bend.pick;
+        let edges: Vec<V3> = picks
+            .iter()
+            .map(|pick| {
+                let (out, up) = (scale(pick.outward, u), scale(pick.rise, v));
+                difference(pick.point, difference(scale(out, -1.0), up))
+            })
+            .collect();
+        let mut flange = json!({
+            "id": id,
+            "name": title,
+            "type": "sheet_flange",
+            "suppressed": false,
+            "edges": edges,
+            "height": format!("{} mm", super::helpers::clean(bend.height)),
+            "angle": format!("{} deg", super::helpers::clean(bend.angle.to_degrees())),
+            "radius": ctx.bound_parameter(feature, radius).unwrap_or_else(|| format!("{radius} mm")),
+            "position": bend.position,
+        });
+        if let (true, Some(fields)) = (bend.offset != 0.0, flange.as_object_mut()) {
+            fields.insert(
+                "offset".to_owned(),
+                json!(format!("{} mm", super::helpers::clean(bend.offset))),
+            );
+        }
+        if index + 1 == count {
+            out = flange;
+        } else {
+            ctx.extra.push(flange);
+        }
+    }
+    Ok(out)
+}
+
+/// One bend of an attached contour flange as SolidCraft's edge flange takes it.
+#[derive(Debug)]
+struct SectionBend {
+    /// A point of the edge it grows from, in the section, on the face inside the bend.
+    pick: P2,
+    angle: f64,
+    /// From where the outer faces meet to the end of the flange.
+    height: f64,
+    position: &'static str,
+    offset: f64,
+    /// The straight length after the bend.
+    flat: f64,
+    /// How much of the straight length before the edge the bend takes.
+    taken: f64,
+}
+
+/// The bends of a profile whose corners are `corners`, in the section across an edge at the
+/// origin of a sheet that lies at u < 0 and -`thickness` < v < 0. `right` puts the flange to
+/// the right of its profile.
+fn section_bends(
+    corners: &[P2],
+    mut right: bool,
+    thickness: f64,
+    radius: f64,
+) -> Result<Vec<SectionBend>, String> {
+    // Straight parts, with collinear lines as one.
+    let mut parts: Vec<(P2, P2, f64)> = Vec::new();
+    for pair in corners.windows(2) {
+        let [[u, v], to @ [next_u, next_v]] = *pair else {
+            continue;
+        };
+        let (du, dv) = (next_u - u, next_v - v);
+        let length = du.hypot(dv);
+        if !length.is_finite() || length < 1e-9 {
+            return Err("its profile has a line without a length".to_owned());
+        }
+        let direction = [du / length, dv / length];
+        match parts.last_mut() {
+            Some((end, [a, b], total))
+                if (*a * direction[0] + *b * direction[1]) > 0.0
+                    && (*a * direction[1] - *b * direction[0]).abs() < 1e-9 =>
+            {
+                *end = to;
+                *total += length;
+            }
+            _ => parts.push((to, direction, length)),
+        }
+    }
+    // The sheet before the next bend: its edge, the way it runs, and the way its face with the
+    // profile looks. `extension` is how far the profile runs straight on past the edge.
+    let mut edge = [0.0, 0.0];
+    let mut ahead = [1.0, 0.0];
+    let mut up = [0.0, 1.0];
+    let mut extension = 0.0;
+    let mut parts = parts.into_iter().peekable();
+    if let Some((_, [u, v], length)) = parts.peek() {
+        if *u > 0.0 && v.abs() < 1e-9 && right {
+            extension = *length;
+            parts.next();
+        }
+    }
+    if parts.peek().is_none() {
+        return Err("an attached contour flange that only extends its sheet, without a bend, is not supported yet".to_owned());
+    }
+    let mut bends: Vec<SectionBend> = Vec::new();
+    for (end, direction, length) in parts {
+        let flat = |a: P2, b: P2| {
+            let ([au, av], [bu, bv]) = (a, b);
+            au * bu + av * bv
+        };
+        let mut bend = section_bend(
+            [flat(direction, ahead), flat(direction, up)],
+            length,
+            extension,
+            right,
+            thickness,
+            radius,
+        )?;
+        let room = bends.last().map_or(f64::INFINITY, |last| last.flat);
+        if bend.flat < -1e-6 || bend.taken > room + 1e-6 {
+            return Err("a line of its profile is too short for the bends at its ends; this is not supported yet".to_owned());
+        }
+        let [_, below] = bend.pick;
+        bend.pick = [edge[0] + below * up[0], edge[1] + below * up[1]];
+        bends.push(bend);
+        let [u, v] = direction;
+        // Away from the material.
+        up = if right { [-v, u] } else { [v, -u] };
+        edge = end;
+        ahead = direction;
+        extension = 0.0;
+        right = true;
+    }
+    Ok(bends)
+}
+
+/// The bend from a sheet at u < 0 and -`thickness` < v < 0 into a flange whose profile runs
+/// `length` along `direction` from (`extension`, 0), with its material on the `right` or left.
+fn section_bend(
+    direction: P2,
+    length: f64,
+    extension: f64,
+    right: bool,
+    thickness: f64,
+    radius: f64,
+) -> Result<SectionBend, String> {
+    let [cos, sin] = direction;
+    let angle = sin.abs().atan2(cos);
+    if angle < 1e-6 || angle > std::f64::consts::PI - 1e-6 {
+        return Err(
+            "an attached contour flange that runs flat on or against its sheet is not supported yet"
+                .to_owned(),
+        );
+    }
+    // Turned down is turned up seen from the other face, where left and right change places.
+    let rising = sin > 0.0;
+    let (sin, right) = (sin.abs(), right == rising);
+    let start = [extension, if rising { 0.0 } else { -thickness }];
+    // The profile is the inner face of a flange that lies to its right, else the outer one.
+    let [u, v] = start;
+    let (inner, outer) = if right {
+        (start, [u + thickness * sin, v - thickness * cos])
+    } else {
+        ([u - thickness * sin, v + thickness * cos], start)
+    };
+    // How far along the flange its face meets the sheet's face at height `level`, and where.
+    let meets = |[u, v]: P2, level: f64| {
+        let run = (level - v) / sin;
+        (run, u + run * cos)
+    };
+    let (inner_run, inner_at) = meets(inner, 0.0);
+    let (outer_run, outer_at) = meets(outer, -thickness);
+    let height = length - outer_run;
+    let setback = radius * (angle / 2.0).tan();
+    if !height.is_finite() || !setback.is_finite() || height <= 0.0 {
+        return Err("a line of its profile is too short for the bends at its ends; this is not supported yet".to_owned());
+    }
+    let (position, offset) = if outer_at.abs() < 1e-7 {
+        ("inside", 0.0)
+    } else if inner_at.abs() < 1e-7 {
+        ("material_outside", 0.0)
+    } else {
+        ("inside", outer_at)
+    };
+    Ok(SectionBend {
+        pick: [0.0, if rising { 0.0 } else { -thickness }],
+        angle,
+        height,
+        position,
+        offset,
+        flat: length - inner_run - setback,
+        taken: setback - inner_at,
+    })
+}
+
+/// Where a contour flange begins and ends along its travel direction, in mm from the plane of
+/// its profile. A single blind length may be negative.
+fn travel(extent: &Value) -> Result<(f64, f64), String> {
+    let blind = |side: &str| -> Result<f64, String> {
+        let side = extent.get(side).ok_or("its extent is malformed")?;
+        if number(side.get("draft")).is_some_and(|draft| draft != 0.0) {
+            return Err("a drafted contour flange is not supported yet".to_owned());
+        }
+        match side.pointer("/termination/kind").and_then(Value::as_str) {
+            Some("blind") => number(side.pointer("/termination/length"))
+                .filter(|length| length.is_finite() && *length != 0.0)
+                .ok_or_else(|| "its flange length is not given".to_owned()),
+            Some(other) => Err(format!(
+                "a contour flange whose length ends {other} is not supported yet; \
+                 SolidCraft takes a distance"
+            )),
+            None => Err("its extent is malformed".to_owned()),
+        }
+    };
+    let (low, high) = match extent.get("kind").and_then(Value::as_str) {
+        Some("one_sided") => return Ok((0.0, blind("side")?)),
+        Some("symmetric") => {
+            let total = blind("side")?;
+            (-total / 2.0, total / 2.0)
+        }
+        Some("two_sided") => (-blind("second")?, blind("first")?),
+        Some(other) => {
+            return Err(format!(
+                "a {other} contour flange is not supported yet; SolidCraft sweeps one distance on one side"
+            ))
+        }
+        None => return Err("its extent is malformed".to_owned()),
+    };
+    if high <= low {
+        return Err("its flange length is not given".to_owned());
+    }
+    Ok((low, high))
+}
+
+/// A copy of the written profile `sketch` on the parallel plane through `origin`: the same
+/// curves under the same ids, at their solved positions. The caller gives it an id.
+fn profile_copy(
+    sketch: &super::sketch::Mapped,
+    origin: V3,
+    preceding: &[Value],
+) -> Result<Value, String> {
+    let missing = "its profile sketch is not written yet, so it can't be copied";
+    let mut copy = preceding
+        .iter()
+        .find(|f| f.get("id").and_then(Value::as_u64) == Some(sketch.feature))
+        .cloned()
+        .ok_or(missing)?;
+    let name = copy
+        .get("name")
+        .and_then(Value::as_str)
+        .map_or_else(|| "Profile".to_owned(), str::to_owned);
+    let fields = copy.as_object_mut().ok_or(missing)?;
+    fields.insert("name".to_owned(), json!(format!("{name} (far side)")));
+    fields.insert(
+        "plane".to_owned(),
+        json!({"type": "custom", "plane": {
+            "origin": origin, "x_dir": sketch.x_dir, "y_dir": sketch.y_dir}}),
+    );
+    let drawn = fields
+        .get("sketch")
+        .and_then(Value::as_object)
+        .ok_or(missing)?;
+    let kept = json!({
+        "points": drawn.get("points").ok_or(missing)?,
+        "curves": drawn.get("curves").ok_or(missing)?,
+        "constraints": [],
+    });
+    fields.insert("sketch".to_owned(), kept);
+    Ok(copy)
 }
 
 /// The SolidCraft curve ids of `entities` as one open chain of lines and arcs, each curve
 /// reaching the next, in the order the source lists them (so the first curve is where the
 /// chain's travel starts, which SolidCraft follows and the sheet's side is judged against).
 fn open_chain(sketch: &super::sketch::Mapped, entities: &[Value]) -> Result<Vec<String>, String> {
+    let mut ids = Vec::new();
+    for (curve, forward, ..) in walked_chain(sketch, entities)? {
+        let mut each = curve.ids();
+        if !forward {
+            each.reverse();
+        }
+        ids.extend(each);
+    }
+    Ok(ids)
+}
+
+/// A curve of a chain, whether the chain runs along it, and the points it enters and leaves by.
+type Walked<'a> = (&'a super::sketch::Curve, bool, usize, usize);
+
+/// The curves of `entities` as one open chain, in the order the source lists them.
+fn walked_chain<'a>(
+    sketch: &'a super::sketch::Mapped,
+    entities: &[Value],
+) -> Result<Vec<Walked<'a>>, String> {
     // Each source curve occurs once. Bound allocation by the already mapped sketch,
     // including for a hostile selection that repeats a curve many times.
     if entities.len() > sketch.shapes.len() {
@@ -415,20 +841,252 @@ fn open_chain(sketch: &super::sketch::Mapped, entities: &[Value]) -> Result<Vec<
             return Err("a contour flange along a closed profile is not supported yet".to_owned());
         }
     }
-    let mut ids = Vec::new();
-    for ((curve, ..), forward) in curves.iter().zip(forward) {
-        let mut each = curve.ids();
-        if !forward {
-            each.reverse();
-        }
-        ids.extend(each);
-    }
-    Ok(ids)
+    Ok(curves
+        .iter()
+        .zip(forward)
+        .map(|(&(curve, start, end), forward)| {
+            if forward {
+                (curve, forward, start, end)
+            } else {
+                (curve, forward, end, start)
+            }
+        })
+        .collect())
 }
 
-/// A flange on a proven perimeter edge of the sole, unchanged rectangular base sheet, or of a
-/// FreeCAD pad that is such a sheet. Selection reads only this feature's input state; the final
-/// B-rep is never consulted.
+/// A fold of the flat base sheet along a sketch line, as SolidCraft's `sheet.fold`.
+///
+/// CADIR states the direction and the stationary side from the face that holds the line, so
+/// that face is proved first: the line must lie on one of the two faces of the base sheet.
+pub(super) fn fold(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Value, String> {
+    const TOL: f64 = 1e-6;
+    if !crate::VersionGate::SheetFold.supported(ctx.target_version) {
+        return Err(
+            "a sheet fold needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable"
+                .to_owned(),
+        );
+    }
+    let mut solids = preceding
+        .iter()
+        .filter(|f| f.get("type").and_then(Value::as_str) != Some("sketch"));
+    let base = solids
+        .next()
+        .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))
+        .ok_or("a fold of a body that is not a base sheet is not supported yet")?;
+    if solids.next().is_some() {
+        return Err(
+            "a fold of a base sheet that earlier features changed is not supported yet".to_owned(),
+        );
+    }
+    let plate = ctx
+        .sketches
+        .values()
+        .find(|sketch| Some(sketch.feature) == base.get("sketch").and_then(Value::as_u64))
+        .ok_or("its base sheet's sketch is not known")?;
+    let rule = base
+        .get("rule")
+        .and_then(Value::as_str)
+        .and_then(|name| ctx.sheet_rules.iter().find(|known| known.name == name))
+        .ok_or("its base sheet's rule is not known")?;
+    let thickness = rule.thickness;
+    if number(definition.get("thickness")).is_some_and(|t| (t - thickness).abs() > TOL) {
+        return Err(
+            "its fold rule thickness differs from the base sheet; this is not supported yet"
+                .to_owned(),
+        );
+    }
+    // SolidCraft's default K-factor is what `rule` writes where the source gives none.
+    if number(definition.get("neutral_factor"))
+        .is_some_and(|k| (k - rule.k_factor.unwrap_or(0.44)).abs() > TOL)
+    {
+        return Err(
+            "its fold rule K-factor differs from the base sheet; this is not supported yet"
+                .to_owned(),
+        );
+    }
+    // The way the base sheet grows from its sketch, which SolidCraft folds toward.
+    let growth = if base.get("flip").and_then(Value::as_bool) == Some(true) {
+        scale(plate.normal, -1.0)
+    } else {
+        plate.normal
+    };
+
+    let sketch = definition
+        .pointer("/line/sketch")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.sketches.get(id))
+        .ok_or("its sketch is not an earlier mapped sketch")?;
+    let curve = definition
+        .pointer("/line/entity")
+        .and_then(Value::as_str)
+        .and_then(|id| sketch.curve(id))
+        .filter(|curve| curve.kind == "line" && curve.pieces.is_empty())
+        .ok_or("its fold line is not one whole line of its sketch")?;
+    let end = |index: Option<usize>| {
+        index
+            .and_then(|index| sketch.points.get(index))
+            .map(|(_, at)| sketch.world(*at))
+            .ok_or("its fold line's ends are not known")
+    };
+    let (a, b) = (end(curve.start)?, end(curve.end)?);
+    let height = |p: V3| dot(difference(p, plate.origin), growth);
+    let (ha, hb) = (height(a), height(b));
+    // The outward normal of the face that holds the line.
+    let outward = if ha.abs() < TOL && hb.abs() < TOL {
+        scale(growth, -1.0)
+    } else if (ha - thickness).abs() < TOL && (hb - thickness).abs() < TOL {
+        growth
+    } else {
+        return Err("its fold line lies on neither face of the base sheet".to_owned());
+    };
+    let line = difference(b, a);
+    if dot(line, line) < TOL * TOL {
+        return Err("its fold line has no length".to_owned());
+    }
+    // An inner face turns toward the side it faces.
+    let toward = match definition.get("line_face").and_then(Value::as_str) {
+        Some("inner") => outward,
+        Some("outer") => scale(outward, -1.0),
+        _ => return Err("the face of the sheet that holds its line is not given".to_owned()),
+    };
+    // CADIR's left is d x m; SolidCraft's is the growth direction x d.
+    let left = cross(line, outward);
+    let fixed = match definition.get("fixed_side").and_then(Value::as_str) {
+        Some("left") => left,
+        Some("right") => scale(left, -1.0),
+        _ => return Err("the side of its line that stays put is not given".to_owned()),
+    };
+    let stays = if dot(fixed, cross(growth, line)) > 0.0 {
+        "left"
+    } else {
+        "right"
+    };
+    let position = match definition.get("zone").and_then(Value::as_str) {
+        Some("moving_side") => "start",
+        Some("centered") => "centerline",
+        Some("fixed_side") => "end",
+        _ => return Err("where its bend lies against the line is not given".to_owned()),
+    };
+    let angle = number(definition.get("angle"))
+        .filter(|v| *v > 0.0 && *v < std::f64::consts::PI)
+        .ok_or("a fold angle outside zero to 180 degrees is not supported yet")?;
+    let stated = number(definition.get("radius")).ok_or("its fold radius is not given")?;
+    let outside = match definition.get("radius_side").and_then(Value::as_str) {
+        Some("inside") => false,
+        Some("outside") => true,
+        _ => return Err("the side its fold radius is measured on is not given".to_owned()),
+    };
+    let radius = if outside { stated - thickness } else { stated };
+    if radius <= 0.0 {
+        return Err("a fold with a sharp inside corner is not supported yet".to_owned());
+    }
+    let (sketch, curve) = (sketch.feature, curve.id.clone());
+    // A parameter states the radius as the source measures it, so only an inside one binds.
+    let radius = (!outside)
+        .then(|| ctx.bound_parameter(feature, radius))
+        .flatten()
+        .unwrap_or_else(|| format!("{radius} mm"));
+    let angle = ctx
+        .bound_parameter(feature, angle)
+        .unwrap_or_else(|| format!("{} deg", angle.to_degrees()));
+    let id = ctx.id();
+    let mut out = json!({
+        "id": id,
+        "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Fold{id}")),
+        "type": "sheet_fold", "suppressed": false,
+        "sketch": sketch, "curve": curve, "a": a, "b": b,
+        "angle": angle, "radius": radius, "position": position, "stays": stays,
+    });
+    if let (true, Some(fields)) = (dot(toward, growth) < 0.0, out.as_object_mut()) {
+        fields.insert("flip".to_owned(), Value::Bool(true));
+    }
+    Ok(out)
+}
+
+/// SolidCraft's name for where a flange stands on its edge. With inside radius r, thickness t and
+/// bend angle a, the bend starts this far outside the edge:
+///
+/// | `bend_position` | At the edge | SolidCraft | Bend start |
+/// |---|---|---|---|
+/// | `inside` | outer faces meet | `inside` | -(r + t) tan(a/2) |
+/// | `material_outside` | inner faces meet | `material_outside` | -r tan(a/2) |
+/// | `at_edge` | bend starts | `outside` | 0 |
+///
+/// A target without `material_outside` has no equal among the other two: a bend with a radius
+/// would need an offset, and what SolidCraft measures its flange offset from is not proven. Only a
+/// sharp bend makes `material_outside` and `at_edge` one place, and those are refused earlier.
+fn solidcraft_position(
+    position: Option<&str>,
+    target: crate::SolidCraftVersion,
+) -> Result<&'static str, String> {
+    match position {
+        Some("inside") => Ok("inside"),
+        Some("at_edge") => Ok("outside"),
+        Some("material_outside") => {
+            if crate::VersionGate::FlangeMaterialOutside.supported(target) {
+                Ok("material_outside")
+            } else {
+                Err("a flange with its material outside the edge needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned())
+            }
+        }
+        _ => Err("this flange bend position is not supported yet".to_owned()),
+    }
+}
+
+/// The selection kind of a flange whose edge was not read from the source.
+pub(super) const UNSTATED_EDGE: &str = "unread";
+/// What such a flange's refusals start with. The source may well state the edge.
+pub(super) const UNREAD_EDGE: &str = "its edge was not read from the file";
+/// An edge of the rebuilt base sheet tried for such a flange. Only [`edge_candidates`]
+/// writes it.
+const BASE_EDGE: &str = "rebuilt_base_edge";
+
+/// Every way a flange with an unread edge could stand on the base sheet: along each edge
+/// of its two faces, with each bend position when that is unstated too. Nothing here chooses
+/// among them; the inference measures each.
+pub(super) fn edge_candidates(
+    definition: &Value,
+    ctx: &Context,
+    preceding: &[Value],
+) -> Result<Vec<Value>, String> {
+    let base = base_edges(ctx, preceding, false)?;
+    let positions = match definition.get("bend_position") {
+        Some(position) if !position.is_null() => vec![position.clone()],
+        // A target that can't place the material outside the edge isn't tried with it.
+        _ => ["inside", "at_edge", "material_outside"]
+            .into_iter()
+            .filter(|position| solidcraft_position(Some(position), ctx.target_version).is_ok())
+            .map(|position| json!(position))
+            .collect(),
+    };
+    let mut candidates = Vec::new();
+    for index in 0..2 * base.perimeter {
+        for position in &positions {
+            let mut candidate = definition.clone();
+            let fields = candidate
+                .as_object_mut()
+                .ok_or("its flange construction is malformed")?;
+            fields.insert("edges".into(), json!({"kind": BASE_EDGE, "value": index}));
+            fields.insert("bend_position".into(), position.clone());
+            // An unstated width is tried as the whole edge; a narrower one won't match.
+            fields
+                .entry("width")
+                .or_insert_with(|| json!({"kind": "full_edge"}));
+            candidates.push(candidate);
+        }
+    }
+    Ok(candidates)
+}
+
+/// A flange on a proven perimeter edge of the sole rectangular base sheet, or of a FreeCAD pad
+/// that is such a sheet, or on the free end of a right-angle flange already on it. Only earlier
+/// flanges and blends may have changed the sheet. Selection reads only this feature's input
+/// state, or is a candidate the inference measures. The final B-rep is never consulted.
 pub(super) fn edge_flange(
     feature: &Value,
     definition: &Value,
@@ -586,18 +1244,42 @@ fn wall(
     let selection = definition
         .get("edges")
         .ok_or("its edge selection is missing")?;
-    let (state, selected) = selected_edges(feature, selection, ctx)?;
+    let stored = (selection.get("kind").and_then(Value::as_str) == Some("stored_edges"))
+        .then(|| stored_state(selection))
+        .transpose()?;
+    let (input, candidate) = match (&stored, selection.get("kind").and_then(Value::as_str)) {
+        (Some(state), _) => (
+            Some((
+                state,
+                state
+                    .get("edges")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .ok_or("a flange needs one to four resolved input edges")?,
+            )),
+            None,
+        ),
+        // Only the inference picks an edge for such a flange.
+        (None, Some(UNSTATED_EDGE)) => return Err(UNREAD_EDGE.to_owned()),
+        (None, Some(BASE_EDGE)) => (
+            None,
+            selection
+                .get("value")
+                .and_then(Value::as_u64)
+                .and_then(|index| usize::try_from(index).ok()),
+        ),
+        _ => (Some(selected_edges(feature, selection, ctx)?), None),
+    };
+    if definition.get("height").is_none_or(Value::is_null) {
+        return Err("its flange height is not given".to_owned());
+    }
     if definition.pointer("/height/kind").and_then(Value::as_str) != Some("distance") {
         return Err("a flange height ending at an object is not supported yet".to_owned());
     }
-    // SolidCraft 0.60 is the oldest release these settings were measured on.
-    let measured = ctx.target_version >= crate::SolidCraftVersion::V0_60_0;
     let inner = match definition.get("height_datum").and_then(Value::as_str) {
         Some("outer_faces") => false,
-        Some("inner_faces") if measured => true,
-        Some(_) => {
-            return Err("a flange height measured from inner faces is not supported yet".to_owned())
-        }
+        Some("inner_faces") => true,
+        Some(_) => return Err("its flange height datum is not supported yet".to_owned()),
         None => {
             return Err(
                 "the source doesn't state where its flange height is measured from; this is not supported yet"
@@ -625,24 +1307,18 @@ fn wall(
     let angle = number(definition.get("angle"))
         .filter(|v| *v > 0.0 && *v < std::f64::consts::PI)
         .ok_or("a flange angle outside zero to 180 degrees is not supported yet")?;
-    let right = std::f64::consts::FRAC_PI_2;
-    let position = match definition.get("bend_position").and_then(Value::as_str) {
-        Some("inside") => "inside",
-        // The inner faces meet at the edge.
-        Some("outside") if pad => "material_outside",
-        Some("outside") => "outside",
-        // The bend starts at the edge.
-        Some("at_edge") if measured => "outside",
-        // Below 90 degrees the source does not state where a tangent bend lies.
-        Some("tangent_to_side") if measured && angle >= right - 1e-9 => "tangent",
-        _ => return Err("this flange bend position is not supported yet".to_owned()),
-    };
     let radius = number(definition.get("bend_radius"))
         .filter(|v| *v >= 0.0)
         .ok_or("its flange bend radius is not given")?;
     if radius == 0.0 {
         return Err("its flange has a sharp bend (radius 0); this is not supported yet".to_owned());
     }
+    let position = match definition.get("bend_position").and_then(Value::as_str) {
+        // A tangent bend was measured only for a wall on a pad, and below 90 degrees the source
+        // does not state where it lies.
+        Some("tangent_to_side") if pad && angle >= std::f64::consts::FRAC_PI_2 - 1e-9 => "tangent",
+        position => solidcraft_position(position, ctx.target_version)?,
+    };
     let base = base_edges(ctx, preceding, false)?;
     if number(definition.get("thickness")).is_some_and(|t| (t - base.thickness).abs() > 1e-6) {
         return Err(
@@ -656,27 +1332,63 @@ fn wall(
     }) {
         return Err("its flange rule K-factor differs from the base sheet's; this is not supported yet: SolidCraft's edge flange has no K-factor of its own".into());
     }
-    let picks = prove_picks(state, selected, &base)?;
+    // SolidCraft measures from where the outer faces meet. Along the flange that is
+    // thickness * tan(angle / 2) before the inner faces meet.
+    let outer_height = if inner {
+        height + base.thickness * (angle / 2.0).tan()
+    } else {
+        height
+    };
+    if !outer_height.is_finite() {
+        return Err("its flange height is not given".to_owned());
+    }
     let miter = definition.get("miter_gap").is_some();
+    let (picks, points) = match (input, candidate) {
+        (Some((state, selected)), _) => {
+            let picks = prove_picks(&ctx.whole(state), selected, &base)?;
+            let points: Vec<V3> = picks.iter().map(|pick| pick.point).collect();
+            (picks, points)
+        }
+        (None, index) => {
+            let (a, b) = index
+                .filter(|&index| index < 2 * base.perimeter)
+                .and_then(|index| base.edges.get(index))
+                .ok_or("its candidate edge is not on the base sheet")?;
+            let mut middle = *a;
+            for (middle, end) in middle.iter_mut().zip(b) {
+                *middle = (*middle + end) / 2.0;
+            }
+            (Vec::new(), vec![middle])
+        }
+    };
     if pad || miter {
         check_corners(&picks, miter && pad, angle, position)?;
+    }
+    if stored.is_some() {
+        ctx.topological_replay_required = true;
     }
     let length = |value: f64| {
         ctx.bound_parameter(feature, value)
             .unwrap_or_else(|| format!("{value} mm"))
     };
+    // The wall on a pad names the inner faces itself, so it keeps the source's parameter. Any
+    // other height from the inner faces is not the value of that parameter any more.
+    let written_height = if inner && !pad {
+        format!("{} mm", super::helpers::clean(outer_height))
+    } else {
+        length(height)
+    };
     let mut out = json!({
         "id": 0,
         "name": name(feature),
         "type": "sheet_flange", "suppressed": false,
-        "edges": picks.iter().map(|pick| pick.point).collect::<Vec<_>>(),
-        "height": length(height),
+        "edges": points, "height": written_height,
         "angle": ctx.bound_parameter(feature, angle).unwrap_or_else(|| format!("{} deg", angle.to_degrees())),
         "radius": length(radius), "position": position,
     });
     let relief = definition.get("relief");
     if let Some(fields) = out.as_object_mut() {
-        if inner {
+        if inner && pad {
             fields.insert("height_from".to_owned(), json!("inner"));
         }
         if let Some((start, end)) = setbacks_along(setbacks, &picks, relief, &base)? {
@@ -702,6 +1414,15 @@ fn wall(
         );
     }
     let id = ctx.id();
+    ctx.sheet_flanges.insert(
+        id,
+        FlangeSize {
+            height: outer_height,
+            angle,
+            radius,
+            outside: position == "outside",
+        },
+    );
     if let Some(fields) = out.as_object_mut() {
         fields.insert("id".to_owned(), json!(id));
         if name(feature).is_none() {
@@ -792,6 +1513,39 @@ fn setbacks_along(
     }))
 }
 
+/// An input state of only the straight edges whose end points the source stores with the
+/// selection. The same proof as for a full input state then finds each on the rebuilt sheet.
+fn stored_state(selection: &Value) -> Result<Value, String> {
+    let rows = selection
+        .get("value")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty() && rows.len() <= 4)
+        .ok_or("a flange needs one to four resolved input edges")?;
+    let mut edges = Vec::new();
+    let mut geometry = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let start = v3(row.get("start")).ok_or("its input edge start vertex is missing")?;
+        let end = v3(row.get("end")).ok_or("its input edge end vertex is missing")?;
+        let along = difference(end, start);
+        let length = dot(along, along).sqrt();
+        if !length.is_finite() || length < 1e-6 {
+            return Err("its stored input edge has no length".to_owned());
+        }
+        let middle = [0, 1, 2].map(|i| {
+            let at = |v: &V3| v.get(i).copied().unwrap_or(0.0);
+            f64::midpoint(at(&start), at(&end))
+        });
+        let vector = |[x, y, z]: V3| json!({"x": x, "y": y, "z": z});
+        let id = format!("stored edge {index}");
+        geometry.push(
+            json!({"edge": id, "interior": vector(middle), "start": vector(start),
+            "end": vector(end), "tangent": vector(scale(along, 1.0 / length))}),
+        );
+        edges.push(json!(id));
+    }
+    Ok(json!({"edges": edges, "edge_geometry": geometry}))
+}
+
 /// One proven input edge of the rebuilt body: a base-sheet perimeter edge or the
 /// tip of an earlier edge flange.
 struct Pick {
@@ -809,13 +1563,30 @@ struct Pick {
     face: i32,
 }
 
-/// The tip of an earlier edge flange: the far edge a next flange may attach to.
+/// The dimensions of an edge flange already written, in mm and radians. Its SolidCraft feature
+/// can hold parameter names instead.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FlangeSize {
+    height: f64,
+    angle: f64,
+    radius: f64,
+    /// Whether its bend starts at the picked edge instead of ending flush with it.
+    outside: bool,
+}
+
+/// An edge a flange can grow from: one of a face of the base sheet, or of the free end (tip) of
+/// an earlier edge flange.
+#[derive(Clone, Copy, Debug)]
 struct Tip {
-    /// The tip edge's end points.
+    /// The edge's end points.
     a: V3,
     b: V3,
-    /// The direction a flange attached here rises: the earlier flange's outward.
+    /// The direction a flange attached here rises.
     rise: V3,
+    /// The direction out of the sheet across the edge.
+    outward: V3,
+    /// Which flange wall it ends, counted from 1; 0 for the base sheet.
+    wall: usize,
 }
 
 /// The input topology row and the selected edge ids of a historical selection.
@@ -926,6 +1697,12 @@ fn prove_picks(state: &Value, selected: &[Value], base: &Base) -> Result<Vec<Pic
                     )
                 }
             };
+        if index < 2 * base.perimeter && base.flanged.contains(&(index % base.perimeter.max(1))) {
+            return Err(
+                "its input edge is on a side of the sheet that already has a flange; this is not supported yet"
+                    .to_owned(),
+            );
+        }
         // The base's thickness edges join its two faces and cannot grow a flange.
         if ((2 * base.perimeter)..(3 * base.perimeter)).contains(&index) || taken.contains(&index) {
             return Err("its input edges repeat a pick or select a thickness edge".to_owned());
@@ -980,10 +1757,46 @@ struct Base {
     modified: bool,
     /// The tips of earlier edge flanges, where a further flange may attach.
     tips: Vec<Tip>,
+    /// The sides of the base sheet an earlier edge flange grew from.
+    flanged: Vec<usize>,
+}
+
+impl Base {
+    /// The one edge of the base's two faces through `point`, as an edge to grow a flange from.
+    fn face_edge(&self, point: V3) -> Option<(usize, Tip)> {
+        let mut found = self
+            .edges
+            .iter()
+            .take(2 * self.perimeter)
+            .enumerate()
+            .filter(|(_, (a, b))| on_segment(point, *a, *b));
+        let (index, (a, b)) = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        let side = index % self.perimeter.max(1);
+        let rise = if index >= self.perimeter {
+            self.growth
+        } else {
+            scale(self.growth, -1.0)
+        };
+        Some((
+            side,
+            Tip {
+                a: *a,
+                b: *b,
+                rise,
+                outward: self.outward.get(side).copied()?,
+                wall: 0,
+            },
+        ))
+    }
 }
 
 /// Enumerates the pre-feature body edges from the mapped base sketch.
-/// Refuse other histories rather than assume their final edges survived earlier operations.
+/// Refuse other histories rather than assume their final edges survived earlier operations. An
+/// edge flange allows earlier edge flanges and blends (a broken corner): they only shorten the
+/// edges they leave, which the input edge's own ends show.
 fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base, String> {
     let mut solids = preceding
         .iter()
@@ -992,8 +1805,14 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         .next()
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))
         .ok_or("an edge flange on a body that is not a base sheet is not supported yet")?;
+    let changed = solids.clone().any(|f| {
+        !matches!(
+            f.get("type").and_then(Value::as_str),
+            Some("sheet_flange" | "fillet" | "chamfer")
+        )
+    });
     let modified = solids.next().is_some();
-    if !attached && modified {
+    if !attached && changed {
         return Err(
             "an edge flange on a base sheet that earlier features changed is not supported yet"
                 .to_owned(),
@@ -1069,8 +1888,7 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
     }
     let [nx, ny, nz] = sketch.normal;
     let growth = [sign * nx, sign * ny, sign * nz];
-    let tips = tip_edges(preceding, &edges, &outward, perimeter, growth, thickness);
-    Ok(Base {
+    let mut base = Base {
         edges,
         thickness,
         k_factor: rule.k_factor.unwrap_or(DEFAULT_K_FACTOR),
@@ -1079,67 +1897,221 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         perimeter,
         outward,
         modified,
-        tips,
-    })
+        tips: Vec::new(),
+        flanged: Vec::new(),
+    };
+    let (tips, flanged) = tip_edges(ctx, preceding, &base, attached);
+    base.tips = tips;
+    base.flanged = flanged;
+    Ok(base)
 }
 
-/// The far edges of the edge flanges earlier mapped features built: a next flange
-/// may attach to one of these tips when the source history stacks flanges.
+/// Whether the source of the history under way is a Creo file.
+pub(super) fn from_creo(ctx: &Context) -> bool {
+    ctx.source
+        .and_then(|model| model.ir.source.as_ref())
+        .is_some_and(|source| source.format() == "creo")
+}
+
+/// Which side of its sketch a Creo flat sheet that states none lies on, read from the saved
+/// body: `Some(true)` is against the sketch's normal. The sheet must be the first shape, and
+/// the sole saved solid must hold, within the profile's extent, a flat face on the sketch
+/// plane and one a thickness from it, both facing out of the same slab. `None` when the
+/// faces show neither side or both, or anything needed is missing.
+pub(super) fn side_from_body(ctx: &Context, preceding: &[Value], wall: &Value) -> Option<bool> {
+    if !from_creo(ctx) || !preceding.iter().all(super::keeps_bodies) {
+        return None;
+    }
+    let [body] = ctx.arena("bodies") else {
+        return None;
+    };
+    if body.get("kind").and_then(Value::as_str) != Some("solid")
+        || body.get("transform").is_some_and(|t| !t.is_null())
+    {
+        return None;
+    }
+    let sketch_id = wall.get("sketch").and_then(Value::as_u64)?;
+    let sketch = ctx
+        .sketches
+        .values()
+        .find(|sketch| sketch.feature == sketch_id)?;
+    let curves = preceding
+        .iter()
+        .find(|f| f.get("id").and_then(Value::as_u64) == Some(sketch_id))?
+        .pointer("/sketch/curves")?
+        .as_array()?;
+    let ring = profile_ring(sketch, curves, wall.get("profiles")?)?;
+    let rule = wall.get("rule").and_then(Value::as_str)?;
+    let thickness = ctx
+        .sheet_rules
+        .iter()
+        .find(|known| known.name == rule)?
+        .thickness;
+    let mut min = [f64::INFINITY; 2];
+    let mut max = [f64::NEG_INFINITY; 2];
+    for (start, _) in &ring {
+        for ((lo, hi), value) in min.iter_mut().zip(max.iter_mut()).zip(start) {
+            *lo = lo.min(*value);
+            *hi = hi.max(*value);
+        }
+    }
+    let flat: Vec<(f64, f64)> = ctx
+        .arena("faces")
+        .iter()
+        .filter_map(|face| face_over(ctx, face, sketch, (min, max)))
+        .collect();
+    let holds = |height: f64, facing: f64| {
+        flat.iter()
+            .any(|&(at, toward)| (at - height).abs() <= ON_FACE && toward * facing > 0.0)
+    };
+    let along = holds(0.0, -1.0) && holds(thickness, 1.0);
+    let against = holds(0.0, 1.0) && holds(-thickness, -1.0);
+    (along != against).then_some(against)
+}
+
+/// Distance (mm) within which a saved vertex or face lies where the sheet puts it.
+const ON_FACE: f64 = 1e-6;
+
+/// A flat face parallel to `sketch` whose every vertex lies within the extent of the
+/// profile: its height over the sketch plane, and whether it faces along the normal (1) or
+/// against it (-1).
+fn face_over(
+    ctx: &Context,
+    face: &Value,
+    sketch: &super::sketch::Mapped,
+    (min, max): (P2, P2),
+) -> Option<(f64, f64)> {
+    let surface = ctx.row("surfaces", face.get("surface")?.as_str()?)?;
+    let geometry = surface.pointer("/geometry/value")?;
+    if geometry.get("kind")?.as_str()? != "plane" {
+        return None;
+    }
+    let normal = super::sketch::unit(v3(geometry.get("normal"))?)?;
+    let parallel = dot(normal, sketch.normal);
+    if (parallel.abs() - 1.0).abs() > 1e-9 {
+        return None;
+    }
+    let toward = match face.get("sense")?.as_str()? {
+        "forward" => parallel.signum(),
+        "reversed" => -parallel.signum(),
+        _ => return None,
+    };
+    let height = dot(
+        difference(v3(geometry.get("origin"))?, sketch.origin),
+        sketch.normal,
+    );
+    let [u_min, v_min] = min;
+    let [u_max, v_max] = max;
+    let mut vertices = 0usize;
+    for lp in super::cap::face_loops(face) {
+        let coedges = ctx.row("loops", lp)?.pointer("/boundary/coedges")?;
+        for coedge in coedges.as_array()? {
+            let coedge = ctx.row("coedges", coedge.as_str()?)?;
+            let edge = ctx.row("edges", coedge.get("edge")?.as_str()?)?;
+            for end in ["start", "end"] {
+                let vertex = ctx.row("vertices", edge.get("ends")?.get(end)?.as_str()?)?;
+                let point = ctx.row("points", vertex.get("point")?.as_str()?)?;
+                let at = difference(v3(point.get("position"))?, sketch.origin);
+                let (u, v) = (dot(at, sketch.x_dir), dot(at, sketch.y_dir));
+                if u < u_min - ON_FACE
+                    || u > u_max + ON_FACE
+                    || v < v_min - ON_FACE
+                    || v > v_max + ON_FACE
+                    || (dot(at, sketch.normal) - height).abs() > ON_FACE
+                {
+                    return None;
+                }
+                vertices = vertices.saturating_add(1);
+            }
+        }
+    }
+    (vertices >= 3).then_some((height, toward))
+}
+
+/// The free ends of the edge flanges earlier mapped features built, where a next flange may
+/// attach when the source history stacks flanges, and the sides of the base they grew from.
+/// Only a right-angle flange's end is placed; an edge on another matches nothing and is refused.
+///
+/// An attached plate is only proven on the outer edge of a flange standing on the base itself.
 fn tip_edges(
+    ctx: &Context,
     preceding: &[Value],
-    edges: &[(V3, V3)],
-    outward: &[V3],
-    perimeter: usize,
-    growth: V3,
-    thickness: f64,
-) -> Vec<Tip> {
-    let mut tips = Vec::new();
+    base: &Base,
+    attached: bool,
+) -> (Vec<Tip>, Vec<usize>) {
+    let mut tips: Vec<Tip> = Vec::new();
+    let mut flanged = Vec::new();
+    let mut wall = 0;
     for flange in preceding
         .iter()
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_flange"))
-        // The far edge of a wall measured or placed otherwise is not derived here.
-        .filter(|f| {
-            ["height_from", "start_setback", "end_setback"]
-                .iter()
-                .all(|key| f.get(*key).is_none())
-        })
     {
-        let Some(height) = millimetres(flange.get("height")) else {
+        let Some(size) = flange
+            .get("id")
+            .and_then(Value::as_u64)
+            .and_then(|id| ctx.sheet_flanges.get(&id))
+        else {
             continue;
         };
         let Some(picks) = flange.get("edges").and_then(Value::as_array) else {
             continue;
         };
-        for pick in picks {
-            let Some(point) = point3(pick) else {
+        for point in picks.iter().filter_map(point3) {
+            let parent = if let Some((side, edge)) = base.face_edge(point) {
+                if !attached {
+                    flanged.push(side);
+                }
+                edge
+            } else if attached {
                 continue;
-            };
-            let matches: Vec<_> = edges
-                .iter()
-                .enumerate()
-                .filter(|(i, (a, b))| on_segment(point, *a, *b) && *i < 2 * perimeter)
-                .collect();
-            let Some(&(edge, (a, b))) = matches.first() else {
-                continue;
-            };
-            let Some(&rise) = outward.get(edge % perimeter.max(1)) else {
-                continue;
-            };
-            let parent_rise = if edge >= perimeter {
-                growth
             } else {
-                scale(growth, -1.0)
+                let mut found = tips.iter().filter(|tip| on_segment(point, tip.a, tip.b));
+                let (Some(&tip), None) = (found.next(), found.next()) else {
+                    continue;
+                };
+                // The bend takes the place of both edges of that end.
+                tips.retain(|other| other.wall != tip.wall);
+                tip
             };
-            let off = scale(parent_rise, height - thickness);
-            let (a, b) = (*a, *b);
-            tips.push(Tip {
-                a: [a[0] + off[0], a[1] + off[1], a[2] + off[2]],
-                b: [b[0] + off[0], b[1] + off[1], b[2] + off[2]],
-                rise,
-            });
+            // The end of a wall whose inner face is at the edge, whose bend is tangent to the
+            // side, or that stops short of its edge's ends is not placed.
+            if (size.angle - std::f64::consts::FRAC_PI_2).abs() > 1e-9
+                || matches!(
+                    flange.get("position").and_then(Value::as_str),
+                    Some("material_outside" | "tangent")
+                )
+                || ["start_setback", "end_setback"]
+                    .iter()
+                    .any(|key| flange.get(*key).is_some())
+            {
+                continue;
+            }
+            wall += 1;
+            // The height runs from the face opposite the picked edge. The wall's outer face is
+            // flush with the edge, or a bend radius and a thickness beyond it.
+            let up = scale(parent.rise, size.height - base.thickness);
+            let out = if size.outside {
+                size.radius + base.thickness
+            } else {
+                0.0
+            };
+            let tip = |across: f64, rise: V3| {
+                let off = sum(up, scale(parent.outward, across));
+                Tip {
+                    a: sum(parent.a, off),
+                    b: sum(parent.b, off),
+                    rise,
+                    outward: parent.rise,
+                    wall,
+                }
+            };
+            tips.push(tip(out, parent.outward));
+            if !attached {
+                tips.push(tip(out - base.thickness, scale(parent.outward, -1.0)));
+            }
         }
     }
-    tips
+    (tips, flanged)
 }
 
 /// A stored `[x, y, z]` point.
@@ -1152,30 +2124,15 @@ fn point3(value: &Value) -> Option<V3> {
     ])
 }
 
-/// A length emitted as a bare number or an `"{x} mm"` string.
-fn millimetres(value: Option<&Value>) -> Option<f64> {
-    let value = value?;
-    if let Some(n) = value.as_f64() {
-        return Some(n);
-    }
-    let text = value.as_str()?;
-    text.strip_suffix(" mm")?
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite())
-}
-
 /// Preserve the existing rectangular edge-flange proof and edge ordering.
 fn rectangular_ring(
     sketch: &super::sketch::Mapped,
     curves: &[Value],
     reason: &str,
 ) -> Result<Vec<(P2, P2)>, String> {
-    if curves.len() != 4
-        || curves
-            .iter()
-            .any(|c| c.get("construction").and_then(Value::as_bool) == Some(true))
-    {
+    let construction =
+        |curve: &Value| curve.get("construction").and_then(Value::as_bool) == Some(true);
+    if curves.iter().filter(|curve| !construction(curve)).count() != 4 {
         return Err(reason.to_owned());
     }
     let mut lines = Vec::new();
@@ -1183,6 +2140,9 @@ fn rectangular_ring(
         let Shape::Curve(curve) = shape else {
             continue;
         };
+        if curves.get(curve.index).is_some_and(construction) {
+            continue;
+        }
         if curve.kind != "line" {
             return Err(reason.to_owned());
         }
@@ -1322,6 +2282,12 @@ fn difference(a: V3, b: V3) -> V3 {
     [ax - bx, ay - by, az - bz]
 }
 
+fn sum(a: V3, b: V3) -> V3 {
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    [ax + bx, ay + by, az + bz]
+}
+
 fn near(a: V3, b: V3) -> bool {
     let d = difference(a, b);
     dot(d, d) < 1e-12
@@ -1401,7 +2367,7 @@ pub(super) fn attached_plate(
     if (thickness - base.thickness).abs() > TOL {
         return Err("its thickness differs from the base sheet's".to_owned());
     }
-    let picks = prove_picks(state, selected, &base)?;
+    let picks = prove_picks(&ctx.whole(state), selected, &base)?;
     let (pick, others) = picks
         .split_first()
         .ok_or("a plate needs at least one attached edge")?;
@@ -1467,6 +2433,15 @@ pub(super) fn attached_plate(
     }
     ctx.consumed_bends.insert(bend_id);
     let id = ctx.id();
+    ctx.sheet_flanges.insert(
+        id,
+        FlangeSize {
+            height: far,
+            angle: std::f64::consts::FRAC_PI_2,
+            radius,
+            outside: false,
+        },
+    );
     Ok(json!({
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Flange{id}")),
@@ -1609,9 +2584,6 @@ impl SheetRule {
     }
 }
 
-/// The K-factor of a rule whose source states none: SolidCraft's own.
-const DEFAULT_K_FACTOR: f64 = 0.44;
-
 /// A SolidCraft sheet rule of `thickness` mm, named after it, with SolidCraft's own defaults
 /// for everything else but the bend radius, K-factor, relief width and gap, where given. The
 /// corner relief is a notch unless `tear_corner` says the source corner is proved to be a tear.
@@ -1717,7 +2689,12 @@ mod tests {
         let model = json!({});
         let mut ctx = Context::new(&model);
         ctx.sketches.insert("s".to_owned(), sketch());
-        let out = contour_flange(&json!({"name": "Contour"}), &definition(change), &mut ctx)?;
+        let out = contour_flange(
+            &json!({"name": "Contour"}),
+            &definition(change),
+            &mut ctx,
+            &[],
+        )?;
         Ok((out, ctx.sheet_rules.iter().map(SheetRule::value).collect()))
     }
 
@@ -1768,8 +2745,13 @@ mod tests {
                 "a contour flange centered on its profile is not supported yet",
             ),
             (
-                json!({"extent": {"kind": "symmetric", "side": blind}}),
-                "a symmetric contour flange is not supported yet",
+                json!({"extent": {"kind": "two_sided", "first": blind, "second":
+                    {"termination": {"kind": "through_all"}}}}),
+                "a contour flange whose length ends through_all is not supported yet",
+            ),
+            (
+                json!({"extent": {"kind": "offset", "side": blind}}),
+                "a offset contour flange is not supported yet",
             ),
             (
                 json!({"extent": {"kind": "one_sided",
@@ -1810,6 +2792,193 @@ mod tests {
     }
 
     #[test]
+    fn a_contour_flange_on_both_sides_starts_from_a_copy_of_its_profile() {
+        let side = |length: f64| json!({"termination": {"kind": "blind", "length": length}});
+        let written = json!({"id": 7, "name": "Profile", "type": "sketch",
+            "plane": {"type": "origin", "name": "XY"},
+            "sketch": {"points": [], "curves": [{"id": "l1"}, {"id": "l2"}],
+                "constraints": [{"type": "horizontal"}]}});
+        let model = json!({});
+        for (extent, z, start, length, reverse) in [
+            (
+                json!({"kind": "two_sided", "first": side(8.0), "second": side(3.0)}),
+                1.0,
+                -3.0,
+                "11 mm",
+                false,
+            ),
+            (
+                json!({"kind": "two_sided", "first": side(8.0), "second": side(3.0)}),
+                -1.0,
+                3.0,
+                "11 mm",
+                true,
+            ),
+        ] {
+            let mut ctx = Context::new(&model);
+            ctx.sketches.insert("s".to_owned(), sketch());
+            let change = json!({"extent": extent, "direction": {"x": 0.0, "y": 0.0, "z": z}});
+            let flange = contour_flange(
+                &json!({}),
+                &definition(change),
+                &mut ctx,
+                std::slice::from_ref(&written),
+            )
+            .unwrap();
+            let [copy] = ctx.extra.as_slice() else {
+                panic!("one copied sketch: {:?}", ctx.extra);
+            };
+            assert_eq!(flange["sketch"], copy["id"]);
+            assert_ne!(copy["id"], 7);
+            assert_eq!(copy["plane"]["plane"]["origin"], json!([0.0, 0.0, start]));
+            assert_eq!(copy["sketch"]["curves"], written["sketch"]["curves"]);
+            assert_eq!(copy["sketch"]["constraints"], json!([]));
+            assert_eq!(flange["curves"], json!(["l1", "l2"]));
+            assert_eq!(flange["distance"], length);
+            assert_eq!(flange["reverse"].as_bool().unwrap_or(false), reverse);
+            assert!(ctx.topological_replay_required);
+        }
+        // Without the written profile there is nothing to copy.
+        let why = mapped(json!({"extent":
+            {"kind": "two_sided", "first": side(8.0), "second": side(3.0)}}))
+        .unwrap_err();
+        assert!(why.contains("not written yet"), "{why}");
+    }
+
+    #[test]
+    fn a_symmetric_contour_flange_keeps_its_profile_sketch() {
+        let extent = json!({"extent": {"kind": "symmetric", "side":
+            {"termination": {"kind": "blind", "length": 10.0}}}});
+        let flange = mapped(extent.clone()).unwrap().0;
+        assert_eq!(flange["sketch"], 7);
+        assert_eq!(flange["symmetric"], true);
+        // The width to each side.
+        assert_eq!(flange["distance"], "5 mm");
+        assert!(flange.get("reverse").is_none());
+
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+        ctx.sketches.insert("s".to_owned(), sketch());
+        assert!(
+            contour_flange(&json!({}), &definition(extent), &mut ctx, &[])
+                .unwrap_err()
+                .contains("choose SolidCraft 0.60.0 or newer")
+        );
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    /// Every case is a sheet 2 mm thick with a 3 mm inside radius.
+    #[test]
+    fn a_square_attached_line_is_a_flange_of_its_own_height() {
+        // (end, right, position, height, pick)
+        for (end, right, position, height, pick) in [
+            // Up, outside the edge: the inner faces meet on it, the outer ones 2 mm below.
+            ([0.0, 15.0], true, "material_outside", 17.0, [0.0, 0.0]),
+            // Up, above the sheet: the outer faces meet on the edge.
+            ([0.0, 15.0], false, "inside", 17.0, [0.0, 0.0]),
+            // Down along the edge's end face: the bend's inside is the far face.
+            ([0.0, -15.0], false, "material_outside", 15.0, [0.0, -2.0]),
+            ([0.0, -15.0], true, "inside", 15.0, [0.0, -2.0]),
+        ] {
+            let bends = section_bends(&[[0.0, 0.0], end], right, 2.0, 3.0).unwrap();
+            let [bend] = bends.as_slice() else {
+                panic!("{bends:?}")
+            };
+            assert_eq!((bend.position, bend.offset), (position, 0.0), "{end:?}");
+            assert!(close(bend.height, height), "{end:?}: {bend:?}");
+            assert!(close(bend.angle, std::f64::consts::FRAC_PI_2));
+            assert_eq!(bend.pick, pick);
+        }
+    }
+
+    #[test]
+    fn a_line_that_runs_on_first_moves_the_bend_out() {
+        // 10 mm on along the picked face, then 15 mm up with the sheet below and outside it.
+        let corners = [[0.0, 0.0], [4.0, 0.0], [10.0, 0.0], [10.0, 15.0]];
+        let bends = section_bends(&corners, true, 2.0, 3.0).unwrap();
+        let [bend] = bends.as_slice() else {
+            panic!("{bends:?}")
+        };
+        assert_eq!(bend.position, "inside");
+        // The outer face of the flange is at 10 + 2 mm.
+        assert!(close(bend.offset, 12.0), "{bend:?}");
+        assert!(close(bend.height, 17.0), "{bend:?}");
+    }
+
+    #[test]
+    fn each_corner_of_an_attached_profile_is_a_flange_on_the_end_of_the_last() {
+        // Up 15, out 12, up 10: a Z with the material to the right.
+        let corners = [[0.0, 0.0], [0.0, 15.0], [12.0, 15.0], [12.0, 25.0]];
+        let bends = section_bends(&corners, true, 2.0, 3.0).unwrap();
+        assert_eq!(bends.len(), 3);
+        // The second turns toward the material, so its inside is the far face, 2 mm out, and
+        // the profile is its outer face.
+        assert_eq!(bends[1].pick, [2.0, 15.0]);
+        assert_eq!(bends[1].position, "inside");
+        assert!(close(bends[1].height, 12.0), "{:?}", bends[1]);
+        // The third turns away from it again: its outer faces meet 2 mm past the corner.
+        assert_eq!(bends[2].pick, [12.0, 15.0]);
+        assert_eq!(bends[2].position, "material_outside");
+        assert!(close(bends[2].height, 12.0), "{:?}", bends[2]);
+    }
+
+    #[test]
+    fn an_attached_profile_solidcraft_cannot_bend_is_refused_with_its_reason() {
+        for (corners, right, reason) in [
+            (
+                vec![[0.0, 0.0], [10.0, 0.0]],
+                true,
+                "only extends its sheet",
+            ),
+            (vec![[0.0, 0.0], [10.0, 0.0]], false, "runs flat on"),
+            (vec![[0.0, 0.0], [-10.0, 0.0]], true, "runs flat on"),
+            (vec![[0.0, 0.0], [0.0, 1.0]], true, "too short"),
+            (
+                vec![[0.0, 0.0], [0.0, 15.0], [4.0, 15.0], [4.0, 30.0]],
+                true,
+                "too short",
+            ),
+            (vec![[0.0, 0.0], [0.0, 0.0]], true, "without a length"),
+        ] {
+            let why = section_bends(&corners, right, 2.0, 3.0).unwrap_err();
+            assert!(why.contains(reason), "{corners:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn an_oblique_attached_line_keeps_its_length_past_the_outer_corner() {
+        // 60 degrees up and outward, its material to the right: the inner faces meet on the
+        // edge and the outer ones thickness * tan(30 degrees) before it along the flange.
+        let (sin, cos) = 60.0_f64.to_radians().sin_cos();
+        let bend = section_bend([cos, sin], 20.0, 0.0, true, 2.0, 3.0).unwrap();
+        assert_eq!(bend.position, "material_outside");
+        assert!(close(bend.height, 20.0 + 2.0 * 30.0_f64.to_radians().tan()));
+        assert!(close(bend.angle.to_degrees(), 60.0));
+    }
+
+    #[test]
+    fn stored_edge_ends_become_one_straight_input_edge() {
+        let point = |x: f64| json!({"x": x, "y": 0.0, "z": 1.0});
+        let state =
+            stored_state(&json!({"value": [{"start": point(10.0), "end": point(0.0)}]})).unwrap();
+        let row = &state["edge_geometry"][0];
+        assert_eq!(row["edge"], state["edges"][0]);
+        assert_eq!(row["interior"], point(5.0));
+        assert_eq!(row["tangent"]["x"], -1.0);
+        for rows in [
+            json!([]),
+            json!([{"start": point(1.0), "end": point(1.0)}]),
+            json!([{"start": point(1.0)}]),
+        ] {
+            assert!(stored_state(&json!({"value": rows})).is_err());
+        }
+    }
+
+    #[test]
     fn contour_flanges_of_one_bend_share_a_rule() {
         let model = json!({});
         let mut ctx = Context::new(&model);
@@ -1821,7 +2990,7 @@ mod tests {
             json!({"inside_radius": 3.0}),
             json!({"neutral_factor": 0.5}),
         ] {
-            contour_flange(&json!({}), &definition(change), &mut ctx).unwrap();
+            contour_flange(&json!({}), &definition(change), &mut ctx, &[]).unwrap();
         }
         assert_eq!(ctx.sheet_rules.len(), 4);
         assert_eq!(ctx.sheet_rule(2.0), default);
@@ -1852,6 +3021,284 @@ mod tests {
         assert!(open_chain(&sketch, &[json!("e1")])
             .unwrap_err()
             .contains("closed profile"));
+    }
+
+    /// A saved solid of square faces parallel to XY, each `(height, sense, corner)` with
+    /// its lowest corner at `corner` and 5 mm sides.
+    fn saved_body(faces: &[(f64, &str, f64)]) -> Value {
+        let mut arenas: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        for (f, &(height, sense, corner)) in faces.iter().enumerate() {
+            let mut coedges = Vec::new();
+            let square = [[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0]];
+            for (i, [u, v]) in square.into_iter().enumerate() {
+                let id = format!("{f}.{i}");
+                let next = format!("{f}.{}", (i + 1) % 4);
+                arenas.entry("points").or_default().push(json!({"id": id,
+                    "position": {"x": corner + u, "y": corner + v, "z": height}}));
+                arenas
+                    .entry("vertices")
+                    .or_default()
+                    .push(json!({"id": id, "point": id}));
+                arenas
+                    .entry("edges")
+                    .or_default()
+                    .push(json!({"id": id, "ends": {"start": id, "end": next}}));
+                arenas
+                    .entry("coedges")
+                    .or_default()
+                    .push(json!({"id": id, "edge": id}));
+                coedges.push(id);
+            }
+            let id = f.to_string();
+            arenas
+                .entry("loops")
+                .or_default()
+                .push(json!({"id": id, "boundary": {"coedges": coedges}}));
+            arenas
+                .entry("surfaces")
+                .or_default()
+                .push(json!({"id": id, "geometry": {
+                "kind": "solved", "value": {"kind": "plane",
+                "origin": {"x": 0.0, "y": 0.0, "z": height},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0}}}}));
+            arenas
+                .entry("faces")
+                .or_default()
+                .push(json!({"id": id, "surface": id,
+                "sense": sense, "loops": {"kind": "classified", "outer": id}}));
+        }
+        arenas.insert("bodies", vec![json!({"id": "b", "kind": "solid"})]);
+        json!(arenas)
+    }
+
+    /// The side read for a 2 mm sheet on a 20 by 15 rectangle, from `body`.
+    fn side(format: &str, body: &Value, before: Option<Value>) -> Option<bool> {
+        let source = crate::testing::from_format(format);
+        let mut ctx = Context::testing(body);
+        ctx.source = Some(&source);
+        let mut mapped = sketch();
+        mapped.points = [[0.0, 0.0], [20.0, 0.0], [20.0, 15.0], [0.0, 15.0]]
+            .into_iter()
+            .enumerate()
+            .map(|(index, point)| (format!("p{index}"), point))
+            .collect();
+        mapped.shapes = [(0, 1), (1, 2), (2, 3), (3, 0)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (a, b))| (format!("e{index}"), line(index, a, b)))
+            .collect();
+        ctx.sketches.insert("s".to_owned(), mapped);
+        let rule = ctx.sheet_rule(2.0);
+        let curves: Vec<_> = (1..5)
+            .map(|i| json!({"id": format!("l{i}"), "construction": false}))
+            .collect();
+        let mut preceding = vec![json!({"id": 7, "type": "sketch", "sketch": {"curves": curves}})];
+        preceding.extend(before);
+        let wall = json!({"type": "sheet_base", "sketch": 7, "profiles": {"type": "all"},
+            "rule": rule});
+        side_from_body(&ctx, &preceding, &wall)
+    }
+
+    #[test]
+    fn a_creo_sheet_takes_its_side_from_the_saved_faces() {
+        let along = saved_body(&[(0.0, "reversed", 0.0), (2.0, "forward", 0.0)]);
+        assert_eq!(side("creo", &along, None), Some(false));
+        let against = saved_body(&[(0.0, "forward", 0.0), (-2.0, "reversed", 0.0)]);
+        assert_eq!(side("creo", &against, None), Some(true));
+        // A flange's tip, higher up, changes nothing.
+        let flanged = saved_body(&[
+            (0.0, "reversed", 0.0),
+            (2.0, "forward", 0.0),
+            (20.0, "forward", 0.0),
+        ]);
+        assert_eq!(side("creo", &flanged, None), Some(false));
+    }
+
+    #[test]
+    fn a_sheet_whose_saved_faces_do_not_show_one_side_keeps_it_unread() {
+        let along = saved_body(&[(0.0, "reversed", 0.0), (2.0, "forward", 0.0)]);
+        assert_eq!(side("sldprt", &along, None), None);
+        let earlier = json!({"id": 8, "type": "extrude"});
+        assert_eq!(side("creo", &along, Some(earlier)), None);
+        let mut two = along.clone();
+        two["bodies"] = json!([{"id": "a", "kind": "solid"}, {"id": "b", "kind": "solid"}]);
+        assert_eq!(side("creo", &two, None), None);
+        for faces in [
+            // One face alone.
+            vec![(0.0, "reversed", 0.0)],
+            // The other face is not a thickness away.
+            vec![(0.0, "reversed", 0.0), (3.0, "forward", 0.0)],
+            // It reaches past the profile.
+            vec![(0.0, "reversed", 0.0), (2.0, "forward", 18.0)],
+            // Both sides hold a slab.
+            vec![
+                (0.0, "reversed", 0.0),
+                (2.0, "forward", 0.0),
+                (0.0, "forward", 0.0),
+                (-2.0, "reversed", 0.0),
+            ],
+        ] {
+            assert_eq!(side("creo", &saved_body(&faces), None), None, "{faces:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod fold_tests {
+    use std::collections::BTreeMap;
+
+    use super::super::sketch::{Curve, Mapped, Shape};
+    use super::*;
+
+    /// A sketch parallel to XY at `z`, holding one line along +Y at x = 60.
+    fn sketch(feature: u64, z: f64) -> Mapped {
+        let line = Shape::Curve(Curve {
+            pieces: Vec::new(),
+            index: 0,
+            id: "l1".to_owned(),
+            kind: "line",
+            start: Some(0),
+            end: Some(1),
+            center: None,
+        });
+        Mapped {
+            feature,
+            normal: [0.0, 0.0, 1.0],
+            origin: [0.0, 0.0, z],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, 1.0, 0.0],
+            point_displacement: 0.0,
+            points: vec![
+                ("l1.start".to_owned(), [60.0, 0.0]),
+                ("l1.end".to_owned(), [60.0, 60.0]),
+            ],
+            shapes: BTreeMap::from([("e1".to_owned(), line)]),
+        }
+    }
+
+    fn definition(change: Value) -> Value {
+        let mut full = json!({
+            "line": {"sketch": "line", "entity": "e1"},
+            "angle": 1.0, "radius": 3.0, "radius_side": "inside",
+            "zone": "centered", "line_face": "inner", "fixed_side": "left",
+            "thickness": 2.0,
+        });
+        for (key, value) in change.as_object().unwrap() {
+            full[key] = value.clone();
+        }
+        full
+    }
+
+    /// Folds a 2 mm base sheet, grown along +Z unless `flipped`, along a line at `z`.
+    fn folded(
+        z: f64,
+        flipped: bool,
+        change: Value,
+        after: &[Value],
+        target: crate::SolidCraftVersion,
+    ) -> Result<Value, String> {
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        ctx.target_version = target;
+        ctx.sketches.insert("base".to_owned(), sketch(1, 0.0));
+        ctx.sketches.insert("line".to_owned(), sketch(2, z));
+        let rule = ctx.sheet_rule(2.0);
+        let mut base = json!({"type": "sheet_base", "sketch": 1, "rule": rule});
+        if flipped {
+            base["flip"] = json!(true);
+        }
+        let mut preceding = vec![json!({"type": "sketch"}), base, json!({"type": "sketch"})];
+        preceding.extend_from_slice(after);
+        fold(
+            &json!({"name": "Fold"}),
+            &definition(change),
+            &mut ctx,
+            &preceding,
+        )
+    }
+
+    fn mapped(z: f64, flipped: bool, change: Value) -> Result<Value, String> {
+        folded(z, flipped, change, &[], crate::SolidCraftVersion::V0_60_0)
+    }
+
+    #[test]
+    fn a_fold_takes_its_direction_and_side_from_the_face_holding_the_line() {
+        // (line height, base flipped, line face, fixed side, flip, stays)
+        for (z, flipped, face, side, flip, stays) in [
+            (0.0, false, "inner", "left", true, "left"),
+            (0.0, false, "outer", "right", false, "right"),
+            (2.0, false, "inner", "left", false, "right"),
+            (2.0, false, "outer", "right", true, "left"),
+            (0.0, true, "inner", "left", true, "left"),
+            (-2.0, true, "inner", "left", false, "right"),
+        ] {
+            let row = mapped(z, flipped, json!({"line_face": face, "fixed_side": side})).unwrap();
+            assert_eq!(row.get("flip").is_some(), flip, "{z} {flipped} {face}");
+            assert_eq!(row["stays"], stays, "{z} {flipped} {side}");
+        }
+        let row = mapped(0.0, false, json!({})).unwrap();
+        assert_eq!(row["type"], "sheet_fold");
+        assert_eq!(row["sketch"], 2);
+        assert_eq!(row["curve"], "l1");
+        assert_eq!(row["a"], json!([60.0, 0.0, 0.0]));
+        assert_eq!(row["b"], json!([60.0, 60.0, 0.0]));
+        assert_eq!(row["angle"], format!("{} deg", 1.0_f64.to_degrees()));
+        assert_eq!(row["radius"], "3 mm");
+    }
+
+    #[test]
+    fn a_fold_keeps_where_its_bend_lies_and_its_inside_radius() {
+        for (zone, position) in [
+            ("moving_side", "start"),
+            ("centered", "centerline"),
+            ("fixed_side", "end"),
+        ] {
+            let row = mapped(0.0, false, json!({"zone": zone})).unwrap();
+            assert_eq!(row["position"], position);
+        }
+        let outside = mapped(0.0, false, json!({"radius": 5.0, "radius_side": "outside"}));
+        assert_eq!(outside.unwrap()["radius"], "3 mm");
+    }
+
+    #[test]
+    fn a_fold_that_is_not_proved_is_refused_by_name() {
+        for (z, change, reason) in [
+            (1.0, json!({}), "neither face of the base sheet"),
+            (0.0, json!({"thickness": 3.0}), "rule thickness differs"),
+            (0.0, json!({"neutral_factor": 0.3}), "K-factor differs"),
+            (
+                0.0,
+                json!({"line": {"sketch": "line", "entity": "e2"}}),
+                "not one whole line",
+            ),
+            (0.0, json!({"angle": 4.0}), "outside zero to 180"),
+            (
+                0.0,
+                json!({"radius": 2.0, "radius_side": "outside"}),
+                "sharp inside corner",
+            ),
+            (
+                0.0,
+                json!({"radius_side": null}),
+                "measured on is not given",
+            ),
+            (0.0, json!({"line_face": null}), "holds its line"),
+            (0.0, json!({"fixed_side": null}), "stays put"),
+            (0.0, json!({"zone": null}), "against the line"),
+        ] {
+            let error = mapped(z, false, change.clone()).unwrap_err();
+            assert!(error.contains(reason), "{change}: {error}");
+        }
+        let target = crate::SolidCraftVersion::V0_60_0;
+        let changed = [json!({"type": "sheet_fold"})];
+        assert!(folded(0.0, false, json!({}), &changed, target)
+            .unwrap_err()
+            .contains("earlier features changed"));
+        let older = crate::SolidCraftVersion::V0_54_0;
+        assert!(folded(0.0, false, json!({}), &[], older)
+            .unwrap_err()
+            .contains("0.60.0 or newer"));
     }
 }
 
@@ -1888,6 +3335,67 @@ mod typed_tests {
     }
 
     #[test]
+    fn a_typed_flange_names_both_height_datums() {
+        let model = json!({});
+        for datum in ["inner_sharp", "outer_sharp"] {
+            let mut ctx = Context::new(&model);
+            let flange = json!({"kind": {"kind": "flange", "value": {
+                "edges": {"kind": BASE_EDGE, "value": 0},
+                "height": {"kind": "distance"}, "height_datum": datum,
+                "position": "material_inside",
+                "bend": {"radius": 2.0, "radius_side": "inside"}}}});
+            // The refusal after the datum's: no width is stated.
+            let refused = typed(&json!({}), &flange, &mut ctx, &[]).err().unwrap();
+            assert!(refused.contains("part of its edge"), "{datum}: {refused}");
+        }
+    }
+
+    #[test]
+    fn each_flange_position_has_its_own_solidcraft_name() {
+        let new = crate::SolidCraftVersion::V0_60_0;
+        let old = crate::SolidCraftVersion::V0_58_3;
+        for (position, name) in [
+            ("inside", "inside"),
+            ("material_outside", "material_outside"),
+            ("at_edge", "outside"),
+        ] {
+            assert_eq!(solidcraft_position(Some(position), new), Ok(name));
+        }
+        assert_eq!(solidcraft_position(Some("inside"), old), Ok("inside"));
+        assert_eq!(solidcraft_position(Some("at_edge"), old), Ok("outside"));
+        assert!(solidcraft_position(Some("material_outside"), old)
+            .unwrap_err()
+            .contains("needs SolidCraft 0.60.0 or newer"));
+        // SolidCraft's own word for a bend that starts at the edge is no source position.
+        for position in [Some("outside"), Some("tangent_to_side"), None] {
+            assert!(solidcraft_position(position, new)
+                .unwrap_err()
+                .contains("bend position"));
+        }
+    }
+
+    #[test]
+    fn only_a_wall_inside_its_edge_gives_a_tip_over_that_edge() {
+        let edges = [
+            ([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+            ([0.0, 0.0, 1.0], [10.0, 0.0, 1.0]),
+        ];
+        for (position, count) in [("inside", 1), ("material_outside", 0), ("outside", 0)] {
+            let flange = json!({"type": "sheet_flange", "height": "30 mm",
+                "edges": [[5.0, 0.0, 1.0]], "position": position});
+            let tips = tip_edges(
+                &[flange],
+                &edges,
+                &[[0.0, -1.0, 0.0]],
+                1,
+                [0.0, 0.0, 1.0],
+                1.0,
+            );
+            assert_eq!(tips.len(), count, "{position}");
+        }
+    }
+
+    #[test]
     fn template_resolves_rule_by_identity() {
         let model = json!({"sheet_metal_rules": [{"id": "r", "thickness": 2.0}]});
         let mut ctx = Context::new(&model);
@@ -1917,5 +3425,307 @@ mod typed_tests {
             ),
             Ok(super::super::Mapped::Nothing)
         ));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod stacked_tests {
+    use super::super::sketch::{Curve, Mapped};
+    use super::*;
+
+    type Edge = (V3, V3);
+
+    /// A 40 x 30 mm sheet, 2 mm thick, growing up from a sketch on XY.
+    fn sheet(ctx: &mut Context) -> Vec<Value> {
+        let corners = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]];
+        let shapes = (0..4)
+            .map(|i| {
+                let curve = Curve {
+                    pieces: Vec::new(),
+                    index: i,
+                    id: format!("l{i}"),
+                    kind: "line",
+                    start: Some(i),
+                    end: Some((i + 1) % 4),
+                    center: None,
+                };
+                (format!("e{i}"), Shape::Curve(curve))
+            })
+            .collect();
+        ctx.sketches.insert(
+            "s".to_owned(),
+            Mapped {
+                feature: 1,
+                normal: [0.0, 0.0, 1.0],
+                origin: [0.0, 0.0, 0.0],
+                x_dir: [1.0, 0.0, 0.0],
+                y_dir: [0.0, 1.0, 0.0],
+                point_displacement: 0.0,
+                points: corners
+                    .iter()
+                    .enumerate()
+                    .map(|(i, at)| (format!("p{i}"), *at))
+                    .collect(),
+                shapes,
+            },
+        );
+        let rule = ctx.sheet_rule_of(2.0, Some(3.0), Some(0.4));
+        ctx.next_id = 3;
+        let curves: Vec<_> = (0..4).map(|i| json!({"id": format!("l{i}")})).collect();
+        vec![
+            json!({"id": 1, "type": "sketch", "sketch": {"curves": curves}}),
+            json!({"id": 2, "type": "sheet_base", "sketch": 1,
+                "profiles": {"type": "all"}, "rule": rule}),
+        ]
+    }
+
+    fn middle((a, b): Edge) -> V3 {
+        scale(sum(a, b), 0.5)
+    }
+
+    fn xyz([x, y, z]: V3) -> Value {
+        json!({"x": x, "y": y, "z": z})
+    }
+
+    /// The model before each step, holding just the edges that step picks.
+    fn inputs(steps: &[&[Edge]]) -> Value {
+        let states: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .map(|(step, edges)| {
+                let ids: Vec<_> = (0..edges.len()).map(|i| format!("{step}/{i}")).collect();
+                let geometry: Vec<_> = edges
+                    .iter()
+                    .zip(&ids)
+                    .map(|(&(a, b), id)| {
+                        let along = difference(b, a);
+                        json!({"edge": id, "curve_kind": "line", "start": xyz(a), "end": xyz(b),
+                            "interior": xyz(middle((a, b))),
+                            "tangent": xyz(scale(along, 1.0 / dot(along, along).sqrt()))})
+                    })
+                    .collect();
+                json!({"id": format!("state{step}"), "input_of": format!("step{step}"),
+                    "edges": ids, "edge_geometry": geometry})
+            })
+            .collect();
+        json!({"feature_input_topologies": states})
+    }
+
+    fn picks(step: usize, count: usize) -> Value {
+        let ids: Vec<_> = (0..count).map(|i| format!("{step}/{i}")).collect();
+        json!({"kind": "historical", "value": {"state": format!("state{step}"), "edges": ids}})
+    }
+
+    struct Flange {
+        edges: Vec<Edge>,
+        height: f64,
+        degrees: f64,
+        position: &'static str,
+    }
+
+    fn flange(edges: &[Edge], height: f64, position: &'static str) -> Flange {
+        Flange {
+            edges: edges.to_vec(),
+            height,
+            degrees: 90.0,
+            position,
+        }
+    }
+
+    /// Writes `steps` one after the other on the sheet, each with a 3 mm inside radius.
+    fn build(steps: &[Flange]) -> Result<Vec<Value>, String> {
+        let edges: Vec<&[Edge]> = steps.iter().map(|step| step.edges.as_slice()).collect();
+        let model = inputs(&edges);
+        let mut ctx = Context::testing(&model);
+        let mut features = sheet(&mut ctx);
+        for (index, step) in steps.iter().enumerate() {
+            let definition = json!({"edges": picks(index, step.edges.len()),
+                "height": {"kind": "distance", "value": step.height},
+                "height_datum": "outer_faces", "width": {"kind": "full_edge"},
+                "angle": step.degrees.to_radians(), "bend_radius": 3.0,
+                "bend_position": step.position});
+            let feature = json!({"id": format!("step{index}")});
+            let flange = edge_flange(
+                &feature,
+                &definition,
+                &mut ctx,
+                &mut features,
+                &mut Report::default(),
+            )?;
+            features.push(flange);
+        }
+        Ok(features)
+    }
+
+    /// The upper edge of the sheet's front side (y = 0).
+    const FRONT: Edge = ([0.0, 0.0, 2.0], [40.0, 0.0, 2.0]);
+
+    #[test]
+    fn one_step_flanges_two_edges_of_a_sheet() {
+        let right = ([40.0, 0.0, 2.0], [40.0, 30.0, 2.0]);
+        let built = build(&[flange(&[FRONT, right], 20.0, "inside")]).unwrap();
+        assert_eq!(built.len(), 3);
+        assert_eq!(
+            built[2]["edges"],
+            json!([[20.0, 0.0, 2.0], [40.0, 15.0, 2.0]])
+        );
+    }
+
+    #[test]
+    fn a_second_step_flanges_an_edge_the_first_one_shortened() {
+        // The first flange is flush with the front side, so its bend takes the inside radius and
+        // the thickness, 5 mm, from the front end of the right edge.
+        let right = ([40.0, 5.0, 2.0], [40.0, 30.0, 2.0]);
+        let built = build(&[
+            flange(&[FRONT], 20.0, "inside"),
+            flange(&[right], 15.0, "inside"),
+        ])
+        .unwrap();
+        assert_eq!(built.len(), 4);
+        assert_eq!(built[3]["type"], "sheet_flange");
+        assert_eq!(built[3]["edges"], json!([[40.0, 17.5, 2.0]]));
+        assert_eq!(built[3]["height"], "15 mm");
+        // The edge must still be on the sheet: one that runs past its corner is not.
+        let past = ([40.0, 5.0, 2.0], [40.0, 31.0, 2.0]);
+        let why = build(&[
+            flange(&[FRONT], 20.0, "inside"),
+            flange(&[past], 15.0, "inside"),
+        ])
+        .unwrap_err();
+        assert!(why.contains("vertices or tangent"), "{why}");
+    }
+
+    #[test]
+    fn a_side_that_has_a_flange_takes_no_second_one() {
+        let below = ([0.0, 0.0, 0.0], [40.0, 0.0, 0.0]);
+        let why = build(&[
+            flange(&[FRONT], 20.0, "at_edge"),
+            flange(&[below], 20.0, "at_edge"),
+        ])
+        .unwrap_err();
+        assert!(why.contains("already has a flange"), "{why}");
+    }
+
+    /// An edge along the whole front side at `y`, `z`.
+    fn along(y: f64, z: f64) -> Edge {
+        ([0.0, y, z], [40.0, y, z])
+    }
+
+    #[test]
+    fn a_flange_grows_from_either_edge_of_an_earlier_ones_free_end() {
+        // The wall ends 20 mm above the sheet's lower face. Flush with the front side it runs
+        // from y = 0 to 2; starting its bend there, from y = -5 to -3.
+        for (position, wall) in [("inside", [0.0, 2.0]), ("at_edge", [-5.0, -3.0])] {
+            for y in wall {
+                let built = build(&[
+                    flange(&[FRONT], 20.0, position),
+                    flange(&[along(y, 20.0)], 10.0, "inside"),
+                ])
+                .unwrap();
+                assert_eq!(built[3]["edges"], json!([[20.0, y, 20.0]]), "{position}");
+            }
+            let short = build(&[
+                flange(&[FRONT], 20.0, position),
+                flange(&[along(wall[0], 18.0)], 10.0, "inside"),
+            ]);
+            assert!(short.unwrap_err().contains("exactly one rebuilt edge"));
+        }
+    }
+
+    #[test]
+    fn a_third_flange_grows_from_the_second_ones_end_only() {
+        // The second flange turns outward from the first one's outer edge (y = 0, z = 20). Its
+        // height runs from the first one's inner face, y = 2, so it ends at y = -8, and it lies
+        // between z = 18 and z = 20.
+        let two = || {
+            vec![
+                flange(&[FRONT], 20.0, "inside"),
+                flange(&[along(0.0, 20.0)], 10.0, "inside"),
+            ]
+        };
+        for z in [18.0, 20.0] {
+            let mut steps = two();
+            steps.push(flange(&[along(-8.0, z)], 10.0, "inside"));
+            assert_eq!(build(&steps).unwrap()[4]["edges"], json!([[20.0, -8.0, z]]));
+        }
+        // The bend took the first one's end away.
+        let mut steps = two();
+        steps.push(flange(&[along(2.0, 20.0)], 10.0, "inside"));
+        assert!(build(&steps)
+            .unwrap_err()
+            .contains("exactly one rebuilt edge"));
+    }
+
+    #[test]
+    fn the_end_of_an_oblique_flange_is_not_guessed() {
+        let mut first = flange(&[FRONT], 20.0, "inside");
+        first.degrees = 60.0;
+        let why = build(&[first, flange(&[along(0.0, 20.0)], 10.0, "inside")]).unwrap_err();
+        assert!(why.contains("exactly one rebuilt edge"), "{why}");
+    }
+
+    #[test]
+    fn a_broken_corner_is_a_blend_a_later_flange_can_follow() {
+        let corner = ([0.0, 0.0, 0.0], [0.0, 0.0, 2.0]);
+        // A 4 mm break leaves the front edge starting at x = 4.
+        let front = ([4.0, 0.0, 2.0], [40.0, 0.0, 2.0]);
+        let model = inputs(&[&[corner], &[front]]);
+        for (kind, size, value) in [
+            (
+                "fillet",
+                "radius",
+                json!({"radius": {"kind": "constant", "radius": 4.0}}),
+            ),
+            (
+                "chamfer",
+                "distance",
+                json!({"spec": {"kind": "distance", "distance": 4.0}}),
+            ),
+        ] {
+            let mut ctx = Context::testing(&model);
+            let mut features = sheet(&mut ctx);
+            let mut group = value;
+            group["edges"] = picks(0, 1);
+            let definition = json!({"groups": [group]});
+            let feature = json!({"id": "step0", "definition": {"kind": "operation",
+                "value": {"kind": kind, "value": definition}}});
+            let blend = super::super::blend::map(
+                &feature,
+                &definition,
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            assert_eq!(blend["type"], kind);
+            assert_eq!(blend[size], "4 mm");
+            assert_eq!(blend["edges"], json!([[0.0, 0.0, 1.0]]));
+            features.push(blend);
+            let definition = json!({"edges": picks(1, 1),
+                "height": {"kind": "distance", "value": 20.0}, "height_datum": "outer_faces",
+                "width": {"kind": "full_edge"}, "angle": std::f64::consts::FRAC_PI_2,
+                "bend_radius": 3.0, "bend_position": "inside"});
+            let feature = json!({"id": "step1"});
+            let flange = edge_flange(
+                &feature,
+                &definition,
+                &mut ctx,
+                &mut features,
+                &mut Report::default(),
+            )
+            .unwrap();
+            assert_eq!(flange["edges"], json!([[22.0, 0.0, 2.0]]));
+            // Any other earlier change still stops the flange.
+            features.push(json!({"id": 9, "type": "extrude"}));
+            assert!(edge_flange(
+                &feature,
+                &definition,
+                &mut ctx,
+                &mut features,
+                &mut Report::default()
+            )
+            .unwrap_err()
+            .contains("earlier features changed"));
+        }
     }
 }

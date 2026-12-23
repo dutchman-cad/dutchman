@@ -152,7 +152,7 @@ fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>
     let main = match kind {
         "offset" | "move" => move_face::map(&feature, definition, &mut ctx),
         "delete" => delete_face::map(&feature, definition, &mut ctx),
-        "shell" => shell::map(&feature, definition, &mut ctx),
+        "shell" => shell::map(&feature, definition, &mut ctx, std::slice::from_ref(&first)),
         _ => extrude::map(&feature, definition, &mut ctx, std::slice::from_ref(&first)),
     }?;
     let mut features = vec![first];
@@ -184,6 +184,7 @@ fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>
         reapplied: false,
         final_body: false,
         inferred: None,
+        stated: None,
     };
     let mut mapping = Mapping {
         withdrawn: Vec::new(),
@@ -263,6 +264,26 @@ fn an_offset_stops_unless_each_plane_holds_one_face() {
     refused("offset", &offset(&[tilted]), &cube(), none);
     let twice = "repeats a rebuilt face";
     refused("offset", &offset(&[top(), top()]), &cube(), twice);
+}
+
+#[test]
+fn as_many_picks_of_one_plane_as_there_are_faces_on_it_take_them_all() {
+    // The two tops are at x 0 to 10 and x 20 to 30; the picks may state different points.
+    let other = plane_row([-5.0, 3.0, 10.0], [0.0, 0.0, 1.0]);
+    let features = written("offset", &offset(&[top(), other.clone()]), &two_tops()).unwrap();
+    let faces = features.last().unwrap()["faces"].as_array().unwrap();
+    assert_eq!(faces.len(), 2);
+    let (a, b) = (point(&faces[0]), point(&faces[1]));
+    assert!((a[2] - 10.0).abs() < 1e-9 && (b[2] - 10.0).abs() < 1e-9);
+    assert!((a[0] < 10.0) != (b[0] < 10.0), "{a:?} {b:?}");
+    // A third pick of the plane has no face left to take.
+    let twice = "repeats a rebuilt face";
+    refused(
+        "offset",
+        &offset(&[top(), other, top()]),
+        &two_tops(),
+        twice,
+    );
 }
 
 #[test]
@@ -433,10 +454,19 @@ fn an_extrude_takes_the_whole_face_with_its_holes() {
     let curves = sketch["sketch"]["curves"].as_array().unwrap();
     let count = |kind: &str| curves.iter().filter(|curve| curve["type"] == kind).count();
     assert_eq!((count("line"), count("circle")), (4, 1), "{curves:?}");
+    // Taken whole, the sketch would fill the hole.
+    let circle = curves.iter().find(|curve| curve["type"] == "circle");
+    let [profile] = step["profiles"]["profiles"].as_array().unwrap().as_slice() else {
+        panic!("{step}");
+    };
+    assert_eq!(step["profiles"]["type"], "whole_boundaries", "{step}");
+    assert_eq!(profile["outer"].as_array().unwrap().len(), 4, "{step}");
+    assert_eq!(profile["holes"], json!([[circle.unwrap()["id"]]]), "{step}");
     // The profile runs along the outward side, whichever way the stated normal points.
     let bottom = plane_row([0.0; 3], [0.0, 0.0, 1.0]);
     for (face, z) in [(top(), 1.0), (bottom, -1.0)] {
         let features = written("extrude", &extruded(face), &cube()).unwrap();
+        assert_eq!(features[2]["profiles"], json!({"type": "all"}));
         let plane = &features[1]["plane"]["plane"];
         let (x, y) = (point(&plane["x_dir"]), point(&plane["y_dir"]));
         assert!((cross(x, y)[2] - z).abs() < 1e-9, "{plane}");

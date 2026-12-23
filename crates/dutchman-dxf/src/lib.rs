@@ -587,7 +587,7 @@ mod tests {
             }),
         );
         let mut model = Model {
-            ir: cadmpeg_ir::CadIr::empty(),
+            ir: cadmpeg_ir::CadIr::empty().into(),
             fidelity: None,
             name: "Synthetic".into(),
             source_file: None,
@@ -597,6 +597,7 @@ mod tests {
             openscad: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
         };
         model.ir.model.drawings = vec![page, view, template];
         model

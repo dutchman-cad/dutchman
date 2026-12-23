@@ -64,8 +64,9 @@ use std::collections::BTreeSet;
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Map, Value};
 
+use super::live::Slot;
 use super::sketch::{cross, dot, number, unit, v3, Mapped, V3};
-use super::{describe, name, Context};
+use super::{describe, name, spatial, Context};
 use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
 
 mod variable;
@@ -323,6 +324,9 @@ pub(super) struct Input {
     /// Authoritative closed source circle, from its input edge's own carrier, and its owning
     /// replay body when the input topology holds exactly one body that is a unique earlier name.
     circle: Option<(Circle, Option<String>)>,
+    /// How far, in millimeters, the source allows its stored ends to lie from where its curve
+    /// ends.
+    slack: f64,
 }
 
 impl Input {
@@ -560,6 +564,45 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
         }
     }
     Ok(())
+}
+
+/// What SolidCraft adds to the refusal of a blend when the tangent chains it ran the blend along
+/// reach past the picked edges.
+const CHAIN_HINT: &str = "with it off, tangent_chain: false, only the picked edges are blended";
+
+/// Makes the blend of `features` that SolidCraft refused in `why` for its tangent chains blend
+/// only its listed edges, and says where it is. `None`, with nothing changed, for another
+/// refusal; for a variable fillet, whose radius law needs the chain; and for a blend of one edge,
+/// which does not show that its source lists the edges of a chain itself.
+pub(crate) fn blend_listed_edges(features: &mut [Value], why: &str) -> Option<usize> {
+    if !why.contains(CHAIN_HINT) {
+        return None;
+    }
+    let at = features.iter().position(|feature| {
+        feature
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| why.starts_with(&format!("feature \"{name}\" failed:")))
+    })?;
+    let fields = features.get_mut(at)?.as_object_mut()?;
+    let blend = matches!(
+        fields.get("type").and_then(Value::as_str),
+        Some("fillet" | "chamfer")
+    );
+    let variable = fields
+        .get("style")
+        .and_then(|style| style.get("type"))
+        .and_then(Value::as_str)
+        == Some("variable");
+    let several = fields
+        .get("edges")
+        .and_then(Value::as_array)
+        .is_some_and(|edges| edges.len() > 1);
+    if !blend || variable || !several || fields.contains_key("tangent_chain") {
+        return None;
+    }
+    fields.insert("tangent_chain".to_owned(), json!(false));
+    Some(at)
 }
 
 /// Check before mapping any group: deduplication must not discard a tangent continuation,
@@ -912,6 +955,11 @@ fn group(
         match law.get("kind").and_then(Value::as_str) {
             Some("constant") => {
                 out.insert("radius".to_owned(), json!(length(law.get("radius"))?));
+                if let Some(name) = number(law.get("radius")).and_then(|radius| {
+                    super::live::expression(ctx, feature, Slot::FilletRadius, radius)
+                }) {
+                    super::live::offer(&mut out, "radius", name);
+                }
                 out.insert(
                     "style".to_owned(),
                     json!({"type": if curvature { "curvature" } else { "constant" }}),
@@ -991,6 +1039,17 @@ fn group(
             _ => return Err("its chamfer dimensions are not resolved".to_owned()),
         };
         out.insert("distance".to_owned(), json!(length(distance)?));
+        // Only an equal-distance size: the other forms have two values, and which face
+        // takes which is settled by proof.
+        if let Some(name) = (spec.get("kind").and_then(Value::as_str) == Some("distance"))
+            .then(|| number(distance))
+            .flatten()
+            .and_then(|distance| {
+                super::live::expression(ctx, feature, Slot::ChamferDistance, distance)
+            })
+        {
+            super::live::offer(&mut out, "distance", name);
+        }
         if let Some(second) = second_setback {
             setbacks = Some((number(distance).ok_or(DIMENSION)?, second));
         }
@@ -1029,7 +1088,7 @@ fn group(
         Vec::new()
     };
     let carriers = if selection.get("kind").and_then(Value::as_str) == Some("carrier_edge") {
-        if curvature || offset_chamfer || (kind == "fillet" && setbacks.is_some()) {
+        if curvature || (kind == "fillet" && setbacks.is_some()) {
             return Err(
                 "witness-carrier edge picks for this blend treatment are not supported yet"
                     .to_owned(),
@@ -1222,6 +1281,8 @@ fn first_planes(
         .row("feature_input_topologies", state_id)
         .filter(|state| state.get("input_of") == feature.get("id"))
         .ok_or_else(|| refuse("its input topology is missing"))?;
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let named = reference
         .pointer("/value/faces")
         .and_then(Value::as_array)
@@ -1394,6 +1455,7 @@ fn recover_sample(
         {
             continue;
         }
+        let earlier = ctx.whole(earlier);
         let geometry = earlier.get("edge_geometry")?.as_array()?;
         let members = earlier.get("edges")?.as_array()?;
         if geometry.len() > 10_000 || members.len() > 10_000 {
@@ -1428,11 +1490,11 @@ fn recover_sample(
                         .is_some_and(|g| g.len() == 2 && f.iter().all(|id| g.contains(id)))
                 });
             if identity {
-                exact.push(sample);
+                exact.push(sample.clone());
             } else if ends || faces {
                 // Count candidates before testing completeness: an unsupported second
                 // carrier is still an ambiguity, never permission to choose the first.
-                candidates.push(sample);
+                candidates.push(sample.clone());
             }
         }
     }
@@ -1443,7 +1505,7 @@ fn recover_sample(
     if partial.is_some_and(|partial| !sample_agrees(partial, sample)) {
         return None;
     }
-    let mut sample = (**sample).clone();
+    let mut sample = sample.clone();
     sample.as_object_mut()?.insert("edge".into(), edge.clone());
     Some(sample)
 }
@@ -1469,7 +1531,7 @@ pub(super) fn historical(
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
-    stored_inputs(feature, selection, state, ctx)
+    stored_inputs(feature, selection, &ctx.whole(state), ctx)
 }
 
 fn stored_inputs(
@@ -1507,6 +1569,7 @@ fn stored_inputs(
         .map(|(_, name)| name)
         .filter(|name| ctx.named_bodies.iter().filter(|(_, n)| n == *name).count() == 1)
         .cloned();
+    let slack = ctx.stored_slack();
     let mut inputs = Vec::new();
     let mut points = Vec::new();
     for edge in ids {
@@ -1582,6 +1645,7 @@ fn stored_inputs(
                 length: std::f64::consts::TAU * circle.radius,
                 straight: false,
                 circle: Some((circle, owner.clone())),
+                slack,
             }
         } else if on_segment(point, ends) {
             if !parallel(sub(ends.1, ends.0), tangent) {
@@ -1594,6 +1658,7 @@ fn stored_inputs(
                 length: distance(ends.0, ends.1),
                 straight: true,
                 circle: None,
+                slack,
             }
         } else {
             let length = arc_length(point, ends, tangent).ok_or(
@@ -1606,6 +1671,7 @@ fn stored_inputs(
                 length,
                 straight: false,
                 circle: None,
+                slack,
             }
         };
         // A curved edge's faces are proven square on SolidCraft's replay ([`prove`]).
@@ -1921,6 +1987,25 @@ fn select_midpoint(
 
 const CARRIER: &str = "its edge witness carrier is incomplete";
 
+/// Samples of each polynomial piece of a spline witness. The chords then stand within the edge
+/// position tolerance of the curve for the edges a part holds.
+const SPLINE_SAMPLES: usize = 16384;
+
+/// The point halfway along a polyline by length, and its length.
+fn halfway(points: &[V3]) -> Option<(V3, f64)> {
+    let chords = || points.iter().zip(points.iter().skip(1));
+    let total: f64 = chords().map(|(&a, &b)| distance(a, b)).sum();
+    let mut left = total / 2.0;
+    for (&a, &b) in chords() {
+        let chord = distance(a, b);
+        if chord >= left && chord > 0.0 {
+            return Some((add(a, scale(sub(b, a), left / chord)), total));
+        }
+        left -= chord;
+    }
+    None
+}
+
 /// The straight edge or curve an edge pick's witness states, in model coordinates.
 #[derive(Clone, Debug)]
 pub(super) enum Carrier {
@@ -1936,6 +2021,10 @@ pub(super) enum Carrier {
         circle: CutCircle,
         /// An arc's ends, which choose between several rebuilt edges on the circle.
         ends: Option<Segment>,
+    },
+    /// An open spline, sampled from its first end to its last.
+    Spline {
+        points: Vec<V3>,
     },
     /// The source names the edge and gives no geometry for it, so no rebuilt edge is chosen.
     Unread,
@@ -1994,7 +2083,26 @@ impl Carrier {
                             && (distance(point, circle.centre) - circle.radius).abs() <= TOLERANCE
                     })
             }
+            Self::Spline { ref points } => {
+                let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+                    return false;
+                };
+                same((first, last), (edge.start, edge.end))
+                    && halfway(points).is_some_and(|(middle, total)| {
+                        near(edge.mid, middle) && same_length(edge.length, total)
+                    })
+            }
             Self::Unread => false,
+        }
+    }
+
+    /// The whole edge an open spline witness states. Its two ends, the point halfway along it
+    /// and its length must all be a rebuilt edge's, so a part of the spline proves nothing.
+    fn spline(curve: &Value) -> Result<Self, String> {
+        let (_, points) = spatial::nurbs(Some(curve), Some(SPLINE_SAMPLES)).map_err(|_| CARRIER)?;
+        match (points.first(), points.last()) {
+            (Some(&first), Some(&last)) if !near(first, last) => Ok(Self::Spline { points }),
+            _ => Err(CARRIER.to_owned()),
         }
     }
 
@@ -2030,7 +2138,11 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
                 }
                 return Ok(Carrier::Segment { start, end });
             }
-            let mut carrier = Carrier::read(row.get("curve").unwrap_or(&Value::Null))?;
+            let curve = row.get("curve").unwrap_or(&Value::Null);
+            if curve.get("kind").and_then(Value::as_str) == Some("nurbs") {
+                return Carrier::spline(curve);
+            }
+            let mut carrier = Carrier::read(curve)?;
             if let (Carrier::Circle { ends, .. }, Some(stated)) = (&mut carrier, row.get("ends")) {
                 *ends = Some((
                     v3(stated.get(0)).ok_or(CARRIER)?,
@@ -2042,7 +2154,42 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
         .collect()
 }
 
-/// Each witness carrier must hold exactly one edge of the rebuilt input body. Where an arc's
+/// The pieces of a witness segment that the rebuilt body holds split in two or more edges. A
+/// segment that is only part of a longer edge selects nothing: a blend there would run on past
+/// the source's edge.
+fn split_segment(
+    carrier: &Carrier,
+    bodies: &ReplayedBodies,
+) -> Result<Vec<(usize, usize)>, String> {
+    const NONE: &str = "no rebuilt edge lies on its edge witness carrier";
+    let Carrier::Segment { start, end } = *carrier else {
+        return Err(NONE.to_owned());
+    };
+    let length = distance(start, end);
+    let tangent = unit(sub(end, start)).ok_or(CARRIER)?;
+    let source = Straight {
+        ends: (start, end),
+        point: scale(add(start, end), 0.5),
+        tangent,
+        length,
+    };
+    if let Some(chain) = partition(&source, bodies)? {
+        return Ok(chain);
+    }
+    let longer = bodies.iter().flat_map(|(_, edges)| edges).any(|edge| {
+        straight(edge)
+            && on_segment(start, (edge.start, edge.end))
+            && on_segment(end, (edge.start, edge.end))
+    });
+    Err(if longer {
+        "its edge witness is only part of a rebuilt edge, which is not supported yet".to_owned()
+    } else {
+        NONE.to_owned()
+    })
+}
+
+/// Each witness carrier must hold exactly one edge of the rebuilt input body, except a segment
+/// that the body holds in several pieces ([`split_segment`]). Where an arc's
 /// circle holds several, its ends must pick one of them. An unread pick chooses nothing here:
 /// [`super::prove_blends`] keeps such a blend only when the whole rebuilt part matches.
 fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<Selection>, String> {
@@ -2067,19 +2214,26 @@ fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<S
             on.retain(|(_, _, _, edge, _)| carrier.ends_at(edge));
         }
         let mut on = on.into_iter();
-        let (b, e, body, edge, edges) = on
-            .next()
-            .ok_or("no rebuilt edge lies on its edge witness carrier")?;
-        if on.next().is_some() {
-            return Err("more than one rebuilt edge lies on its edge witness carrier".to_owned());
-        }
-        if !chosen.insert((b, e)) {
-            return Err("its input edge selection repeats a rebuilt edge".to_owned());
-        }
-        if !select_midpoint(&mut selections, body, edge, edges) {
-            return Err(
-                "its witness-carrier edge has an ambiguous replay selection point".to_owned(),
-            );
+        let found = match (on.next(), on.next()) {
+            (Some((b, e, ..)), None) => vec![(b, e)],
+            (Some(_), Some(_)) => {
+                return Err(
+                    "more than one rebuilt edge lies on its edge witness carrier".to_owned(),
+                )
+            }
+            (None, _) => split_segment(carrier, bodies)?,
+        };
+        for (b, e) in found {
+            let (body, edges) = bodies.get(b).ok_or(INPUT)?;
+            let edge = edges.get(e).ok_or(INPUT)?;
+            if !chosen.insert((b, e)) {
+                return Err("its input edge selection repeats a rebuilt edge".to_owned());
+            }
+            if !select_midpoint(&mut selections, body, edge, edges) {
+                return Err(
+                    "its witness-carrier edge has an ambiguous replay selection point".to_owned(),
+                );
+            }
         }
     }
     Ok(selections)
@@ -2162,6 +2316,7 @@ fn generated(selection: &Value, ctx: &Context) -> Result<(Vec<Input>, Vec<V3>), 
             length: distance(ends.0, ends.1),
             straight: true,
             circle: None,
+            slack: 0.0,
         });
         points.push(point);
     }
@@ -2288,7 +2443,7 @@ pub(crate) fn prove(
         } else {
             prove_named(&pending.named_edges, bodies, faces)?
         };
-        if pending.angle_chamfer {
+        if pending.square_only() {
             for (b, input, edge, edges) in picked(&selections, bodies)? {
                 if !square(&input, edge, edges, square_faces(b)) {
                     return Err(unsquare(pending, &input, edge, edges));
@@ -2379,7 +2534,7 @@ pub(crate) fn prove(
                     if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
                         return Err(INPUT_MANY.to_owned());
                     }
-                    if pending.angle_chamfer && !square(input, edge, edges, square_faces(b)) {
+                    if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
                         return Err(unsquare(pending, input, edge, edges));
                     }
                     let hits = bodies
@@ -2445,9 +2600,13 @@ pub(crate) fn prove(
             if straight(edge) != input.straight {
                 return Err(INPUT_KIND.to_owned());
             }
-            if !same(input.ends, (edge.start, edge.end)) {
+            let slack = if same(input.ends, (edge.start, edge.end)) {
+                0.0
+            } else if !pending.path && stored_ends_fit(input, edge) {
+                input.slack
+            } else {
                 return Err(INPUT_ENDS.to_owned());
-            }
+            };
             // A curved sweep path needs its exact measured arc; other edges use the rebuilt
             // length check, which allows a curve's displayed polyline.
             let fits = if pending.path && !input.straight {
@@ -2456,7 +2615,7 @@ pub(crate) fn prove(
                 )?;
                 same_length(measured, input.length)
             } else {
-                rebuilt_length(edge, input)
+                rebuilt_length(edge, input, slack)
             };
             if !fits {
                 return Err(INPUT_LENGTH.to_owned());
@@ -2548,6 +2707,7 @@ fn picked<'a>(
                 length: edge.length,
                 straight: straight(edge),
                 circle: None,
+                slack: 0.0,
             };
             found.push((index, input, edge, edges));
         }
@@ -2746,19 +2906,41 @@ fn straight_chain(
     input: &Input,
     bodies: &ReplayedBodies,
 ) -> Result<Option<Vec<(usize, usize)>>, String> {
-    let direction = unit(sub(input.ends.1, input.ends.0)).ok_or(INPUT_SOURCE)?;
+    let source = Straight {
+        ends: input.ends,
+        point: input.point,
+        tangent: input.tangent,
+        length: input.length,
+    };
+    partition(&source, bodies)
+}
+
+/// A straight source edge: its ends, a point on it, its direction and its length.
+struct Straight {
+    ends: Segment,
+    point: V3,
+    tangent: V3,
+    length: f64,
+}
+
+/// The rebuilt pieces of one body that together are `source`, or `None` when no body splits it.
+fn partition(
+    source: &Straight,
+    bodies: &ReplayedBodies,
+) -> Result<Option<Vec<(usize, usize)>>, String> {
+    let direction = unit(sub(source.ends.1, source.ends.0)).ok_or(INPUT_SOURCE)?;
     let mut chains = Vec::new();
     for (b, (_, edges)) in bodies.iter().enumerate() {
         let mut pieces = Vec::new();
         for (e, edge) in edges.iter().enumerate() {
             if straight(edge)
-                && on_segment_tolerant(edge.start, input.ends)
-                && on_segment_tolerant(edge.end, input.ends)
+                && on_segment_tolerant(edge.start, source.ends)
+                && on_segment_tolerant(edge.end, source.ends)
                 && on_segment(edge.mid, (edge.start, edge.end))
-                && parallel(sub(edge.end, edge.start), input.tangent)
+                && parallel(sub(edge.end, edge.start), source.tangent)
             {
-                let a = dot(sub(edge.start, input.ends.0), direction);
-                let z = dot(sub(edge.end, input.ends.0), direction);
+                let a = dot(sub(edge.start, source.ends.0), direction);
+                let z = dot(sub(edge.end, source.ends.0), direction);
                 pieces.push((a.min(z), a.max(z), e));
             }
         }
@@ -2779,7 +2961,7 @@ fn straight_chain(
             end = z;
             chain.push((b, e));
         }
-        if !chain.is_empty() && (end - input.length).abs() <= TOLERANCE {
+        if !chain.is_empty() && (end - source.length).abs() <= TOLERANCE {
             chains.push(chain);
         }
     }
@@ -2792,9 +2974,9 @@ fn straight_chain(
             b != chain.first().map_or(usize::MAX, |p| p.0)
                 && edges.iter().any(|edge| {
                     if straight(edge) {
-                        on_segment(input.point, (edge.start, edge.end))
+                        on_segment(source.point, (edge.start, edge.end))
                     } else {
-                        near(input.point, edge.mid)
+                        near(source.point, edge.mid)
                     }
                 })
         }) {
@@ -3963,16 +4145,35 @@ fn closed(edge: &ReplayedEdge) -> bool {
 /// Whether `edge`'s reported length fits `input`. A straight edge's is exact. SolidCraft
 /// reports a curved edge's length along the polyline it displays, whose points lie on the
 /// curve: never shorter than the chord between its ends, never longer than the curve. Two
-/// polylines of one arc differ only in how finely they follow it.
-fn rebuilt_length(edge: &ReplayedEdge, input: &Input) -> bool {
+/// polylines of one arc differ only in how finely they follow it. Each end may lie `slack`
+/// further out than the source stores it.
+fn rebuilt_length(edge: &ReplayedEdge, input: &Input, slack: f64) -> bool {
+    let fits = |longest: f64| {
+        same_length(edge.length, longest) || (edge.length - longest).abs() <= 2.0 * slack
+    };
     if input.straight {
-        return same_length(edge.length, input.length);
+        return fits(input.length);
     }
     let chord = distance(edge.start, edge.end);
     edge.length.is_finite()
         && edge.length > chord
         && !same_length(edge.length, chord)
-        && (edge.length <= input.length || same_length(edge.length, input.length))
+        && (edge.length <= input.length || fits(input.length))
+}
+
+/// Whether `edge` is `input` with ends the source stored within its own tolerance. The middle
+/// of the source's curve must still be the middle of the rebuilt edge, so that the curve itself
+/// ends where the rebuilt edge does.
+fn stored_ends_fit(input: &Input, edge: &ReplayedEdge) -> bool {
+    let close = |a: V3, b: V3| {
+        a.iter()
+            .zip(b)
+            .all(|(a, b)| (a - b).abs() <= TOLERANCE + input.slack)
+    };
+    let (start, end) = input.ends;
+    near(input.point, edge.mid)
+        && ((close(start, edge.start) && close(end, edge.end))
+            || (close(start, edge.end) && close(end, edge.start)))
 }
 
 fn same_length(a: f64, b: f64) -> bool {
@@ -4083,6 +4284,7 @@ mod tests {
             length: 10.0,
             straight: true,
             circle: None,
+            slack: 0.0,
         }
     }
 
@@ -4115,6 +4317,7 @@ mod tests {
                 },
                 Some("Rim".to_owned()),
             )),
+            slack: 0.0,
         }
     }
 
@@ -4741,6 +4944,7 @@ mod tests {
             length: 3.5,
             straight: true,
             circle: None,
+            slack: 0.0,
         };
         let bodies = vec![("B".to_owned(), vec![long.clone(), short.clone()])];
         let found = super::candidates(&proof(vec![between]), &bodies, 24).unwrap();
@@ -4981,6 +5185,58 @@ mod tests {
     }
 
     #[test]
+    fn stored_ends_may_miss_the_rebuilt_ones_by_the_tolerance_of_the_source() {
+        const OFF: f64 = 1e-5;
+        let selected = |input: &super::Input, edge: &crate::verify::ReplayedEdge| {
+            super::prove(
+                &proof(vec![input.clone()]),
+                &vec![("B".to_owned(), vec![edge.clone()])],
+                &[],
+            )
+        };
+        let line = straight_input(0.0);
+        // A quarter circle, reported with the length of its displayed polyline.
+        let mut arc = circle_input();
+        arc.ends = ([5.0, 0.0, 10.0], [0.0, 5.0, 10.0]);
+        arc.point = super::scale([1.0, 1.0, 0.0], 5.0 * std::f64::consts::FRAC_1_SQRT_2);
+        arc.point[2] = 10.0;
+        arc.tangent = super::scale([-1.0, 1.0, 0.0], std::f64::consts::FRAC_1_SQRT_2);
+        arc.length = 2.5 * std::f64::consts::PI;
+        arc.circle = None;
+        for (mut input, along) in [(line, [0.0, 0.0, 1.0]), (arc, [-1.0, 0.0, 0.0])] {
+            let mut edge = rebuilt(&input);
+            if !input.straight {
+                edge.length -= 1e-3;
+            }
+            edge.end = super::add(edge.end, super::scale(along, OFF));
+            // The source states no tolerance.
+            let refused = selected(&input, &edge).unwrap_err();
+            assert!(refused.contains("has other ends"), "{refused}");
+            input.slack = OFF;
+            assert_eq!(
+                selected(&input, &edge).unwrap()[0].points,
+                vec![input.point]
+            );
+            // The same ends, the other way around.
+            let mut turned = edge.clone();
+            std::mem::swap(&mut turned.start, &mut turned.end);
+            assert!(selected(&input, &turned).is_ok());
+            // Further out than the source allows.
+            let mut far = edge.clone();
+            far.end = super::add(far.end, super::scale(along, OFF));
+            assert!(selected(&input, &far).is_err());
+            // Another middle: the curve itself ends elsewhere.
+            let mut shifted = edge.clone();
+            shifted.mid = super::add(shifted.mid, super::scale(input.tangent, OFF));
+            assert!(selected(&input, &shifted).is_err());
+            // A sweep path runs between the source's own ends.
+            let mut path = proof(vec![input.clone()]);
+            path.path = true;
+            assert!(super::prove(&path, &vec![("B".to_owned(), vec![edge])], &[]).is_err());
+        }
+    }
+
+    #[test]
     fn a_refused_midpoint_says_which_proof_failed() {
         let (a, b) = (straight_input(0.0), straight_input(20.0));
         let pending = proof(vec![a.clone()]);
@@ -5012,6 +5268,7 @@ mod tests {
         let mut curved = proof(vec![super::Input {
             straight: false,
             circle: None,
+            slack: 0.0,
             length: 12.0,
             ..a.clone()
         }]);
@@ -5062,6 +5319,7 @@ mod tests {
             length,
             straight: false,
             circle: None,
+            slack: 0.0,
         };
         let polyline = 24.0 * (std::f64::consts::PI / 16.0).sin();
         let edge = |length: f64| crate::verify::ReplayedEdge {
@@ -5085,6 +5343,34 @@ mod tests {
     }
 
     #[test]
+    fn a_blend_refused_for_its_tangent_chains_takes_its_listed_edges_only() {
+        let why = "feature \"Round\" failed: synthetic: a blend past its faces (tangent \
+            propagation blended the picked edges' tangent chain with them; with it off, \
+            tangent_chain: false, only the picked edges are blended)";
+        let round = json!({"name": "Round", "type": "fillet", "edges": [[0, 0, 0], [1, 0, 0]],
+            "style": {"type": "constant"}});
+        let mut features = vec![json!({"name": "Base", "type": "extrude"}), round.clone()];
+        assert_eq!(super::blend_listed_edges(&mut features, why), Some(1));
+        assert_eq!(features[1]["tangent_chain"], false);
+        // Once is all there is to try.
+        assert_eq!(super::blend_listed_edges(&mut features, why), None);
+        for (key, value) in [
+            ("edges", json!([[0, 0, 0]])),
+            ("style", json!({"type": "variable"})),
+            ("type", json!("hole")),
+        ] {
+            let mut other = round.clone();
+            other[key] = value;
+            let mut features = vec![other.clone()];
+            assert_eq!(super::blend_listed_edges(&mut features, why), None);
+            assert_eq!(features, [other]);
+        }
+        let mut features = vec![round];
+        let another = "feature \"Round\" failed: the blend is larger than its faces";
+        assert_eq!(super::blend_listed_edges(&mut features, another), None);
+    }
+
+    #[test]
     fn tangent_chain_keeps_straight_and_curved_picks_with_polyline_lengths() {
         // A tangent chain can contain both a line and an arc left by an earlier round.
         // SolidCraft reports the arc length as display chords, not its analytic length.
@@ -5096,6 +5382,7 @@ mod tests {
             length: 3.0 * std::f64::consts::PI,
             straight: false,
             circle: None,
+            slack: 0.0,
         };
         let line = super::Input {
             point: [6.0, -4.0, 0.0],
@@ -5104,6 +5391,7 @@ mod tests {
             length: 8.0,
             straight: true,
             circle: None,
+            slack: 0.0,
         };
         let mut replayed_arc = rebuilt(&arc);
         replayed_arc.length = 48.0 * (std::f64::consts::PI / 16.0).sin();
@@ -5387,6 +5675,44 @@ mod tests {
         assert_eq!(error, super::OFFSET_ANGLE);
     }
 
+    /// Offsetting two faces by one distance leaves that distance along them only where they
+    /// meet square, on an edge picked by its witness carrier too.
+    #[test]
+    fn an_offset_face_chamfer_on_a_carried_edge_needs_square_faces() {
+        let document = blend_edges();
+        let edges = json!({"kind": "carrier_edge", "value": {"edges": [{"curve": {
+            "kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+            "direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}]}});
+        let (mapped, pending) = super::group(
+            &json!({"id": "f"}),
+            "chamfer",
+            &json!({"edges": edges, "measure": "offset_faces",
+                "spec": {"kind": "distance", "distance": 1.0}}),
+            &mut Context::testing(&document),
+            &mut dutchman_core::Report::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(mapped["distance"], "1 mm");
+        // The side faces run down from the edge, straight or leaning by `lean`.
+        let prism = |lean: f64| {
+            vec![(
+                "Prism".to_owned(),
+                vec![
+                    line([0.0, 0.0, 5.0], [10.0, 0.0, 5.0]),
+                    line([0.0, 0.0, 5.0], [0.0, 10.0, 5.0]),
+                    line([10.0, 0.0, 5.0], [10.0, 10.0, 5.0]),
+                    line([0.0, 0.0, 5.0], [0.0, lean, 0.0]),
+                    line([10.0, 0.0, 5.0], [10.0, lean, 0.0]),
+                ],
+            )]
+        };
+        let square = super::prove(&pending, &prism(0.0), &[]).unwrap();
+        assert_eq!(square[0].points, vec![[5.0, 0.0, 5.0]]);
+        let slanted = super::prove(&pending, &prism(3.0), &[]).unwrap_err();
+        assert_eq!(slanted, super::OFFSET_SQUARE);
+    }
+
     fn picks(edges: &[&str]) -> Value {
         json!({"kind": "historical", "value": {"state": "st", "edges": edges, "native": "n"}})
     }
@@ -5462,6 +5788,39 @@ mod tests {
                 {"face": "top", "reversed": false,
                     "surface": {"kind": "plane", "origin": p([0.0, 0.0, 10.0]), "normal": p([0.0, 0.0, 1.0])}},
                 {"face": "front", "reversed": true, "surface": front}]}]})
+    }
+
+    #[test]
+    fn a_chamfer_reference_face_reads_shared_rows_as_whole_rows() {
+        let front = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 0.0, "y": 1.0, "z": 0.0}});
+        let whole = two_faced_model(front);
+        let mut shared = whole.clone();
+        let mut entries = Vec::new();
+        for key in ["edge_geometry", "face_geometry"] {
+            let list = &mut shared["feature_input_topologies"][0][key];
+            let held: Vec<usize> = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    entries.push(entry.clone());
+                    entries.len() - 1
+                })
+                .collect();
+            *list = json!({ "parts": held });
+        }
+        shared[dutchman_core::state_parts::ARENA] = Value::Array(entries);
+        let feature = json!({"id": "f"});
+        let selection = picks(&["a"]);
+        let reference = json!({"kind": "historical", "value": {"state": "st", "faces": ["front"]}});
+        let planes = |model: &Value| {
+            let ctx = Context::testing(model);
+            let (inputs, _) = super::historical(&feature, &selection, &ctx).unwrap();
+            super::first_planes(&feature, &json!({}), &reference, &selection, &inputs, &ctx)
+                .unwrap()
+        };
+        assert_eq!(planes(&shared), planes(&whole));
     }
 
     #[test]
@@ -5567,7 +5926,19 @@ mod tests {
         longer.end = [12.0, 0.0, 0.0];
         longer.mid = [6.0, 0.0, 0.0];
         longer.length = 12.0;
-        assert!(prove(vec![longer]).unwrap_err().contains("no rebuilt edge"));
+        assert!(prove(vec![longer]).unwrap_err().contains("only part of"));
+        let piece = |from: f64, to: f64| crate::verify::ReplayedEdge {
+            start: [from, 0.0, 0.0],
+            end: [to, 0.0, 0.0],
+            mid: [(from + to) / 2.0, 0.0, 0.0],
+            length: to - from,
+            ..edge.clone()
+        };
+        let split = prove(vec![piece(0.0, 3.0), piece(3.0, 6.0)]).unwrap();
+        assert_eq!(split[0].points, vec![[1.5, 0.0, 0.0], [4.5, 0.0, 0.0]]);
+        assert!(prove(vec![piece(0.0, 2.0), piece(3.0, 6.0)])
+            .unwrap_err()
+            .contains("no rebuilt edge"));
         let mut curved = edge.clone();
         curved.mid = [3.0, 3.0, 0.0];
         curved.length = 9.0;
@@ -5575,6 +5946,35 @@ mod tests {
         assert!(prove(vec![edge.clone(), edge])
             .unwrap_err()
             .contains("more than one rebuilt edge"));
+    }
+
+    #[test]
+    fn a_spline_witness_takes_the_whole_edge_between_its_ends() {
+        // The parabola y = 2x - x^2 over [0, 2]: its middle is (1, 1) and its length is
+        // sqrt(5) + asinh(2) / 2.
+        let curve = json!({"kind":"nurbs","degree":2,"knots":[0.0,0.0,0.0,1.0,1.0,1.0],
+            "poles":{"kind":"polynomial","points":[{"x":0.0,"y":0.0,"z":0.0},
+                {"x":1.0,"y":2.0,"z":0.0},{"x":2.0,"y":0.0,"z":0.0}]},"periodic":false});
+        let carrier = super::Carrier::spline(&curve).unwrap();
+        let edge = crate::verify::ReplayedEdge {
+            start: [2.0, 0.0, 0.0],
+            end: [0.0, 0.0, 0.0],
+            mid: [1.0, 1.0, 0.0],
+            length: 5.0_f64.sqrt() + 2.0_f64.asinh() / 2.0,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        assert!(carrier.holds(&edge));
+        // The same ends on another curve, and a part of the spline.
+        let mut other = edge.clone();
+        other.mid = [1.0, -1.0, 0.0];
+        assert!(!carrier.holds(&other));
+        let mut part = edge;
+        part.start = [1.0, 1.0, 0.0];
+        part.mid = [0.5, 0.75, 0.0];
+        part.length /= 2.0;
+        assert!(!carrier.holds(&part));
     }
 
     #[test]
@@ -6246,6 +6646,49 @@ mod tests {
     }
 
     #[test]
+    fn only_a_creo_fillet_offers_its_parameters_name() {
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+            "edges": ["a"], "bodies": [], "faces": [], "vertices": [], "edge_geometry": [
+                {"edge": "a", "start": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    "end": {"x": 10.0, "y": 0.0, "z": 0.0},
+                    "interior": {"x": 5.0, "y": 0.0, "z": 0.0},
+                    "tangent": {"x": 10.0, "y": 0.0, "z": 0.0}, "faces": []}]}]});
+        let definition = json!({"kind": "fillet", "value": {"groups": [{
+            "edges": {"kind": "historical",
+                "value": {"state": "st", "edges": ["a"], "native": "n"}},
+            "radius": {"kind": "constant", "radius": 2.0}}]}});
+        let feature = json!({"id": "f", "name": "Fillet",
+            "definition": {"kind": "operation", "value": definition}, "dependencies": [],
+            "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+        let design = json!({
+            "features": [{"id": "f", "definition": {"operation": {"kind": "fillet", "value":
+                {"sets": [{"section": {"size": {"kind": "radius",
+                    "value": {"kind": "parameter", "value": "p"}}}}]}}}}],
+            "parameters": [{"id": "p", "value": {"kind": "number", "value": 2.0},
+                "kind": {"kind": "quantity", "value": {"length": 1}}}]});
+        // Fusion, SolidWorks, and Creo.
+        for (format, offered) in [("f3d", None), ("sldprt", None), ("creo", Some("d5"))] {
+            let source = crate::testing::from_format(format);
+            let mut ctx = Context::testing(&model);
+            ctx.source = Some(&source);
+            ctx.design = &design;
+            ctx.params = [("p".to_owned(), "d5".to_owned())].into();
+            let row = super::map(
+                &feature,
+                super::super::operation(&feature),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            assert_eq!(row["radius"], "2 mm", "{format}");
+            let name = row
+                .get(super::super::live::NAMES)
+                .and_then(|names| names["radius"].as_str());
+            assert_eq!(name, offered, "{format}");
+        }
+    }
+
+    #[test]
     fn a_group_of_the_same_size_drops_the_edges_an_earlier_one_took() {
         let sample = |edge: &str, start: [f64; 3], end: [f64; 3]| {
             let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
@@ -6385,6 +6828,7 @@ mod tests {
             length: std::f64::consts::PI,
             straight: false,
             circle: None,
+            slack: 0.0,
         };
         let along = |end: [f64; 3], direction: [f64; 3]| {
             super::end_tangent(&quarter, end).is_some_and(|t| super::parallel(t, direction))
@@ -6527,6 +6971,7 @@ mod tests {
             length: 10.0,
             straight: true,
             circle: None,
+            slack: 0.0,
         }
     }
 
@@ -6790,6 +7235,7 @@ mod tests {
                 length: 5.0 * std::f64::consts::FRAC_PI_2,
                 straight: false,
                 circle: None,
+                slack: 0.0,
             }
         };
         assert!(super::runs_on_from_straight(&[arc(0.0), top_front(0.0)]));
@@ -7333,6 +7779,7 @@ mod tests {
             length: std::f64::consts::PI,
             straight: false,
             circle: None,
+            slack: 0.0,
         }
     }
 
@@ -7567,6 +8014,7 @@ mod tests {
             length: 8.0,
             straight: true,
             circle: None,
+            slack: 0.0,
         };
         let edge = crate::verify::ReplayedEdge {
             name: "F1:+z|F1:-y".to_owned(),
@@ -7597,6 +8045,7 @@ mod tests {
             length: 8.0,
             straight: true,
             circle: None,
+            slack: 0.0,
         }
     }
 

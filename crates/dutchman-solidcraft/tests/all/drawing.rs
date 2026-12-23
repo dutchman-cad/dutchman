@@ -67,13 +67,14 @@ fn group_plan() -> Plan {
 
 fn cube_design(dir: &Path) -> PathBuf {
     let model = Model {
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "cube".to_owned(),
         source_file: Some("cube.f3d".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
         preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: None,
@@ -116,13 +117,14 @@ fn projection_group_members_are_saved_as_projected_views() {
         return;
     }
     let model = Model {
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "cube".to_owned(),
         source_file: Some("cube.f3d".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
         preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: None,

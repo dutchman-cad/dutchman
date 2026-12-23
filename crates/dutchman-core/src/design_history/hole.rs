@@ -9,6 +9,8 @@
 //! topology holds it. Whatever the design leaves unstated is left out of the row, so the
 //! mapper refuses it with its own reason; whatever the row cannot state is refused here.
 
+use std::collections::BTreeSet;
+
 use serde_json::{json, Map, Value};
 
 use super::json::{kind, literal, payload, vector, xyz};
@@ -16,7 +18,10 @@ use super::ops::{carrier, refuse_stated};
 use super::parameters::Binder;
 use super::pick::WITH_RESOLVED;
 use super::sketch::Sketches;
+use super::states::{NoChange, OMITTED_BODIES};
 use super::Plan;
+
+mod drilled;
 
 type Projection = Result<(Value, Vec<String>), String>;
 
@@ -38,6 +43,29 @@ const HOLE_KEYS: &[&str] = &[
 /// start edge is not carried by the row, as on the model rows.
 const THREAD_KEYS: &[&str] = &["face", "start", "spec", "native_options", "source_settings"];
 
+/// The option of a Solid Edge hole that drills to both sides of its sketch plane. The hole's
+/// own direction is then the side that its entry form and thread belong to.
+const HOLE_SIDE: &str = "solidedge:hole-side";
+
+/// Whether the hole drills to both sides of its sketch plane. A value that is not known is
+/// refused: ignoring it would drill one side only.
+fn both_sides(operation: &Value) -> Result<bool, String> {
+    let Some(side) = operation
+        .get("native_options")
+        .and_then(|options| options.get(HOLE_SIDE))
+    else {
+        return Ok(false);
+    };
+    let both = kind(side) == Some("text")
+        && side.pointer("/value/kind").and_then(Value::as_str) == Some("literal")
+        && side.pointer("/value/value").and_then(Value::as_str) == Some("both");
+    if both {
+        Ok(true)
+    } else {
+        Err("the side its hole drills to has a value that is not supported yet".to_owned())
+    }
+}
+
 /// A hole of the design as a `hole` row, with the feature rows it reads.
 pub(super) fn project(
     operation: &Value,
@@ -51,6 +79,7 @@ pub(super) fn project(
     // rebuilt entry-face proof, never by selecting every input body.
     let infer_body = unread_target_body(operation.get("targets"), feature, plan)?;
     let design_body = !infer_body && design_target_body(operation, feature, plan)?;
+    let on_entry_plane = restates_entry_plane(operation, feature);
     let infer_target = !infer_body
         && operation.pointer("/targets/kind").and_then(Value::as_str) == Some("selected")
         && operation
@@ -64,26 +93,52 @@ pub(super) fn project(
         && operation.pointer("/positions/kind").and_then(Value::as_str) == Some("placed")
         && operation.pointer("/shape/kind").and_then(Value::as_str) == Some("bore")
         && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
-        && operation.get("start").is_none_or(Value::is_null);
+        && (on_entry_plane || operation.get("start").is_none_or(Value::is_null));
+    let mut scoped = None;
     if let Some(targets) = operation.get("targets").filter(|targets| {
-        !design_body && !infer_target && !infer_body && super::ops::stated(targets)
+        !design_body
+            && !infer_target
+            && !infer_body
+            && kind(targets) != Some("all")
+            && super::ops::stated(targets)
     }) {
         if unread_input(targets)
             && !plan
                 .input_topologies
                 .iter()
                 .any(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
-            && super::ops::several_components_may_build(plan)
         {
-            return Err(super::ops::OTHER_COMPONENTS.into());
+            if super::ops::several_components_may_build(plan) {
+                return Err(super::ops::OTHER_COMPONENTS.into());
+            }
+            return Err(format!(
+                "{UNSTATED_TARGET}; no stored state before the hole can be read, and {}",
+                unproven_timeline(plan)
+            ));
         }
-        super::ops::all_input_bodies(targets, feature, plan)?;
+        // SolidCraft drills every body unless the hole names the ones it is meant for.
+        scoped = super::ops::input_subset(targets, feature, plan)?;
     }
     let mut row = Map::new();
+    if let Some(bodies) = scoped
+        .as_ref()
+        .and_then(|selection| selection.pointer("/value/bodies"))
+    {
+        row.insert(
+            "targets".to_owned(),
+            json!({"kind":"bodies","value":bodies}),
+        );
+    }
     if design_body {
         row.insert("prove_design_entry".to_owned(), json!(true));
     }
-    if infer_body {
+    // The finished row has to confirm this body, below.
+    let change = plan
+        .hole_changes
+        .get(feature)
+        .filter(|_| infer_body)
+        .and_then(|change| change.as_ref().ok());
+    if infer_body && change.is_none() {
         if let Some(Ok(body)) = plan.hole_targets.get(feature) {
             row.insert(
                 "targets".to_owned(),
@@ -98,10 +153,21 @@ pub(super) fn project(
     }
     let mut dependencies = Vec::new();
     let direction = direction(operation.get("direction"))?;
+    let both_sides = both_sides(operation)?;
+    if both_sides {
+        if direction.is_none() {
+            return Err("it drills to both sides of its sketch, and the side of its entry form is not stated".to_owned());
+        }
+        row.insert("both_sides".to_owned(), json!(true));
+    }
     let positions = operation.get("positions").ok_or("it states no positions")?;
     let face = operation
         .get("start")
-        .filter(|start| !restates_sketch_plane(start, positions, feature))
+        .filter(|start| {
+            !on_entry_plane
+                && !restates_sketch_plane(start, positions, feature)
+                && !starts_on_its_sketch(start, positions, sketches)
+        })
         .map(|start| start_face(start, feature, plan));
     let aim = match direction {
         Some(direction) => Ok(Aim::Directed(direction)),
@@ -172,6 +238,16 @@ pub(super) fn project(
         row.insert("face".to_owned(), face?);
     }
 
+    // The Creo reader takes a placed hole's direction from the sign of its stored axis,
+    // which nothing in the file confirms. The writer must not keep a sense that drills
+    // away from the body.
+    if feature.starts_with("creo:")
+        && kind(positions) == Some("placed")
+        && !row.contains_key("face")
+    {
+        row.insert("direction_assumed".to_owned(), json!(true));
+    }
+
     let shape = operation.get("shape").ok_or("it states no shape")?;
     match kind(shape) {
         Some("bore") => {}
@@ -188,6 +264,9 @@ pub(super) fn project(
         .transpose()?;
     let drill = drill_point(bore.get("bottom"), binder)?;
     let (extent, face) = extent(operation.get("extent"), binder)?;
+    if both_sides && extent.as_ref().and_then(kind) == Some("blind") {
+        return Err("a hole of fixed depth to both sides of its sketch is not supported yet: the file does not settle how the depth divides between the two sides".to_owned());
+    }
     let trimmed = matches!(drill, Drill::Trimmed);
     if trimmed && face.is_none() {
         return Err(
@@ -247,7 +326,15 @@ pub(super) fn project(
         Drill::None => {}
     }
     if let Some(taper) = bore.get("taper") {
-        row.insert("taper_angle".to_owned(), json!(binder.number(taper)?));
+        row.insert("taper_angle".to_owned(), json!(binder.angle(taper)?));
+    }
+    if let Some(change) = change {
+        drilled::prove(&row, change, sketches)
+            .map_err(|reason| format!("{UNSTATED_TARGET}; {reason}"))?;
+        row.insert(
+            "targets".to_owned(),
+            json!({"kind":"bodies","value":[change.body]}),
+        );
     }
     Ok((json!({"kind": "hole", "value": row}), dependencies))
 }
@@ -536,6 +623,8 @@ fn into_start_face(face: &Value, feature: &str, plan: &Plan) -> Result<[f64; 3],
                 && state.get("input_of").and_then(Value::as_str) == Some(feature)
         })
         .ok_or(UNPROVEN)?;
+    let state = plan.whole(state);
+    let state: &Value = &state;
     let list = |key: &str| state.get(key).and_then(Value::as_array).ok_or(UNPROVEN);
     let (geometry, owners, solids) = (
         list("face_geometry")?,
@@ -817,6 +906,67 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
         "faces": faces, "native": "design input faces"}}))
 }
 
+/// Whether a Creo hole's entry face says no more than its placements do: one face the
+/// reader names by its producer, with the plane it lies on, where every placed entry
+/// starts on that plane and drills into it, against its normal. The reader states no input
+/// faces to bind the name to, and the positions and direction already fix the cut.
+fn restates_entry_plane(operation: &Value, feature: &str) -> bool {
+    let entry = || -> Option<bool> {
+        let start = operation.get("start")?;
+        if !feature.starts_with("creo:")
+            || start.pointer("/at/kind")?.as_str()? != "input"
+            || start.pointer("/picks/kind")?.as_str()? != "named"
+        {
+            return Some(false);
+        }
+        let [pick] = start.pointer("/picks/value")?.as_array()?.as_slice() else {
+            return Some(false);
+        };
+        if pick.pointer("/target/value/kind")?.as_str()? != "generated"
+            || pick.pointer("/target/value/value/kind")?.as_str()? != "face"
+            || ["context", "domain", "resolved"]
+                .iter()
+                .any(|field| pick.get(*field).is_some())
+        {
+            return Some(false);
+        }
+        let surface = pick.pointer("/witness/surface")?;
+        if kind(surface) != Some("plane") {
+            return Some(false);
+        }
+        let origin = vector(surface.get("origin")?)?;
+        let normal = vector(surface.get("normal")?)?;
+        let direction = vector(operation.pointer("/direction/resolved")?)?;
+        let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let length = dot(normal, normal).sqrt() * dot(direction, direction).sqrt();
+        if !(length > 0.0 && dot(direction, normal) <= -(1.0 - 1e-9) * length) {
+            return Some(false);
+        }
+        let on_plane = |position: [f64; 3]| {
+            let from: f64 = position
+                .iter()
+                .zip(origin)
+                .zip(normal)
+                .map(|((p, o), n)| (p - o) * n)
+                .sum();
+            from.abs() <= 1e-7 * dot(normal, normal).sqrt()
+        };
+        let positions = operation.get("positions")?;
+        let placements = payload(positions).as_array()?;
+        Some(
+            kind(positions) == Some("placed")
+                && !placements.is_empty()
+                && placements.iter().all(|placement| {
+                    placement
+                        .get("resolved")
+                        .and_then(vector)
+                        .is_some_and(on_plane)
+                }),
+        )
+    };
+    entry() == Some(true)
+}
+
 /// Whether a SolidWorks hole's start only names what its own location sketch lies on. The
 /// reader takes the start from that sketch's plane, so where a pick found no face, or names the
 /// plane's datum, it says no more than the sketch the hole is drilled from already does.
@@ -845,6 +995,58 @@ fn restates_sketch_plane(start: &Value, positions: &Value, feature: &str) -> boo
             Some("face") => pick.get("native").is_some(),
             _ => false,
         }
+}
+
+/// Whether a hole starts on the plane of the very sketch its points are picked in. The points
+/// already lie in that plane, so the start states nothing more.
+fn starts_on_its_sketch(start: &Value, positions: &Value, sketches: &Sketches<'_>) -> bool {
+    if start.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || start.get("native").is_some()
+        || start.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || kind(positions) != Some("points")
+    {
+        return false;
+    }
+    let picks = |selection: &Value| {
+        selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let starts = picks(start);
+    let [pick] = starts.as_slice() else {
+        return false;
+    };
+    let target = pick.get("target").unwrap_or(&Value::Null);
+    let plain = pick
+        .as_object()
+        .is_some_and(|fields| fields.keys().all(|key| key == "target" || key == "native"));
+    if !plain
+        || kind(target) != Some("sketch_frame")
+        || payload(target).get("entity").and_then(Value::as_str) != Some("xy_plane")
+    {
+        return false;
+    }
+    let Some(plane) = payload(target)
+        .get("sketch")
+        .and_then(Value::as_str)
+        .and_then(|id| sketches.resolve(id))
+    else {
+        return false;
+    };
+    let points = picks(payload(positions).get("points").unwrap_or(&Value::Null));
+    !points.is_empty()
+        && points.iter().all(|point| {
+            let target = point.get("target").unwrap_or(&Value::Null);
+            let id = payload(target).as_str();
+            let sketch = match kind(target) {
+                Some("sketch") => id.and_then(|id| sketches.resolve(id)),
+                Some("sketch_entity") => id.and_then(|id| sketches.sketch_of(id)),
+                _ => None,
+            };
+            sketch == Some(plane)
+        })
 }
 
 /// Refuse selection metadata before treating a name as a whole historical face.
@@ -877,6 +1079,9 @@ fn check_start_pick(pick: &Value, target: &Value) -> Result<(), String> {
             Some("datum") => "its start face pick names a datum, not a resolved face",
             Some("feature_result") => {
                 "its start face pick names a feature result without resolved faces"
+            }
+            Some("sketch_frame") => {
+                "its start names a sketch's plane or axis that is not the plane its points lie in; not supported yet"
             }
             _ => "its start face pick does not name a face",
         }
@@ -992,7 +1197,7 @@ fn drill_point(bottom: Option<&Value>, binder: &Binder<'_>) -> Result<Drill, Str
             let body = payload(bottom);
             let angle = body
                 .get("angle")
-                .map(|angle| binder.number(angle))
+                .map(|angle| binder.angle(angle))
                 .transpose()?;
             let to_tip = match body.get("depth_to").and_then(Value::as_str) {
                 Some("tip") => Some(true),
@@ -1022,7 +1227,10 @@ fn form(bore: &Value, drill: &Drill, binder: &Binder<'_>) -> Result<Value, Strin
     let body = head.map_or(&Value::Null, payload);
     let cone = |body: &Value, name: &str| -> Result<Value, String> {
         let diameter = dimension(body, "diameter", binder)?;
-        let angle = dimension(body, "angle", binder)?;
+        let angle = body
+            .get("angle")
+            .map(|angle| binder.angle(angle))
+            .transpose()?;
         match (diameter, angle) {
             (Some(diameter), Some(angle)) => {
                 Ok(json!({"kind": name, "diameter": diameter, "angle": angle}))
@@ -1206,8 +1414,11 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
 #[cfg(test)]
 mod tests;
 
+const UNSTATED_TARGET: &str = "its target body is not stated in the file";
+
 /// An unread body operand may use only the one body before the hole. A stored input state
-/// decides; without one, the timeline must prove it.
+/// decides; where it leaves bodies out, the change across the hole does, and without a state to
+/// compare the timeline must prove the one body.
 fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<bool, String> {
     let Some(targets) = targets else {
         return Ok(false);
@@ -1223,34 +1434,100 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
         return Ok(super::ops::sole_body_without_state(feature, plan));
     };
     if states.next().is_some() {
-        return Err(
-            "its target body is not stated in the file; its input body state is ambiguous".into(),
-        );
+        return Err(format!(
+            "{UNSTATED_TARGET}; its input body state is ambiguous"
+        ));
     }
-    match state.get("bodies").and_then(Value::as_array).map(Vec::as_slice) {
-        Some([body]) if body.is_string() => Ok(true),
-        Some(bodies) if bodies.len() > 1 => {
-            plan.hole_targets.get(feature)
-                .ok_or_else(|| "its input or output state is missing".to_owned())?
-                .as_ref().map(|_| true).map_err(|reason| format!("its target body is not stated in the file; {reason}"))
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .and_then(|bodies| drillable(bodies, plan.hole_wires.get(feature)));
+    match plan.hole_changes.get(feature) {
+        Some(Ok(_)) => return Ok(true),
+        Some(Err(NoChange::Refused(reason))) => return Err(format!("{UNSTATED_TARGET}; {reason}")),
+        Some(Err(NoChange::Unknown(reason))) => {
+            if held.is_some_and(|held| held.len() <= 1)
+                && super::ops::sole_body_in_timeline(feature, plan)
+            {
+                return Ok(true);
+            }
+            return Err(format!(
+                "{UNSTATED_TARGET}; the stored state before the hole leaves bodies out, {reason}, and {}",
+                unproven_timeline(plan)
+            ));
         }
-        _ => Err("its target body is not stated in the file; exactly one body must exist before the hole".into()),
+        None => {}
+    }
+    match held.as_deref() {
+        Some([_]) => Ok(true),
+        Some(bodies) if bodies.len() > 1 => plan
+            .hole_targets
+            .get(feature)
+            .ok_or_else(|| "its input or output state is missing".to_owned())?
+            .as_ref()
+            .map(|_| true)
+            .map_err(|reason| format!("{UNSTATED_TARGET}; {reason}")),
+        _ => Err(format!(
+            "{UNSTATED_TARGET}; the stored state before the hole names no body that a hole can drill, and exactly one body must exist before the hole"
+        )),
     }
 }
 
-/// Whether the hole picks bodies before it that the source doesn't state.
-fn unread_input(targets: &Value) -> bool {
+/// Why the timeline does not settle the hole's body.
+fn unproven_timeline(plan: &Plan) -> &'static str {
+    if super::ops::several_components_may_build(plan) {
+        "a body of another component could be the target"
+    } else {
+        "the steps before it don't prove that exactly one body exists"
+    }
+}
+
+/// The bodies of a stored state that a hole can drill: all but the bodies of saved free edges.
+/// `None` when an entry names no body.
+pub(super) fn drillable<'b>(
+    bodies: &'b [Value],
+    wires: Option<&BTreeSet<String>>,
+) -> Option<Vec<&'b str>> {
+    bodies
+        .iter()
+        .map(Value::as_str)
+        .filter(|body| {
+            body.is_none_or(|id| {
+                id != OMITTED_BODIES && !wires.is_some_and(|wires| wires.contains(id))
+            })
+        })
+        .collect()
+}
+
+/// Whether a stored state's body list says that the state leaves bodies out.
+pub(super) fn omits(bodies: &[Value]) -> bool {
+    bodies
+        .iter()
+        .any(|body| body.as_str() == Some(OMITTED_BODIES))
+}
+
+/// Whether a feature picks bodies before it that the source doesn't state.
+pub(super) fn unread_input(targets: &Value) -> bool {
     kind(targets) == Some("selected")
         && targets.get("at").and_then(kind) == Some("input")
         && targets.get("picks").and_then(kind) == Some("unread")
 }
 
-/// Whether the hole takes its body from the timeline, which the report has to say.
-pub(super) fn takes_timeline_body(operation: &Value, feature: &str, plan: &Plan) -> bool {
+/// What the report has to say about the body of a projected hole that no complete stored state
+/// names.
+pub(super) fn settled_target(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Option<&'static str> {
     operation
         .pointer("/value/targets")
-        .is_some_and(unread_input)
-        && super::ops::sole_body_without_state(feature, plan)
+        .filter(|targets| unread_input(targets))?;
+    match plan.hole_changes.get(feature) {
+        Some(Ok(_)) => Some("its target body is not stated in the file, and the stored states leave bodies out; Dutchman used the one stored body that has the hole's walls after this step"),
+        None if !super::ops::sole_body_without_state(feature, plan) => None,
+        _ => Some("its target body is not stated in the file; Dutchman used the only body that exists at this point in the history"),
+    }
 }
 
 #[cfg(test)]

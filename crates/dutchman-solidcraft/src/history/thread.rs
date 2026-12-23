@@ -638,6 +638,8 @@ fn historical_cylinder_point(
     if feature.get("id").is_none() || state.get("input_of") != feature.get("id") {
         return Err("its thread input topology belongs to another feature".to_owned());
     }
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let ids = selection
         .pointer("/value/faces")
         .and_then(Value::as_array)
@@ -774,6 +776,8 @@ fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f6
     if states.next().is_some() {
         return None;
     }
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let rows = state.get("face_geometry")?.as_array()?;
     if rows.len() > 10_000 {
         return None;

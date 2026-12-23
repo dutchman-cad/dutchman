@@ -131,6 +131,7 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                     }
                 }
                 match state.get("grounded") {
+                    Some(Value::Bool(true)) if grounded_to_parent(id) => (),
                     Some(Value::Bool(true)) => out.push(json!({"id":format!("{id}:ground"),
                         "suppressed":false,"operands":{"kind":"grounded","value":{
                             "connector":{"frame":IDENTITY,"operand":{"container":{
@@ -146,6 +147,13 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
         }
         Ok(out)
     })
+}
+
+/// Whether an occurrence's grounding holds it where it is in the component it is in, as
+/// Fusion's does. [`crate::Assembly::held`] carries that. A joint to the design would say
+/// something else: it would hold a nested part back when its component moves.
+pub(crate) fn grounded_to_parent(occurrence: &str) -> bool {
+    occurrence.starts_with("f3d:")
 }
 
 /// The joint rows of one feature. An error says why that feature could not be read.
@@ -331,7 +339,9 @@ pub(crate) fn unread(document: &Value, definition: &str, reason: &str) -> Vec<Va
         .filter(|scope| scope.get("definition").and_then(Value::as_str) == Some(definition))
         .filter_map(|scope| scope.get("occurrences").and_then(Value::as_object))
         .flatten()
-        .filter(|(_, state)| state.get("grounded").and_then(Value::as_bool) == Some(true))
+        .filter(|(id, state)| {
+            state.get("grounded").and_then(Value::as_bool) == Some(true) && !grounded_to_parent(id)
+        })
         .take(MAX_ROWS)
         .map(|(id, _)| left_out(&format!("{id}:ground"), None, &grounded))
         .collect();
@@ -963,8 +973,15 @@ fn connector_impl(
             "subelements":[]}}),
         );
     };
-    if text(context, "kind")? != "occurrence" {
-        return Err(format!("{LEFT_OUT}it joins a component of another design"));
+    match text(context, "kind")? {
+        "occurrence" => {}
+        // Both sides can be parts of this design: the path starts at the assembly they are in.
+        "in_context" => {
+            return Err(format!(
+                "{LEFT_OUT}its parts are named by way of the assembly they are in, which can't be read yet"
+            ))
+        }
+        _ => return Err(format!("{LEFT_OUT}it joins a component of another design")),
     }
     let path = list(context, "value")?;
     if path.is_empty() {
@@ -1044,20 +1061,31 @@ fn export_joint(
 ) -> Result<Value, String> {
     let native = joint.get("native_options").and_then(Value::as_object);
     let mut native_range = false;
+    // The range of one freedom of several, which no other limit of the joint stands for.
+    let mut freedom_range = false;
     let mut rest = false;
+    let mut driven = false;
     if let Some(options) = native {
         for key in options.keys() {
-            match key.as_str() {
-                "dutchman:legacy_tangent_contact" | "f3d:joint_mode" => {}
-                "f3d:rest_value" | "f3d:rest_flag" => rest = true,
-                "f3d:limit_first_flag"
-                | "f3d:limit_second_flag"
-                | "f3d:limit_minimum"
-                | "f3d:limit_maximum"
-                | "f3d:zero_lane_limit_minimum"
-                | "f3d:zero_lane_limit_maximum"
-                | "f3d:scope_limit_minimum"
-                | "f3d:scope_limit_maximum" => native_range = true,
+            match fusion_option(key) {
+                None if key == "dutchman:legacy_tangent_contact" => {}
+                Some((_, "joint_mode")) => {}
+                Some((_, "rest_value" | "rest_flag")) => rest = true,
+                Some((
+                    of_freedom,
+                    "limit_first_flag"
+                    | "limit_second_flag"
+                    | "limit_minimum"
+                    | "limit_maximum"
+                    | "zero_lane_limit_minimum"
+                    | "zero_lane_limit_maximum"
+                    | "scope_limit_minimum"
+                    | "scope_limit_maximum",
+                )) => {
+                    native_range = true;
+                    freedom_range |= of_freedom;
+                }
+                Some((true, "driven_value")) => driven = true,
                 _ => return Err("part of the joint's native settings can't be read yet".into()),
             }
         }
@@ -1174,7 +1202,7 @@ fn export_joint(
     // A joint that is written, but not with everything the file states about it.
     let mut written_notes = Vec::new();
     if legacy.get("kind").and_then(Value::as_str) != Some("fixed") {
-        if native_range && bounds.is_empty() {
+        if freedom_range || native_range && bounds.is_empty() {
             written_notes.push(
                 "it is written, but its limits are not carried over, so it can move further than in the original",
             );
@@ -1185,6 +1213,11 @@ fn export_joint(
         }
         if rest {
             written_notes.push("it is written, but its rest position is not carried over");
+        }
+        if driven {
+            written_notes.push(
+                "it is written, but the expression that sets its position is not carried over, so it can move",
+            );
         }
     }
     for (key, range) in bounds {
@@ -1199,7 +1232,7 @@ fn export_joint(
     if let Some(settings) = joint.get("source_settings").and_then(Value::as_object) {
         for (key, value) in settings {
             // A rest position the design has switched off does nothing.
-            if key == "f3d:rest_value_disabled" {
+            if matches!(fusion_option(key), Some((_, "rest_value_disabled"))) {
                 continue;
             }
             let Some(suffix) = key.strip_prefix("dutchman:") else {
@@ -1232,6 +1265,17 @@ fn export_joint(
         *slot(&mut row, "written_notes")? = json!(written_notes);
     }
     Ok(row)
+}
+
+/// The name of a Fusion joint option, and whether it is about one freedom of several: cadmpeg
+/// names the options of a joint `f3d:NAME`, and those of its freedom N `f3d:freedom_N_NAME`.
+fn fusion_option(key: &str) -> Option<(bool, &str)> {
+    let name = key.strip_prefix("f3d:")?;
+    let freedom = name
+        .strip_prefix("freedom_")
+        .and_then(|rest| rest.split_once('_'))
+        .filter(|(code, _)| !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()));
+    Some(freedom.map_or((false, name), |(_, name)| (true, name)))
 }
 
 /// The value under `key` in a JSON object, inserted as null when absent.

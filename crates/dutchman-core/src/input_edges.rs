@@ -3,6 +3,7 @@
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy};
 use cadmpeg_ir::geometry::SolvedCurveGeometry;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// How far (mm) a stored curve's trimmed ends may lie from its own vertices. CAD kernels fit
 /// intersection curves to about this, so an exact match would refuse ordinary edges.
@@ -10,46 +11,74 @@ const END_MM: f64 = 1e-3;
 
 #[cfg(test)]
 pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
-    sample_in(&ir.geometry, id, body)
+    sample_in(&Records::new(&ir.geometry), id, body)
+}
+
+/// The records of a stored state that sampling reads, by id. The first record of a repeated id
+/// counts, as in a search from the start.
+pub(crate) struct Records<'a> {
+    bodies: HashMap<&'a str, &'a cadmpeg_ir::topology::Body>,
+    edges: HashMap<&'a str, &'a cadmpeg_ir::topology::Edge>,
+    curves: HashMap<&'a str, &'a cadmpeg_ir::geometry::Curve>,
+    vertices: HashMap<&'a str, &'a cadmpeg_ir::topology::Vertex>,
+    points: HashMap<&'a str, &'a cadmpeg_ir::topology::Point>,
+}
+
+impl<'a> Records<'a> {
+    pub(crate) fn new(geometry: &'a cadmpeg_ir::document::Topology) -> Self {
+        Self {
+            bodies: first_by_id(&geometry.bodies, |row| row.id.as_str()),
+            edges: first_by_id(&geometry.edges, |row| row.id.as_str()),
+            curves: first_by_id(&geometry.curves, |row| row.id.as_str()),
+            vertices: first_by_id(&geometry.vertices, |row| row.id.as_str()),
+            points: first_by_id(&geometry.points, |row| row.id.as_str()),
+        }
+    }
+
+    /// Where `body` is placed, when it is stated.
+    pub(crate) fn placement(&self, body: &str) -> Option<cadmpeg_ir::transform::Transform> {
+        self.bodies.get(body).map(|row| {
+            row.transform
+                .unwrap_or_else(cadmpeg_ir::transform::Transform::identity)
+        })
+    }
+
+    fn position(
+        &self,
+        vertex: &cadmpeg_ir::ids::VertexId,
+    ) -> Option<cadmpeg_ir::units::FinitePoint3> {
+        let vertex = self.vertices.get(vertex.as_str())?;
+        self.points
+            .get(vertex.point.as_str())
+            .map(|point| point.position())
+    }
+}
+
+fn first_by_id<'a, T>(rows: &'a [T], id: impl Fn(&'a T) -> &'a str) -> HashMap<&'a str, &'a T> {
+    let mut found = HashMap::with_capacity(rows.len());
+    for row in rows {
+        found.entry(id(row)).or_insert(row);
+    }
+    found
 }
 
 /// [`sample`], over the records of a stored state.
-pub(crate) fn sample_in(
-    geometry: &cadmpeg_ir::document::Topology,
-    id: &str,
-    body: &str,
-) -> Option<Value> {
+pub(crate) fn sample_in(geometry: &Records<'_>, id: &str, body: &str) -> Option<Value> {
     // Evaluation is third-party code on file-controlled geometry, with the decoder's guard
     // and resource policy. Unsupported carriers leave a missing sample, never a guessed one.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let transform = geometry
-            .bodies
-            .iter()
-            .find(|row| row.id.as_str() == body)?
-            .transform
-            .unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
+        let transform = geometry.placement(body)?;
         if !rigid(transform) {
             return None;
         }
         let placed = |point: cadmpeg_ir::units::FinitePoint3| transform.apply_point(point.get());
-        let edge = geometry.edges.iter().find(|edge| edge.id.as_str() == id)?;
-        let curve = geometry
-            .curves
-            .iter()
-            .find(|curve| Some(&curve.id) == edge.curve())?;
+        let edge = geometry.edges.get(id)?;
+        let curve = geometry.curves.get(edge.curve()?.as_str())?;
         let kind = curve_kind(curve.geometry.solved()?)?;
         let curved = matches!(kind, "ellipse" | "nurbs");
         if edge.param_range().is_none() && kind == "line" {
-            let position = |id: &cadmpeg_ir::ids::VertexId| {
-                let vertex = geometry.vertices.iter().find(|v| v.id == *id)?;
-                geometry
-                    .points
-                    .iter()
-                    .find(|p| p.id == vertex.point)
-                    .map(|p| p.position())
-            };
-            let start = placed(position(edge.start()?)?)?;
-            let end = placed(position(edge.end()?)?)?;
+            let start = placed(geometry.position(edge.start()?)?)?;
+            let end = placed(geometry.position(edge.end()?)?)?;
             // A line's two vertices bound it even without a parameter interval.
             // Prove they lie on the stored carrier before deriving a midpoint.
             let carrier = serde_json::to_value(curve.geometry.solved()?).ok()?;
@@ -89,16 +118,8 @@ pub(crate) fn sample_in(
         let along = transform.apply_vector(tangent.get())?.get();
         let (x, y, z) = (along.x, along.y, along.z);
         let mut tangent = cadmpeg_ir::units::UnitVector3::normalized(along)?;
-        let position = |id: &cadmpeg_ir::ids::VertexId| {
-            let vertex = geometry.vertices.iter().find(|v| v.id == *id)?;
-            geometry
-                .points
-                .iter()
-                .find(|p| p.id == vertex.point)
-                .map(|p| p.position())
-        };
-        let start = placed(position(edge.start()?)?)?;
-        let end = placed(position(edge.end()?)?)?;
+        let start = placed(geometry.position(edge.start()?)?)?;
+        let end = placed(geometry.position(edge.end()?)?)?;
         if curved {
             if a >= b {
                 return None;
@@ -200,6 +221,118 @@ pub(crate) fn tangent_faces(
     dot(cross, cross).sqrt() <= 1e-6
 }
 
+/// Most points kept of one outline edge.
+const OUTLINE_POINTS: usize = 16_384;
+/// How far (mm) a stored edge may bulge from the straight lines between its outline points.
+const OUTLINE_FLAT: f64 = 1e-4;
+
+/// Points along a stored edge, ends included, so close together that the straight lines between
+/// them follow it. `None` where the edge has no readable curve or needs too many points.
+pub(crate) fn outline_in(
+    geometry: &cadmpeg_ir::document::Topology,
+    id: &str,
+    body: &str,
+) -> Option<Vec<[f64; 3]>> {
+    // The same guard as [`sample_in`]: evaluation is third-party code on file-controlled geometry.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let transform = geometry
+            .bodies
+            .iter()
+            .find(|row| row.id.as_str() == body)?
+            .transform
+            .unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
+        if !rigid(transform) {
+            return None;
+        }
+        let placed = |point: cadmpeg_ir::units::FinitePoint3| {
+            let point = transform.apply_point(point.get())?.get();
+            Some([point.x, point.y, point.z])
+        };
+        let edge = geometry.edges.iter().find(|edge| edge.id.as_str() == id)?;
+        let curve = geometry
+            .curves
+            .iter()
+            .find(|curve| Some(&curve.id) == edge.curve())?;
+        let kind = curve_kind(curve.geometry.solved()?)?;
+        if kind == "line" {
+            let position = |id: &cadmpeg_ir::ids::VertexId| {
+                let vertex = geometry.vertices.iter().find(|v| v.id == *id)?;
+                geometry
+                    .points
+                    .iter()
+                    .find(|p| p.id == vertex.point)
+                    .map(|p| p.position())
+            };
+            return Some(vec![
+                placed(position(edge.start()?)?)?,
+                placed(position(edge.end()?)?)?,
+            ]);
+        }
+        let [a, b] = edge.param_range()?.get();
+        if a >= b || (matches!(kind, "circle" | "ellipse") && b - a > std::f64::consts::TAU) {
+            return None;
+        }
+        let arena = DecodeArena::new();
+        let policy = DecodePolicy::desktop();
+        let (ctx, _) = DecodeContext::from_root_bytes(&[], &arena, &policy).ok()?;
+        let at = |parameter: f64| {
+            placed(cadmpeg_ir::eval::decode::curve_point(&ctx, &curve.geometry, parameter).ok()?)
+        };
+        let cut = |piece: u32| {
+            if piece == 64 {
+                b
+            } else {
+                a + (b - a) * f64::from(piece) / 64.0
+            }
+        };
+        let mut points = vec![at(a)?];
+        // The next stretch along the edge is always the last entry.
+        let mut open: Vec<(f64, f64, u8)> = (0..64_u32)
+            .rev()
+            .map(|piece| (cut(piece), cut(piece + 1), 0))
+            .collect();
+        while let Some((from, to, depth)) = open.pop() {
+            let (start, end) = (*points.last()?, at(to)?);
+            let mut flat = true;
+            for part in [0.25, 0.5, 0.75] {
+                let between = at(from + (to - from) * part)?;
+                flat &= off_segment(between, start, end) <= OUTLINE_FLAT;
+            }
+            if flat {
+                points.push(end);
+                if points.len() > OUTLINE_POINTS {
+                    return None;
+                }
+            } else if depth == 24 {
+                return None;
+            } else {
+                let middle = from + (to - from) * 0.5;
+                open.push((middle, to, depth + 1));
+                open.push((from, middle, depth + 1));
+            }
+        }
+        ctx.finish_session().ok()?;
+        Some(points)
+    }))
+    .ok()
+    .flatten()
+}
+
+/// The distance from `p` to the straight line between `a` and `b`, its ends included.
+pub(crate) fn off_segment([x, y, z]: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ([ax, ay, az], [bx, by, bz]) = (a, b);
+    let (dx, dy, dz) = (bx - ax, by - ay, bz - az);
+    let length = dx * dx + dy * dy + dz * dz;
+    let along = if length > 0.0 {
+        (((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (x - ax - along * dx)
+        .hypot(y - ay - along * dy)
+        .hypot(z - az - along * dz)
+}
+
 fn curve_kind(mut geometry: &SolvedCurveGeometry) -> Option<&'static str> {
     for _ in 0..64 {
         match geometry {
@@ -295,7 +428,7 @@ fn line_sample(
 }
 
 const LIMIT: usize = 10_000;
-use std::collections::{BTreeMap, BTreeSet};
+
 pub(crate) fn reachable<'a>(
     body: &'a Value,
     rows: &BTreeMap<&'a str, &'a Value>,
@@ -652,9 +785,10 @@ fn resolved_blend_state(design: &Value, order: &FeatureOrder, id: &str) -> Optio
     let [body] = owners.as_slice() else {
         return None;
     };
+    let lookup = Records::new(&geometry);
     let samples: Option<Vec<_>> = edges
         .iter()
-        .map(|edge| sample_in(&geometry, edge, body))
+        .map(|edge| sample_in(&lookup, edge, body))
         .collect();
     Some(json!({"input_of": id, "edges": edges, "edge_geometry": samples?, "bodies": []}))
 }
@@ -770,6 +904,68 @@ mod curved_tests {
         )
     }
 
+    /// Which record of a repeated id a sample reads: the first, in every arena.
+    #[test]
+    fn the_first_record_of_a_repeated_id_is_sampled() {
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let expected = sampled(&ir).unwrap();
+        let edge = ir.geometry.edges[0].clone();
+        let vertex = |id: &cadmpeg_ir::ids::VertexId| {
+            let mut rows = ir.geometry.vertices.iter();
+            rows.find(|row| row.id == *id).unwrap().clone()
+        };
+        let point = |id: &cadmpeg_ir::ids::PointId| {
+            let mut rows = ir.geometry.points.iter();
+            rows.find(|row| row.id == *id).unwrap().clone()
+        };
+        let (start, end) = (vertex(edge.start().unwrap()), vertex(edge.end().unwrap()));
+        // States another record under the id the sample looks up: at the end, at the start, or
+        // in place of the record itself.
+        macro_rules! repeat {
+            ($arena:ident, $other:expr) => {{
+                let other = $other;
+                let (mut last, mut first, mut only) = (ir.clone(), ir.clone(), ir.clone());
+                last.geometry.$arena.push(other.clone());
+                first.geometry.$arena.insert(0, other.clone());
+                let mut rows = only.geometry.$arena.iter_mut();
+                let own = rows.find(|row| row.id == other.id).unwrap();
+                *own = other;
+                let name = stringify!($arena);
+                let read = |ir: &cadmpeg_ir::CadIr| {
+                    sample(ir, edge.id.as_str(), ir.geometry.bodies[0].id.as_str())
+                };
+                assert_eq!(read(&last).as_ref(), Some(&expected), "{name}");
+                assert_eq!(read(&first), read(&only), "{name}");
+                assert_ne!(read(&first).as_ref(), Some(&expected), "{name}");
+            }};
+        }
+        let mut body = ir.geometry.bodies[0].clone();
+        body.transform = cadmpeg_ir::transform::Transform::affine([
+            [1.0, 0.0, 0.0, 5.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ]);
+        repeat!(bodies, body);
+        let mut other = ir.geometry.edges[1].clone();
+        other.id = edge.id.clone();
+        repeat!(edges, other);
+        let id = edge.curve().unwrap();
+        let mut curves = ir.geometry.curves.iter();
+        let mut other = curves.find(|curve| curve.id != *id).unwrap().clone();
+        other.id = id.clone();
+        repeat!(curves, other);
+        let mut other = end.clone();
+        other.id = start.id.clone();
+        repeat!(vertices, other);
+        let mut other = point(&end.point);
+        other.id = start.point.clone();
+        repeat!(points, other);
+        // A record that is not stated leaves no sample.
+        let mut without = ir.clone();
+        without.geometry.curves.clear();
+        assert!(sampled(&without).is_none());
+    }
+
     #[test]
     fn closed_circle_samples_retain_the_analytic_carrier() {
         let circle = json!({"kind":"circle","center":point(0.,0.),
@@ -783,6 +979,25 @@ mod curved_tests {
         let sample = sampled(&ir).unwrap();
         assert_eq!(sample["carrier"]["curve"], circle);
         assert_eq!(sample["carrier"]["range"], range);
+    }
+
+    #[test]
+    fn an_outline_follows_a_curved_edge_and_keeps_the_ends_of_a_straight_one() {
+        let circle = json!({"kind":"circle","center":point(0.,0.),
+            "axis":{"x":0.,"y":0.,"z":1.},"ref_direction":point(1.,0.),"radius":4.});
+        let whole = json!([0., std::f64::consts::TAU]);
+        let ir = model(circle, whole, [point(4., 0.), point(4., 0.)]);
+        let body = ir.geometry.bodies[0].id.as_str();
+        let outline = |edge: &str| outline_in(&ir.geometry, edge, body);
+        let round = outline(ir.geometry.edges[0].id.as_str()).unwrap();
+        for pair in round.windows(2) {
+            let middle = [0, 1, 2].map(|k| (pair[0][k] + pair[1][k]) / 2.);
+            assert!((pair[0][0].hypot(pair[0][1]) - 4.).abs() < 1e-8);
+            assert!((middle[0].hypot(middle[1]) - 4.).abs() <= OUTLINE_FLAT);
+        }
+        assert!(off_segment(round[0], round[round.len() - 1], round[round.len() - 1]) < 1e-8);
+        assert_eq!(outline(ir.geometry.edges[1].id.as_str()).unwrap().len(), 2);
+        assert!(outline("no such edge").is_none());
     }
 
     #[test]
@@ -966,6 +1181,7 @@ mod curved_tests {
         crate::read(Format::InventorPart, &path, &mut Report::default())
             .unwrap()
             .ir
+            .into_inner()
     }
 
     pub(super) fn selection(ir: &cadmpeg_ir::CadIr) -> Value {

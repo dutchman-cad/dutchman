@@ -88,7 +88,7 @@ impl Mapped {
                 Some(curve)
             }
             Shape::Curve(_) => None,
-            Shape::Point(_) | Shape::Collapsed(_) => None,
+            Shape::Point(_) | Shape::Collapsed(_) | Shape::Center(_) => None,
         }
     }
 }
@@ -184,6 +184,9 @@ pub(crate) fn map(
             .and_then(Value::as_str)
             .unwrap_or("unnamed");
         let failure = |why| format!("sketch entity \"{entity_name}\": {why}");
+        if let Some(why) = unsized_but_dimensioned(entity, ctx) {
+            return Err(failure(why));
+        }
         if is_crossing {
             let mut construction = entity.clone();
             if let Some(fields) = construction.as_object_mut() {
@@ -324,6 +327,38 @@ pub(crate) fn map(
         "plane": plane,
         "sketch": sketch,
     }))
+}
+
+/// Why a circle of no radius cannot be left out: a radius or diameter dimension of the sketch
+/// gives it a size, so the stored zero is not what the source shows.
+fn unsized_but_dimensioned(entity: &Value, ctx: &Context) -> Option<String> {
+    let geometry = entity.get("geometry")?;
+    if geometry.get("kind").and_then(Value::as_str) != Some("circle")
+        || number(geometry.get("radius")) != Some(0.0)
+    {
+        return None;
+    }
+    let id = entity.get("id")?;
+    let size = ctx
+        .arena("sketch_constraints")
+        .iter()
+        .filter(|row| {
+            row.get("sketch") == entity.get("sketch")
+                && row.get("active").and_then(Value::as_bool) != Some(false)
+        })
+        .filter_map(|row| row.get("definition"))
+        .filter(|definition| {
+            matches!(
+                definition.get("kind").and_then(Value::as_str),
+                Some("radius" | "diameter")
+            ) && definition.get("entity") == Some(id)
+        })
+        .filter_map(|definition| definition.get("parameter")?.as_str())
+        .filter_map(|parameter| number(ctx.row("parameters", parameter)?.pointer("/value/value")))
+        .find(|size| *size > 0.0)?;
+    Some(format!(
+        "a sketch circle has no radius, but its dimension is {size} mm; repair the circle before converting"
+    ))
 }
 
 /// A sketch made by the writer rather than read from the source: SolidCraft's feature, and the
@@ -657,14 +692,14 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
     ))
 }
 
-// SolidWorks supplies the sketch's own model-space origin, even when it
-// coincides with a datum anchor. The Fusion correction would erase its
-// in-plane offset and move a helix section onto the axis.
+// Only a Fusion sketch can carry its plane's anchor in place of its own origin. Every other
+// source supplies the sketch's own model-space origin, even when it coincides with a datum
+// anchor: the correction would erase its in-plane offset and move the profile.
 fn source_plane_origin(id: &str, plane: Value, frame: Frame, ctx: &Context) -> (Value, Frame) {
-    if id.starts_with("sldprt:") {
-        (plane, frame)
-    } else {
+    if id.starts_with("f3d:") {
         at_projected_origin(plane, frame, ctx)
+    } else {
+        (plane, frame)
     }
 }
 
@@ -740,6 +775,8 @@ pub(crate) enum Shape {
     Curve(Curve),
     /// A construction curve of no length or sweep that was left out: both ends are this point.
     Collapsed(usize),
+    /// A construction circle of no radius that was left out: its center is this point.
+    Center(usize),
 }
 
 /// A SolidCraft curve a source entity became.
@@ -1078,6 +1115,18 @@ impl Builder {
             "circle" => {
                 let center = p2(geometry.get("center")).ok_or_else(bad)?;
                 let radius = number(geometry.get("radius")).ok_or_else(bad)?;
+                if let Some(id) = source.filter(|_| construction && radius == 0.0) {
+                    let c = self.point(center, None);
+                    self.shapes.insert(id.to_owned(), Shape::Center(c));
+                    report.push(
+                        Severity::Degraded,
+                        "sketch",
+                        format!(
+                            "construction circle \"{id}\" has zero radius and is left out; constraints on its center use the point where it sits"
+                        ),
+                    );
+                    return Ok(());
+                }
                 if radius <= 0.0 {
                     return Err("a sketch circle has no positive radius; repair the circle before converting".to_owned());
                 }
@@ -1853,9 +1902,32 @@ pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline
 /// maximum pole distance to its chord bounds the entire span's chord error.
 /// Subdivision preserves the curve and makes this bound tighter.
 pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
+    let (points, _, error) = spline_chords(curve, SPLINE_CHORD)?;
+    Some((points, error + 2.0 * COINCIDENT))
+}
+
+/// How far the chords of [`spline_boundary`] may lie from the spline.
+pub(super) const SPLINE_CHORD: f64 = 1e-4;
+
+/// The part of a spline one trimmed boundary use covers, as chords within `tolerance` of it,
+/// and poles whose convex hull contains it.
+pub(super) fn spline_part(
+    curve: Option<&Value>,
+    from: f64,
+    to: f64,
+    tolerance: f64,
+) -> Option<(Vec<P2>, Vec<P2>)> {
+    let part = dutchman_core::spline::restricted(curve?, from, to)?;
+    let (points, hull, _) = spline_chords(Some(&part), tolerance)?;
+    Some((points, hull))
+}
+
+/// Chords, the poles of the pieces they span, and the largest distance of a pole from its chord.
+fn spline_chords(curve: Option<&Value>, tolerance: f64) -> Option<(Vec<P2>, Vec<P2>, f64)> {
     let converted = spline_parts(curve, true).ok()?;
     let mut pending: Vec<_> = converted.pieces.into_iter().rev().map(|p| (p, 0)).collect();
     let mut out = Vec::new();
+    let mut hull = Vec::new();
     let mut error = 0.0_f64;
     while let Some((poles, depth)) = pending.pop() {
         let a = *poles.first()?;
@@ -1877,11 +1949,12 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
         if !bound.is_finite() {
             return None;
         }
-        if bound <= 1e-4 {
+        if bound <= tolerance {
             if out.is_empty() {
                 out.push(a);
             }
             out.push(b);
+            hull.extend(poles);
             error = error.max(bound);
             if out.len() > 2048 {
                 return None;
@@ -1910,12 +1983,10 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
             pending.push((left, depth + 1));
         }
     }
-    Some((out, error + 2.0 * COINCIDENT))
+    Some((out, hull, error))
 }
 
-use dutchman_core::spline::{
-    clamp_periodic, clamp_periodic as clamp_spline_domain, insert_spline_knot,
-};
+use dutchman_core::spline::{clamp_periodic as clamp_spline_domain, insert_spline_knot};
 
 pub(crate) fn number(value: Option<&Value>) -> Option<f64> {
     let value = value?;
@@ -1982,7 +2053,7 @@ mod tests {
     }
 
     #[test]
-    fn solidworks_tilted_section_keeps_its_own_origin_at_a_datum_anchor() {
+    fn only_a_fusion_sketch_leaves_a_datum_anchor_for_the_projected_origin() {
         let model = json!({});
         let mut ctx = Context::new(&model);
         let normal = unit([0.0, 40.0, 3.0]).unwrap();
@@ -1997,6 +2068,11 @@ mod tests {
         );
         for (id, expected) in [
             ("sldprt:design:sketch#section", origin),
+            ("solidedge:model:sketch#section", origin),
+            ("creo:model:sketch#section", origin),
+            ("inventor:model:sketch#section", origin),
+            ("onshape:model:sketch#section", origin),
+            ("freecad:model:sketch#section", origin),
             ("f3d:design:sketch#section", [0.0; 3]),
         ] {
             let frame = Frame {
@@ -2139,6 +2215,44 @@ mod tests {
                 "radius": 2.0, "start_angle": 0.0, "end_angle": sweep}));
             builder.entity(&arc, &mut Report::default()).unwrap();
             assert_eq!(builder.curves.len(), 1);
+        }
+    }
+
+    /// A sketch holding one circle of no radius, with `constraint` on it.
+    fn zero_circle_sketch(construction: bool, constraint: &Value) -> Result<Value, String> {
+        let mut plane = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        plane["id"] = json!("s");
+        let model = json!({
+            "sketches": [plane],
+            "sketch_entities": [
+                {"id": "edge", "sketch": "s", "construction": false, "endpoint_refs": [],
+                 "geometry": {"kind": "circle", "center": {"u": 0.0, "v": 0.0}, "radius": 9.0}},
+                {"id": "ring", "sketch": "s", "construction": construction, "endpoint_refs": [],
+                 "geometry": {"kind": "circle", "center": {"u": 1.0, "v": 2.0}, "radius": 0.0}}],
+            "sketch_constraints": [{"id": "k", "sketch": "s", "definition": constraint}],
+            "parameters": [{"id": "size", "value": {"kind": "length", "value": 6.0}}],
+        });
+        let mut ctx = Context::testing(&model);
+        map(
+            &json!({"id": "f", "name": "Sketch"}),
+            &json!({"sketch": {"kind": "planar", "sketch": "s"}}),
+            &mut ctx,
+            &mut Report::default(),
+        )
+    }
+
+    #[test]
+    fn only_a_construction_circle_without_a_stated_size_is_left_out() {
+        let free = json!({"kind": "fixed", "entity": "edge"});
+        let sketch = zero_circle_sketch(true, &free).unwrap();
+        assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 1);
+        // Its own dimension says it has a size, so the stored zero is not the design.
+        let sized = json!({"kind": "diameter", "entity": "ring", "parameter": "size"});
+        let why = zero_circle_sketch(true, &sized).unwrap_err();
+        assert!(why.contains("ring") && why.contains("6 mm"), "{why}");
+        for constraint in [&free, &sized] {
+            let why = zero_circle_sketch(false, constraint).unwrap_err();
+            assert!(why.contains("repair the circle"), "{why}");
         }
     }
 
@@ -2614,8 +2728,8 @@ mod tests {
             point["weight"] = json!(2.0);
         }
         assert!(spline(Some(&curve)).is_ok());
-        assert!(clamp_periodic(3, vec![], Vec::<P2>::new()).is_none());
-        assert!(clamp_periodic(3, vec![0.0; 11], points.clone()).is_none());
+        assert!(clamp_spline_domain(3, vec![], Vec::<P2>::new()).is_none());
+        assert!(clamp_spline_domain(3, vec![0.0; 11], points.clone()).is_none());
         assert!(clamp_spline_domain::<2>(3, vec![], vec![]).is_none());
         assert!(clamp_spline_domain(3, vec![0.0; 11], points.clone()).is_none());
         let mut almost_uniform = nurbs(3, &knots, &points);

@@ -11,7 +11,9 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 /// The most a module may write into its output folder.
 pub(crate) const MAX_OUTPUT_BYTES: u64 = 4 << 30;

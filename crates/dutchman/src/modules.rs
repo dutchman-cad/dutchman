@@ -57,16 +57,21 @@ enum Action {
         out: Option<PathBuf>,
         /// Replace the file when it is already there.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         force: bool,
         /// Print one JSON object (dutchman.module-write/1) instead of text.
         #[arg(long)]
+        #[arg(verbatim_doc_comment)]
         json: bool,
     },
     /// Show the community modules: programs other people made, and which of them you have.
+    #[command(verbatim_doc_comment)]
     List(ListArgs),
     /// Download a community module, check it, and install it.
+    #[command(verbatim_doc_comment)]
     Install(InstallArgs),
     /// Remove a module that `dutchman module install` installed.
+    #[command(verbatim_doc_comment)]
     Remove(RemoveArgs),
 }
 

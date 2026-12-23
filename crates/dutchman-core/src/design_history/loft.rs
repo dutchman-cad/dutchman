@@ -8,7 +8,7 @@ pub(super) fn project(
     feature: &str,
     plan: &Plan,
     _sketches: &Sketches<'_>,
-    _binder: &Binder<'_>,
+    binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
     let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the loft is not completely readable: {e}"))?;
@@ -50,17 +50,29 @@ pub(super) fn project(
         input_after: plan.input_after(feature),
         own: plan.owned.get(feature).map_or(&[][..], Vec::as_slice),
     };
-    let mut operation = operation.clone();
-    if let Some(output) = operation.get("output") {
+    let mut settled = operation.clone();
+    // The body form comes first: the proof of a first body needs a stated solid.
+    let unstated_body = super::sweep::settle_unstated_body(&mut settled, plan);
+    if let Some(output) = settled.get_mut("output") {
         let first = super::ops::first_body_output(output, feature, plan);
-        if let Some(fields) = operation.as_object_mut() {
-            fields.insert("output".into(), first);
-        }
+        *output = super::ops::settle_sole_body(&first, feature, plan);
     }
     if feature.starts_with("onshape:") {
-        drop_default_conditions(&mut operation);
+        drop_default_conditions(&mut settled);
     }
-    let row = normalize(&operation, &selections)?;
+    let settled = super::ops::every_body_operation(&settled, feature, plan)?;
+    let mut row = normalize(&settled, &selections, binder)?;
+    super::sweep::held_sections(
+        operation,
+        &entities,
+        &["sections", "cross", "guides", "spine"],
+        "its loft holds a sketch that none of its sections or paths names",
+    )?;
+    if unstated_body {
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("unstated_body".into(), json!(true));
+        }
+    }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
@@ -274,14 +286,21 @@ impl Selections<'_> {
                 }
                 let selected = self.projected.selected(selection, owner);
                 // One stated boundary can turn out to be an outline with holes in it.
-                if selected
+                // Holes are kept only when the pick states them.
+                let count =
+                    |holes: Option<&Value>| holes.and_then(Value::as_array).map_or(0, Vec::len);
+                let read: Vec<usize> = selected
                     .pointer("/value/regions")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .filter_map(|r| r.get("holes").or_else(|| r.get("hole_boundaries")))
-                    .any(|holes| holes.as_array().is_some_and(|holes| !holes.is_empty()))
-                {
+                    .map(|r| count(r.get("holes").or_else(|| r.get("hole_boundaries"))))
+                    .collect();
+                let stated: Vec<usize> = picks
+                    .iter()
+                    .map(|p| count(p.pointer("/target/value/region/holes")))
+                    .collect();
+                if read.iter().any(|holes| *holes > 0) && read != stated {
                     return Err("loft regions with holes are not supported yet".into());
                 }
                 return Ok(super::sketch::whole_loops_as_profiles(selected));
@@ -324,6 +343,30 @@ impl Selections<'_> {
     }
 }
 
+/// Whether a loft makes a new solid from a section that names a sketch and neither its region
+/// nor a body face. The solid's own end face can then show the region.
+pub(super) fn reads_made_solid(operation: &Value) -> bool {
+    kind(operation) == Some("loft")
+        && operation
+            .pointer("/value/output/boolean/kind")
+            .and_then(Value::as_str)
+            == Some("new_body")
+        && operation
+            .pointer("/value/output/body/kind")
+            .and_then(Value::as_str)
+            == Some("solid")
+        && super::json::rows(payload(operation), "sections")
+            .filter_map(|section| section.pointer("/form/picks/value")?.as_array())
+            .flatten()
+            .any(|pick| {
+                pick.get("resolved").is_none()
+                    && pick
+                        .pointer("/target/value/within/kind")
+                        .and_then(Value::as_str)
+                        == Some("sketch")
+            })
+}
+
 /// Onshape states its default end condition, which constrains nothing beyond the section.
 fn drop_default_conditions(operation: &mut Value) {
     for section in operation
@@ -349,18 +392,119 @@ fn without_plain(value: &Value, plain: impl Fn(&str, &Value) -> bool) -> Value {
     value
 }
 
-/// Refuses the first of `keys` that `value` states, by its name.
+/// Refuses the first of `keys` that `value` states as a control, by its name and value kind.
 fn absent(value: &Value, part: &str, keys: &[&str]) -> Result<(), String> {
-    if let Some(key) = keys.iter().find(|k| value.get(k).is_some()) {
-        let key = key.replace('_', " ");
-        return Err(format!(
-            "its loft {part} {key} control is not supported yet"
-        ));
+    for key in keys {
+        if let Some(stated) = value.get(key).filter(|stated| !neutral(key, stated)) {
+            return Err(unsupported(part, &key.replace('_', " "), stated));
+        }
     }
     Ok(())
 }
 
-fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String> {
+/// Whether a stated control asks for nothing beyond the section or point itself: a free
+/// condition holds position only, a sharp point constrains no tangent, and a false flip or
+/// support trim changes nothing.
+fn neutral(key: &str, value: &Value) -> bool {
+    match key {
+        "condition" => {
+            matches!(kind(value), Some("free" | "sharp")) && payload(value).get("support").is_none()
+        }
+        "tangency" => kind(value) == Some("free"),
+        "flip" | "trim_support" => literal(value).and_then(Value::as_bool) == Some(false),
+        _ => false,
+    }
+}
+
+fn unsupported(part: &str, control: &str, value: &Value) -> String {
+    format!(
+        "its loft {part} {control} control ({}) is not supported yet",
+        value_kind(value)
+    )
+}
+
+/// What a control states, without the ids or lengths it holds.
+fn value_kind(value: &Value) -> String {
+    if let Some(name) = value.as_str() {
+        return name.replace('_', " ");
+    }
+    match kind(value) {
+        Some("literal") => payload(value).to_string(),
+        Some("parameter") => "bound to a parameter".to_owned(),
+        Some("native") => match payload(value).as_str() {
+            Some(name) => format!("native {name}"),
+            None => "native".to_owned(),
+        },
+        Some(name) => name.replace('_', " "),
+        None => {
+            // A record such as a correspondence or a smoothing: its mode, else what it sets.
+            if let Some(mode) = value.get("mode") {
+                return value_kind(mode);
+            }
+            let set: Vec<String> = value
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, _)| key.replace('_', " "))
+                .collect();
+            if set.is_empty() {
+                "empty".to_owned()
+            } else {
+                set.join(", ")
+            }
+        }
+    }
+}
+
+/// The wall of a thin loft: its thickness, the side of the sections it lies on, and the inside
+/// radius of its corners, zero for sharp ones. A corner treatment the source leaves out stays
+/// out, so the writer can refuse it where the sections have corners.
+fn wall(body: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    if body.get("start").is_some() || body.get("ends").is_some() {
+        return Err(
+            "a thin loft with a second wall or with treated wall ends is not supported yet".into(),
+        );
+    }
+    let thickness = body
+        .get("thickness")
+        .ok_or("the thin loft's wall thickness is not stated")?;
+    if kind(thickness) != Some("one_side") {
+        return Err(
+            "a thin loft with its wall on both sides of the sections is not supported yet".into(),
+        );
+    }
+    let stated = payload(thickness);
+    let value = stated
+        .get("value")
+        .ok_or("the thin loft's wall thickness is not stated")?;
+    let side =
+        match stated.get("side").and_then(kind) {
+            Some(side @ ("left" | "right")) => side,
+            Some(_) => return Err(
+                "the thin loft's wall side is not the left or right of its open sections; this \
+                 side is not supported yet"
+                    .into(),
+            ),
+            None => return Err("the side of the thin loft's wall is not stated".into()),
+        };
+    let mut out = json!({"thickness": binder.number(value)?, "side": side});
+    let radius = match body.get("corner_round") {
+        None => return Ok(out),
+        Some(corners) if kind(corners) == Some("sharp") => 0.0,
+        Some(corners) if kind(corners) == Some("round") => binder.number(payload(corners))?,
+        Some(_) => return Err("this corner form of a thin loft is not supported yet".into()),
+    };
+    out.as_object_mut()
+        .ok_or("a thin loft row cannot be formed")?
+        .insert("inside_radius".into(), json!(radius));
+    Ok(out)
+}
+
+fn normalize(
+    value: &Value,
+    selections: &Selections<'_>,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
     for key in ["native_options", "source_settings"] {
         if value.get(key).and_then(Value::as_object).is_none() {
             return Err("loft native options are not supported yet".into());
@@ -385,10 +529,7 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     let mut sections = Vec::new();
     let solid = value.pointer("/output/body/kind").and_then(Value::as_str) == Some("solid");
     let point = |p: &Value| -> Result<Value, String> {
-        let sharp = without_plain(p, |key, stated| {
-            key == "condition" && kind(stated) == Some("sharp")
-        });
-        absent(&sharp, "point", &["condition"])?;
+        absent(p, "point", &["condition"])?;
         let p = p.get("point").ok_or("a loft point is missing")?;
         if p.get("resolved_in")
             .and_then(Value::as_object)
@@ -415,7 +556,6 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     {
         let plain = without_plain(section, |key, stated| match key {
             "flip" | "trim_support" => literal(stated).and_then(Value::as_bool) == Some(false),
-            "condition" => kind(stated) == Some("free"),
             _ => false,
         });
         absent(
@@ -444,22 +584,38 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         sections.push(point(end)?);
     }
     let mut out = json!({"sections":sections});
-    if let Some(options) = value
+    let mut names: Vec<&String> = value
         .get("native_options")
         .and_then(Value::as_object)
-        .filter(|m| !m.is_empty())
-    {
-        let names = json!(options.keys().collect::<Vec<_>>());
-        out.as_object_mut()
-            .ok_or("a loft row cannot be formed")?
-            .insert("native_option_names".into(), names);
-    }
-    if value
+        .into_iter()
+        .flat_map(serde_json::Map::keys)
+        .collect();
+    let mut unread: Vec<&str> = Vec::new();
+    for (key, setting) in value
         .get("source_settings")
         .and_then(Value::as_object)
-        .is_some_and(|m| m.keys().any(|key| !super::json::records_dependencies(key)))
+        .into_iter()
+        .flatten()
     {
-        return Err("loft native options are not supported yet".into());
+        if super::json::records_dependencies(key) {
+            continue;
+        }
+        if !super::sweep::creo_record("source_settings", key, setting) {
+            unread.push(key.as_str());
+            continue;
+        }
+        names.push(key);
+    }
+    if !unread.is_empty() {
+        return Err(format!(
+            "its loft source setting control ({}) is not supported yet",
+            unread.join(", ")
+        ));
+    }
+    if !names.is_empty() {
+        out.as_object_mut()
+            .ok_or("a loft row cannot be formed")?
+            .insert("native_option_names".into(), json!(names));
     }
     let object = out.as_object_mut().ok_or("a loft row cannot be formed")?;
     let shape = value
@@ -485,29 +641,31 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     }
     for key in ["closed", "ruled", "max_degree"] {
         if let Some(d) = shape.get(key) {
-            object.insert(
-                key.into(),
-                literal(d)
-                    .ok_or("a loft shape control is unresolved")?
-                    .clone(),
-            );
+            let stated =
+                literal(d).ok_or_else(|| format!("its loft {key} control is not resolved"))?;
+            object.insert(key.into(), stated.clone());
         }
     }
     let output = value.get("output").ok_or("loft output is missing")?;
     object.insert(
         "solid".into(),
         match output.get("body").and_then(kind) {
-            Some("solid") => json!(true),
+            Some("solid" | "thin") => json!(true),
             Some("sheet") => json!(false),
             _ => return Err("the loft output form is unresolved".into()),
         },
     );
+    if let Some(body) = output.get("body").filter(|b| kind(b) == Some("thin")) {
+        object.insert("wall".into(), wall(body, binder)?);
+    }
     let boolean = output.get("boolean");
     let op = match boolean.and_then(kind) {
         Some("new_body") => "new_body",
         Some("apply") => {
             let b = boolean.ok_or("loft combination is missing")?;
-            if b.get("targets").is_some() {
+            if b.get("targets")
+                .is_some_and(|targets| kind(targets) != Some("all"))
+            {
                 return Err("named loft combination targets are not supported yet".into());
             }
             b.get("op")
@@ -533,8 +691,11 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         rails.push(selections.selection(guide.get("path").ok_or("a loft path is missing")?, true)?);
     }
     // A spine changes the surface between the sections.
-    if value.get("spine").is_some() {
-        return Err("its loft spine control is not supported yet".into());
+    if let Some(spine) = value.get("spine") {
+        return Err(match kind(spine) {
+            Some("centerline") => "lofts along a centerline are not mapped yet".into(),
+            _ => unsupported("shape", "spine", spine),
+        });
     }
     if !rails.is_empty() {
         object.insert("guidance".into(), json!({"kind":"guides","value":rails}));

@@ -18,7 +18,7 @@ fn picks(bodies: &[&str]) -> Value {
         .iter()
         .map(|body| {
             json!({"target": {"kind": "native", "value": {}},
-                "native": {"codec": "test", "value": {"kind": "integer", "value": 1}},
+                "native": {"codec": "test", "value": {"kind": "integers", "value": [1]}},
                 "resolved": [{"kind": "body", "value": body}]})
         })
         .collect();

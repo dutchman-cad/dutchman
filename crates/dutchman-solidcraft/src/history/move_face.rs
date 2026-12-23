@@ -197,6 +197,8 @@ fn owner_body(feature: &Value, selection: &Value, ctx: &Context) -> Result<Optio
     else {
         return Ok(None);
     };
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let held = state
         .get("bodies")
         .and_then(Value::as_array)

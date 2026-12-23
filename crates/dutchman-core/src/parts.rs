@@ -756,7 +756,7 @@ mod tests {
             None,
         );
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "part".to_owned(),
             source_file: None,
@@ -766,6 +766,7 @@ mod tests {
             openscad: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
         }
     }
 

@@ -47,6 +47,146 @@ fn translation_preserves_coordinates() {
     assert_eq!(delta, [0.0, 7.0, 0.0]);
     assert!(rotation.is_none());
 }
+/// A stored placement as cadmpeg states a Fusion Move: one fixed step and the same matrix as
+/// the result of the steps.
+fn fixed(matrix: &Value) -> Value {
+    json!({"steps":[{"kind":"fixed","value":matrix}],"resolved":matrix})
+}
+
+#[test]
+fn a_fixed_translation_keeps_its_stored_coordinates() {
+    let matrix = json!([
+        [1.0, 0.0, 0.0, 12.300000000000001],
+        [0.0, 1.0, 0.0, -4.7],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    let (delta, rotation) = motion(&fixed(&matrix)).unwrap();
+    assert_eq!(delta, [12.300000000000001, -4.7, 0.0]);
+    assert!(rotation.is_none());
+}
+
+#[test]
+fn a_fixed_turn_becomes_an_axis_an_angle_and_the_translation_after_it() {
+    let (sin, cos) = 0.3_f64.sin_cos();
+    let turns = [
+        // A quarter turn, half turns about an axis and between two axes, and a small one.
+        (
+            json!([[0, -1, 0, 5], [1, 0, 0, 6], [0, 0, 1, 7]]),
+            std::f64::consts::FRAC_PI_2,
+        ),
+        (
+            json!([[1, 0, 0, 5], [0, -1, 0, 6], [0, 0, -1, 7]]),
+            std::f64::consts::PI,
+        ),
+        (
+            json!([[0, 1, 0, 5], [1, 0, 0, 6], [0, 0, -1, 7]]),
+            std::f64::consts::PI,
+        ),
+        (
+            json!([[cos, 0, sin, 5], [0, 1, 0, 6], [-sin, 0, cos, 7]]),
+            0.3,
+        ),
+        (
+            json!([[-cos, 0, sin, 5], [0, 1, 0, 6], [-sin, 0, -cos, 7]]),
+            std::f64::consts::PI - 0.3,
+        ),
+    ];
+    for (matrix, angle) in turns {
+        let (delta, rotation) = motion(&fixed(&matrix)).unwrap();
+        assert_eq!(delta, [5.0, 6.0, 7.0], "{matrix}");
+        let rotation = rotation.unwrap();
+        assert_eq!(rotation["origin"], xyz([0.0; 3]));
+        assert!((rotation["angle"].as_f64().unwrap() - angle).abs() < 1e-9);
+        // Axis and angle together say the same turn as the matrix, sign included.
+        let written = turned(
+            [0.0; 3],
+            vector(&rotation["direction"]).unwrap(),
+            rotation["angle"].as_f64().unwrap(),
+            delta,
+        )
+        .unwrap();
+        assert!(same_placement(&written, &placement(&matrix).unwrap()));
+    }
+}
+
+#[test]
+fn a_fixed_transform_that_is_no_rigid_motion_is_refused_by_name() {
+    for (matrix, reason) in [
+        (
+            json!([[2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 2, 0]]),
+            "scales or shears",
+        ),
+        (
+            json!([[1, 0.5, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+            "scales or shears",
+        ),
+        (
+            json!([[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+            "mirrors",
+        ),
+        (json!([[1, 0, 0, 0], [0, 1, 0, 0]]), "3 by 4 matrix"),
+        (json!([[1, 0, 0], [0, 1, 0], [0, 0, 1]]), "3 by 4 matrix"),
+        (
+            json!([[1, 0, 0, null], [0, 1, 0, 0], [0, 0, 1, 0]]),
+            "3 by 4 matrix",
+        ),
+    ] {
+        let why = motion(&fixed(&matrix)).unwrap_err();
+        assert!(why.contains(reason), "{matrix}: {why}");
+    }
+}
+
+#[test]
+fn a_stored_transform_result_only_confirms_the_steps() {
+    let matrix = json!([[1, 0, 0, 3], [0, 1, 0, 0], [0, 0, 1, 0]]);
+    let mut value = fixed(&matrix);
+    value["resolved"][0][3] = json!(4);
+    assert!(motion(&value).unwrap_err().contains("disagree"));
+    // Steps of other kinds are checked the same way.
+    let mut value = json!({"steps":[{"kind":"rotate","value":{
+        "axis":{"resolved":{"origin":xyz([1.0,0.0,0.0]),"direction":xyz([0.0,0.0,1.0])}},
+        "angle":{"kind":"literal","value":std::f64::consts::FRAC_PI_2}}}],
+        "resolved":[[0,-1,0,1],[1,0,0,-1],[0,0,1,0]]});
+    assert!(motion(&value).unwrap().1.is_some());
+    value["resolved"][1][3] = json!(1);
+    assert!(motion(&value).unwrap_err().contains("disagree"));
+}
+
+#[test]
+fn a_body_split_by_sketch_curves_names_its_tool() {
+    let line = |id: &str| {
+        json!({"target":{"kind":"sketch_entity","value":id},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[4]}}})
+    };
+    let why = normalize(
+        &json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+        "mode":{"kind":"by_tools",
+            "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+                "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+            "tools":{"kind":"geometry","extend":{"kind":"off"},
+                "tools":{"at":{"kind":"input"},"picks":{"kind":"named",
+                    "value":[line("test:sketch:line#1"), line("test:sketch:line#2")]}}},
+            "method":{"kind":"project","value":{"kind":"sketch_normal"}},
+            "kept":{"kind":"all","value":{"form":"bodies"}}}}}),
+    )
+    .unwrap_err();
+    assert!(why.contains("by sketch curves"), "{why}");
+}
+
+#[test]
+fn a_fixed_turn_after_another_step_is_refused() {
+    let shift = json!({"kind":"fixed","value":[[1,0,0,3],[0,1,0,0],[0,0,1,0]]});
+    let turn = json!({"kind":"fixed","value":[[0,-1,0,0],[1,0,0,0],[0,0,1,0]]});
+    let why = motion(&json!({"steps":[shift, turn]})).unwrap_err();
+    assert!(why.contains("after an earlier step"), "{why}");
+    // The other way round it is one turn and one translation.
+    let (delta, rotation) = motion(&json!({"steps":[turn, shift]})).unwrap();
+    assert_eq!(delta, [3.0, 0.0, 0.0]);
+    assert!(rotation.is_some());
+}
+
 #[test]
 fn split_refuses_unstated_kept_pieces_and_methods() {
     assert!(normalize(&json!({"kind":"split","value":{"native_options":{},"source_settings":{},"mode":{"kind":"mutual"}}})).is_err());
@@ -367,7 +507,9 @@ fn every_tool_may_keep_all_pieces_and_a_body_split_needs_no_method() {
         .as_object_mut()
         .unwrap()
         .remove("extend");
-    assert!(normalize(&unread).unwrap_err().contains("tool extension"));
+    assert!(normalize(&unread)
+        .unwrap_err()
+        .contains("Extend Splitting Tool"));
 
     // A face split without a method is one whose method was not read, and a sketch curve
     // projected along its normal is another method.
@@ -596,6 +738,33 @@ fn boolean_projection_keeps_both_produced_operands() {
         input_body_list
     )
     .is_err());
+}
+
+#[test]
+fn a_combine_body_of_the_input_state_without_a_stored_result_keeps_that_state() {
+    let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let pick = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "resolved":[{"kind":"body","value":"test:model:body#import"}]}]}});
+    for feature in ["test:design:feature#3", "onshape:design:feature#3"] {
+        let mut plan = Plan::new(&d).unwrap();
+        plan.positions.insert(feature.into(), 2);
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":feature,"bodies":["test:model:body#import"]})];
+        let (selection, dependencies) = combine_selection(Some(&pick), feature, &plan).unwrap();
+        assert_eq!(
+            selection,
+            json!({"kind":"historical","value":{"state":"input","bodies":["test:model:body#import"]}})
+        );
+        assert!(dependencies.is_empty());
+        // An earlier stored result doesn't change that.
+        plan.positions.insert("maker".into(), 0);
+        plan.result_topologies = vec![
+            json!({"output_of":"maker","members":[{"kind":"body","id":"test:model:body#import"}]}),
+        ];
+        let (selection, _) = combine_selection(Some(&pick), feature, &plan).unwrap();
+        assert_eq!(selection["kind"], "historical");
+    }
 }
 
 #[test]
@@ -1015,6 +1184,41 @@ fn a_producer_that_made_no_body_is_named_in_plain_words() {
 }
 
 #[test]
+fn a_combine_says_what_is_wrong_with_the_feature_that_names_its_body() {
+    let mut plan = unknown_producers(&[&[]], &["a"]);
+    plan.target_producers.insert("p0".into(), Vec::new());
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":"p0"}}]}});
+    let error = combine_selection(Some(&selection), "consumer", &plan, input_bodies).unwrap_err();
+    assert_eq!(
+        error,
+        "its target body is named by a feature that made no new body"
+    );
+}
+
+#[test]
+fn an_unusable_body_selection_names_its_own_cause() {
+    let plan = input_plan();
+    let refused = |picks: Value| {
+        let selection = json!({"at":{"kind":"input"},"picks":picks});
+        input_bodies(&selection, "consumer", &plan).unwrap_err()
+    };
+    assert_eq!(
+        refused(json!({"kind":"named","value":[]})),
+        "its body selection is empty"
+    );
+    assert_eq!(
+        refused(json!({"kind":"unread"})),
+        "its body picks are not resolved"
+    );
+    assert_eq!(
+        refused(json!({"kind":"named","value":[
+            {"target":{"kind":"body","value":"test:model:body#3"}}]})),
+        "its body pick names a body that this step's input does not hold"
+    );
+}
+
+#[test]
 fn a_body_selection_may_state_the_record_that_lists_its_named_bodies() {
     let mut selection = json!({"at":{"kind":"input"},"native":["record"],
         "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body"}}]}});
@@ -1192,25 +1396,26 @@ fn split_one_body_proof_refuses_two_body_timeline() {
 fn split_producer_target_requires_one_earlier_stored_body() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
     let mut plan = Plan::new(&design).unwrap();
-    plan.positions.insert("producer".into(), 0);
+    let (producer, body) = ("test:design:feature#1", "test:model:body#1");
+    plan.positions.insert(producer.into(), 0);
     plan.positions.insert("split".into(), 1);
     plan.result_topologies =
-        vec![json!({"output_of":"producer","members":[{"kind":"body","id":"body"}]})];
-    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"producer"}}]}});
+        vec![json!({"output_of":producer,"members":[{"kind":"body","id":body}]})];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":producer}}]}});
     let resolved = producer_bodies(&selection, "split", &plan).unwrap();
     assert_eq!(
         resolved["picks"]["value"][0]["resolved"],
-        json!([{"kind":"body","value":"body"}])
+        json!([{"kind":"body","value":body}])
     );
     assert!(combine_selection(Some(&resolved), "split", &plan, input_bodies).is_ok());
-    plan.input_topologies = vec![json!({"input_of":"split","bodies":["body"]})];
+    plan.input_topologies = vec![json!({"input_of":"split","bodies":[body]})];
     assert_eq!(
         input_bodies(&selection, "split", &plan).unwrap(),
-        vec!["body"]
+        vec![body]
     );
-    plan.positions.insert("producer".into(), 2);
+    plan.positions.insert(producer.into(), 2);
     assert!(producer_bodies(&selection, "split", &plan).is_none());
-    plan.positions.insert("producer".into(), 0);
+    plan.positions.insert(producer.into(), 0);
     plan.result_topologies[0]["members"] =
         json!([{"kind":"body","id":"a"},{"kind":"body","id":"b"}]);
     assert!(producer_bodies(&selection, "split", &plan).is_none());
@@ -1319,7 +1524,7 @@ fn repeated_picks_of_one_input_body_count_once() {
     let twice = named_picks(&[picked(1, 2), picked(2, 1), picked(3, 2)]);
     assert_eq!(
         input_bodies(&twice, "consumer", &plan).unwrap(),
-        ["test:model:body#1", "test:model:body#2"]
+        ["test:model:body#2", "test:model:body#1"]
     );
 }
 
@@ -1477,7 +1682,7 @@ fn face_picks_bind_by_identity_beside_a_source_name_and_witness() {
         .remove("resolved");
     assert_eq!(
         historical(Some(&selection), "consumer", &plan).unwrap_err(),
-        "a native face reference is not supported yet"
+        "one of its face picks has neither a resolved input face nor a surface that only one input face has"
     );
 }
 
@@ -1512,10 +1717,17 @@ fn native_picks_refuse_what_their_identity_does_not_settle() {
     let outside = json!([{"kind":"face","value":"test:brep:face#9"}]);
     assert_eq!(
         historical(Some(&selection(outside, json!({}))), "consumer", &plan).unwrap_err(),
-        "some of its faces are not resolved in its input topology"
+        "one of its face picks has neither a resolved input face nor a surface that only one input face has"
     );
+    // A face operand is a list: one pick may name several faces, each held by the input.
     let two = json!([face, {"kind":"face","value":"test:brep:face#2"}]);
-    assert!(historical(Some(&selection(two, json!({}))), "consumer", &plan).is_err());
+    let both = historical(Some(&selection(two, json!({}))), "consumer", &plan).unwrap();
+    assert_eq!(
+        both["value"]["faces"],
+        json!(["test:brep:face#1", "test:brep:face#2"])
+    );
+    let one_outside = json!([face, {"kind":"face","value":"test:brep:face#9"}]);
+    assert!(historical(Some(&selection(one_outside, json!({}))), "consumer", &plan).is_err());
 
     // The same plane stated from another of its points, facing the other way, agrees.
     let witness = |z: f64, normal: f64| {
@@ -1562,10 +1774,9 @@ fn an_earlier_result_is_not_bound_by_a_witnessed_native_pick() {
     let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"native","value":{}},"witness":{"curves":[],"point":{"x":0.0,"y":0.0,"z":0.0}},
         "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}});
-    assert!(
-        combine_selection(Some(&selection), "consumer", &plan, input_bodies)
-            .unwrap_err()
-            .contains("native body reference")
+    assert_eq!(
+        combine_selection(Some(&selection), "consumer", &plan, input_bodies).unwrap_err(),
+        "its body pick states a witness, but the body is not in this step's input"
     );
     selection["picks"]["value"][0]
         .as_object_mut()
@@ -1603,6 +1814,84 @@ fn a_split_body_with_the_sources_record_beside_it_binds_in_the_input_state() {
 }
 
 #[test]
+fn a_producer_of_several_bodies_is_settled_only_by_the_bodies_the_step_changed() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.positions = [("maker", 0), ("other", 1), ("consumer", 2), ("later", 3)]
+        .map(|(id, at)| (id.to_owned(), at))
+        .into();
+    plan.target_producers = [
+        ("maker", vec!["a", "b"]),
+        ("other", vec!["c"]),
+        ("later", vec!["a"]),
+    ]
+    .map(|(id, made)| (id.to_owned(), made.into_iter().map(str::to_owned).collect()))
+    .into();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"consumer","bodies":["a","b","c"]})];
+    let selection = |producers: &[&str]| {
+        let picks: Vec<_> = producers
+            .iter()
+            .map(|id| json!({"target":{"kind":"feature_result","value":id}}))
+            .collect();
+        json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+    };
+    let mut proof = |changed: Result<&[&str], &str>, producers: &[&str]| {
+        plan.step_changes.insert(
+            "consumer".into(),
+            changed
+                .map(|bodies| bodies.iter().map(|body| (*body).to_owned()).collect())
+                .map_err(str::to_owned),
+        );
+        changed_targets(&selection(producers), "consumer", &plan).unwrap()
+    };
+    assert_eq!(
+        proof(Ok(&["b"]), &["maker"]),
+        Ok(Some(vec!["b".to_owned()]))
+    );
+    assert_eq!(
+        proof(Ok(&["a", "b", "c"]), &["maker", "other", "maker"]),
+        Ok(None)
+    );
+    for (changed, producers, reason) in [
+        (
+            Err("no state"),
+            &["maker"][..],
+            "made 2 bodies, and no state",
+        ),
+        (Ok(&["a", "b"][..]), &["maker"][..], "name 1 bodies"),
+        (Ok(&["c"][..]), &["maker"][..], "are not the ones"),
+        (Ok(&["gone"][..]), &["maker"][..], "not in its input"),
+        (
+            Ok(&["a", "b"][..]),
+            &["maker", "later"][..],
+            "does not come earlier",
+        ),
+        (
+            Ok(&["a", "b"][..]),
+            &["maker", "unknown"][..],
+            "does not come earlier",
+        ),
+    ] {
+        let error = proof(changed, producers).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+    let many = proof(Ok(&["a"]), &["maker"; 17]).unwrap_err();
+    assert!(many.contains("at most 16"), "{many}");
+    plan.positions.insert("unstored".into(), 0);
+    plan.step_changes
+        .insert("consumer".into(), Ok(vec!["a".into(), "c".into()]));
+    let error = changed_targets(&selection(&["maker", "unstored"]), "consumer", &plan)
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("no stored result"), "{error}");
+    // Without the states of a step, the earlier reading stands.
+    plan.step_changes.clear();
+    assert!(changed_targets(&selection(&["maker"]), "consumer", &plan).is_none());
+}
+
+#[test]
 fn delete_and_move_resolve_only_proven_input_bodies() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
@@ -1612,6 +1901,7 @@ fn delete_and_move_resolve_only_proven_input_bodies() {
         "bodies":["test:model:body#1","test:model:body#2"],"faces":["test:model:face#1"],
         "face_owners":[{"face":"test:model:face#1","body":"test:model:body#1"}],
         "face_geometry":[{"face":"test:model:face#1","surface":surface,"reversed":false}]})];
+    plan.input_topologies_by_feature = [("consumer".to_owned(), vec![0])].into();
     let sketches = Sketches::new(&design);
     let binder = Binder::new(&design);
     for operation in ["delete_bodies", "transform_bodies"] {
@@ -1668,6 +1958,48 @@ fn delete_and_move_resolve_only_proven_input_bodies() {
                 .contains("provide a resolved input body or face/edge witness"));
         }
     }
+    // A pick only the source can read is the body the states show was taken out, as long as
+    // there are as many such bodies as different picks.
+    let unread = |id: u32| {
+        json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[id]}}})
+    };
+    let removal = |picks: Vec<Value>| {
+        json!({"kind":"delete_bodies","value":{"retain":"delete_selected",
+            "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
+            "native_options":{},"source_settings":{}}})
+    };
+    let removed = |plan: &Plan, picks: Vec<Value>| {
+        project(&removal(picks), "consumer", plan, &sketches, &binder)
+            .map(|(row, _)| row["value"]["bodies"]["value"]["bodies"].clone())
+    };
+    assert!(removes_an_unread_body(&removal(vec![unread(7)])));
+    assert!(removed(&plan, vec![unread(7)]).is_err());
+    plan.removed_bodies = [("consumer".to_owned(), vec!["test:model:body#2".to_owned()])].into();
+    assert_eq!(
+        removed(&plan, vec![unread(7)]).unwrap(),
+        json!(["test:model:body#2"])
+    );
+    assert!(removed(&plan, vec![unread(7), unread(7)]).is_err());
+    assert!(removed(&plan, vec![unread(7), unread(8)]).is_err());
+    // Two bodies went and the step picks one: either could be meant, so the reason stays.
+    plan.removed_bodies = [(
+        "consumer".to_owned(),
+        vec![
+            "test:model:body#1".to_owned(),
+            "test:model:body#2".to_owned(),
+        ],
+    )]
+    .into();
+    assert!(removed(&plan, vec![unread(7)])
+        .unwrap_err()
+        .contains("provide a resolved input body or face/edge witness"));
+    assert_eq!(
+        removed(&plan, vec![unread(7), unread(8)]).unwrap(),
+        json!(["test:model:body#1", "test:model:body#2"])
+    );
+    plan.removed_bodies = [("consumer".to_owned(), vec!["test:model:body#9".to_owned()])].into();
+    assert!(removed(&plan, vec![unread(7)]).is_err());
     let op = json!({"kind":"delete_bodies","value":{"retain":"keep_selected","native_options":{},"source_settings":{}}});
     assert!(project(&op, "consumer", &plan, &sketches, &binder)
         .unwrap_err()

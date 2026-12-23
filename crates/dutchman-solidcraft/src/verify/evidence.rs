@@ -723,13 +723,14 @@ mod tests {
     fn model() -> Model {
         use crate::testing::design::{datum, parameter, with_design};
         let model = Model {
-            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
             fidelity: None,
             name: "Cube".to_owned(),
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             assembly: None,
@@ -748,7 +749,7 @@ mod tests {
         let rows = wire["design"]["parameters"].as_array_mut().unwrap();
         edit(rows);
         rows.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     }
 
     fn set_expression(row: &mut Value, expression: &str) {

@@ -471,6 +471,7 @@ mod tests {
             length: 10.,
             straight: true,
             circle: None,
+            slack: 0.0,
         };
         let design = json!({"features":[{"id":"test:design:blend#1","definition":{"operation":{"value":{
             "sets":[{"kind":"face","value":{"first":["test:design:front#1"],"second":["test:design:top#1"],
@@ -526,7 +527,7 @@ mod tests {
         typed["evaluations"][0]["content"]["delta"]["records"] = records;
         ir.design = serde_json::from_value(typed).unwrap();
         let source = dutchman_core::Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic blend".into(),
             source_file: None,
@@ -536,6 +537,7 @@ mod tests {
             openscad: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
         };
         let model = json!({});
         let mut ctx = Context::testing(&model);

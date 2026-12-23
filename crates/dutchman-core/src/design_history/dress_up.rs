@@ -101,9 +101,30 @@ pub(super) fn project(
     if states.next().is_some() {
         return Err("its historical input topology is ambiguous".into());
     }
+    // A Creo pick states its plane and no boundary. A point on the face of the extrude that
+    // made it needs no rebuilt body, so it is tried first, with the plane kept for where no
+    // such point can be picked.
+    let preferred = sole_extrude
+        .filter(|_| by_plane && family == "shell" && feature.starts_with("creo:"))
+        .zip(op.get("removed"))
+        .and_then(|(producer, removed)| {
+            let faces = produced_faces(removed, producer).ok()?;
+            Some((producer, faces))
+        });
+    let producer = producer.or(preferred.as_ref().map(|(producer, _)| *producer));
     let select = |selection: Option<&Value>| {
         if let Some(faces) = by_plane.then(|| carried(selection)).flatten() {
-            return faces;
+            let Some((_, produced)) = &preferred else {
+                return faces;
+            };
+            let mut produced = produced.clone();
+            if let (Ok(carrier), Some(fields)) = (
+                faces,
+                produced.get_mut("value").and_then(Value::as_object_mut),
+            ) {
+                fields.insert("carrier".to_owned(), carrier);
+            }
+            return Ok(produced);
         }
         if family == "shell"
             && producer.is_none()
@@ -259,7 +280,7 @@ pub(super) fn project(
             if kind(angle) != Some("one") {
                 return Err("a two-sided or symmetric draft is not supported yet".into());
             }
-            let angle = binder.number(payload(angle))?;
+            let angle = binder.angle(payload(angle))?;
             let neutral = op.get("neutral").ok_or("its neutral plane is not given")?;
             let inputs = neutral
                 .get("inputs")
@@ -469,7 +490,9 @@ fn selection_ids(
     topology: &Value,
     feature: &str,
 ) -> Result<Value, String> {
-    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    // The source's record of the whole selection is provenance, as for a blend: every pick
+    // below is proven against the input state on its own.
+    super::ops::refuse_stated(selection, &["at", "picks", "native"], &[])?;
     if !selection
         .get("at")
         .is_some_and(|at| at_input(at, state_input_after(topology)))
@@ -634,12 +657,17 @@ fn witnessed_face<'a>(pick: &Value, topology: &'a Value) -> Result<&'a str, Stri
         .and_then(Value::as_array)
         .filter(|rows| rows.len() <= 10_000)
         .ok_or("its input face geometry is missing")?;
+    let lies_on = |row: &&Value| {
+        row.get("surface")
+            .is_some_and(|surface| on_surface(surface, point, direction))
+    };
+    // The witness cannot tell a face the state could not sample from a sampled one beside it.
+    if super::json::rows(topology, "unsampled_faces").any(|row| lies_on(&row)) {
+        return Err("its face witness also matches an input face that could not be sampled".into());
+    }
     let mut matches = geometry
         .iter()
-        .filter(|row| {
-            row.get("surface")
-                .is_some_and(|surface| on_surface(surface, point, direction))
-        })
+        .filter(lies_on)
         .filter_map(|row| row.get("face").and_then(Value::as_str))
         .filter(|id| members.iter().any(|member| member.as_str() == Some(id)));
     let id = matches

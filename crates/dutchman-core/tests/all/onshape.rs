@@ -74,6 +74,8 @@ fn rest_history_replaces_the_step_members_snapshot_design() {
 
 fn timeline(model: &Model) -> Value {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Tests read the topology rows' lists, which the document shares.
+    dutchman_core::state_parts::unshare(&mut wire);
     wire["model"]["features"]
         .as_array_mut()
         .unwrap()
@@ -971,6 +973,41 @@ fn holes_use_locations_and_retain_entry_forms() {
                 ["value"]["kind"]["kind"],
             form
         );
+    }
+}
+
+#[test]
+fn a_versioned_hole_is_read_from_its_current_rows() {
+    for (version, expected) in [(true, 1.5), (false, 1.0)] {
+        let bytes = changed(&fixture("hole"), |path, value| {
+            if path.ends_with("features.json") {
+                let params = value["features"][3]["parameters"].as_array_mut().unwrap();
+                params.retain(|p| {
+                    !matches!(
+                        p["parameterId"].as_str(),
+                        Some("holeDiameter" | "isV2" | "holeDiameterV2" | "holeVersion")
+                    )
+                });
+                params.extend([
+                    json!({"parameterId":"isV2","value":version}),
+                    json!({"parameterId":"holeDiameter","expression":"2 mm"}),
+                    json!({"parameterId":"holeDiameterV2","expression":"3 mm"}),
+                ]);
+            }
+        });
+        let (model, report) = read(&bytes).unwrap();
+        let wire = timeline(&model);
+        assert_eq!(
+            kinds(&model).last().unwrap(),
+            "hole",
+            "{:?}",
+            report.losses()
+        );
+        let diameter = wire["model"]["features"][3]["definition"]["value"]["value"]["shape"]
+            ["diameter"]
+            .as_f64()
+            .unwrap();
+        assert!((diameter - 2.0 * expected).abs() < 1e-9, "{diameter}");
     }
 }
 
@@ -2153,20 +2190,25 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
     }
 }
 
-/// The public route sends an assembly to the reader that places its Part Studios. The assembly
-/// must come out the same either way.
+/// The public route nests an assembly as cadmpeg places it and reads each Part Studio as that
+/// studio alone; its instances stand where the legacy reader puts them.
 #[test]
 fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instance() {
+    let public = |bytes: &[u8]| {
+        let mut report = Report::default();
+        let model = read_bytes(
+            Format::OnshapeBundle,
+            Path::new("test.onshape-bundle"),
+            bytes,
+            &mut report,
+        )
+        .unwrap();
+        (model, report)
+    };
+    let (single, _) = public(&fixture("plate-fillet"));
     let bytes = assembly_bundle(false);
     let (direct, _) = read(&bytes).unwrap();
-    let mut report = Report::default();
-    let model = read_bytes(
-        Format::OnshapeBundle,
-        Path::new("test.onshape-bundle"),
-        &bytes,
-        &mut report,
-    )
-    .unwrap();
+    let (model, report) = public(&bytes);
     assert!(model.ir.geometry.bodies.is_empty());
     assert!(model.ir.design.features.is_empty());
     assert!(model.ir.design.sketches.is_empty());
@@ -2174,14 +2216,16 @@ fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instan
     let assembly = model.assembly.as_ref().unwrap();
     let expected = direct.assembly.as_ref().unwrap();
     assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
-    assert_eq!(assembly.placements, expected.placements);
-    assert_eq!(assembly.stored_placements, expected.stored_placements);
+    for (placement, expected) in assembly.placements.iter().zip(&expected.placements) {
+        assert_eq!(placement.transform, expected.transform);
+        assert_eq!(placement.name, expected.name);
+    }
     assert!(assembly.left_out.is_empty());
-    assert_eq!(assembly.parts.len(), expected.parts.len());
-    for (part, expected) in assembly.parts.iter().zip(&expected.parts) {
-        assert_eq!(part.ir.geometry, expected.ir.geometry);
-        assert_eq!(kinds(part), ["sketch", "extrude", "fillet"]);
-        assert_eq!(arena(part, "features"), arena(expected, "features"));
+    assert_eq!(assembly.parts.len(), 2);
+    for part in assembly.parts.iter() {
+        assert_eq!(part.ir.geometry, single.ir.geometry);
+        assert_eq!(kinds(part), kinds(&single));
+        assert_eq!(arena(part, "features"), arena(&single, "features"));
     }
 }
 
@@ -2199,6 +2243,25 @@ fn assembly_missing_studio_keeps_the_other_instances_and_reports_loss() {
         "{:?}",
         report.losses()
     );
+}
+
+#[test]
+fn an_assembly_whose_parts_are_all_missing_stays_an_assembly_and_names_them() {
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path == "assemblies/assembly/definition.json" {
+            for instance in value["rootAssembly"]["instances"].as_array_mut().unwrap() {
+                instance["documentId"] = json!("not-captured-document");
+            }
+        }
+    });
+    let (model, report) = read(&bytes).unwrap();
+    let assembly = model.assembly.as_ref().unwrap();
+    assert!(assembly.placements.is_empty(), "{:?}", report.losses());
+    assert_eq!(assembly.left_out.len(), 3);
+    assert!(assembly
+        .left_out
+        .iter()
+        .all(|part| part.reason.contains("does not hold the part")));
 }
 
 #[test]
@@ -2258,6 +2321,58 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
     }
 }
 
+#[test]
+fn assembly_mates_become_joints_at_the_saved_positions() {
+    // `two` is turned a quarter turn at (40, 20, 3) mm; `three` is at x = -10 mm. Both connect to
+    // `one`, at the origin: the hinge at `two`'s origin, the slide 5 mm above `three`'s.
+    let cs = |origin: [f64; 3]| json!({"origin": origin, "xAxis": [1., 0., 0.], "yAxis": [0., 1., 0.], "zAxis": [0., 0., 1.]});
+    let mate = |id: &str, kind: &str, a: [f64; 3], other: &str, b: [f64; 3]| {
+        json!({"id": id, "featureType": "mate", "suppressed": false, "featureData": {
+            "mateType": kind, "matedEntities": [
+                {"matedOccurrence": ["one"], "matedCS": cs(a)},
+                {"matedOccurrence": [other], "matedCS": cs(b)}]}})
+    };
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path != "assemblies/assembly/definition.json" {
+            return;
+        }
+        value["rootAssembly"]["occurrences"][0]["fixed"] = json!(true);
+        value["rootAssembly"]["features"] = json!([
+            mate(
+                "hinge",
+                "REVOLUTE",
+                [0.04, 0.02, 0.003],
+                "two",
+                [0., 0., 0.]
+            ),
+            mate("slide", "SLIDER", [-0.01, 0., 0.], "three", [0., 0., 0.005]),
+            mate("round", "BALL", [-0.01, 0., 0.], "three", [0., 0., 0.]),
+        ]);
+    });
+    let (model, report) = read(&bytes).unwrap();
+    let assembly = model.assembly.as_ref().unwrap();
+    let near = |value: f64, expected: f64| (value - expected).abs() < 1e-9;
+    let [hinge, slide, ground] = assembly.joints.as_slice() else {
+        panic!("{:?} {:?}", assembly.joints, report.losses());
+    };
+    assert_eq!((hinge.a.clone(), hinge.b.clone()), (vec![0], vec![1]));
+    assert!(matches!(hinge.motion,
+        dutchman_core::Motion::Revolute { angle, limits: None }
+            if near(angle, std::f64::consts::FRAC_PI_2)));
+    assert_eq!((slide.a.clone(), slide.b.clone()), (vec![0], vec![2]));
+    assert!(matches!(slide.motion,
+        dutchman_core::Motion::Slider { distance, limits: None } if near(distance, 5.0)));
+    assert!(ground.a.is_empty());
+    assert_eq!(ground.b, [0]);
+    assert_eq!(
+        assembly.joint_notes[0].text,
+        "joint 3: ball joints are not converted yet; its parts stay at their saved positions"
+    );
+    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+        == Some("onshape/assembly.mates-not-supported")
+        && loss.detail.starts_with("1 of 3 ")));
+}
+
 /// Mutate only archive members of the owner-authored synthetic fixtures.
 fn incomplete_bundle(bytes: &[u8], missing_reference: bool) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
@@ -2303,32 +2418,162 @@ fn incomplete_bundles_name_missing_data_and_keep_present_parts() {
     }
 }
 
+// Synthetic REST mutations only; the plate fixture is generated in-tree.
 #[test]
-fn a_start_offset_before_an_unread_step_stops_the_extrude_with_its_reason() {
-    for offset in [false, true] {
-        let bytes = changed(&fixture("plate-fillet"), |path, response| {
-            if !path.ends_with("features.json") {
-                return;
+fn blind_start_offsets_follow_the_sketch_normal_in_all_four_directions() {
+    // Sketch at z=0, depth=5 mm, offset=2 mm. CADIR origin follows
+    // travel (cadmpeg Onshape codec); model origin follows the sketch normal
+    // (092ee08de). Hand computed occupied z intervals:
+    for (reverse, offset_reverse, z_min, z_max) in [
+        (false, false, 2.0_f64, 7.0_f64),
+        (false, true, -2.0, 3.0),
+        (true, false, -7.0, -2.0),
+        (true, true, -3.0, 2.0),
+    ] {
+        for tail in ["alone", "fillet", "unknown", "rollback"] {
+            let bytes = changed(&fixture("plate-fillet"), |path, response| {
+                if !path.ends_with("features.json") {
+                    return;
+                }
+                let features = response["features"].as_array_mut().unwrap();
+                let params = features[1]["parameters"].as_array_mut().unwrap();
+                params.retain(|p| {
+                    !matches!(
+                        p["parameterId"].as_str(),
+                        Some("depth" | "oppositeDirection")
+                    )
+                });
+                params.extend([
+                    json!({"parameterId":"depth","value":5.0,"units":"millimeter"}),
+                    json!({"parameterId":"oppositeDirection","value":reverse}),
+                    json!({"parameterId":"startOffset","value":true}),
+                    json!({"parameterId":"startOffsetBound","value":"BLIND"}),
+                    json!({"parameterId":"startOffsetDistance","value":2.0,"units":"millimeter"}),
+                    json!({"parameterId":"startOffsetOppositeDirection","value":offset_reverse}),
+                ]);
+                if tail == "alone" {
+                    features.truncate(2);
+                }
+                if tail == "unknown" {
+                    features[2]["featureType"] = json!("syntheticUnknown");
+                }
+                response["rollbackIndex"] = json!(if matches!(tail, "rollback" | "alone") {
+                    2
+                } else {
+                    3
+                });
+            });
+            let (model, report) = read(&bytes).unwrap();
+            if tail == "unknown" {
+                let mut public_report = Report::default();
+                let public_model = read_bytes(
+                    Format::OnshapeBundle,
+                    Path::new("synthetic.onshape-bundle"),
+                    &bytes,
+                    &mut public_report,
+                )
+                .unwrap();
+                // The codec accepts the bundle and reports the step it can't read, so
+                // this route is the incomplete-history one, not a refusal.
+                assert!(
+                    public_report
+                        .losses()
+                        .iter()
+                        .any(|loss| loss.detail.contains("Dutchman's own Onshape reader")),
+                    "{:?}",
+                    public_report.losses()
+                );
+                assert_eq!(
+                    timeline(&public_model)["model"]["features"][1]["definition"],
+                    timeline(&model)["model"]["features"][1]["definition"]
+                );
             }
-            let features = response["features"].as_array_mut().unwrap();
-            features[1]["parameters"].as_array_mut().unwrap().extend([
-                json!({"parameterId":"startOffset","value":offset}),
-                json!({"parameterId":"startOffsetBound","value":"BLIND"}),
-                json!({"parameterId":"startOffsetDistance","expression":"2 mm"}),
-                json!({"parameterId":"startOffsetOppositeDirection","value":true}),
-            ]);
-            features[2]["featureType"] = json!("syntheticUnknown");
+            let wire = timeline(&model);
+            let operation = &wire["model"]["features"][1]["definition"]["value"]["value"];
+            let start = operation["start"]["offset"]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{tail}: {:?}", report.losses()));
+            assert_eq!(operation["start"]["kind"], "offset_profile_plane");
+            let end = start + if reverse { -5.0 } else { 5.0 };
+            assert_eq!((start.min(end), start.max(end)), (z_min, z_max));
+            if tail == "fillet" {
+                assert_eq!(kinds(&model), ["sketch", "extrude", "fillet"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn fallback_refuses_unknown_enabled_options_and_nonblind_starts_by_name() {
+    for (key, value) in [
+        ("futureShapeOption", json!(true)),
+        ("startOffsetBound", json!("ENTITY")),
+        ("symmetric", json!(true)),
+        ("startOffsetOppositeDirection", json!("true")),
+    ] {
+        let bytes = changed(&fixture("plate-fillet"), |path, response| {
+            if path.ends_with("features.json") {
+                let params = response["features"][1]["parameters"]
+                    .as_array_mut()
+                    .unwrap();
+                params.retain(|p| p["parameterId"] != key);
+                params.push(json!({"parameterId":"startOffset","value":true}));
+                if key != "startOffsetBound" {
+                    params.push(json!({"parameterId":"startOffsetBound","value":"BLIND"}));
+                }
+                params.extend([
+                    json!({"parameterId":"startOffsetDistance","value":2.0,"units":"millimeter"}),
+                    json!({"parameterId":key,"value":value}),
+                ]);
+            }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(kinds(&model).contains(&"extrude".into()), !offset);
-        assert_eq!(
-            report
-                .losses()
-                .iter()
-                .any(|loss| loss.detail.contains("startOffset is not supported yet")),
-            offset,
+        assert!(!kinds(&model).contains(&"extrude".into()));
+        assert!(
+            report.losses().iter().any(|loss| loss.detail.contains(key)),
             "{:?}",
             report.losses()
         );
     }
+}
+
+#[test]
+fn variable_start_offset_keeps_its_value_and_reports_the_cut_link() {
+    let bytes = changed(&fixture("plate-fillet"), |path, response| {
+        if !path.ends_with("features.json") {
+            return;
+        }
+        let features = response["features"].as_array_mut().unwrap();
+        features.truncate(2);
+        features[1]["parameters"].as_array_mut().unwrap().extend([
+            json!({"parameterId":"startOffset","value":true}),
+            json!({"parameterId":"startOffsetBound","value":"BLIND"}),
+            json!({"parameterId":"startOffsetDistance","expression":"#lift"}),
+        ]);
+        features.insert(
+            0,
+            json!({"featureId":"lift","featureType":"assignVariable","parameters":[
+            {"parameterId":"name","value":"lift"}, {"parameterId":"variableType","value":"LENGTH"},
+            {"parameterId":"lengthValue","expression":"2 mm"}]}),
+        );
+        response["rollbackIndex"] = json!(3);
+    });
+    let (model, report) = read(&bytes).unwrap();
+    assert_eq!(
+        kinds(&model),
+        ["tree_node", "sketch", "extrude"],
+        "{:?}",
+        report.losses()
+    );
+    let start = &timeline(&model)["model"]["features"][2]["definition"]["value"]["value"]["start"];
+    assert_eq!(start["kind"], "offset_profile_plane");
+    assert_eq!(start["offset"], 2.0);
+    assert!(
+        report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("onshape/history.variable-evaluated")
+                && loss.detail.contains("startOffsetDistance")
+        }),
+        "{:?}",
+        report.losses()
+    );
 }

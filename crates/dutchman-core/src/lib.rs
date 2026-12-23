@@ -22,13 +22,15 @@ pub mod camtools;
 mod companion;
 pub mod contents;
 mod decode;
-pub use decode::{body_owners, mesh_only_refusal, omit_bodies};
+pub use decode::{body_owners, mesh_only_refusal, omit_bodies, recovery_body_owners};
 #[cfg(any(feature = "onshape", feature = "design-port-tests"))]
 #[doc(hidden)]
 pub use decode::{read_onshape_codec, read_onshape_in_tree};
 pub mod design_history;
 pub mod drawing;
+mod edge_gaps;
 mod edge_repair;
+pub use edge_gaps::EdgeGap;
 mod error;
 pub mod estimate;
 mod export_folder;
@@ -47,6 +49,7 @@ pub mod ir_wire;
 mod joints;
 mod locate;
 mod memory;
+mod model_ir;
 pub mod module;
 pub mod module_host;
 pub mod module_package;
@@ -70,7 +73,9 @@ mod refusal;
 pub mod safe_output;
 pub mod source;
 mod source_errors;
+mod source_shape;
 mod source_version;
+pub mod state_parts;
 #[cfg(test)]
 mod test_products;
 pub mod time;
@@ -89,13 +94,15 @@ pub mod repro;
 use std::path::Path;
 
 pub use assembly::{
-    frame_aligned, local_assembly, local_assembly_with_positions, unclaimed_steps, Assembly, Joint,
-    JointNote, LeftOut, Motion, Parts, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
+    frame_aligned, local_assembly, local_assembly_with_positions, nothing_placed, unclaimed_steps,
+    Assembly, Joint, JointNote, LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion, Parts,
+    Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
 pub use locate::{PartSearch, MAX_SEARCHED};
 pub use memory::available_memory;
+pub use model_ir::{FeatureRows, History, ModelIr, SKETCH_ARENAS};
 pub use progress::{
     elapsed, FeatureGuard, FeatureStep, MeasureGuard, MemberEvent, MemberObserver, Progress,
     ProgressEvent, RunningStep, StepGuard, StepKind,
@@ -105,8 +112,8 @@ pub use progress::{
 #[derive(Clone, Debug)]
 pub struct Model {
     /// The design as cadmpeg's CADIR: exact B-rep, feature history and product structure, in
-    /// millimeters and radians.
-    pub ir: cadmpeg_ir::CadIr,
+    /// millimeters and radians, with the history rows projected from it.
+    pub ir: ModelIr,
     /// Where each entity came from in the source file, when the decoder recorded it. Writers
     /// that restate geometry through cadmpeg's encoders pass it on.
     pub fidelity: Option<cadmpeg_ir::SourceFidelity>,
@@ -132,6 +139,9 @@ pub struct Model {
     /// The measures of the part's display mesh, taken before the mesh was released; see
     /// [`Model::display_preview`].
     pub preview: Option<Preview>,
+    /// The body each part copy whose own body the file doesn't store starts from, by the
+    /// copy's feature id: read from the file it is linked to.
+    pub linked_copies: std::collections::BTreeMap<String, LinkedCopy>,
 }
 
 impl Model {
@@ -220,10 +230,12 @@ impl Model {
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::{
     AppearanceLoss, Area, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput,
-    FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss,
-    MissingGeometry, Mode, Outcome, OutputMatch, PartHistory, PreviewArea, PreviewSize, Report,
-    RestImported, Severity, Size, SourceError, Stage, HISTORY_CUT,
+    FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingBody,
+    MissingGeometry, MissingReason, Mode, Outcome, OutputMatch, PartHistory, PreviewArea,
+    PreviewSize, Report, RestImported, Severity, Size, SourceError, Stage, VolumeDifference,
+    HISTORY_CUT,
 };
+pub use source_shape::{ShapeSource, SourceShape, SourceSolid};
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
 /// type recognition in the core, so writers need only handle the neutral helper role.
@@ -776,7 +788,7 @@ fn missing_linked_component_names(
 /// The part of `model` holding only `bodies` (CADIR body ids) and what they are made of, named
 /// `name`; why it cannot stand alone, else.
 pub fn with_bodies(model: &Model, bodies: &[&str], name: String) -> Result<Model, String> {
-    let document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
+    let document = crate::ir_wire::model_to_value(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_only(model, &document, bodies, name)
 }
 
@@ -1256,7 +1268,7 @@ mod tests {
         }
         wire["geometry"]["bodies"] = json!(bodies);
         wire["model"]["product_definitions"] = json!(definitions);
-        model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         for codes in [
             vec!["f3d/assembly.local-occurrence-path-pose-unresolved"],
             vec!["f3d/assembly.local-occurrence-envelope-native"],
@@ -1337,7 +1349,7 @@ mod tests {
              "parent": {"kind": "root"}, "prototype": prototype,
              "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]], "scale": [1,1,1]}
         ]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         local_components(&mut model, 1, PartPositions::FirstPlaced, &mut report);
         let dropped: Vec<_> = report
@@ -1397,7 +1409,7 @@ mod tests {
                 "parent": {"kind": "root"}, "prototype": prototype,
                 "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]], "scale": [1,1,1]
             }]);
-            model.ir = crate::test_products::read(&wire);
+            *model.ir = crate::test_products::read(&wire);
             let names = missing_linked_components(&model, &assembly::ExternalParts::new());
             assert_eq!(names, if missing { vec!["Component"] } else { vec![] });
             let mut report = Report::default();
@@ -1484,7 +1496,7 @@ mod tests {
                 "binding": {"state": "bound", "occurrence": "f3d:synthetic:occurrence#posed"},
                 "transform": [[1, 0, 0, 30], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
             }]);
-            model.ir = crate::test_products::read(&wire);
+            *model.ir = crate::test_products::read(&wire);
             let mut report = Report::default();
             local_components(&mut model, 1, PartPositions::LastShown, &mut report);
             let completeness = report.completeness().unwrap();
@@ -1519,7 +1531,7 @@ mod tests {
             "prototype": format!("synthetic:assembly:occurrence#{key}/unresolved"),
             "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]], "scale": [1,1,1]
         })));
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         local_components(&mut model, 1, PartPositions::LastShown, &mut report);
         assert!(model.assembly.is_none());

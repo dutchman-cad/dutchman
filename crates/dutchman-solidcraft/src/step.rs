@@ -23,6 +23,9 @@ const PLACEHOLDER: &str = "'cadmpeg_model'";
 /// cadmpeg's code for procedural surfaces its STEP writer had no form for.
 const PROCEDURAL_NOT_WRITTEN: &str = "step/geometry.procedural-definition-not-written";
 
+/// The most solids with cavities planned one at a time to find which lose theirs.
+const MAX_SOLO_VOID_PLANS: usize = 32;
+
 /// The largest STEP text SolidCraft's reader accepts.
 pub(crate) const MAX_STEP_BYTES: usize = 512 << 20;
 
@@ -190,7 +193,7 @@ fn geometry_plan_checked(
     if check_voids
         && is_solidworks_part(model)
         && has_multi_shell_solid_region(model)
-        && !lost_voids(&model.ir, losses).bodies.is_empty()
+        && !voids_lost(model, losses).bodies.is_empty()
     {
         return Err(Error::Restate(
             "SolidWorks solid regions with voids that STEP cannot write as closed shells are not supported yet: STEP fallback cannot preserve their solid/void relationship; export STEP from the source application and convert that instead".to_owned(),
@@ -203,13 +206,129 @@ fn geometry_plan_checked(
 #[derive(Debug, Default, PartialEq)]
 struct LostVoids {
     bodies: std::collections::BTreeSet<String>,
-    /// Some loss names no solid, so `bodies` holds every solid with cavities instead.
+    /// Some loss names no solid, so `bodies` holds every solid with cavities instead. See
+    /// [`voids_lost`], which settles it from what is written.
     unattributed: bool,
 }
 
+/// The solids of `model` that lose their cavities, given its plan's `losses`: by the subject
+/// each loss states and, where one states none, by proof from what is written. What cannot be
+/// proven keeps every solid with cavities.
+fn voids_lost(model: &Model, losses: &[cadmpeg_ir::report::loss::LossNote]) -> LostVoids {
+    let lost = lost_voids(&model.ir, losses);
+    if !lost.unattributed {
+        return lost;
+    }
+    match proven_lost_voids(model, &lost.bodies) {
+        Some(bodies) => LostVoids {
+            bodies,
+            unattributed: false,
+        },
+        None => lost,
+    }
+}
+
+/// Which of the solids `with_cavities` lose theirs, or `None` when that cannot be shown.
+///
+/// cadmpeg writes a `BREP_WITH_VOIDS` for each region whose cavities it keeps and for no other,
+/// so a whole part with one for every such region has lost none, whatever its other bodies
+/// lose. Otherwise each solid with cavities is planned alone: a shell closes or not by its own
+/// body's records, so what it loses alone it loses in the whole part. The reverse does not
+/// follow (the writer's budgets for fitted surfaces are shared by all bodies), so the whole
+/// part must also hold every cavity solid that was written for a solid on its own.
+fn proven_lost_voids(
+    model: &Model,
+    with_cavities: &std::collections::BTreeSet<String>,
+) -> Option<std::collections::BTreeSet<String>> {
+    if with_cavities.is_empty() {
+        return Some(std::collections::BTreeSet::new());
+    }
+    let whole = written_with_voids(geometry_plan_checked(model, false).ok()?)?;
+    let geometry = &model.ir.geometry;
+    let solids: std::collections::HashSet<_> = geometry
+        .bodies
+        .iter()
+        .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+        .map(|body| &body.id)
+        .collect();
+    let regions = geometry
+        .regions
+        .iter()
+        .filter(|region| has_cavities(region, &solids))
+        .count();
+    if whole == regions {
+        return Some(std::collections::BTreeSet::new());
+    }
+    if with_cavities.len() > MAX_SOLO_VOID_PLANS {
+        return None;
+    }
+    let owners = dutchman_core::recovery_body_owners(&model.ir)?;
+    let mut lost = std::collections::BTreeSet::new();
+    let mut kept = 0;
+    for body in with_cavities {
+        let others = geometry
+            .bodies
+            .iter()
+            .map(|other| other.id.to_string())
+            .filter(|other| other != body)
+            .collect();
+        let mut alone = model.clone();
+        dutchman_core::omit_bodies(&mut alone.ir, &owners, &others);
+        let plan = geometry_plan_checked(&alone, false).ok()?;
+        if lost_voids(&alone.ir, &plan.report().losses)
+            .bodies
+            .is_empty()
+        {
+            kept += written_with_voids(plan)?;
+        } else {
+            lost.insert(body.clone());
+        }
+    }
+    (whole == kept).then_some(lost)
+}
+
+/// How many solids with cavities `plan` writes. The text is counted as it streams, not kept.
+fn written_with_voids(plan: cadmpeg_ir::codec::write::ExportPlan) -> Option<usize> {
+    let mut lines = VoidSolidLines::default();
+    plan.write_to(&mut lines).ok()?;
+    Some(lines.count)
+}
+
+/// Counts the `BREP_WITH_VOIDS` records of STEP text, one record a line.
+#[derive(Default)]
+struct VoidSolidLines {
+    /// The start of the line being written, enough to hold its record's number and type.
+    head: Vec<u8>,
+    count: usize,
+}
+
+impl Write for VoidSolidLines {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for &byte in bytes {
+            if byte == b'\n' {
+                let record = self.head.strip_prefix(b"#").map(|rest| {
+                    let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+                    rest.get(digits..).unwrap_or_default()
+                });
+                if record.is_some_and(|record| record.starts_with(b" = BREP_WITH_VOIDS(")) {
+                    self.count += 1;
+                }
+                self.head.clear();
+            } else if self.head.len() < 64 {
+                self.head.push(byte);
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Attribute each void loss to the solid regions with several shells it belongs to. A loss of a
-/// single-shell solid selects nothing; one without a usable subject conservatively selects
-/// every solid with cavities.
+/// single-shell solid selects nothing; one without a usable subject marks the answer
+/// unattributed, holding every solid with cavities.
 fn lost_voids(ir: &cadmpeg_ir::CadIr, losses: &[cadmpeg_ir::report::loss::LossNote]) -> LostVoids {
     let mut losses = losses
         .iter()
@@ -356,17 +475,17 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
         return None;
     }
     let probe = geometry_plan_checked(model, false).ok()?;
-    let omitted = lost_voids(&model.ir, &probe.report().losses).bodies;
+    let omitted = voids_lost(model, &probe.report().losses).bodies;
     if omitted.is_empty() {
         return None;
     }
-    let owners = dutchman_core::body_owners(&model.ir)?;
+    let owners = dutchman_core::recovery_body_owners(&model.ir)?;
     let mut reduced = model.clone();
     dutchman_core::omit_bodies(&mut reduced.ir, &owners, &omitted);
     // A retained configuration snapshot must not reintroduce the omitted source bodies.
     for snapshot in reduced.configuration_geometry.values_mut() {
         let snapshot = std::sync::Arc::make_mut(snapshot);
-        let snapshot_owners = dutchman_core::body_owners(snapshot)?;
+        let snapshot_owners = dutchman_core::recovery_body_owners(snapshot)?;
         dutchman_core::omit_bodies(snapshot, &snapshot_owners, &omitted);
         snapshot.design = Default::default();
     }
@@ -379,12 +498,9 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
     {
         return None;
     }
-    // A loss that still names no solid may mean the wrong solids were left out: keep the refusal.
-    let second = geometry_plan(&reduced).ok()?;
-    let second = lost_voids(&reduced.ir, &second.report().losses);
-    if second.unattributed || !second.bodies.is_empty() {
-        return None;
-    }
+    // Refused like any part if a solid that is kept loses its cavities, or cannot be shown not
+    // to: the wrong solids may have been left out.
+    geometry_plan(&reduced).ok()?;
     // Retain history only when every output names a final body and retained features
     // have no references into omitted geometry. Unknown intermediate states take the
     // geometry-only path rather than guessing independence.
@@ -395,10 +511,10 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
         .iter()
         .map(|body| body.id.as_str())
         .collect();
-    let projected = dutchman_core::design_history::project(&model.ir, &mut Report::default());
+    let projected = model.ir.history();
     let features = projected
-        .as_ref()
-        .and_then(|(rows, _)| rows.get("features"))
+        .rows()
+        .and_then(|rows| rows.get("features"))
         .and_then(serde_json::Value::as_array);
     let outputs = |feature: &serde_json::Value| -> Vec<String> {
         feature
@@ -552,9 +668,9 @@ fn restate_with_limit(
     split: bool,
 ) -> Result<String, Error> {
     let plan = plan(model)?;
-    let endpoints_unstated = dutchman_core::ir_wire::to_value(&model.ir)
+    let endpoints_unstated = serde_json::to_value(&model.ir.geometry)
         .ok()
-        .and_then(|wire| bounds::endpoints_unstated(&wire))
+        .and_then(|geometry| bounds::endpoints_unstated(&geometry))
         .unwrap_or(0);
     if endpoints_unstated > 0 {
         report.push_at(
@@ -930,7 +1046,7 @@ mod tests {
                 }
             }
         }
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         model
     }
 
@@ -988,7 +1104,7 @@ mod tests {
             .push(extra);
         wire["geometry"]["regions"][0]["shells"] =
             serde_json::json!([shell, "f3d:brep:shell#999999"]);
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let err = restate(&model, &mut Report::default()).unwrap_err();
         assert!(err.to_string().contains("solid/void relationship"));
         assert!(restatable(&model).is_err());
@@ -996,21 +1112,27 @@ mod tests {
         assert!(geometry_restatable(&model).is_ok());
     }
 
-    fn with_bad_void(mut model: Model) -> Model {
+    fn with_bad_void(model: Model) -> Model {
+        with_bad_void_in(model, 0)
+    }
+
+    /// A cavity shell with no faces in the region at `region`.
+    fn with_bad_void_in(mut model: Model, region: usize) -> Model {
         model.source_file = Some("synthetic.sldprt".into());
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let mut shell = wire["geometry"]["shells"][0].clone();
         shell["id"] = serde_json::json!("f3d:brep:shell#999999");
         shell["members"] = serde_json::json!([]);
+        shell["region"] = wire["geometry"]["regions"][region]["id"].clone();
         wire["geometry"]["shells"]
             .as_array_mut()
             .unwrap()
             .push(shell);
-        wire["geometry"]["regions"][0]["shells"]
+        wire["geometry"]["regions"][region]["shells"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!("f3d:brep:shell#999999"));
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         model
     }
 
@@ -1183,7 +1305,7 @@ mod tests {
             .find(|row| row["id"] == surface.as_str())
             .unwrap();
         row["geometry"] = serde_json::json!({"kind": "solved", "value": {"kind": "unknown"}});
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         model
     }
 
@@ -1194,7 +1316,12 @@ mod tests {
 
     /// Two solids, the first with a closed cavity: the shell of a third cube.
     fn with_good_void() -> Model {
-        let mut model = cubes(3);
+        with_good_void_among(3)
+    }
+
+    /// [`with_good_void`] made from `count` cubes, which leaves `count - 1` solids.
+    fn with_good_void_among(count: usize) -> Model {
+        let mut model = cubes(count);
         model.source_file = Some("synthetic.sldprt".into());
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let geometry = &mut wire["geometry"];
@@ -1214,7 +1341,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .retain(|body| body["id"] != gone["body"]);
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         model
     }
 
@@ -1308,7 +1435,7 @@ mod tests {
             let body = bodies.find(|body| body.id.as_str() == id).unwrap();
             body.name.clone().unwrap_or_else(|| id.to_owned())
         };
-        with_subjects(|| {
+        let run = || {
             let mut report = Report::default();
             let reduced = recover_voids(&model, &mut report).unwrap();
             assert_eq!(reduced.ir.geometry.bodies.len(), 1);
@@ -1319,19 +1446,90 @@ mod tests {
 
             let check = converted(&model, &mut Report::default()).unwrap();
             assert_partial(&check, "it opens as an open surface, not a solid");
-        });
+        };
+        run();
+        with_subjects(run);
     }
 
     #[test]
-    fn a_void_loss_without_a_subject_keeps_the_refusal() {
-        for model in [
-            with_open_plain_solid(with_good_void()),
-            with_open_plain_solid(with_bad_void(two_cubes())),
-        ] {
-            assert!(recover_voids(&model, &mut Report::default()).is_none());
-            let err = converted(&model, &mut Report::default()).unwrap_err();
-            assert!(err.to_string().contains("solid/void relationship"), "{err}");
-        }
+    fn a_sound_hollow_solid_beside_an_open_body_is_written_as_a_partial_result() {
+        let whole = with_good_void();
+        let plain = plain_body(&whole);
+        let region = whole
+            .ir
+            .geometry
+            .regions
+            .iter()
+            .find(|region| region.body.as_str() == plain)
+            .unwrap()
+            .id
+            .to_string();
+        let model = with_open_plain_solid(whole);
+        // No subjects: the writer states none.
+        assert!(recover_voids(&model, &mut Report::default()).is_none());
+        let step = restate(&model, &mut Report::default()).unwrap();
+        assert_eq!(count(&step, "BREP_WITH_VOIDS"), 1);
+        assert_eq!(count(&step, "SHELL_BASED_SURFACE_MODEL"), 1);
+        let mut lines = VoidSolidLines::default();
+        lines.write_all(step.as_bytes()).unwrap();
+        assert_eq!(lines.count, 1);
+
+        let mut report = Report::default();
+        let check = converted(&model, &mut report).unwrap();
+        assert_partial(&check, "1 of its 2 solids opens as an open surface");
+        assert!(left_out(&report).is_empty());
+        // The open body is named, by its region.
+        assert!(report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("step/topology.region-solid-reduced-to-sheet")
+                && loss.detail.contains(&format!("region {region} "))
+        }));
+    }
+
+    #[test]
+    fn a_damaged_hollow_solid_beside_an_open_body_is_still_refused() {
+        let model = with_open_plain_solid(with_bad_void(two_cubes()));
+        let bad = cavity_body(&model);
+        let err = restate(&model, &mut Report::default()).unwrap_err();
+        assert!(err.to_string().contains("solid/void relationship"), "{err}");
+        // Recovery leaves that solid out: it is never written.
+        let reduced = recover_voids(&model, &mut Report::default()).unwrap();
+        assert!(reduced
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .all(|body| body.id.as_str() != bad));
+        let step = restate(&reduced, &mut Report::default()).unwrap();
+        assert_eq!(count(&step, "BREP_WITH_VOIDS"), 0);
+    }
+
+    #[test]
+    fn of_two_hollow_solids_only_the_damaged_one_is_left_out() {
+        // Three solids: a sound hollow one, a damaged hollow one and an open plain one.
+        let model = with_open_plain_solid(with_bad_void_in(with_good_void_among(4), 1));
+        let bad = cavity_body(&model);
+        let good = model.ir.geometry.regions[0].body.to_string();
+        let probe = geometry_plan_checked(&model, false).unwrap();
+        assert_eq!(
+            voids_lost(&model, &probe.report().losses),
+            LostVoids {
+                bodies: [bad.clone()].into_iter().collect(),
+                unattributed: false,
+            }
+        );
+        let mut report = Report::default();
+        let reduced = recover_voids(&model, &mut report).unwrap();
+        assert_eq!(left_out(&report).len(), 1);
+        assert_eq!(reduced.ir.geometry.bodies.len(), 2);
+        assert!(reduced
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .any(|body| body.id.as_str() == good));
+        let step = restate(&reduced, &mut Report::default()).unwrap();
+        assert_eq!(count(&step, "BREP_WITH_VOIDS"), 1);
+        assert_eq!(count(&step, "SHELL_BASED_SURFACE_MODEL"), 1);
     }
 
     #[test]
@@ -1520,13 +1718,14 @@ mod tests {
         // reduction; diagnostics must preserve that output exactly.
         ir.geometry.faces.pop();
         let model = Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic incomplete cube".into(),
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             assembly: None,
@@ -1559,13 +1758,14 @@ mod tests {
         ir.geometry.edges[0].carrier = cadmpeg_ir::topology::EdgeCarrier::Free;
         ir.geometry.curves.retain(|curve| curve.id != removed);
         let model = Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic open cube".into(),
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             assembly: None,

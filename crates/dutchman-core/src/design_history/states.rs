@@ -30,12 +30,96 @@ use serde_json::{json, Value};
 
 use super::omitted::OmittedBodies;
 
-/// Stands in an input topology's body list for the bodies its state leaves out, so that no rule
-/// reads the listed bodies as all of them. No body has this id.
-const OMITTED_BODIES: &str = "dutchman:omitted-state-bodies";
-
+mod chains;
+mod hole_change;
 pub mod measures;
 mod qualified;
+pub mod solid;
+
+use chains::Chains;
+
+/// Stands in an input topology's body list for the bodies its state leaves out, so that no rule
+/// reads the listed bodies as all of them. No body has this id.
+pub(super) const OMITTED_BODIES: &str = "dutchman:omitted-state-bodies";
+
+/// Why the state right after a feature gives no one body that is the feature's result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultGap {
+    /// No state is stored there.
+    Missing,
+    /// Several states are stored there.
+    Ambiguous,
+    /// The state, or one it builds on, is out of date.
+    NotCurrent,
+    /// The state does not resolve to records.
+    Unread,
+    /// A state around the feature leaves bodies out.
+    LeavesOut,
+    /// The state holds no body with faces.
+    NoBody,
+    /// The state holds this many bodies.
+    Several(usize),
+    /// The state repeats the final shape's own faces.
+    FinalShape,
+    /// The state equals the one before the feature.
+    Unchanged,
+    /// The feature's own tool is another body.
+    OtherBody,
+}
+
+impl ResultGap {
+    /// What is wrong with the state, for a report.
+    pub fn reason(self) -> String {
+        match self {
+            Self::Missing => "the file stores no body state right after it".to_owned(),
+            Self::Ambiguous => "the file stores several body states right after it".to_owned(),
+            Self::NotCurrent => "the body state stored right after it is out of date".to_owned(),
+            Self::Unread => "the body state stored right after it could not be read".to_owned(),
+            Self::LeavesOut => {
+                "a body state stored around it is incomplete: it leaves bodies out".to_owned()
+            }
+            Self::NoBody => "the body state stored right after it holds no body".to_owned(),
+            Self::Several(count) => format!(
+                "the body state stored right after it holds {count} bodies, and which of them it changed is not known"
+            ),
+            Self::FinalShape => {
+                "the body state stored right after it repeats the finished shape".to_owned()
+            }
+            Self::Unchanged => {
+                "the body state stored right after it is the same as the one before it".to_owned()
+            }
+            Self::OtherBody => {
+                "the body state stored right after it holds another body than its own result"
+                    .to_owned()
+            }
+        }
+    }
+}
+
+/// What the state reads of this thread's tests did.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct StateWork {
+    /// How often each evaluation's state was composed, failures included.
+    pub composed: BTreeMap<String, usize>,
+    /// How often each composed state was sampled.
+    pub sampled: BTreeMap<String, usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static STATE_WORK: RefCell<StateWork> = const {
+        RefCell::new(StateWork {
+            composed: BTreeMap::new(),
+            sampled: BTreeMap::new(),
+        })
+    };
+}
+
+/// The most resolved states kept at once.
+const KEPT_STATES: usize = 64;
+
+pub(super) use hole_change::{HoleChange, NoChange};
 
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,8 +139,11 @@ pub struct StateBody {
 /// anything about that face.
 pub(super) type PinnedFaces = BTreeMap<String, Result<Value, &'static str>>;
 
+/// The edges of one flat stored face, each as points along it.
+pub(super) type FlatFace = Vec<Vec<[f64; 3]>>;
+
 /// What the stored state at a pinned position proves to the feature that picks from it.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct PinnedState {
     /// The pinned feature comes after the picking one, so the link to it cannot be kept.
     pub(super) later: bool,
@@ -288,6 +375,33 @@ pub(super) struct BodyWindow {
     pub(super) stored_after: String,
 }
 
+/// A position with a stored state, as [`StateIndex::windows`] meets it.
+struct Stop<'s> {
+    /// Counts the changes of scope up to here: a window ends with its scope.
+    run: usize,
+    scope: &'s DesignScope,
+    position: &'s Position,
+    closer: &'s str,
+}
+
+/// Where the window of one feature starts: the last stop before the feature's end, and the first
+/// one from there on.
+struct Span {
+    run: usize,
+    before: Option<usize>,
+    next: usize,
+}
+
+/// The stored states that bound the [`BodyWindow`]s of some features.
+#[derive(Default)]
+pub(super) struct Windows<'s> {
+    stops: Vec<Stop<'s>>,
+    spans: BTreeMap<&'s str, Span>,
+    /// For each stop, one no later than the first from it on that can bound a window: every
+    /// stop between the two was read and cannot.
+    readable: RefCell<Vec<usize>>,
+}
+
 /// Borrowed evaluation lookups. Keep source order within buckets, including duplicate ids:
 /// the former scans selected the first matching record.
 struct Evaluations<'a> {
@@ -493,8 +607,14 @@ pub struct StateIndex<'a> {
     omitted: OmittedBodies,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
-    resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
-    cache_order: RefCell<VecDeque<String>>,
+    /// The resolved states read last, at most [`KEPT_STATES`] of them.
+    resolved: RefCell<BTreeMap<&'a str, Rc<StoredState>>>,
+    /// The ids in `resolved`, the one read last at the end.
+    cache_order: RefCell<VecDeque<&'a str>>,
+    /// The evaluations whose state cannot be composed, or whose base cannot.
+    failed: RefCell<BTreeSet<&'a str>>,
+    /// Built when a state is first resolved.
+    chains: OnceCell<Chains<'a>>,
     resolver: RefCell<EvaluationResolver<'a>>,
     input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
     /// The same evaluations by the scope that states them.
@@ -506,16 +626,18 @@ pub struct StateIndex<'a> {
     final_faces: OnceCell<FinalFaces<'a>>,
     #[cfg(test)]
     final_faces_built: std::cell::Cell<usize>,
-    /// The sampled input states read last, newest at the end. A sample is a large JSON copy of
-    /// a state, so only `sample_room` of them are kept.
-    sampled: RefCell<Vec<Sample>>,
-    sample_room: std::cell::Cell<usize>,
+    /// The input state sampled last. A sample is a large JSON copy of a state, so only one is
+    /// kept; readers ask for all samples of one state in a row.
+    sampled: RefCell<Option<Sample>>,
 }
 
-/// A stored state and its sampled input rows.
-type Sample = (Rc<StoredState>, Option<Value>);
+/// The id of a composed state and its sampled input rows.
+type Sample = (String, Option<Value>);
 
 struct StoredState {
+    /// The evaluation this state was composed for. Evaluations that change nothing share the
+    /// state of their base, and with it this id.
+    id: String,
     body_names: OnceCell<BTreeMap<String, Option<String>>>,
     body_faces: RefCell<BTreeMap<String, BTreeSet<String>>>,
     state: Rc<ResolvedState>,
@@ -595,6 +717,8 @@ impl<'a> StateIndex<'a> {
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
             cache_order: RefCell::new(VecDeque::new()),
+            failed: RefCell::new(BTreeSet::new()),
+            chains: OnceCell::new(),
             resolver: RefCell::new(ir.evaluation_resolver().with_max_cached_states(0)),
             input_evaluations,
             scope_evaluations,
@@ -603,37 +727,102 @@ impl<'a> StateIndex<'a> {
             final_faces: OnceCell::new(),
             #[cfg(test)]
             final_faces_built: std::cell::Cell::new(0),
-            sampled: RefCell::new(Vec::new()),
-            sample_room: std::cell::Cell::new(1),
+            sampled: RefCell::new(None),
         }
     }
 
-    fn sampled_input(&self, state: &Rc<StoredState>) -> Option<Value> {
+    fn sampled_input(&self, state: &StoredState) -> Option<Value> {
         let mut kept = self.sampled.borrow_mut();
-        if let Some(at) = kept.iter().position(|(held, _)| Rc::ptr_eq(held, state)) {
-            let hit = kept.remove(at);
-            let sample = hit.1.clone();
-            kept.push(hit);
-            return sample;
+        if let Some((_, sample)) = kept.as_ref().filter(|(id, _)| *id == state.id) {
+            return sample.clone();
         }
-        // Free the oldest sample before the next one is built.
-        while !kept.is_empty() && kept.len() >= self.sample_room.get() {
-            kept.remove(0);
-        }
+        // Free the last sample before the next one is built.
+        *kept = None;
+        #[cfg(test)]
+        STATE_WORK.with_borrow_mut(|work| *work.sampled.entry(state.id.clone()).or_default() += 1);
         let sample = sample_input(state);
-        kept.push((state.clone(), sample.clone()));
+        *kept = Some((state.id.clone(), sample.clone()));
         sample
     }
 
-    /// Keep up to `count` samples, for reads that go back and forth between states. Steps in
-    /// timeline order read one state after another, and need one.
-    pub(super) fn keep_samples(&self, count: usize) {
-        self.sample_room.set(count);
+    /// Drop the kept states and sample, once nothing more is read from them.
+    pub(super) fn release_states(&self) {
+        *self.sampled.borrow_mut() = None;
+        self.resolved.borrow_mut().clear();
+        self.cache_order.borrow_mut().clear();
     }
 
-    /// Drop the kept samples once no more input topologies are read.
-    pub(super) fn release_samples(&self) {
-        self.sampled.borrow_mut().clear();
+    fn chains(&self) -> &Chains<'a> {
+        self.chains.get_or_init(|| {
+            Chains::new(&self.evaluations.ids, |evaluation| {
+                let position = match &evaluation.of {
+                    Evaluated::State(position) => position,
+                    Evaluated::Tool(feature) => &self.outputs.places.get(feature.as_str())?.after,
+                };
+                self.outputs.positions.get(position).copied()
+            })
+        })
+    }
+
+    /// Where `evaluation` comes when every state is read right after the one it is stored as a
+    /// change of. Zero for one that has no state: nothing is composed for it.
+    fn visit(&self, evaluation: Option<&Evaluation>) -> usize {
+        evaluation
+            .and_then(|evaluation| self.chains().visit(evaluation.id.as_str()))
+            .unwrap_or_default()
+    }
+
+    /// When both states around `feature` are at hand, in the order of [`Self::visit`].
+    pub(super) fn step_visit(&self, feature: &str) -> usize {
+        self.outputs.places.get(feature).map_or(0, |place| {
+            [&place.before, &place.after]
+                .into_iter()
+                .map(|position| self.visit(self.evaluations.at(place.scope, position)))
+                .max()
+                .unwrap_or_default()
+        })
+    }
+
+    /// The document whose states these are.
+    pub(super) fn document(&self) -> &'a CadIr {
+        self.ir
+    }
+
+    /// When the state just after `feature` is at hand.
+    pub(super) fn after_visit(&self, feature: &str) -> usize {
+        self.outputs.places.get(feature).map_or(0, |place| {
+            self.visit(self.evaluations.at(place.scope, &place.after))
+        })
+    }
+
+    /// When the state [`Self::input_may_hold_bodies`] reads is at hand.
+    pub(super) fn nearest_visit(&self, feature: &str) -> usize {
+        self.visit(self.nearest_to(feature).flatten())
+    }
+
+    /// When the state [`Self::result_topology_of`] samples is at hand.
+    pub(super) fn result_visit(&self, evaluation: &Evaluation) -> usize {
+        self.visit(Some(evaluation))
+    }
+
+    /// When the state just before `feature` is at hand.
+    pub(super) fn before_visit(&self, feature: &str) -> usize {
+        self.outputs.places.get(feature).map_or(0, |place| {
+            self.visit(self.evaluations.at(place.scope, &place.before))
+        })
+    }
+
+    /// When the state [`Self::input_topology`] samples is at hand.
+    pub(super) fn input_visit(&self, feature: &str) -> usize {
+        self.visit(input_evaluation(self, feature, None))
+    }
+
+    /// When the state that `at` pins a selection to is at hand.
+    pub(super) fn pinned_visit(&self, at: &Value) -> usize {
+        let position = at
+            .get("value")
+            .and_then(|value| serde_json::from_value::<Position>(value.clone()).ok());
+        self.visit(position.and_then(|at| self.pinned_evaluations.get(&at).copied().flatten()))
     }
 
     fn final_faces(&self) -> &FinalFaces<'a> {
@@ -649,83 +838,123 @@ impl<'a> StateIndex<'a> {
         self.resolve_calls.set(self.resolve_calls.get() + 1);
         // Match cadmpeg's first-record semantics for duplicate evaluation ids.
         let evaluation = self.evaluations.ids.get(evaluation.id.as_str()).copied()?;
-        if let Some(state) = self.resolved.borrow().get(evaluation.id.as_str()) {
-            return state.clone();
+        if let Some(state) = self.kept(evaluation.id.as_str()) {
+            return Some(state);
         }
-        let limits = ResourceLimits::default();
-        // Check the entire ancestry even for aliases (cycles, missing content and depth).
+        // Without a place in the chains its ancestry is cyclic, incomplete or too deep, which
+        // refuses an evaluation that changes nothing too.
+        self.chains().visit(evaluation.id.as_str())?;
+        // Composition starts at the nearest ancestor still kept.
         let mut chain = Vec::new();
         let mut current = evaluation;
-        let mut seen = BTreeSet::new();
+        let mut parent: Option<(&Evaluation, Rc<StoredState>)> = None;
         loop {
-            if !seen.insert(current.id.as_str())
-                || u64::try_from(chain.len()).ok()? > limits.max_state_chain_depth
-            {
+            if self.failed.borrow().contains(current.id.as_str()) {
+                self.fail(&chain);
                 return None;
             }
+            if let Some(state) = self.kept(current.id.as_str()) {
+                parent = Some((current, state));
+                break;
+            }
             chain.push(current);
-            let content = current.content.as_ref()?;
-            let StateBase::Evaluation(parent) = &content.base else {
+            let StateBase::Evaluation(base) = &current.content.as_ref()?.base else {
                 break;
             };
-            current = self.evaluations.ids.get(parent.as_str()).copied()?;
+            current = self.evaluations.ids.get(base.as_str()).copied()?;
         }
-        // Validation must reach the root, but composition can start at the nearest
-        // cached ancestor. This also keeps chains longer than the cache linear.
-        if let Some(at) = chain
-            .iter()
-            .position(|item| self.resolved.borrow().contains_key(item.id.as_str()))
-        {
-            chain.truncate(at.checked_add(1)?);
-        }
-        let mut parent: Option<(&Evaluation, Rc<StoredState>)> = None;
-        for item in chain.into_iter().rev() {
-            let cached = self.resolved.borrow().get(item.id.as_str()).cloned();
-            let state = if let Some(cached) = cached {
-                cached?
-            } else if item
+        while let Some(item) = chain.pop() {
+            let unchanged = item
                 .content
                 .as_ref()
-                .is_some_and(|content| content.delta == StateDelta::default())
-                && parent.as_ref().is_some_and(|(base, _)| {
-                    base.scope == item.scope && base.configuration == item.configuration
-                })
-            {
-                parent.as_ref()?.1.clone()
-            } else {
-                let state = if let Some((base, state)) = &parent {
-                    self.resolver.borrow_mut().resolve_with_parent(
-                        &base.id,
-                        &state.state,
-                        &item.id,
-                        &limits,
-                    )
-                } else {
-                    self.resolver.borrow_mut().resolve(&item.id, &limits)
+                .is_some_and(|content| content.delta == StateDelta::default());
+            let state = match &parent {
+                Some((base, state))
+                    if unchanged
+                        && base.scope == item.scope
+                        && base.configuration == item.configuration =>
+                {
+                    state.clone()
                 }
-                .ok()?;
-                Rc::new(StoredState {
-                    body_names: OnceCell::new(),
-                    body_faces: RefCell::new(BTreeMap::new()),
-                    shared_records: OnceCell::new(),
-                    state: Rc::new(state),
-                })
+                _ => {
+                    let Some(state) = self.compose(item, parent.as_ref()) else {
+                        chain.push(item);
+                        self.fail(&chain);
+                        return None;
+                    };
+                    state
+                }
             };
-            // Bound retained states, including aliases, to the resolver's existing ceiling.
-            let mut cache = self.resolved.borrow_mut();
-            if !cache.contains_key(item.id.as_str()) {
-                let mut order = self.cache_order.borrow_mut();
-                if cache.len() >= 64 {
-                    if let Some(oldest) = order.pop_front() {
-                        cache.remove(&oldest);
-                    }
-                }
-                order.push_back(item.id.as_str().to_owned());
-            }
-            cache.insert(item.id.as_str().to_owned(), Some(state.clone()));
+            self.keep(item.id.as_str(), &state);
             parent = Some((item, state));
         }
         parent.map(|(_, state)| state)
+    }
+
+    /// The kept state of the evaluation `id`, now the one read last.
+    fn kept(&self, id: &str) -> Option<Rc<StoredState>> {
+        let state = self.resolved.borrow().get(id).cloned()?;
+        let mut order = self.cache_order.borrow_mut();
+        if let Some(held) = order
+            .iter()
+            .position(|held| *held == id)
+            .and_then(|at| order.remove(at))
+        {
+            order.push_back(held);
+        }
+        Some(state)
+    }
+
+    /// Keep `state`, in place of the one not read for longest when there is no room.
+    fn keep(&self, id: &'a str, state: &Rc<StoredState>) {
+        let mut kept = self.resolved.borrow_mut();
+        let mut order = self.cache_order.borrow_mut();
+        // Bound retained states, including those that share one, to the resolver's own ceiling.
+        if kept.len() >= KEPT_STATES {
+            if let Some(oldest) = order.pop_front() {
+                kept.remove(oldest);
+            }
+        }
+        if kept.insert(id, state.clone()).is_none() {
+            order.push_back(id);
+        }
+    }
+
+    /// Remember that none of `chain` has a state, so that later reads do not try again.
+    fn fail(&self, chain: &[&'a Evaluation]) {
+        self.failed
+            .borrow_mut()
+            .extend(chain.iter().map(|evaluation| evaluation.id.as_str()));
+    }
+
+    fn compose(
+        &self,
+        item: &Evaluation,
+        parent: Option<&(&'a Evaluation, Rc<StoredState>)>,
+    ) -> Option<Rc<StoredState>> {
+        #[cfg(test)]
+        STATE_WORK.with_borrow_mut(|work| {
+            *work
+                .composed
+                .entry(item.id.as_str().to_owned())
+                .or_default() += 1;
+        });
+        let limits = ResourceLimits::default();
+        let mut resolver = self.resolver.borrow_mut();
+        let state = match parent {
+            Some((base, state)) => {
+                resolver.resolve_with_parent(&base.id, &state.state, &item.id, &limits)
+            }
+            None => resolver.resolve(&item.id, &limits),
+        }
+        .ok()?;
+        Some(Rc::new(StoredState {
+            id: item.id.as_str().to_owned(),
+            body_names: OnceCell::new(),
+            body_faces: RefCell::new(BTreeMap::new()),
+            shared_records: OnceCell::new(),
+            state: Rc::new(state),
+        }))
     }
 
     /// Resolve a stored evaluation using this conversion's bounded shared cache.
@@ -739,12 +968,14 @@ impl<'a> StateIndex<'a> {
     }
 
     fn omits_at(&self, scope: &DesignScope, position: &Position) -> bool {
-        self.evaluations
-            .at(scope, position)
-            .is_some_and(|evaluation| {
-                self.resolve(evaluation)
-                    .is_some_and(|state| self.hides(evaluation, &state))
-            })
+        !self.omitted.is_empty()
+            && self
+                .evaluations
+                .at(scope, position)
+                .is_some_and(|evaluation| {
+                    self.resolve(evaluation)
+                        .is_some_and(|state| self.hides(evaluation, &state))
+                })
     }
 
     fn omits_around(&self, place: &Place<'_>) -> bool {
@@ -821,6 +1052,112 @@ impl<'a> StateIndex<'a> {
             found.insert(body);
         }
         found
+    }
+
+    /// The state that stands right before a step. Sketches and datums store no state and change no
+    /// body, so after them it is the state stored after the step they follow. `None` when neither
+    /// is stored, or when the earlier one leaves bodies out.
+    fn bodies_before(&self, place: &Place<'_>) -> Option<StateBodies> {
+        if self.evaluations.at(place.scope, &place.before).is_some() {
+            return bodies(self, place.scope, &place.before);
+        }
+        let earlier = Position::After(Member::Feature(place.input_after.clone()?));
+        if self.omits_at(place.scope, &earlier) {
+            return None;
+        }
+        bodies(self, place.scope, &earlier)
+    }
+
+    /// The bodies `feature` took out of the model, when the states stored around it show that it
+    /// did nothing else to the list of bodies.
+    pub(super) fn removed_bodies(&self, feature: &str) -> Option<Vec<String>> {
+        let place = self.outputs.places.get(feature)?;
+        let before = self.held_before(place)?;
+        let (_, after, _) = bodies(self, place.scope, &place.after)?;
+        if !after.keys().all(|id| before.contains(id)) {
+            return None;
+        }
+        let removed: Vec<String> = before
+            .into_iter()
+            .filter(|id| !after.contains_key(id))
+            .collect();
+        (!removed.is_empty()).then_some(removed)
+    }
+
+    /// The bodies the model holds right before `feature`, or `None` when no stored state says.
+    /// Sketches and datums before the step store no state of their own and change no body, so the
+    /// state after the step before them is the input.
+    fn held_before(&self, place: &Place<'_>) -> Option<BTreeSet<String>> {
+        if self.omits_around(place) {
+            return None;
+        }
+        let held = |position: &Position| {
+            bodies(self, place.scope, position)
+                .map(|(_, bodies, _)| bodies.into_keys().collect::<BTreeSet<_>>())
+        };
+        if self.evaluations.at(place.scope, &place.before).is_some() {
+            return held(&place.before);
+        }
+        if let Some(earlier) = &place.input_after {
+            return held(&Position::After(Member::Feature(earlier.clone())));
+        }
+        // Nothing before the first step of a scope that can build a body.
+        let rank = self.outputs.positions.get(&place.after)?;
+        let first = !self.outputs.places.iter().any(|(id, other)| {
+            other.scope.definition == place.scope.definition
+                && !self.outputs.bodyless.contains(id.as_str())
+                && self
+                    .outputs
+                    .positions
+                    .get(&other.after)
+                    .is_none_or(|other| other < rank)
+        });
+        first.then(BTreeSet::new)
+    }
+
+    /// The bodies stored states prove `feature` made. [`Self::made_by`] counts every body after a
+    /// step as new when no stored state says what the model held before it; this one leaves out
+    /// those an earlier state already holds, and those no state decides. What a captured result of
+    /// the step's own tool holds is its own either way.
+    pub fn proven_made_by(&self, feature: &str) -> Vec<StateBody> {
+        let mut found = self.made_by(feature);
+        let Some(place) = self.outputs.places.get(feature) else {
+            return found;
+        };
+        let before = self.held_before(place);
+        let tools: BTreeSet<String> = self
+            .made_by_tool(feature)
+            .into_iter()
+            .map(|body| body.id)
+            .collect();
+        found.retain(|body| {
+            tools.contains(&body.id)
+                || before
+                    .as_ref()
+                    .is_some_and(|before| !before.contains(&body.id))
+        });
+        found
+    }
+
+    /// The one body `feature` added to the model, final or not, with the records of the state
+    /// right after it. `None` when it added several or none, or when no state says.
+    pub fn sole_new_body(&self, feature: &str) -> Option<(String, Rc<Topology>)> {
+        let place = self.outputs.places.get(feature)?;
+        let before = self.held_before(place)?;
+        let (evaluation, after, _) = bodies(self, place.scope, &place.after)?;
+        let mut new = after.into_keys().filter(|id| !before.contains(id));
+        let body = new.next()?;
+        if new.next().is_some() {
+            return None;
+        }
+        Some((body, self.records(&evaluation)?))
+    }
+
+    /// The records of the state right after `feature`. `None` when no state says.
+    pub fn records_after(&self, feature: &str) -> Option<Rc<Topology>> {
+        let place = self.outputs.places.get(feature)?;
+        let (evaluation, _, _) = bodies(self, place.scope, &place.after)?;
+        self.records(&evaluation)
     }
 
     /// The bodies only a captured result of `feature`'s own tool holds: its complete result, as
@@ -991,7 +1328,7 @@ impl<'a> StateIndex<'a> {
     }
     /// A unique join witnessed by adjacent stored states: one body gains faces
     /// while retaining an earlier face, and every other body's face inventory stays put.
-    pub(super) fn unique_join(&self, feature: &str) -> Option<String> {
+    pub fn unique_join(&self, feature: &str) -> Option<String> {
         if self.outputs.bodyless.contains(feature) {
             return None;
         }
@@ -1029,8 +1366,16 @@ impl<'a> StateIndex<'a> {
         }
         let input = self.sole_current_state(place.scope, &place.before, "input")?;
         let output = self.sole_current_state(place.scope, &place.after, "output")?;
-        let old = body_records(input.state.records()).ok_or(missing)?;
-        let new = body_records(output.state.records()).ok_or(missing)?;
+        // A saved free edge is a body of its own, which no hole changes.
+        let solid = |state: &StoredState| {
+            let records = state.state.records();
+            let wires = hole_change::wires(records);
+            let mut bodies = body_records(records)?;
+            bodies.retain(|id, _| !wires.contains(id));
+            Some(bodies)
+        };
+        let old = solid(&input).ok_or(missing)?;
+        let new = solid(&output).ok_or(missing)?;
         if !old.keys().eq(new.keys()) {
             return Err("a body appeared or vanished across the hole".into());
         }
@@ -1042,6 +1387,86 @@ impl<'a> StateIndex<'a> {
             return Err("several bodies changed across the hole; multiple hole targets are not supported yet".into());
         }
         Ok(target.clone())
+    }
+
+    /// The input bodies a step changed, read from the stored states on each side of it. A body
+    /// that appears or vanishes across the step leaves the answer open.
+    pub(super) fn changed_bodies(&self, feature: &str) -> Result<Vec<String>, String> {
+        let missing = "its input or output state is missing";
+        let place = self.outputs.places.get(feature).ok_or(missing)?;
+        if self.evaluations.any_stale(place.scope) {
+            return Err("a stored state of its component is not current".into());
+        }
+        let input = self.step_state(place, false)?;
+        let output = self.step_state(place, true)?;
+        let old = body_records(input.records()).ok_or(missing)?;
+        let new = body_records(output.records()).ok_or(missing)?;
+        if !old.keys().eq(new.keys()) {
+            return Err("a body appeared or vanished across the step".into());
+        }
+        let changed: Vec<String> = old
+            .iter()
+            .filter(|(id, records)| new.get(*id) != Some(*records))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if changed.is_empty() {
+            return Err("the stored states show no body changed by this step".into());
+        }
+        Ok(changed)
+    }
+
+    /// The state just before a step, or just after it. Only steps that never change a body
+    /// may lie between the step and the state read.
+    fn step_state(&self, place: &Place<'a>, after: bool) -> Result<Rc<ResolvedState>, String> {
+        let missing = || "its input or output state is missing".to_owned();
+        let side = if after { "output" } else { "input" };
+        let scope = place.scope;
+        let mut at = if after { &place.after } else { &place.before };
+        for _ in 0..=self.outputs.places.len() {
+            if self.omits_at(scope, at) {
+                return Err(format!("its {side} state leaves bodies out"));
+            }
+            if self.evaluations.at(scope, at).is_some() {
+                return self
+                    .sole_current_state(scope, at, side)
+                    .map(|stored| stored.state.clone());
+            }
+            if let [current] = scope.current.as_slice() {
+                if after && current.at == *at && current.status == EvaluationStatus::Current {
+                    let state = self
+                        .ir
+                        .resolved_current_state(&scope.definition, at)
+                        .map_err(|_| missing())?;
+                    if self
+                        .omitted
+                        .hides(scope.definition.as_str(), state.records())
+                    {
+                        return Err(format!("its {side} state leaves bodies out"));
+                    }
+                    return Ok(Rc::new(state));
+                }
+            }
+            let (_, neighbour) = self
+                .outputs
+                .places
+                .iter()
+                .find(|(id, other)| {
+                    other.scope.definition == scope.definition
+                        && self.outputs.bodyless.contains(id.as_str())
+                        && if after {
+                            other.before == *at
+                        } else {
+                            other.after == *at
+                        }
+                })
+                .ok_or_else(missing)?;
+            at = if after {
+                &neighbour.after
+            } else {
+                &neighbour.before
+            };
+        }
+        Err(missing())
     }
 
     /// The only stored state of `scope` at `position`, when it is current.
@@ -1125,7 +1550,8 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
-        let before = bodies(self, place.scope, &place.before)
+        let before = self
+            .bodies_before(place)
             .map(|(_, bodies, _)| bodies)
             .unwrap_or_default();
         Some(
@@ -1136,9 +1562,22 @@ impl<'a> StateIndex<'a> {
         )
     }
 
-    /// The [`BodyWindow`] of each feature of `named` that a stored state follows, in one pass
-    /// over the timelines.
-    pub(super) fn body_windows(&self, named: &BTreeSet<&str>) -> BTreeMap<String, BodyWindow> {
+    #[cfg(test)]
+    fn body_windows(&self, named: &BTreeSet<&str>) -> BTreeMap<String, BodyWindow> {
+        let windows = self.windows(named);
+        named
+            .iter()
+            .filter_map(|id| Some(((*id).to_owned(), self.body_window(&windows, id)?)))
+            .collect()
+    }
+
+    /// Where the [`BodyWindow`] of each feature of `named` is read, in one walk over the
+    /// timelines. No state is resolved for it.
+    pub(super) fn windows(&self, named: &BTreeSet<&str>) -> Windows<'_> {
+        let mut windows = Windows::default();
+        if named.is_empty() {
+            return windows;
+        }
         let mut order: Vec<_> = self
             .outputs
             .places
@@ -1152,57 +1591,109 @@ impl<'a> StateIndex<'a> {
             })
             .collect();
         order.sort_unstable_by_key(|(rank, ..)| **rank);
-        let held = |scope: &DesignScope, position: &Position| -> Option<BTreeSet<String>> {
-            // A state that leaves bodies out bounds no window: what it lacks would read as new.
-            if self.omits_at(scope, position) {
-                return None;
-            }
-            Some(bodies(self, scope, position)?.1.into_keys().collect())
-        };
-        let mut windows = BTreeMap::new();
         let mut scope = None;
+        let mut run = 0_usize;
         let mut last = None;
-        let mut pending: Vec<(&str, BTreeSet<String>)> = Vec::new();
         let mut previous = "";
         for (_, id, place) in order {
             if scope != Some(&place.scope.definition) {
                 scope = Some(&place.scope.definition);
+                run = run.saturating_add(1);
                 last = None;
-                pending.clear();
             }
             for (position, closer) in [(&place.before, previous), (&place.after, id)] {
-                if position == &place.after
-                    && named.contains(id)
-                    && !last.is_some_and(|at| self.omits_at(place.scope, at))
-                {
-                    let before = last
-                        .and_then(|at| held(place.scope, at))
-                        .unwrap_or_default();
-                    pending.push((id, before));
-                }
-                if self.evaluations.at(place.scope, position).is_none() {
-                    continue;
-                }
-                last = Some(position);
-                if pending.is_empty() {
-                    continue;
-                }
-                let Some(after) = held(place.scope, position) else {
-                    continue;
-                };
-                for (producer, before) in pending.drain(..) {
-                    windows.insert(
-                        producer.to_owned(),
-                        BodyWindow {
-                            bodies: after.difference(&before).cloned().collect(),
-                            stored_after: closer.to_owned(),
+                let next = windows.stops.len();
+                if position == &place.after && named.contains(id) {
+                    windows.spans.insert(
+                        id,
+                        Span {
+                            run,
+                            before: last,
+                            next,
                         },
                     );
+                }
+                if self.evaluations.at(place.scope, position).is_some() {
+                    last = Some(next);
+                    windows.stops.push(Stop {
+                        run,
+                        scope: place.scope,
+                        position,
+                        closer,
+                    });
                 }
             }
             previous = id;
         }
+        windows.readable = RefCell::new((0..windows.stops.len()).collect());
         windows
+    }
+
+    /// When the states on both sides of the window of `feature` are at hand.
+    pub(super) fn window_visit(&self, windows: &Windows<'_>, feature: &str) -> usize {
+        let Some(span) = windows.spans.get(feature) else {
+            return 0;
+        };
+        [span.before, Some(span.next)]
+            .into_iter()
+            .flatten()
+            .filter_map(|at| windows.stops.get(at))
+            .filter(|stop| stop.run == span.run)
+            .map(|stop| self.visit(self.evaluations.at(stop.scope, stop.position)))
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// The [`BodyWindow`] of `feature`, when a stored state follows it.
+    pub(super) fn body_window(&self, windows: &Windows<'_>, feature: &str) -> Option<BodyWindow> {
+        let span = windows.spans.get(feature)?;
+        let held = |stop: &Stop<'_>| -> Option<BTreeSet<String>> {
+            // A state that leaves bodies out bounds no window: what it lacks would read as new.
+            if self.omits_at(stop.scope, stop.position) {
+                return None;
+            }
+            Some(
+                bodies(self, stop.scope, stop.position)?
+                    .1
+                    .into_keys()
+                    .collect(),
+            )
+        };
+        let before = match span.before.and_then(|at| windows.stops.get(at)) {
+            Some(stop) if self.omits_at(stop.scope, stop.position) => return None,
+            Some(stop) => held(stop).unwrap_or_default(),
+            None => BTreeSet::new(),
+        };
+        let mut passed = Vec::new();
+        let mut at = span.next;
+        let found = loop {
+            // Past the states an earlier window found to bound nothing.
+            let known = windows.readable.borrow().get(at).copied();
+            let Some(stop) = known
+                .and_then(|known| windows.stops.get(known))
+                .filter(|stop| stop.run == span.run)
+            else {
+                break None;
+            };
+            passed.push(at);
+            at = known?;
+            if let Some(after) = held(stop) {
+                break Some((stop.closer, after));
+            }
+            passed.push(at);
+            at = at.saturating_add(1);
+        };
+        let mut readable = windows.readable.borrow_mut();
+        for skipped in passed {
+            if let Some(entry) = readable.get_mut(skipped) {
+                *entry = at;
+            }
+        }
+        let (closer, after) = found?;
+        Some(BodyWindow {
+            bodies: after.difference(&before).cloned().collect(),
+            stored_after: closer.to_owned(),
+        })
     }
 
     /// Complete new-body inventory at an import, including unchanged final bodies.
@@ -1232,51 +1723,115 @@ impl<'a> StateIndex<'a> {
     /// before the feature. A body with the faces of a final body is refused too: a source can
     /// bind its final geometry to an earlier state, which says nothing about this step's shape.
     pub fn sole_result(&self, feature: &str) -> Option<StateBody> {
+        self.stored_result(feature).ok()
+    }
+
+    /// [`Self::sole_result`], with the reason when there is none.
+    pub fn stored_result(&self, feature: &str) -> Result<StateBody, ResultGap> {
         if self.outputs.bodyless.contains(feature) {
-            return None;
+            return Err(ResultGap::NoBody);
         }
-        let place = self.outputs.places.get(feature)?;
+        let place = self.outputs.places.get(feature).ok_or(ResultGap::Missing)?;
         // A state that leaves bodies out holds no "one body", and cannot say the step changed it.
         if self.omits_around(place) {
-            return None;
+            return Err(ResultGap::LeavesOut);
         }
-        let (kind, id) = position_key(&place.after);
-        let mut stored = self
-            .evaluations
-            .states
-            .get(&(place.scope.definition.as_str(), kind, id))?
-            .iter()
-            .filter(|evaluation| evaluation.configuration == place.scope.active_configuration);
-        let evaluation = stored.next()?;
-        if stored.next().is_some() || !self.current(evaluation) {
-            return None;
-        }
-        let state = self.resolve(evaluation)?;
-        let [body] = state.state.records().bodies.as_slice() else {
-            return None;
+        let (evaluation, state) = self.state_after(place)?;
+        let body = match state.state.records().bodies.as_slice() {
+            [body] => body,
+            [] => return Err(ResultGap::NoBody),
+            several => return Err(ResultGap::Several(several.len())),
         };
         let id = body.id.as_str();
         let held = state.faces(id);
-        if held.is_empty()
-            || self
-                .ir
-                .geometry
-                .bodies
-                .iter()
-                .any(|body| faces(&self.ir.geometry, body.id.as_str()) == held)
-        {
-            return None;
+        if held.is_empty() {
+            return Err(ResultGap::NoBody);
+        }
+        if self.is_final_shape(&held) {
+            return Err(ResultGap::FinalShape);
         }
         if bodies(self, place.scope, &place.before)
             .is_some_and(|(_, _, before)| before.state.records() == state.state.records())
         {
-            return None;
+            return Err(ResultGap::Unchanged);
         }
         // Another body captured from this step's own tool leaves its result ambiguous.
         if self.made_by_tool(feature).iter().any(|made| made.id != id) {
+            return Err(ResultGap::OtherBody);
+        }
+        Ok(self.state_body(evaluation, body))
+    }
+
+    /// The one body `feature` added, when the states right before and after it are both stored
+    /// and every body of the first stands unchanged in the second. `None` in every other case.
+    pub fn sole_addition(&self, feature: &str) -> Option<StateBody> {
+        if self.outputs.bodyless.contains(feature) {
             return None;
         }
-        Some(StateBody {
+        let place = self.outputs.places.get(feature)?;
+        if self.omits_around(place) {
+            return None;
+        }
+        let (evaluation, after) = self.state_after(place).ok()?;
+        let earlier = self.evaluations.only(place.scope, &place.before)?;
+        if !self.current(earlier) {
+            return None;
+        }
+        let before = body_records(self.resolve(earlier)?.state.records())?;
+        let held = body_records(after.state.records())?;
+        if before.is_empty()
+            || before
+                .iter()
+                .any(|(body, records)| held.get(body) != Some(records))
+        {
+            return None;
+        }
+        let mut added = after
+            .state
+            .records()
+            .bodies
+            .iter()
+            .filter(|body| !before.contains_key(body.id.as_str()));
+        let body = added.next()?;
+        let faces = after.faces(body.id.as_str());
+        if added.next().is_some() || faces.is_empty() || self.is_final_shape(&faces) {
+            return None;
+        }
+        Some(self.state_body(evaluation, body))
+    }
+
+    /// The only state stored right after the feature at `place`, when it is current.
+    fn state_after(
+        &self,
+        place: &Place<'_>,
+    ) -> Result<(&'a Evaluation, Rc<StoredState>), ResultGap> {
+        let mut stored = self.evaluations.states_at(place.scope, &place.after);
+        let evaluation = stored.next().ok_or(ResultGap::Missing)?;
+        if stored.next().is_some() {
+            return Err(ResultGap::Ambiguous);
+        }
+        if evaluation.content.is_none() {
+            return Err(ResultGap::Missing);
+        }
+        if !self.current(evaluation) {
+            return Err(ResultGap::NotCurrent);
+        }
+        let state = self.resolve(evaluation).ok_or(ResultGap::Unread)?;
+        Ok((evaluation, state))
+    }
+
+    /// Whether a final body has exactly the faces `held`.
+    fn is_final_shape(&self, held: &BTreeSet<String>) -> bool {
+        self.ir
+            .geometry
+            .bodies
+            .iter()
+            .any(|body| faces(&self.ir.geometry, body.id.as_str()) == *held)
+    }
+
+    fn state_body(&self, evaluation: &Evaluation, body: &cadmpeg_ir::topology::Body) -> StateBody {
+        let id = body.id.as_str();
+        StateBody {
             id: id.to_owned(),
             name: body.name.clone(),
             evaluation: evaluation.id.as_str().to_owned(),
@@ -1287,7 +1842,7 @@ impl<'a> StateIndex<'a> {
                 .iter()
                 .any(|body| body.id.as_str() == id)
                 .then(|| id.to_owned()),
-        })
+        }
     }
 
     /// Whether `evaluation` and every state it builds on are current.
@@ -1311,6 +1866,74 @@ impl<'a> StateIndex<'a> {
                 None => return false,
             }
         }
+    }
+
+    /// The sampled model state right after `feature`, in the form of an input topology row
+    /// without its id. `None` when it is not stored, or past the sampling bound.
+    pub fn bodies_after(&self, feature: &str) -> Option<Value> {
+        let place = self.outputs.places.get(feature)?;
+        let evaluation = self.evaluations.at(place.scope, &place.after)?;
+        let state = self.resolve(evaluation)?;
+        let records = state.state.records();
+        if records.bodies.is_empty()
+            || records.bodies.len() > SAMPLED_EDGES
+            || records.faces.len() > SAMPLED_EDGES
+            || state.state.names().len() > SAMPLED_EDGES
+        {
+            return None;
+        }
+        self.sampled_input(&state)
+    }
+
+    /// The states stored right before and right after `feature`, each the only one there and
+    /// built on current states alone. No state before is stated as `None`, and only where
+    /// nothing earlier in the feature's scope can have made a body.
+    pub(super) fn around(
+        &self,
+        feature: &str,
+    ) -> Option<(Option<Rc<ResolvedState>>, Rc<ResolvedState>)> {
+        let place = self.outputs.places.get(feature)?;
+        if self.outputs.bodyless.contains(feature) || self.omits_around(place) {
+            return None;
+        }
+        let sole = |position: &Position| -> Option<Option<Rc<ResolvedState>>> {
+            let mut stored = self
+                .evaluations
+                .states_at(place.scope, position)
+                .filter(|evaluation| evaluation.content.is_some());
+            let Some(evaluation) = stored.next() else {
+                return Some(None);
+            };
+            if stored.next().is_some()
+                || self.evaluations.repeated.contains(evaluation.id.as_str())
+                || !self.current(evaluation)
+            {
+                return None;
+            }
+            Some(Some(self.resolved_state(evaluation)?))
+        };
+        let after = sole(&place.after)??;
+        if let Some(before) = sole(&place.before)? {
+            return Some((Some(before), after));
+        }
+        if let Some(input) = &place.input_after {
+            let position = Position::After(Member::Feature(input.clone()));
+            if self.omits_at(place.scope, &position) {
+                return None;
+            }
+            return Some((Some(sole(&position)??), after));
+        }
+        let rank = self.outputs.positions.get(&place.before)?;
+        let first = self.outputs.places.iter().all(|(id, other)| {
+            other.scope.definition != place.scope.definition
+                || self.outputs.bodyless.contains(id.as_str())
+                || self
+                    .outputs
+                    .positions
+                    .get(&other.before)
+                    .is_some_and(|other| other >= rank)
+        });
+        first.then_some((None, after))
     }
 
     /// Counts of the stored model bodies immediately before and after a feature.
@@ -1409,16 +2032,16 @@ impl<'a> StateIndex<'a> {
         evaluation.is_some_and(|evaluation| self.resolve(evaluation).is_some())
     }
 
+    /// The nearest stored state at or before the input of `feature`, see [`nearest_input`].
+    fn nearest_to(&self, feature: &str) -> Option<Option<&'a Evaluation>> {
+        let place = self.outputs.places.get(feature)?;
+        nearest_input(self, place, *self.outputs.positions.get(&place.before)?)
+    }
+
     /// Whether the stored input state of `feature` leaves a body possible: it holds one, does
     /// not resolve or is not unique. The sampling bounds of [`Self::input_topology`] play no part.
     pub(super) fn input_may_hold_bodies(&self, feature: &str) -> bool {
-        let Some(place) = self.outputs.places.get(feature) else {
-            return false;
-        };
-        let Some(rank) = self.outputs.positions.get(&place.before) else {
-            return false;
-        };
-        nearest_input(self, place, *rank).is_some_and(|evaluation| {
+        self.nearest_to(feature).is_some_and(|evaluation| {
             evaluation
                 .and_then(|evaluation| self.resolve(evaluation))
                 .is_none_or(|state| !state.state.records().bodies.is_empty())
@@ -1454,9 +2077,15 @@ impl<'a> StateIndex<'a> {
         input_topology_in(self, feature, None)
     }
     /// Sample the model immediately after a feature, without crossing a body change.
-    pub(super) fn result_topology(&self, feature: &str) -> Option<Value> {
+    #[cfg(test)]
+    fn result_topology(&self, feature: &str) -> Option<Value> {
+        self.result_topology_of(feature, self.result_evaluation(feature)?)
+    }
+
+    /// The current state that holds the model as it is immediately after `feature`.
+    pub(super) fn result_evaluation(&self, feature: &str) -> Option<&'a Evaluation> {
         let place = self.outputs.places.get(feature)?;
-        let exact = |position: &Position| -> Option<Option<&Evaluation>> {
+        let exact = |position: &Position| -> Option<Option<&'a Evaluation>> {
             let (kind, id) = position_key(position);
             let candidates: Vec<_> = self
                 .evaluations
@@ -1496,9 +2125,103 @@ impl<'a> StateIndex<'a> {
                 found?
             }
         };
-        if evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current {
+        (evaluation.status == EvaluationStatus::Current).then_some(evaluation)
+    }
+
+    /// The sample of `evaluation`, the state [`Self::result_evaluation`] found for `feature`.
+    pub(super) fn result_topology_of(
+        &self,
+        feature: &str,
+        evaluation: &Evaluation,
+    ) -> Option<Value> {
+        let (state, omits) = self.result_state(feature, evaluation)?;
+        let mut topology = self.sampled_input(&state)?;
+        if omits {
+            mark_omitted(&mut topology)?;
+        }
+        let fields = topology.as_object_mut()?;
+        fields.insert("id".into(), json!(format!("design-result:{feature}")));
+        fields.insert("output_of".into(), json!(feature));
+        Some(topology)
+    }
+
+    /// The flat faces of the one solid `feature` made, from the model stored immediately after
+    /// it. `None` unless exactly one body is new there and each of its faces can be read.
+    pub(super) fn new_solid_flats(&self, feature: &str) -> Option<Vec<FlatFace>> {
+        let (state, omits) = self.result_state(feature, self.result_evaluation(feature)?)?;
+        if omits || self.omits_bodies(feature) {
             return None;
         }
+        let records = state.state.records();
+        // Without a stored input every body counts as new, so a second one refuses.
+        let before: BTreeSet<String> = match input_evaluation(self, feature, None) {
+            Some(evaluation) => self
+                .resolve(evaluation)?
+                .state
+                .records()
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str().to_owned())
+                .collect(),
+            None => BTreeSet::new(),
+        };
+        let mut new = records
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str())
+            .filter(|body| !before.contains(*body));
+        let body = new.next()?;
+        if new.next().is_some() {
+            return None;
+        }
+        let topology = self.sampled_input(&state)?;
+        let rows = |key: &str| topology.get(key).and_then(Value::as_array);
+        if !rows("solid_bodies")?.iter().any(|solid| solid == body) {
+            return None;
+        }
+        let owned: BTreeSet<&str> = rows("face_owners")?
+            .iter()
+            .filter(|row| row.get("body").and_then(Value::as_str) == Some(body))
+            .filter_map(|row| row.get("face")?.as_str())
+            .collect();
+        let face_of = |row: &Value| {
+            row.get("face")
+                .and_then(Value::as_str)
+                .is_some_and(|face| owned.contains(face))
+        };
+        if rows("unsampled_faces")?.iter().any(face_of) {
+            return None;
+        }
+        let mut flats = Vec::new();
+        for row in rows("face_geometry")?.iter().filter(|row| face_of(row)) {
+            if row.pointer("/surface/kind").and_then(Value::as_str) != Some("plane") {
+                continue;
+            }
+            let face = row.get("face")?;
+            let edges = rows("edge_geometry")?
+                .iter()
+                .filter(|edge| {
+                    edge.get("faces")
+                        .and_then(Value::as_array)
+                        .is_some_and(|faces| faces.contains(face))
+                })
+                .map(|edge| {
+                    crate::input_edges::outline_in(records, edge.get("edge")?.as_str()?, body)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            flats.push(edges);
+        }
+        Some(flats)
+    }
+
+    /// The state of `evaluation`, stored immediately after `feature`, and whether it leaves
+    /// bodies out. `None` when it is too large to sample or holds a later body.
+    fn result_state(
+        &self,
+        feature: &str,
+        evaluation: &Evaluation,
+    ) -> Option<(Rc<StoredState>, bool)> {
+        let place = self.outputs.places.get(feature)?;
         let state = self.resolve(evaluation)?;
         let records = state.state.records();
         if records.bodies.is_empty()
@@ -1519,14 +2242,8 @@ impl<'a> StateIndex<'a> {
         }) {
             return None;
         }
-        let mut topology = self.sampled_input(&state)?;
-        if self.hides(evaluation, &state) {
-            mark_omitted(&mut topology)?;
-        }
-        let fields = topology.as_object_mut()?;
-        fields.insert("id".into(), json!(format!("design-result:{feature}")));
-        fields.insert("output_of".into(), json!(feature));
-        Some(topology)
+        let omits = self.hides(evaluation, &state);
+        Some((state, omits))
     }
 
     /// Whether the states stored exactly before and after `feature` hold different numbers of
@@ -1586,7 +2303,7 @@ impl<'a> StateIndex<'a> {
         {
             return None;
         }
-        let sampled = sample_input(&state)?;
+        let sampled = self.sampled_input(&state)?;
         (sampled.get("faces")?.as_array()?.len() == records.faces.len()).then_some(sampled)
     }
 
@@ -1811,7 +2528,7 @@ fn reference_links<'a, T: EntitySchema>(
 }
 
 /// The ids of the faces of `body` in `topology`.
-fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
+pub(super) fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
     let regions: BTreeSet<&str> = topology
         .regions
         .iter()
@@ -1868,7 +2585,8 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     if after.is_empty() {
         return Vec::new();
     }
-    let before = bodies(index, place.scope, &place.before)
+    let before = index
+        .bodies_before(place)
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
     let mut found = Vec::new();
@@ -1918,7 +2636,8 @@ fn final_outputs_at(index: &StateIndex<'_>, place: Option<&Place<'_>>) -> Vec<St
     if after.is_empty() {
         return Vec::new();
     }
-    let before = bodies(index, place.scope, &place.before)
+    let before = index
+        .bodies_before(place)
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
     after
@@ -2289,6 +3008,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     if edge_faces.len() > SAMPLED_EDGES {
         return None;
     }
+    let lookup = crate::input_edges::Records::new(records);
     let mut sampled = Vec::new();
     let mut unsampled: BTreeSet<&str> = BTreeSet::new();
     for (edge, beside) in &edge_faces {
@@ -2302,21 +3022,10 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         };
         let first_body = bodies.first().copied()?;
         let edge_body = owning.first().copied().unwrap_or(first_body);
-        let placement = |body: &str| {
-            records
-                .bodies
-                .iter()
-                .find(|row| row.id.as_str() == body)
-                .map(|row| {
-                    row.transform
-                        .unwrap_or_else(cadmpeg_ir::transform::Transform::identity)
-                })
-        };
-        let same_placement = owning
-            .iter()
-            .all(|body| placement(body) == placement(edge_body));
+        let placed = lookup.placement(edge_body);
+        let same_placement = owning.iter().all(|body| lookup.placement(body) == placed);
         match same_placement
-            .then(|| crate::input_edges::sample_in(records, edge, edge_body))
+            .then(|| crate::input_edges::sample_in(&lookup, edge, edge_body))
             .flatten()
         {
             Some(mut sample) => {
@@ -2346,7 +3055,8 @@ fn sample_input(state: &StoredState) -> Option<Value> {
                                 .map(Value::take)
                         };
                         let tangent = first != second
-                            && placement(edge_body)
+                            && lookup
+                                .placement(edge_body)
                                 .zip(surface(first))
                                 .zip(surface(second))
                                 .zip(fields.get("interior"))
@@ -2400,6 +3110,13 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         ]));
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
+    // A saved free edge is an edge a pick can name, but no body that a step takes or changes.
+    let held: BTreeSet<&str> = records
+        .bodies
+        .iter()
+        .filter(|body| body.kind != cadmpeg_ir::topology::BodyKind::Wire)
+        .map(|body| body.id.as_str())
+        .collect();
     // Solid bodies whose surfaces are stated where the model has them.
     let solids: Vec<&str> = records
         .bodies
@@ -2413,7 +3130,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         .collect();
     // `json!` copies what it is given, so the large rows are moved in.
     Some(object([
-        ("bodies", json!(bodies)),
+        ("bodies", json!(held)),
         ("solid_bodies", json!(solids)),
         ("faces", json!(kept)),
         ("edges", json!(edges)),

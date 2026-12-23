@@ -544,7 +544,7 @@ pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, S
                 .and_then(|reference| payload(reference).as_str())
             {
                 plane = plan
-                    .input_topologies
+                    .whole_inputs(id)
                     .iter()
                     .filter(|state| super::implicit_input_of(state, id))
                     .flat_map(|state| {
@@ -612,6 +612,7 @@ pub(super) fn may_be_referenced(design: &Value, id: &str) -> bool {
     let Some(arenas) = design.as_object() else {
         return true;
     };
+    let copied = copied_sketches(design);
     arenas
         .iter()
         .filter(|(arena, _)| !matches!(arena.as_str(), "containers" | "evaluations" | "names"))
@@ -631,10 +632,51 @@ pub(super) fn may_be_referenced(design: &Value, id: &str) -> bool {
                         number.is_some_and(|number| lists_parent(row, number))
                             || feature_hides_reference(row)
                     }
-                    "sketches" | "spatial_sketches" => hides_reference(row),
+                    "sketches" | "spatial_sketches" => {
+                        !row.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|sketch| copied.contains(sketch))
+                            && hides_reference(row)
+                    }
                     _ => false,
                 }
         })
+}
+
+/// The sketches that a Creo mirrored copy holds and no feature names. The copy is its mirror
+/// step, so nothing is built from such a sketch, and what its plane did not state is not a
+/// use of a datum.
+fn copied_sketches(design: &Value) -> BTreeSet<&str> {
+    let features = || super::json::rows(design, "features");
+    let copies: BTreeSet<&str> = features()
+        .filter(|feature| {
+            let operation = |path: &str| feature.pointer(path).and_then(Value::as_str);
+            operation("/definition/operation/kind") == Some("pattern")
+                && operation("/definition/operation/value/layout/kind") == Some("mirror")
+        })
+        .filter_map(|feature| feature.get("id").and_then(Value::as_str))
+        .filter(|id| id.starts_with("creo:"))
+        .collect();
+    if copies.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut sketches: BTreeSet<&str> = super::json::rows(design, "sketches")
+        .filter(|sketch| {
+            sketch
+                .get("owner")
+                .and_then(Value::as_str)
+                .is_some_and(|owner| copies.contains(owner))
+        })
+        .filter_map(|sketch| sketch.get("id").and_then(Value::as_str))
+        .collect();
+    let mut named = Vec::new();
+    for feature in features() {
+        crate::assembly::strings(feature, &mut named);
+    }
+    for name in named {
+        sketches.remove(name);
+    }
+    sketches
 }
 
 fn names_one(value: &Value, ids: &BTreeSet<String>) -> bool {
@@ -745,6 +787,21 @@ pub(super) fn project(feature: &Value) -> Result<Value, String> {
         "points" if datum.resolved.len() == 1 => Ok(json!({"kind": "datum_point", "value": {
             "position": point(first, "point")?,
         }})),
+        // Creo's datum points only construct later geometry, and a history row that no
+        // feature uses builds nothing. Every position is kept; no one of them stands for all.
+        "points"
+            if feature
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("creo:")) =>
+        {
+            let positions = datum
+                .resolved
+                .iter()
+                .map(|position| point(position, "point"))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(json!({"kind": "datum_point", "value": {"positions": positions}}))
+        }
         "points" => Err("a datum of several points is not projected yet".to_owned()),
         // A coordinate frame (a Fusion joint origin) builds nothing; joints read their frames
         // from the design, so the history keeps it as the resolved frame only.
@@ -756,6 +813,63 @@ pub(super) fn project(feature: &Value) -> Result<Value, String> {
         }}})),
         other => Err(format!("a datum {other} is not projected yet")),
     }
+}
+
+/// The datum `feature` as a component placed elsewhere holds it: its position moved by `by`,
+/// and nothing of how it was made, which stays with the component that made it. The position is
+/// the one [`project`] reads, so the feature's own placement is in it already.
+pub(crate) fn moved(feature: &Value, by: &crate::placement::Placement3x4) -> Result<Value, String> {
+    let projected = project(feature)?;
+    let value = payload(&projected);
+    let apply = |value: Option<&Value>, translate: bool| -> Result<Value, String> {
+        let [x, y, z] = value
+            .and_then(super::json::vector)
+            .ok_or("its position is not resolved")?;
+        let out = by.map(|[a, b, c, t]| a * x + b * y + c * z + if translate { t } else { 0.0 });
+        if !out.into_iter().all(f64::is_finite) {
+            return Err("its position is not finite".into());
+        }
+        Ok(super::json::xyz(out))
+    };
+    let (element, resolved) = match kind(&projected) {
+        Some("datum_plane") => (
+            "plane",
+            json!({"origin": apply(value.pointer("/frame/origin"), true)?,
+                "normal": apply(value.pointer("/frame/normal"), false)?,
+                "x_axis": apply(value.pointer("/frame/u_axis"), false)?}),
+        ),
+        Some("datum_axis") => (
+            "axis",
+            json!({"origin": apply(value.pointer("/axis/origin"), true)?,
+                "direction": apply(value.pointer("/axis/direction"), false)?}),
+        ),
+        Some("datum_point") => ("points", apply(value.get("position"), true)?),
+        Some("datum_frame") => (
+            "frame",
+            json!({"origin": apply(value.pointer("/frame/origin"), true)?,
+                "x_axis": apply(value.pointer("/frame/x_axis"), false)?,
+                "y_axis": apply(value.pointer("/frame/y_axis"), false)?,
+                "z_axis": apply(value.pointer("/frame/z_axis"), false)?}),
+        ),
+        _ => return Err("its kind is not supported yet".into()),
+    };
+    let construction = json!({"inputs": [], "after": [], "resolved": resolved, "resolved_in": {}});
+    let construction = if element == "points" {
+        json!([construction])
+    } else {
+        construction
+    };
+    let mut out = json!({"definition": {"operation": {"kind": "datum", "value": {
+        "element": {"kind": element, "value": construction},
+        "native_options": {}, "source_settings": {}}}}});
+    if let (Some(out), Some(source)) = (out.as_object_mut(), feature.as_object()) {
+        for key in ["id", "name", "suppressed", "component", "native_ref"] {
+            if let Some(value) = source.get(key) {
+                out.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A resolved coordinate triple as a model-history point or vector.
@@ -877,6 +991,54 @@ pub(super) mod tests {
             project(&axis).unwrap_err(),
             "datum native option solidedge:plane-first-parent-object is not supported yet"
         );
+    }
+
+    #[test]
+    fn several_creo_points_are_kept_as_one_construction_row() {
+        let mut wire = feature("points", json!({"x":0.0,"y":0.0,"z":0.0}));
+        let points = wire
+            .pointer_mut("/definition/operation/value/element/value")
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        let mut second = points[0].clone();
+        second["resolved"] = json!({"x":20.0,"y":0.0,"z":0.0});
+        points.push(second);
+        assert_eq!(
+            project(&wire).unwrap_err(),
+            "a datum of several points is not projected yet"
+        );
+        wire["id"] = json!("creo:model:feature#67");
+        assert_eq!(
+            project(&wire).unwrap(),
+            json!({"kind":"datum_point","value":{"positions":[
+                {"x":0.0,"y":0.0,"z":0.0},{"x":20.0,"y":0.0,"z":0.0}]}})
+        );
+        wire["definition"]["operation"]["value"]["element"]["value"][1]["resolved"] = Value::Null;
+        assert_eq!(
+            project(&wire).unwrap_err(),
+            "its datum point is not resolved"
+        );
+    }
+
+    #[test]
+    fn the_unplaced_sketch_of_a_creo_mirror_copy_uses_no_datum() {
+        let design = |source: &str, consumer: Value| {
+            let copy = format!("{source}:model:feature#107");
+            json!({"features":[
+                {"id":copy,"definition":{"operation":{"kind":"pattern","value":{
+                    "layout":{"kind":"mirror","value":{}}}}}},
+                consumer],
+                "sketches":[{"id":"sketch#107","owner":copy,"plane":{"kind":"placed",
+                    "inputs":[{"reference":{"kind":"picks","value":{"picks":{"kind":"unread"}}}}]}}]})
+        };
+        let id = "creo:model:feature#68";
+        let other = json!({"id":"other","definition":{"operation":{"kind":"datum"}}});
+        assert!(!may_be_referenced(&design("creo", other.clone()), id));
+        assert!(may_be_referenced(&design("f3d", other), id));
+        let consumer = json!({"id":"other","definition":{"operation":{"kind":"datum",
+            "value":{"profile":"sketch#107"}}}});
+        assert!(may_be_referenced(&design("creo", consumer), id));
     }
 
     fn plane() -> Value {
@@ -1021,19 +1183,20 @@ pub(super) mod tests {
             assert!(project(&wire).is_err());
         }
         wire["unstated"] = json!("members");
-        for (key, reason) in [
-            ("placement", "datum result placement is not supported yet"),
-            ("driven_by", "datum driving features are not supported yet"),
-        ] {
+        // Unread members are not reused beside a placement or a driving feature.
+        for key in ["placement", "driven_by"] {
             let mut other = wire.clone();
             other[key] = json!({});
-            assert_eq!(project(&other).unwrap_err(), reason);
+            assert_eq!(
+                project(&other).unwrap_err(),
+                "it states unread datum operands; not supported yet"
+            );
         }
         let mut other = wire.clone();
         other["definition"]["assembly"] = json!({});
         assert_eq!(
             project(&other).unwrap_err(),
-            "assembly datums are not supported yet"
+            "it states assembly participants for the datum; not supported yet"
         );
         for key in ["origin", "normal", "x_axis"] {
             let mut incomplete = wire.clone();
@@ -1197,6 +1360,36 @@ pub(super) mod tests {
             project(&wire).unwrap_err(),
             "datum link is not supported yet"
         );
+    }
+
+    #[test]
+    fn unread_picks_beside_a_stated_frame_do_not_move_or_refuse_a_datum() {
+        let xyz = |x: f64, y: f64, z: f64| json!({"x":x,"y":y,"z":z});
+        let frame = json!({"origin":xyz(1.0, 2.0, 3.0),"x_axis":xyz(1.0, 0.0, 0.0),
+            "y_axis":xyz(0.0, 1.0, 0.0),"z_axis":xyz(0.0, 0.0, 1.0)});
+        for (element, resolved, kind) in [
+            ("plane", plane(), "datum_plane"),
+            ("frame", frame, "datum_frame"),
+        ] {
+            let mut wire = feature(element, resolved);
+            wire["definition"]["operation"]["value"]["element"]["value"]["inputs"] = json!([
+                {"reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                    "picks":{"kind":"unread"}}}}
+            ]);
+            wire["definition"]["operation"]["value"]["native_options"] = json!({
+                "creo:schema_class":{"kind":"integer","value":{"kind":"literal","value":923}}
+            });
+            assert_eq!(project(&wire).unwrap()["kind"], kind);
+            wire.pointer_mut("/definition/operation/value/element/value")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("resolved");
+            assert_eq!(
+                project(&wire).unwrap_err(),
+                "its construction picks were not read"
+            );
+        }
     }
 
     #[test]

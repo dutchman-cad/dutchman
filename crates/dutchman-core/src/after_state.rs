@@ -70,7 +70,7 @@ fn holding(source: &CadIr, name: String) -> Model {
     ir.source.clone_from(&source.source);
     ir.tolerances.clone_from(&source.tolerances);
     Model {
-        ir,
+        ir: ir.into(),
         fidelity: None,
         name,
         source_file: None,
@@ -80,6 +80,7 @@ fn holding(source: &CadIr, name: String) -> Model {
         merge_bodies: false,
         openscad: None,
         preview: None,
+        linked_copies: Default::default(),
     }
 }
 
@@ -93,7 +94,7 @@ mod tests {
         let mut ir = cadmpeg_ir::CadIr::empty();
         ir.design.evaluations = serde_json::from_value(evaluations).unwrap();
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "part".to_owned(),
             source_file: None,
@@ -103,6 +104,7 @@ mod tests {
             merge_bodies: false,
             openscad: None,
             preview: None,
+            linked_copies: Default::default(),
         }
     }
 

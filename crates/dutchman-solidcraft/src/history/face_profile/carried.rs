@@ -3,8 +3,10 @@
 //! A design that stores no evaluation has no input state, so neither the picked face's id nor
 //! its boundary is known: the pick states its plane, and sometimes curves around it and its
 //! outward side. The face is found on the body SolidCraft rebuilds just before the step
-//! ([`find`]): exactly one rebuilt face may lie on the plane, with the stated side and curves.
-//! No face, or more than one, refuses the step; no face is ever chosen for being near or large.
+//! ([`find`]): the rebuilt faces on the plane, with the stated side and curves, must be as many
+//! as the picks that state exactly those faces. One pick then needs one face, and the two open
+//! faces of a thin wall on one plane are both of the two faces there. Any other count refuses
+//! the step; no face is ever chosen for being near or large.
 //!
 //! The rebuilt face then gives what an input state would have: a point inside it and its body
 //! for a step that edits faces, or its whole boundary, holes included, as an extrude's profile.
@@ -47,7 +49,11 @@ pub(in super::super) enum Fill {
 /// What the replay found, ready to write.
 #[derive(Debug)]
 pub(crate) enum Found {
-    Sketch(Value),
+    /// The profile sketch, and which of its regions the face covers.
+    Sketch {
+        sketch: Value,
+        profiles: Value,
+    },
     Fields(Vec<(&'static str, Value)>),
 }
 
@@ -128,6 +134,8 @@ fn push(
                 placements: Vec::new(),
                 cylindrical_terminal: false,
                 transform_refusal: None,
+                mirrored_start: None,
+                world_side: false,
                 input_faces: Vec::new(),
                 inferred_target: false,
                 inferred_body: false,
@@ -212,11 +220,23 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
     let mut owner: Option<usize> = None;
     let mut points = Vec::new();
     let mut sketch = None;
-    for face in &carried.faces {
-        let (body, index) = the_one(face, replay, carried.fill)?;
-        if !chosen.insert((body, index)) {
-            return Err("its face selection repeats a rebuilt face".to_owned());
+    let stated = carried
+        .faces
+        .iter()
+        .map(|face| matching(face, replay, carried.fill))
+        .collect::<Result<Vec<_>, _>>()?;
+    for faces in &stated {
+        // Picks that state the same faces take one each, so there must be as many of them.
+        if stated.iter().filter(|other| *other == faces).count() < faces.len() {
+            return Err(
+                "more than one rebuilt face lies on the plane its face pick states".to_owned(),
+            );
         }
+        let (body, index) = *faces
+            .iter()
+            .find(|face| !chosen.contains(*face))
+            .ok_or("its face selection repeats a rebuilt face")?;
+        chosen.insert((body, index));
         if owner.is_some_and(|known| known != body) {
             return Err(
                 "its faces belong to several bodies; a step on faces of several bodies is not supported yet"
@@ -240,7 +260,9 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
             let mut found = proof.clone();
             (found.origin, found.x, found.y) = (origin, x, y);
             found.faces = vec![boundary];
-            sketch = Some(found.sketch(false)?.0);
+            let (drawn, mapped) = found.sketch(false)?;
+            let profiles = super::selection(&found.faces, origin, x, y, &mapped)?;
+            sketch = Some((drawn, profiles));
         } else {
             points.push(point_in(&boundary, true, true)?);
         }
@@ -250,7 +272,10 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
         .map(|(name, _)| name)
         .ok_or(INCOMPLETE)?;
     Ok(match carried.fill {
-        Fill::Sketch => Found::Sketch(sketch.ok_or(INCOMPLETE)?),
+        Fill::Sketch => {
+            let (sketch, profiles) = sketch.ok_or(INCOMPLETE)?;
+            Found::Sketch { sketch, profiles }
+        }
         Fill::Faces { body } => {
             let mut fields = vec![("faces", json!(points))];
             if body {
@@ -265,8 +290,12 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
     })
 }
 
-/// The body and index of the only rebuilt face that is what `face` states.
-fn the_one(face: &CarriedFace, replay: &Replay, fill: Fill) -> Result<(usize, usize), String> {
+/// The body and index of every rebuilt face that is what `face` states: at least one.
+fn matching(
+    face: &CarriedFace,
+    replay: &Replay,
+    fill: Fill,
+) -> Result<Vec<(usize, usize)>, String> {
     let on = |point: V3| {
         dot(sub(point, face.origin), face.normal).abs() <= crate::tolerances::FACE_PLANE_MM
     };
@@ -314,9 +343,6 @@ fn the_one(face: &CarriedFace, replay: &Replay, fill: Fill) -> Result<(usize, us
             );
         }
     }
-    let [(body, index, ..)] = found.as_slice() else {
-        return Err("more than one rebuilt face lies on the plane its face pick states".to_owned());
-    };
     // The point written for the face would lie on the other body's face as well.
     if several_bodies && fill == (Fill::Faces { body: false }) {
         return Err(
@@ -324,7 +350,10 @@ fn the_one(face: &CarriedFace, replay: &Replay, fill: Fill) -> Result<(usize, us
                 .to_owned(),
         );
     }
-    Ok((*body, *index))
+    Ok(found
+        .iter()
+        .map(|(body, index, ..)| (*body, *index))
+        .collect())
 }
 
 /// Whether `candidate` is bounded by straight edges that all lie where `on` says.

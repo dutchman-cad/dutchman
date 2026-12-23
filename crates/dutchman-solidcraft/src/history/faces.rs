@@ -243,6 +243,11 @@ pub(super) fn end_pick(
         .ok_or_else(|| "its curved terminating face has no resolved interior trim point".to_owned())
 }
 
+/// A point inside the trim of the stored face `id`.
+pub(super) fn interior_point(ctx: &Context, id: &str) -> Option<V3> {
+    appearance_point(ctx, ctx.row("faces", id)?)
+}
+
 /// Whether `selection` names exactly one face whose surface the source states and is not a
 /// plane. Only such an end may be replaced by the feature's stored result when refused.
 pub(super) fn curved(ctx: &Context, feature: &Value, selection: Option<&Value>) -> bool {
@@ -318,11 +323,9 @@ fn historical_carrier<'a>(
     if members.iter().filter(|member| *member == id).count() != 1 {
         return None;
     }
-    let rows = state
-        .get("face_geometry")?
-        .as_array()
+    let rows = dutchman_core::state_parts::list(ctx.model, state, "face_geometry")
         .filter(|rows| rows.len() <= 10_000)?;
-    let mut rows = rows.iter().filter(|row| row.get("face") == Some(id));
+    let mut rows = rows.into_iter().filter(|row| row.get("face") == Some(id));
     let row = rows.next()?;
     if rows.next().is_some() {
         return None;
@@ -393,6 +396,86 @@ pub(super) fn start_plane(
             normal
         },
     ))
+}
+
+/// The plane, as a point and a normal in model space, of the one target of an end that runs on
+/// to its whole surface. Only the stated surface is read, never the face's trim.
+pub(super) fn target_plane(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+) -> Result<(V3, V3), String> {
+    let curved = |kind: &str| {
+        format!(
+            "an extrude extended to a curved ({kind}) surface is not supported yet: SolidCraft \
+             has no end that runs past a curved face's bounds"
+        )
+    };
+    let ids =
+        match selection
+            .and_then(|s| s.get("kind"))
+            .and_then(Value::as_str)
+        {
+            Some("historical") => {
+                let value = selection.and_then(|s| s.get("value"));
+                if let Some(kind) =
+                    historical_surface(ctx, feature, value).filter(|kind| *kind != "plane")
+                {
+                    return Err(curved(kind));
+                }
+                return start_plane(ctx, feature, selection).map_err(|_| {
+                    "its extended target face has no one stated plane in its own input topology; \
+                 this is not supported yet"
+                        .to_owned()
+                });
+            }
+            Some("faces") => selection.and_then(|s| s.get("value")),
+            Some("resolved") => selection.and_then(|s| s.pointer("/value/faces")),
+            _ => return Err(
+                "its extended target is not a resolved face; a datum plane or an unread pick is \
+                 not supported yet"
+                    .to_owned(),
+            ),
+        };
+    let Some([id]) = ids.and_then(Value::as_array).map(Vec::as_slice) else {
+        return Err("an extended target without exactly one face is not supported yet".to_owned());
+    };
+    let id = id.as_str().ok_or("its face is missing")?;
+    let geometry = ctx
+        .row("faces", id)
+        .and_then(|face| face.get("surface"))
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("surfaces", id))
+        .and_then(|surface| surface.pointer("/geometry/value"))
+        .ok_or("its face surface is missing")?;
+    match geometry.get("kind").and_then(Value::as_str) {
+        Some("plane") => {}
+        Some(kind) => return Err(curved(kind)),
+        None => return Err("its face surface is missing".to_owned()),
+    }
+    let mut owners = ctx.named_bodies.iter().filter_map(|(body, _)| {
+        ctx.row("bodies", body).filter(|body| {
+            faces(ctx, body)
+                .iter()
+                .any(|f| f.get("id").and_then(Value::as_str) == Some(id))
+        })
+    });
+    let body = owners
+        .next()
+        .ok_or("its selected face is not on an earlier named body")?;
+    if owners.next().is_some() {
+        return Err(
+            "an extended target face shared by multiple earlier bodies is not supported yet"
+                .to_owned(),
+        );
+    }
+    let origin = v3(geometry.get("origin"))
+        .and_then(|origin| placed(body, origin))
+        .ok_or("its face plane origin is missing")?;
+    let normal = v3(geometry.get("normal"))
+        .and_then(|normal| placed_normal(body, normal))
+        .ok_or("its face plane normal is missing")?;
+    Ok((origin, normal))
 }
 
 /// A body's trim chart is local, while feature picks and sketch normals are in

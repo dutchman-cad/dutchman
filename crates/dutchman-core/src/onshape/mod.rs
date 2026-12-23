@@ -2,7 +2,7 @@
 //! to the native-codec rule: STEP decoding remains in cadmpeg, all writer policy is shared.
 
 mod archive;
-mod assembly;
+pub(crate) mod assembly;
 mod derived;
 mod expression;
 mod extent;
@@ -10,7 +10,9 @@ mod features;
 mod intersection;
 mod query;
 mod regions;
+pub(crate) mod shared;
 mod sketch;
+mod solved;
 mod topology;
 
 use serde_json::{json, Value};
@@ -485,6 +487,7 @@ pub(super) fn read(
     bundle.validate_microversions(&mid);
     bundle.admit_topology(ctx)?;
     bundle.admit_records();
+    bundle.apply_solved_sketches();
     bundle.report_losses(report);
     let manifest = bundle.json("manifest.json")?;
     if rows(manifest, "elements")
@@ -602,7 +605,7 @@ fn read_studio(
     let inputs = topology::Inputs::new(bundle, &prefix, mid, features).map_err(Error::Decode)?;
     let step_path = format!("{prefix}/export.step");
     let empty = || Model {
-        ir: cadmpeg_ir::CadIr::empty(),
+        ir: cadmpeg_ir::CadIr::empty().into(),
         fidelity: None,
         name: path
             .file_stem()
@@ -614,6 +617,7 @@ fn read_studio(
         source_step: None,
         configuration_geometry: Default::default(),
         preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     };

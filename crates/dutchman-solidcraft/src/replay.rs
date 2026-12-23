@@ -28,7 +28,10 @@ pub(crate) fn refused_command(feature: &Value, why: &str) -> Value {
         .map(|fields| {
             fields
                 .iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "id" | "name" | "type" | "suppressed"))
+                .filter(|(key, _)| {
+                    !matches!(key.as_str(), "id" | "name" | "type" | "suppressed")
+                        && key.as_str() != crate::history::NAMES
+                })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect()
         })

@@ -96,6 +96,7 @@ fn row(kind: &str) -> FeatureOutcome {
         reapplied: false,
         final_body: false,
         inferred: None,
+        stated: None,
     }
 }
 
@@ -141,6 +142,10 @@ fn matches() -> Result<Fit, String> {
 fn proven(mapping: &mut Mapping, fit: Result<Fit, String>) -> Vec<(u64, bool)> {
     let mut asked = Vec::new();
     prove(mapping, &mut |_, id, finished, check| {
+        // The body before the step shows nothing here.
+        if check == ResultCheck::NextWitness {
+            return Ok(Fit::Unknown);
+        }
         assert_eq!(check, ResultCheck::NextCut);
         asked.push((id, finished));
         fit.clone()
@@ -244,4 +249,176 @@ fn a_stopped_history_needs_the_bodies_stored_after_the_cut() {
     let mut mapping = stopped(Some(Some(90.0)));
     assert_eq!(proven(&mut mapping, matches()), [(2, false)]);
     assert_eq!(names(&mapping), ["Base", "Slot"]);
+}
+
+/// A base and one step of the cuts "One", "Two", and "Slot", with a fillet when `later`.
+fn grouped(later: bool) -> Mapping {
+    let mut mapping = mapping(&["One", "Two", "Slot"], later);
+    let history = mapping.result.as_mut().unwrap();
+    for id in [2, 3] {
+        history.next_ends.remove(&id);
+    }
+    for id in [2, 3, 4] {
+        history.sources.insert(id, 1);
+    }
+    mapping.features.drain(1..3);
+    if later {
+        history.sources.insert(5, 2);
+    }
+    note_group(history, 1);
+    assert_eq!(history.next_groups[&4], [2, 3, 4]);
+    mapping
+}
+
+#[test]
+fn the_cuts_of_one_step_are_compared_once() {
+    let mut kept = grouped(true);
+    let mut asked = Vec::new();
+    prove(&mut kept, &mut |_, id, finished, check| {
+        asked.push((id, finished, check));
+        matches()
+    });
+    assert_eq!(
+        asked,
+        [
+            (4, false, ResultCheck::NextGroup),
+            (5, true, ResultCheck::NextCut)
+        ]
+    );
+    assert_eq!(names(&kept), ["Base", "One", "Two", "Slot", "Round"]);
+    // One source step, one note.
+    assert_eq!(kept.notes.losses().len(), 1);
+}
+
+#[test]
+fn a_step_whose_cuts_share_a_wall_loses_all_its_cuts() {
+    let mut stopped = grouped(true);
+    prove(&mut stopped, &mut |_, _, _, check| {
+        assert_ne!(check, ResultCheck::NextWitness);
+        // The finished body would match, and still cannot keep the step.
+        if check == ResultCheck::NextGroup {
+            return Ok(Fit::Differs("two cuts share a wall".to_owned()));
+        }
+        matches()
+    });
+    assert_eq!(names(&stopped), ["Base"]);
+    assert_eq!(stopped.features[1].status, FeatureStatus::Blocked);
+    let why = stopped.features[1].reason.as_deref().unwrap();
+    assert!(why.contains("over several sketches"), "{why}");
+    assert!(why.contains("two cuts share a wall"), "{why}");
+}
+
+#[test]
+fn cuts_with_other_ends_make_no_group() {
+    let mut mapping = mapping(&["Slot"], false);
+    let history = mapping.result.as_mut().unwrap();
+    history.next_ends.clear();
+    note_group(history, 1);
+    assert!(history.next_groups.is_empty());
+}
+
+/// Gives every cut of `mapping` the extent of a one-sided cut through everything.
+fn through_everything(mapping: &mut Mapping) {
+    for row in &mut mapping.result.as_mut().unwrap().features {
+        if row["operation"] == "cut" {
+            row["extent"] = json!({"direction": "positive", "through_all": true});
+        }
+    }
+}
+
+#[test]
+fn the_body_before_each_step_proves_its_cut_when_a_later_step_stops() {
+    let mut mapping = mapping(&["Slot", "Notch"], true);
+    through_everything(&mut mapping);
+    mapping.result.as_mut().unwrap().stop = Some("a later step".to_owned());
+    let mut asked = Vec::new();
+    prove(&mut mapping, &mut |_, id, finished, check| {
+        asked.push((id, finished, check));
+        matches()
+    });
+    assert_eq!(
+        asked,
+        [
+            (2, false, ResultCheck::NextWitness),
+            (3, false, ResultCheck::NextWitness)
+        ]
+    );
+    assert_eq!(names(&mapping), ["Base", "Slot", "Notch", "Round"]);
+    let rows = &mapping.result.as_ref().unwrap().features;
+    for row in &rows[1..3] {
+        assert_eq!(
+            row["extent"],
+            json!({"direction": "positive", "to_next": true})
+        );
+    }
+    // The link to the next face is kept, so nothing is reported.
+    assert!(mapping.notes.losses().is_empty());
+}
+
+#[test]
+fn material_behind_the_first_face_still_stops_the_history() {
+    let mut mapping = mapping(&["Slot"], false);
+    through_everything(&mut mapping);
+    mapping.result.as_mut().unwrap().stop = Some("a later step".to_owned());
+    proven(&mut mapping, matches());
+    assert_eq!(names(&mapping), ["Base"]);
+
+    let why = material_differs(&[72.0], &[88.0]).unwrap();
+    assert!(why.contains("behind the first face"), "{why}");
+    assert!(material_differs(&[72.0], &[36.0, 36.0]).is_some());
+    assert!(material_differs(&[72.0], &[f64::NAN]).is_some());
+    assert_eq!(material_differs(&[72.0, 8.0], &[72.0, 8.0]), None);
+}
+
+#[test]
+fn only_a_whole_one_sided_step_is_ended_at_the_next_face() {
+    let mut split = mapping(&["Slot (first side)", "Slot"], false);
+    through_everything(&mut split);
+    let history = split.result.as_mut().unwrap();
+    history.sources.insert(2, 1);
+    history.sources.insert(3, 1);
+    let before = history.features.clone();
+    assert!(!end_at_next(history, &[3]));
+    assert_eq!(history.features, before);
+    assert!(end_at_next(history, &[2, 3]));
+
+    for extent in [
+        json!({"through_all": true, "distance2": 3.0}),
+        json!({"through_all": true, "through_all2": true}),
+        json!({"through_all": true, "direction": "symmetric"}),
+        json!({"distance": 3.0}),
+    ] {
+        let mut mapping = mapping(&["Slot"], false);
+        let history = mapping.result.as_mut().unwrap();
+        history.features[1]["extent"] = extent.clone();
+        assert!(!end_at_next(history, &[2]), "{extent}");
+        assert_eq!(history.features[1]["extent"], extent);
+    }
+}
+
+#[test]
+fn each_cut_of_a_step_needs_a_wall_of_its_own() {
+    let cuts = |left: &[f64]| -> Vec<(String, f64)> {
+        left.iter()
+            .enumerate()
+            .map(|(at, left)| (format!("Cut {}", at + 1), *left))
+            .collect()
+    };
+    // Walls of different thickness: 16 and 32 mm3 of 1000 mm3, in any order.
+    for left in [[984.0, 968.0], [968.0, 984.0]] {
+        assert_eq!(group_differs(1000.0, &cuts(&left), 952.0), Ok(None));
+    }
+    // The second cut meets nothing.
+    let why = group_differs(1000.0, &cuts(&[984.0, 1000.0]), 984.0)
+        .unwrap()
+        .unwrap();
+    assert!(why.contains("\"Cut 2\" meets no material"), "{why}");
+    // Both cuts go through 8 mm3 of the same wall.
+    let why = group_differs(1000.0, &cuts(&[984.0, 968.0]), 960.0)
+        .unwrap()
+        .unwrap();
+    assert!(why.contains("open the wall"), "{why}");
+    // Together they cannot remove more than each does alone.
+    assert!(group_differs(1000.0, &cuts(&[984.0, 968.0]), 900.0).is_err());
+    assert!(group_differs(1000.0, &cuts(&[f64::NAN]), 900.0).is_err());
 }

@@ -649,7 +649,9 @@ dutchman convert-all project/ --out-dir converted/ --threads 1
 ```
 
 `--jobs` limits simultaneous files in a batch; `--threads` limits part workers within
-each file. Account for both when tuning memory use. Native decoding remains serial.
+each file. Account for both when tuning memory use. Native decoding remains serial:
+one design is read at a time. The CAD reader itself uses at most four threads, because more take much
+memory and save little time. Set `CADMPEG_THREADS` to a number to choose another limit.
 Other writers use the shared slicing stage only. The JSON report's `threads` field records the
 requested limit and the number of workers used. `--no-memory-check` does not disable
 the part-worker cap.

@@ -254,15 +254,18 @@ fn changed(bytes: &[u8], mut edit: impl FnMut(&str, &mut Value)) -> Vec<u8> {
 /// Each studio deliberately uses the same STEP bytes and history IDs: file scopes,
 /// rather than global body names, must distinguish them.
 fn assembly_bundle(missing: bool) -> Vec<u8> {
-    let source = fixture("plate-fillet");
-    let mut archive = zip::ZipArchive::new(Cursor::new(&source)).unwrap();
+    assembly_of(&plate("MODEL"), missing)
+}
+
+fn assembly_of(source: &[u8], missing: bool) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(source)).unwrap();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let mut put = |name: &str, data: &[u8]| {
         zip.start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
         zip.write_all(data).unwrap();
     };
-    let (single, _) = read(&source);
+    let (single, _) = read(source);
     let single = single.unwrap();
     let body_name = single.ir.geometry.bodies[0].name.clone().unwrap();
     let mut manifest = Value::Null;
@@ -316,7 +319,7 @@ fn assembly_bundle(missing: bool) -> Vec<u8> {
 
 #[test]
 fn assembly_instances_keep_studio_history_and_saved_transforms() {
-    let (single, _) = read(&fixture("plate-fillet"));
+    let (single, _) = read(&plate("MODEL"));
     let single = single.unwrap();
     let (model, report) = read(&assembly_bundle(false));
     let model = model.unwrap();
@@ -379,9 +382,9 @@ fn assembly_unavailable_external_document_keeps_captured_instances() {
         .any(|loss| loss.code.as_deref() == Some("onshape/assembly.reference-unresolved")));
 }
 
-#[test]
-fn assembly_subassembly_placements_keep_saved_world_positions() {
-    let bytes = changed(&assembly_bundle(false), |path, value| {
+/// The first two instances of an assembly bundle, moved into a subassembly.
+fn with_subassembly(bytes: &[u8]) -> Vec<u8> {
+    changed(bytes, |path, value| {
         if path != "assemblies/assembly/definition.json" {
             return;
         }
@@ -398,7 +401,211 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
         occurrences[0]["path"] = json!(["sub", "one"]);
         occurrences[1]["path"] = json!(["sub", "two"]);
         occurrences.push(json!({"path":["sub"], "transform":[0,-1,0,0.1,1,0,0,0,0,0,1,0,0,0,0,1]}));
+    })
+}
+
+/// The index of the root placement that places a sub-assembly, and of the other one.
+fn sub_and_leaf(model: &Model) -> (usize, usize) {
+    let assembly = model.assembly.as_ref().unwrap();
+    assert_eq!(assembly.placements.len(), 2);
+    let sub = assembly
+        .placements
+        .iter()
+        .position(|placement| assembly.parts[placement.part].assembly.is_some())
+        .unwrap();
+    (sub, 1 - sub)
+}
+
+/// Stored states after a step leave cadmpeg's rollback evidence incomplete, which is no reason
+/// to lose the subassemblies or a history.
+#[test]
+fn an_assembly_with_stored_states_keeps_its_subassemblies() {
+    let studio = fixture("plate-fillet");
+    let (single, _) = read(&studio);
+    let single = single.unwrap();
+    let (model, report) = read(&with_subassembly(&assembly_of(&studio, false)));
+    let model = model.unwrap();
+    assert!(in_tree_note(&report).is_none(), "{:?}", report.losses());
+    let (sub, leaf) = sub_and_leaf(&model);
+    let assembly = model.assembly.as_ref().unwrap();
+    let inner = assembly.parts[assembly.placements[sub].part]
+        .assembly
+        .as_ref()
+        .unwrap();
+    assert_eq!(inner.placements.len(), 2, "{:?}", report.losses());
+    let world = |index: usize| {
+        dutchman_core::placement::compose(
+            &assembly.placements[sub].transform,
+            &inner.placements[index].transform,
+        )
+    };
+    for (transform, expected) in [
+        (world(0), [0., 0., 0.]),
+        (world(1), [40., 20., 3.]),
+        (assembly.placements[leaf].transform, [-10., 0., 0.]),
+    ] {
+        for (row, expected) in transform.iter().zip(expected) {
+            assert!((row[3] - expected).abs() < 1e-9, "{transform:?}");
+        }
+    }
+    for part in [
+        &inner.parts[inner.placements[0].part],
+        &assembly.parts[assembly.placements[leaf].part],
+    ] {
+        assert_eq!(design_kinds(part), design_kinds(&single));
+        assert_eq!(part.source_step, single.source_step);
+    }
+}
+
+/// A connector on the instance at `path`, `origin` metres in that part, its z axis along the
+/// part's z and its x axis along `x`.
+fn mated(path: &[&str], origin: [f64; 3], x: [f64; 3]) -> Value {
+    let y = [-x[1], x[0], 0.0];
+    json!({"matedOccurrence": path, "matedCS": {
+        "origin": origin, "xAxis": x, "yAxis": y, "zAxis": [0.0, 0.0, 1.0]}})
+}
+
+fn mate(kind: &str, first: Value, second: Value) -> Value {
+    json!([{"id": "mate", "featureType": "mate",
+        "featureData": {"mateType": kind, "matedEntities": [first, second]}}])
+}
+
+/// The assembly with instances `one` and `two` in a subassembly, and `features` in the
+/// definition at `pointer`.
+fn mated_assembly(pointer: &str, features: &Value) -> Vec<u8> {
+    changed(&with_subassembly(&assembly_bundle(false)), |path, value| {
+        if path == "assemblies/assembly/definition.json" {
+            value.pointer_mut(pointer).unwrap()["features"] = features.clone();
+        }
+    })
+}
+
+#[test]
+fn a_mate_inside_a_subassembly_joins_its_two_parts() {
+    // `two` is turned a quarter turn about z and sits at (40, 20, 3) mm, so the world origin,
+    // where `one` is, is at (-20, 40, -3) mm in it, and world x is its -y.
+    let features = mate(
+        "FASTENED",
+        mated(&["one"], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        mated(&["two"], [-0.02, 0.04, -0.003], [0.0, -1.0, 0.0]),
+    );
+    let (model, report) = read(&mated_assembly("/subAssemblies/0", &features));
+    let model = model.unwrap();
+    let (sub, _) = sub_and_leaf(&model);
+    let joints = &model.assembly.as_ref().unwrap().joints;
+    assert_eq!(joints.len(), 1, "{:?}", report.losses());
+    assert_eq!(joints[0].a, [sub, 0]);
+    assert_eq!(joints[0].b, [sub, 1]);
+    assert_eq!(joints[0].motion, dutchman_core::Motion::Rigid);
+    assert!(!joints[0].suppressed);
+}
+
+#[test]
+fn a_mate_across_subassemblies_joins_parts_at_different_levels() {
+    // `three` sits at (-10, 0, 0) mm, so the world origin is at (10, 0, 0) mm in it.
+    let features = mate(
+        "REVOLUTE",
+        mated(&["sub", "one"], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        mated(&["three"], [0.01, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    );
+    let (model, report) = read(&mated_assembly("/rootAssembly", &features));
+    let model = model.unwrap();
+    let (sub, leaf) = sub_and_leaf(&model);
+    let joints = &model.assembly.as_ref().unwrap().joints;
+    assert_eq!(joints.len(), 1, "{:?}", report.losses());
+    assert_eq!(joints[0].a, [sub, 0]);
+    assert_eq!(joints[0].b, [leaf]);
+    let dutchman_core::Motion::Revolute { angle, limits } = joints[0].motion else {
+        panic!("{:?}", joints[0].motion);
+    };
+    assert!(angle.abs() < 1e-9, "{angle}");
+    assert_eq!(limits, None);
+}
+
+/// The design features of the part placed by root placement `index`, as JSON text.
+fn features_of(model: &Model, index: usize) -> String {
+    let assembly = model.assembly.as_ref().unwrap();
+    let part = &assembly.parts[assembly.placements[index].part];
+    serde_json::to_string(&part.ir.design.features).unwrap()
+}
+
+#[test]
+fn a_history_diagnostic_stays_in_the_studio_that_has_it() {
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path == "partstudios/second/features.json" {
+            // Named as a step of the other studio is.
+            value["features"].as_array_mut().unwrap().push(json!({
+                "btType": "BTMFeature-134", "featureType": "fixtureCustom",
+                "featureId": "Custom feature", "name": "Plate",
+                "parameters": [], "namespace": "synthetic"
+            }));
+        }
     });
+    let (model, report) = read(&bytes);
+    let model = model.unwrap();
+    assert!(in_tree_note(&report).is_none());
+    assert_eq!(model.assembly.as_ref().unwrap().placements.len(), 3);
+    assert!(!features_of(&model, 0).contains("dutchman:projection_refusal"));
+    let native = |index: usize| {
+        let assembly = model.assembly.as_ref().unwrap();
+        design_kinds(&assembly.parts[assembly.placements[index].part])
+            .iter()
+            .any(|kind| kind == "native")
+    };
+    assert!(!native(0));
+    assert!(native(2));
+    let subjects: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.starts_with("onshape/"))
+        })
+        .filter_map(|loss| loss.detail.rsplit_once("; subject: "))
+        .map(|(_, subject)| subject)
+        .collect();
+    assert!(
+        subjects.iter().any(|s| s.starts_with("second: ")),
+        "{subjects:?}"
+    );
+    // No note names a step alone, which would be taken for a step of either studio.
+    assert!(
+        subjects
+            .iter()
+            .all(|s| s.starts_with("first: ") || s.starts_with("second: ")),
+        "{subjects:?}"
+    );
+}
+
+#[test]
+fn an_option_left_out_in_an_assembly_is_named_and_refuses_its_step() {
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path == "partstudios/second/features.json" {
+            for parameter in value["features"][1]["parameters"].as_array_mut().unwrap() {
+                if parameter["parameterId"] == "domain" {
+                    parameter["value"] = json!("FLAT");
+                }
+            }
+        }
+    });
+    let (model, report) = read(&bytes);
+    let model = model.unwrap();
+    assert!(in_tree_note(&report).is_none(), "{:?}", report.losses());
+    let loss = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some("onshape/history.option-not-supported"))
+        .unwrap();
+    assert_eq!(loss.subject, "second: step \"Plate\"");
+    assert!(loss.detail.contains("the option domain"), "{}", loss.detail);
+    assert!(!features_of(&model, 0).contains("dutchman:projection_refusal"));
+    assert!(features_of(&model, 2).contains("leaves out its option domain"));
+}
+
+#[test]
+fn assembly_subassembly_placements_keep_saved_world_positions() {
+    let bytes = with_subassembly(&assembly_bundle(false));
     let (model, report) = read(&bytes);
     let model = model.unwrap();
     assert!(read_by_codec(&model), "{:?}", report.losses());
@@ -568,4 +775,78 @@ fn an_option_the_codec_leaves_out_sends_its_history_to_the_in_tree_reader() {
             report.losses()
         );
     }
+}
+
+/// The plate bundle without its fillet, its sketch redrawn as closed rings of lines, in meters,
+/// and its extrude taking the whole sketch by the query Onshape stores.
+fn with_outlines(rings: &[&[[f64; 2]]]) -> Vec<u8> {
+    let mut lines = Vec::new();
+    for ring in rings {
+        for (start, end) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+            let length = dx.hypot(dy);
+            let id = format!("line{}", lines.len());
+            lines.push(
+                json!({"btType": "BTMSketchCurveSegment-155", "entityId": id,
+                "startPointId": format!("{id}.start"), "endPointId": format!("{id}.end"),
+                "startParam": 0, "endParam": length,
+                "geometry": {"btType": "BTCurveGeometryLine-117", "pntX": start[0],
+                    "pntY": start[1], "dirX": dx / length, "dirY": dy / length}}),
+            );
+        }
+    }
+    let bytes = fixture("plate-fillet");
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().to_string();
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        if name.ends_with("/features.json") {
+            let mut value: Value = serde_json::from_slice(&data).unwrap();
+            let features = value["features"].as_array_mut().unwrap();
+            features.truncate(2);
+            features[0]["constraints"] = json!([]);
+            features[0]["entities"] = Value::Array(lines.clone());
+            features[1]["parameters"][2]["queries"] = json!([{
+                "btType": "BTMIndividualSketchRegionQuery-140", "featureId": "Base sketch",
+                "filterInnerLoops": true,
+                "queryString": "query = qSketchRegion(id + \"Base sketch\", true);"}]);
+            data = serde_json::to_vec(&value).unwrap();
+        }
+        zip.start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// The profile of the one extrude of a bundle, or nothing when the extrude is not editable.
+fn extruded_profile(bytes: &[u8]) -> Option<Value> {
+    let (model, _) = read(bytes);
+    let mut report = Report::default();
+    let (projection, _) =
+        dutchman_core::design_history::project(&model.unwrap().ir, &mut report).unwrap();
+    projection["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["definition"]["value"]["kind"] == "extrude")
+        .map(|row| row["definition"]["value"]["value"]["profile"]["value"].clone())
+}
+
+#[test]
+fn a_whole_sketch_of_crossing_outlines_stays_editable_and_a_bow_tie_does_not() {
+    let first = [[0.0, 0.0], [0.012, 0.0], [0.012, 0.007], [0.0, 0.007]];
+    let second = [
+        [0.009, 0.003],
+        [0.017, 0.003],
+        [0.017, 0.015],
+        [0.009, 0.015],
+    ];
+    let profile = extruded_profile(&with_outlines(&[&first, &second])).unwrap();
+    assert_eq!(profile["kind"], "sketch", "{profile}");
+    let bow_tie = [[0.0, 0.0], [0.01, 0.01], [0.0, 0.01], [0.01, 0.0]];
+    assert_eq!(extruded_profile(&with_outlines(&[&bow_tie])), None);
 }

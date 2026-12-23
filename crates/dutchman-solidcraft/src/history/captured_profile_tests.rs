@@ -36,13 +36,14 @@ fn source() -> Model {
     ir.design.evaluations.push(cached);
     Model {
         preview: None,
-        ir,
+        ir: ir.into(),
         fidelity: None,
         name: "Source".to_owned(),
         source_file: None,
         source_step: None,
         assembly: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     }

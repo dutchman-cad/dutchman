@@ -72,15 +72,15 @@ fn chains(uses: &[(Value, P, P)]) -> Option<Vec<Vec<(usize, bool)>>> {
 }
 
 /// One curve of a loop: the used part of its carrier, and whether the loop runs it backwards.
-struct Piece {
-    row: Value,
-    curve: Curve,
-    back: bool,
-    low: P,
-    high: P,
+pub(super) struct Piece<'a> {
+    pub(super) row: Value,
+    pub(super) curve: Curve<'a>,
+    pub(super) back: bool,
+    pub(super) low: P,
+    pub(super) high: P,
 }
-impl Piece {
-    fn new(row: &Value, curve: Curve, walked_back: bool) -> Self {
+impl<'a> Piece<'a> {
+    pub(super) fn new(row: &Value, curve: Curve<'a>, walked_back: bool) -> Self {
         let (low, high) = match curve {
             Curve::Line(a, b) => ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1))),
             Curve::Round(c, r, ..)
@@ -89,6 +89,11 @@ impl Piece {
                 radii: (r, _),
                 ..
             }) => ((c.0 - r, c.1 - r), (c.0 + r, c.1 + r)),
+            // Nesting is not proved for splines: bounds without a limit are not measurable.
+            Curve::Spline(..) => (
+                (f64::NEG_INFINITY, f64::NEG_INFINITY),
+                (f64::INFINITY, f64::INFINITY),
+            ),
         };
         // The ends of a use stated as reversed are already swapped.
         let stated = row.get("reversed").and_then(Value::as_bool) == Some(true);
@@ -100,13 +105,21 @@ impl Piece {
             high,
         }
     }
-    fn ends(&self) -> (P, P) {
+    pub(super) fn ends(&self) -> (P, P) {
         let (a, b) = self.curve.bounds();
         if self.back {
             (self.curve.at(b), self.curve.at(a))
         } else {
             (self.curve.at(a), self.curve.at(b))
         }
+    }
+    /// The row of this piece with the direction the boundary runs along it.
+    pub(super) fn boundary_row(&self) -> Value {
+        let mut row = self.row.clone();
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("reversed".into(), json!(self.back));
+        }
+        row
     }
     fn measurable(&self) -> bool {
         [self.low.0, self.low.1, self.high.0, self.high.1]
@@ -138,6 +151,7 @@ impl Piece {
                 let d = e.local(p);
                 d.0.hypot(d.1) < 1.
             }
+            Curve::Spline(..) => return f64::NAN,
         };
         // From outside its carrier an arc turns as its chord does. From inside, a forward
         // arc always turns forward, so a chord seen backwards is a full turn short.
@@ -161,7 +175,7 @@ impl Piece {
         }
     }
     /// Twice the exact signed area between this piece and `origin`.
-    fn sweep(&self, origin: P) -> f64 {
+    pub(super) fn sweep(&self, origin: P) -> f64 {
         let (start, end) = self.ends();
         let chord = cross(sub(start, origin), sub(end, origin));
         let (a, b) = self.curve.bounds();
@@ -169,6 +183,7 @@ impl Piece {
             Curve::Line(..) => 0.,
             Curve::Round(_, r, ..) => r * r * ((b - a) - (b - a).sin()),
             Curve::Oval(e) => e.radii.0 * e.radii.1 * ((b - a) - (b - a).sin()),
+            Curve::Spline(..) => f64::NAN,
         };
         chord + if self.back { -bulge } else { bulge }
     }
@@ -177,14 +192,16 @@ impl Piece {
 /// Two curves in coordinates where both are lines or circles, the sketch tolerance there, and
 /// the ellipse whose coordinates these are. A distance there times the minor radius never
 /// exceeds the real distance, so curves farther apart than the tolerance there really are.
-fn chart(a: Curve, b: Curve) -> Option<(Curve, Curve, f64, Option<Ellipse>)> {
+fn chart<'a>(a: Curve<'a>, b: Curve<'a>) -> Option<(Curve<'a>, Curve<'a>, f64, Option<Ellipse>)> {
     let e = match (a, b) {
         (Curve::Oval(e), Curve::Oval(f)) if e.axis == f.axis && e.radii == f.radii => e,
         (Curve::Oval(e), Curve::Line(..)) | (Curve::Line(..), Curve::Oval(e)) => e,
-        (Curve::Oval(_), _) | (_, Curve::Oval(_)) => return None,
+        (Curve::Oval(_) | Curve::Spline(..), _) | (_, Curve::Oval(_) | Curve::Spline(..)) => {
+            return None
+        }
         _ => return Some((a, b, EPS, None)),
     };
-    let local = |curve: Curve| match curve {
+    let local = |curve: Curve<'a>| match curve {
         Curve::Line(p, q) => Curve::Line(e.local(p), e.local(q)),
         Curve::Oval(f) => Curve::Round(e.local(f.center), 1., f.start, f.end, false),
         round => round,
@@ -223,7 +240,7 @@ fn crossings(a: Curve, b: Curve) -> Option<Vec<P>> {
 }
 
 /// The distance from a point to a line or arc.
-fn distance(p: P, curve: Curve) -> f64 {
+pub(super) fn distance(p: P, curve: Curve) -> f64 {
     let to = |q: P| {
         let d = sub(p, q);
         d.0.hypot(d.1)
@@ -247,8 +264,8 @@ fn distance(p: P, curve: Curve) -> f64 {
                 to(curve.at(a)).min(to(curve.at(b)))
             }
         }
-        // `chart` leaves no ellipse; a distance of zero proves nothing apart.
-        Curve::Oval(_) => 0.,
+        // `chart` leaves no ellipse or spline; a distance of zero proves nothing apart.
+        Curve::Oval(_) | Curve::Spline(..) => 0.,
     }
 }
 
@@ -266,7 +283,7 @@ fn gap(a: Curve, b: Curve) -> f64 {
                     (-d.1, d.0)
                 }
                 Curve::Round(d, ..) => sub(d, c),
-                Curve::Oval(_) => return 0.,
+                Curve::Oval(_) | Curve::Spline(..) => return 0.,
             };
             let length = normal.0.hypot(normal.1);
             if length > 0. {
@@ -387,7 +404,7 @@ fn prove_separate(rings: &[Vec<Piece>]) -> Result<(), String> {
 }
 
 /// Whether `p`, which is not on the loop, is inside it: how often the loop turns around it.
-fn surrounds(ring: &[Piece], p: P) -> Option<bool> {
+pub(super) fn surrounds(ring: &[Piece], p: P) -> Option<bool> {
     let turns = ring.iter().map(|piece| piece.turn(p)).sum::<f64>() / TAU;
     let whole = turns.round();
     ((turns - whole).abs() <= 1e-3 && whole.abs() <= 1.).then_some(whole != 0.)
@@ -508,15 +525,14 @@ fn meaning(rings: &[Vec<Piece>]) -> Result<Loops, String> {
     Ok(Loops::Regions(regions))
 }
 
-/// Read a boundary whose uses form several closed loops. `None` when they do not, so the
-/// caller's own refusal stands. `spans` holds the used part of the carrier of each use.
-pub(super) fn read(
+/// The closed loops the uses form, when they form more than one. `spans` holds the used part of
+/// the carrier of each use. Whether the loops meet is not looked at.
+pub(super) fn rings<'a>(
     uses: &[(Value, P, P)],
-    spans: &[(Curve, Curve)],
-) -> Option<Result<Loops, String>> {
-    let chains = chains(uses).filter(|chains| chains.len() > 1)?;
-    let count = chains.len();
-    let rings = chains
+    spans: &[(Curve<'a>, Curve<'a>)],
+) -> Option<Vec<Vec<Piece<'a>>>> {
+    chains(uses)
+        .filter(|chains| chains.len() > 1)?
         .into_iter()
         .map(|steps| {
             let alone = steps.len() == 1;
@@ -526,14 +542,36 @@ pub(super) fn read(
                     let ((row, _, _), (_, curve)) = (uses.get(i)?, spans.get(i)?);
                     let (a, b) = curve.bounds();
                     // One curve closes a loop only by a full turn, not by having no length.
-                    if alone && (matches!(curve, Curve::Line(..)) || b - a <= PI) {
+                    let turned = match curve {
+                        Curve::Line(..) => false,
+                        Curve::Spline(..) => curve.closed(),
+                        _ => b - a > PI,
+                    };
+                    if alone && !turned {
                         return None;
                     }
                     Some(Piece::new(row, *curve, back))
                 })
                 .collect::<Option<Vec<_>>>()
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect()
+}
+
+/// Prove that no loop crosses or touches itself, as a bow tie does. Two loops may meet.
+pub(super) fn simple(rings: &[Vec<Piece>]) -> Result<(), String> {
+    rings
+        .iter()
+        .try_for_each(|ring| prove_separate(std::slice::from_ref(ring)))
+}
+
+/// Read a boundary whose uses form several closed loops. `None` when they do not, so the
+/// caller's own refusal stands. `spans` holds the used part of the carrier of each use.
+pub(super) fn read(
+    uses: &[(Value, P, P)],
+    spans: &[(Curve, Curve)],
+) -> Option<Result<Loops, String>> {
+    let rings = rings(uses, spans)?;
+    let count = rings.len();
     Some(meaning(&rings).map_err(|why| {
         format!(
             "its boundary is {count} separate closed loops, and {why}; this is not supported yet"

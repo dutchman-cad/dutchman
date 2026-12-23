@@ -242,19 +242,27 @@ fn kept_features_note(report: &Value) -> String {
         });
     // Only the check itself knows that it compared them. In an assembly it says so for one part,
     // which proves nothing about the others.
-    let compared = report
-        .pointer("/verification/reason")
-        .and_then(Value::as_str)
-        .is_some_and(|reason| reason.contains("the bodies they make match the ones"))
-        && report
-            .pointer("/history/parts")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty);
+    let one_part = report
+        .pointer("/history/parts")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    let says = |text: &str| {
+        one_part
+            && report
+                .pointer("/verification/reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains(text))
+    };
+    let compared = says("the bodies they make match the ones");
+    let finished = says("the bodies they make match the original's finished bodies");
     let found = match report.pointer("/history/unchecked").and_then(Value::as_u64) {
         // A report from an older version, which did not record it.
         None => "This report does not say whether they match the original.".to_owned(),
         Some(0) if compared => {
             "The bodies they build match the ones the original stores at that point.".to_owned()
+        }
+        Some(0) if finished => {
+            "The bodies they build match the original's finished bodies.".to_owned()
         }
         // Features re-applied to the final body, or a base feature: nothing was compared.
         Some(0) if builds => "They were not compared with the original.".to_owned(),
@@ -764,6 +772,16 @@ pub fn ensure_reason(report: &mut Value) {
     let unplaced = unplaced_message(report);
     let missing = missing_links_message(report);
     let geometry = missing_geometry_message(report);
+    let edges = edge_gap_message(report);
+    let code = if geometry.is_some() {
+        "missing_geometry"
+    } else {
+        "edges_off_faces"
+    };
+    let geometry = [geometry, edges]
+        .into_iter()
+        .flatten()
+        .reduce(|said, more| format!("{said} {more}"));
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -811,7 +829,7 @@ pub fn ensure_reason(report: &mut Value) {
         if let Some(message) = geometry {
             fields.insert(
                 "reason".into(),
-                json!({"stage": "write", "kind": "incomplete", "code": "missing_geometry",
+                json!({"stage": "write", "kind": "incomplete", "code": code,
                        "message": message}),
             );
             return;
@@ -997,7 +1015,17 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                         .map(|area| area.mm2()),
                     "bodies": part.bodies,
                     "bodies_missing": part.bodies_missing,
+                    "missing_bodies": part.missing_bodies.iter().map(|body| json!({
+                        "name": body.name,
+                        "reason": body.reason.map(|reason| reason.id()),
+                    })).collect::<Vec<_>>(),
                     "checked": !part.unchecked,
+                    "volume_differences": part.volumes.iter().map(|volume| json!({
+                        "body": volume.body,
+                        "written_mm3": volume.written,
+                        "source_mm3": volume.source,
+                        "source": volume.from.id(),
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -1005,6 +1033,26 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             "missing_geometry".to_owned(),
             json!({"message": message, "parts": parts}),
         );
+    }
+    if !report.edge_gaps().is_empty() {
+        let bodies: Vec<Value> = report
+            .edge_gaps()
+            .iter()
+            .map(|gap| {
+                json!({
+                    "name": gap.name,
+                    "message": gap.message(),
+                    "edges": gap.edges,
+                    "largest_mm": gap.largest_mm,
+                    "partial": gap.needs_a_look,
+                })
+            })
+            .collect();
+        let mut field = json!({"bodies": bodies});
+        if let Some(message) = report.edge_gap_message() {
+            field["message"] = json!(message);
+        }
+        out.insert("edge_gaps".to_owned(), field);
     }
     if let Some(reason) = report.incomplete_message() {
         out.insert(
@@ -1103,12 +1151,25 @@ pub fn missing_geometry_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why a written design is incomplete: parts without a place, or missing geometry.
+/// The bodies whose edges lie far off their faces, in words.
+pub fn edge_gap_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/edge_gaps/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Why a written design is incomplete: parts without a place, missing geometry, or edges far
+/// off their faces.
 pub fn incomplete_message(report: &Value) -> Option<String> {
-    let said: Vec<String> = [unplaced_message(report), missing_geometry_message(report)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let said: Vec<String> = [
+        unplaced_message(report),
+        missing_geometry_message(report),
+        edge_gap_message(report),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
 
@@ -1303,6 +1364,15 @@ fn inferred_fields(inferred: &dutchman_core::Inferred) -> Value {
     })
 }
 
+/// The kind and values the source states for a feature with a pick that was not read.
+fn stated_fields(stated: &dutchman_core::design_history::StatedFeature) -> Value {
+    let mut fields = json!({"kind": stated.kind, "values": stated.values});
+    if let (true, Some(fields)) = (stated.truncated, fields.as_object_mut()) {
+        fields.insert("truncated".to_owned(), json!(true));
+    }
+    fields
+}
+
 fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
     let (status, reason) = check_fields(&outcome.check);
     let features: Vec<Value> = outcome
@@ -1359,6 +1429,9 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
             }
             if let (Some(inferred), Some(fields)) = (&feature.inferred, row.as_object_mut()) {
                 fields.insert("inferred".to_owned(), inferred_fields(inferred));
+            }
+            if let (Some(stated), Some(fields)) = (&feature.stated, row.as_object_mut()) {
+                fields.insert("stated".to_owned(), stated_fields(stated));
             }
             if let (Some(refusal), Some(fields)) = (&refusal, row.as_object_mut()) {
                 fields.insert("source".into(), json!("solidcraft"));
@@ -1483,7 +1556,7 @@ pub fn contents(
             if let Some(count) = counts.get_mut(verdict) {
                 *count = count.saturating_add(1);
             }
-            features.push(json!({
+            let mut row = json!({
                 "part": part.part,
                 "ordinal": feature.outcome.ordinal,
                 "kind": feature.outcome.kind,
@@ -1492,7 +1565,11 @@ pub fn contents(
                 "suppressed": feature.outcome.ordinal.is_some_and(|o| suppressed.contains(&o)),
                 "verdict": verdict,
                 "reason": reason,
-            }));
+            });
+            if let (Some(stated), Some(fields)) = (&feature.outcome.stated, row.as_object_mut()) {
+                fields.insert("stated".to_owned(), stated_fields(stated));
+            }
+            features.push(row);
         }
         parameters.extend(listed_parameters.into_iter().map(|parameter| {
             let value = match parameter.value {
@@ -2024,7 +2101,8 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
 pub fn estimate(estimate: Option<crate::choices::Estimate>) -> Value {
     estimate.map_or(Value::Null, |e| {
         json!({"peak_bytes": e.peak_bytes, "seconds": e.seconds, "seconds_exact": e.seconds_exact, "band": e.band,
-            "memory_band": e.memory_band, "time_band": e.time_band})
+            "memory_band": e.memory_band, "time_band": e.time_band,
+            "history_memory_uncertain": e.history_memory_uncertain})
     })
 }
 
@@ -2185,6 +2263,12 @@ mod tests {
         });
         let mut blocked = feature("fillet", FeatureStatus::Blocked);
         blocked.reason = Some("feature \"Fillet3\" failed: not supported yet: the blend is larger than the neighbouring faces (site 387)".into());
+        blocked.stated = Some(dutchman_core::design_history::StatedFeature {
+            kind: "fillet".into(),
+            reason: None,
+            values: BTreeMap::from([("sets.0.section.size.radius".into(), json!(2.0))]),
+            truncated: true,
+        });
         report.set_outcome(Outcome {
             mode: Mode::PartialHistory,
             check: Check::Partial("Synthetic stop".into()),
@@ -2220,7 +2304,19 @@ mod tests {
             bodies_missing: 1,
             bodies: 3,
             unchecked: true,
+            volumes: vec![dutchman_core::VolumeDifference {
+                body: Some("Lid".into()),
+                written: 900.0,
+                source: 1000.0,
+                from: dutchman_core::ShapeSource::DisplayMesh,
+            }],
         });
+        report.record_edge_gaps(vec![dutchman_core::EdgeGap {
+            name: "Test".into(),
+            edges: 3,
+            largest_mm: 0.36,
+            needs_a_look: true,
+        }]);
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
         full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
@@ -2244,6 +2340,7 @@ mod tests {
                 path.as_str(),
                 "joints"
                     | "completeness.unplaced"
+                    | "history.features[].stated.values"
                     | "verification_checks"
                     | "verification_tolerances"
                     | "estimate"
@@ -2324,6 +2421,37 @@ mod tests {
             }),
             "Add a changelog row for {documented_schema} in docs/json.md"
         );
+    }
+
+    #[test]
+    fn edges_off_their_faces_are_partial_only_when_large() {
+        let gap = |largest_mm, needs_a_look| dutchman_core::EdgeGap {
+            name: "Cover".into(),
+            edges: 4,
+            largest_mm,
+            needs_a_look,
+        };
+        let converted = |gap| {
+            let mut report = Report::default();
+            report.record_edge_gaps(vec![gap]);
+            Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report))
+        };
+        let noted = converted(gap(0.05, false));
+        assert_eq!(noted["ok"], true);
+        assert!(noted["edge_gaps"].get("message").is_none());
+        assert!(incomplete_message(&noted).is_none());
+
+        let mut partial = converted(gap(0.36, true));
+        ensure_reason(&mut partial);
+        assert_eq!(partial["ok"], false);
+        assert_eq!(partial["verification"]["status"], "partial");
+        assert_eq!(partial["reason"]["code"], "edges_off_faces");
+        assert_eq!(
+            partial["reason"]["message"],
+            partial["edge_gaps"]["message"]
+        );
+        let text = crate::present::outcome(&partial);
+        assert_eq!(text.matches("lie up to 0.36 mm off").count(), 1, "{text}");
     }
 
     #[test]
@@ -2562,6 +2690,7 @@ mod tests {
             band: 0.6,
             memory_band: 0.55,
             time_band: None,
+            history_memory_uncertain: false,
         }));
         assert_eq!(value["seconds"], json!(1));
         assert_eq!(value["seconds_exact"], json!(0.17));
@@ -2575,8 +2704,10 @@ mod tests {
             band: 0.25,
             memory_band: 0.25,
             time_band: Some(0.2),
+            history_memory_uncertain: false,
         }));
         assert_eq!(timed["time_band"], json!(0.2));
+        assert_eq!(timed["history_memory_uncertain"], json!(false));
         assert!(estimate(None).is_null());
     }
 
@@ -2639,6 +2770,7 @@ mod tests {
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             }],
         });
         let fields = Value::Object(fields);
@@ -2997,6 +3129,7 @@ mod tests {
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: None,
         }
     }
 
@@ -3023,6 +3156,45 @@ mod tests {
         assert!(fields
             .pointer("/history/features/1/selected_face_ids")
             .is_none());
+    }
+
+    #[test]
+    fn a_feature_with_an_unread_pick_reports_the_kind_and_values_it_states() {
+        let whole = feature("extrude", FeatureStatus::Mapped);
+        let mut stopped = feature("native", FeatureStatus::Blocked);
+        stopped.reason = Some("its edges are not resolved".to_owned());
+        stopped.stated = Some(dutchman_core::design_history::StatedFeature {
+            kind: "fillet".to_owned(),
+            reason: stopped.reason.clone(),
+            values: BTreeMap::from([
+                ("sets.0.edges".to_owned(), json!("unread")),
+                ("sets.0.section.size.radius".to_owned(), json!(2.0)),
+            ]),
+            truncated: false,
+        });
+        let mut cut = stopped.clone();
+        if let Some(stated) = &mut cut.stated {
+            stated.truncated = true;
+        }
+        let fields = Value::Object(outcome_fields(&Outcome {
+            mode: Mode::PartialHistory,
+            check: Check::Partial("stopped".to_owned()),
+            features: vec![whole, stopped, cut],
+        }));
+        let rows = &fields["history"]["features"];
+        // A feature read whole has the same fields as before.
+        assert!(rows[0].get("stated").is_none());
+        assert_eq!(rows[1]["kind"], "native");
+        assert_eq!(rows[1]["reason"], "its edges are not resolved");
+        let values = json!({"sets.0.edges": "unread", "sets.0.section.size.radius": 2.0});
+        assert_eq!(
+            rows[1]["stated"],
+            json!({"kind": "fillet", "values": values})
+        );
+        assert_eq!(
+            rows[2]["stated"],
+            json!({"kind": "fillet", "values": values, "truncated": true})
+        );
     }
 
     #[test]
@@ -3286,13 +3458,14 @@ mod compact_loss_tests {
             "value": {"kind": "number", "value": 7.0}
         }]);
         let model = Model {
-            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
             fidelity: None,
             name: "Block".into(),
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             assembly: None,
@@ -3319,6 +3492,7 @@ mod compact_loss_tests {
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    stated: None,
                     fillet_order_evidence: None,
                     blend_diagnostics: Vec::new(),
                 },
@@ -3395,7 +3569,7 @@ mod compact_loss_tests {
                     "native_options": {}, "source_settings": {}
                 }))
                 .collect::<Vec<_>>());
-            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
             model
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3640,6 +3814,7 @@ mod output_link_tests {
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    stated: None,
                 }],
             };
             let mut source = Report::default();
@@ -3873,6 +4048,12 @@ mod plain_note_tests {
         assert!(unverified_history(&compared, true)
             .unwrap()
             .contains("match the ones the original stores"));
+        let mut finished = compared.clone();
+        finished["verification"]["reason"] =
+            json!("the bodies they make match the original's finished bodies");
+        assert!(unverified_history(&finished, true)
+            .unwrap()
+            .contains("match the original's finished bodies"));
         compared["history"]["parts"] = json!([{"name": "Bracket"}, {"name": "Rail"}]);
         assert!(!unverified_history(&compared, true)
             .unwrap()

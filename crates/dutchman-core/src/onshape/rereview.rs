@@ -114,6 +114,112 @@ fn decoded_boundary(result: &super::review::ResultModel) -> Value {
     json!({"features":design["features"], "evaluations":design["evaluations"]})
 }
 
+/// A bundle whose one sketch is a circle drawn with no radius and solved at 3 mm.
+fn variable_circle_bundle(solved: &Value) -> Vec<u8> {
+    let mut drawn = sketch("drawn");
+    drawn["entities"] = json!([{"btType":"BTMSketchCurve-4","entityId":"hole","centerId":"hole.center",
+        "isConstruction":false,"geometry":{"btType":"BTCurveGeometryCircle-115","radius":0.0,
+        "clockwise":false,"xDir":1.0,"yDir":0.0,"xCenter":0.0,"yCenter":0.01}}]);
+    let bytes = bundle(vec![drawn], &[]);
+    super::review::members(&bytes, |members| {
+        members.insert(
+            "partstudios/studio/sketches.json".into(),
+            serde_json::to_vec(&json!({"sketches":[{"featureId":"drawn","entities":solved}]}))
+                .unwrap(),
+        );
+    })
+}
+
+#[test]
+fn a_circle_drawn_without_a_radius_converts_at_its_solved_size() {
+    let bytes = variable_circle_bundle(&json!([
+        {"sketchEntityId":"hole","geometry":{"clockWise":false,"radius":0.003,
+            "center2d":{"x":0.0,"y":0.02}}},
+        {"sketchEntityId":"hole.center","position2d":{"x":0.0,"y":0.02}}]));
+    let mut report = crate::Report::default();
+    let model = crate::read_onshape_in_tree(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
+    let wire = crate::ir_wire::to_value(&model.ir).unwrap();
+    assert_eq!(kind(&wire, 0), "sketch");
+    let circle = &wire["model"]["sketch_entities"][0]["geometry"];
+    assert_eq!(circle["kind"], "circle");
+    assert!((circle["radius"].as_f64().unwrap() - 3.0).abs() < 1e-9);
+    assert!((circle["center"]["v"].as_f64().unwrap() - 20.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_solved_circle_the_reader_cannot_use_stops_its_sketch_with_the_reason() {
+    // The solved center moved, but the solved curve has no radius.
+    let bytes = variable_circle_bundle(&json!([
+        {"sketchEntityId":"hole","geometry":{"center2d":{"x":0.0,"y":0.02}}},
+        {"sketchEntityId":"hole.center","position2d":{"x":0.0,"y":0.02}}]));
+    let mut report = crate::Report::default();
+    let model = crate::read_onshape_in_tree(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
+    let wire = crate::ir_wire::to_value(&model.ir).unwrap();
+    assert_eq!(kind(&wire, 0), "native");
+    assert!(
+        report.losses().iter().any(|loss| {
+            loss.detail.contains("solved form of sketch entity hole")
+                && loss.detail.contains("radius")
+        }),
+        "{:?}",
+        report.losses()
+    );
+}
+
+/// What a fillet with these overflow settings becomes in the in-tree reader.
+fn overflow_fillet(settings: &[(&str, bool)]) -> (Value, crate::Report) {
+    let mut rounding = fillet();
+    for (key, value) in settings {
+        rounding["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"parameterId":key,"value":value}));
+    }
+    let bytes = bundle(
+        vec![sketch("drawn"), extrude("plate", "drawn"), rounding],
+        &[(1, json!([])), (2, json!([body()])), (3, json!([body()]))],
+    );
+    let mut report = crate::Report::default();
+    let model = crate::read_onshape_in_tree(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
+    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features.sort_by_key(|feature| feature["ordinal"].as_u64());
+    (kind(&wire, 2).clone(), report)
+}
+
+#[test]
+fn a_fillet_with_onshapes_default_overflow_is_an_ordinary_fillet() {
+    for settings in [&[][..], &[("allowEdgeOverflow", true)]] {
+        let (kind, report) = overflow_fillet(settings);
+        assert_eq!(kind, "fillet", "{settings:?}: {:?}", report.losses());
+    }
+    let (kind, report) = overflow_fillet(&[("allowEdgeOverflow", false)]);
+    assert_eq!(kind, "native");
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("keeps edges")),
+        "{:?}",
+        report.losses()
+    );
+}
+
 fn selection(key: &str, selected: &str) -> Value {
     json!({"parameterId":key,"queries":[{"deterministicIds":[selected]}]})
 }

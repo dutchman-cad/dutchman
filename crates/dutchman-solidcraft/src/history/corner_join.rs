@@ -2,10 +2,10 @@
 //! corner, as a butt joint with a gap or as a partial or full overlap. Written from a typed
 //! corner seam whose every field is known; anything missing or assumed is refused.
 //!
-//! TODO: nothing hands this a seam yet. The pinned cadmpeg does not type an Inventor Corner
-//! Seam, so such a feature still stops history as "native is not mapped yet". When cadmpeg
-//! types it, build a [`CornerSeam`] from the sheet-metal operation labeled
-//! `inventor:SheetMetalCornerSeam`, and set `assumed` whenever the conversion reports
+//! TODO: nothing hands this a seam yet. The pinned cadmpeg keeps an Inventor Corner Seam in
+//! its native form, so the design projection stops history there with "Inventor corner seams
+//! aren't supported yet". When cadmpeg types it, build a [`CornerSeam`] from the sheet-metal
+//! operation labeled `inventor:SheetMetalCornerSeam`, and set `assumed` whenever the conversion reports
 //! `feature.corner-seam-controls-assumed` or `feature.corner-seam-gap-measure-assumed`. Inventor's
 //! plain overlap/no-overlap choice also has no partial or full overlap length to say which
 //! SolidCraft kind it is; that must be established before it is mapped. A mitred seam has no

@@ -35,7 +35,9 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let sketches = index(&sketches_rows)?;
     let entities = BTreeMap::new();
     let positions = BTreeMap::from([("sk", 0), ("sw", 1)]);
+    let curves = BTreeSet::new();
     let selections = Selections {
+        curves: &curves,
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -65,7 +67,9 @@ fn native_edge_picks_require_unique_members_of_the_captured_input() {
         json!({"id":"test:design:evaluation#input","input_of":"sweep",
         "edges":["test:brep:edge#rail"]}),
     ];
+    let curves = BTreeSet::new();
     let reader = Selections {
+        curves: &curves,
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -368,7 +372,8 @@ fn a_sweep_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
         "members":[{"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}]);
     doc["design"].as_object_mut().unwrap().remove("evaluations");
     let operation = &mut doc["design"]["features"][0]["definition"]["operation"]["value"];
-    operation["section"] = json!({"kind":"generated","shape":{"kind":"circle","value":{}}});
+    operation["section"] = json!({"kind":"generated","shape":{"kind":"circle",
+        "value":{"diameter":{"kind":"literal","value":2.0}}}});
     operation["output"]["boolean"] = json!({"kind":"apply","op":{"kind":"join"},
         "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
     let design = &doc["design"];
@@ -389,6 +394,8 @@ fn recorded_dependencies_are_no_sweep_option() {
         "onshape:dependency_operation_ids":{"kind":"list","value":[]}});
     assert!(native_options(&json!({"native_options":{},"source_settings":ids})).is_ok());
     assert!(native_options(&json!({"native_options":ids,"source_settings":{}})).is_err());
+    let other = json!({"onshape:synthetic":{"kind":"list","value":[]}});
+    assert!(native_options(&json!({"native_options":{},"source_settings":other})).is_err());
 }
 
 #[test]

@@ -1,4 +1,5 @@
 ### History
 
-- Fusion feature dimension bindings resolve qualified names and encoded stream identities.
-  An exact identity wins, and a stream identity never binds another member's parameter.
+- Fusion feature dimensions find their parameter by a scope- or owner-qualified name, or an
+  encoded stream identity. An exact identity wins.
+- A feature dimension never takes the parameter of a different member document.

@@ -181,10 +181,11 @@ use a version link. Legacy v1 bundles without consistency metadata remain readab
 Default-plane frames and explicit sketch-region boundaries can be resolved from
 compressed REST query records; deterministic IDs alone are insufficient. The same
 history counts and source-geometry checks apply.
-Custom FeatureScript features report `onshape/history.not-supported`, naming the feature
-and the missing complete per-feature body geometry needed to prove a frozen step.
-Bundle v1 retains only the final STEP shape, so later body-building features remain
-blocked. Use that retained shape; fetching v1 again does not provide frozen steps.
+Custom FeatureScript features report `onshape/history.not-supported`, naming the feature.
+When the bundle stores the complete body right after one, its row is `frozen`, later features
+can map onto that fixed body, and `history/cut-off-by-custom-feature` names each earlier
+feature the body replaces. Otherwise the row is `blocked`, its reason says whether the state is
+missing or incomplete, and the final STEP shape is retained.
 
 Local CLI and desktop progress can name the current timeline feature, such as
 “Feature 29 of 37 · Extrude 1”, and explain when measurement takes longer.
@@ -308,7 +309,7 @@ older releases show mixed shown/hidden parts whole), with an Info
 note. See [Fusion visibility](fusion.md#parts-and-history).
 
 Sheet-metal history follows the same mapping limits in [Feature history](history.md#sheet-metal) as the CLI:
-base flanges and full-edge flanges on unchanged rectangular base sheets map when their own
+base flanges and full-edge flanges on rectangular base sheets, one step after another, map when their own
 input-edge geometry proves each pick. An attached rectangular plate and its paired bend also
 map on an unchanged simple polygonal base, including L-shaped and notched sheets, by picking
 the actual straight profile edge. Curved, open, crossing, disconnected, or collinear base edges
@@ -366,10 +367,13 @@ as well as the visible final shape.
 Face extrusions on imported bases require a matching source result after the input
 face is proved. Earlier extrusions are checked against the stored result after that
 feature, with the same body measurements and surface tolerance as the final check.
-Without a stored result, Dutchman keeps the final imported shape and reports
-`the source states no result after this feature`. Unavailable checks and measured
-mismatches also keep the final imported shape. Surface checks cover up to eight bodies;
-larger states remain refused.
+Without a stored result, a run of face extrusions on one imported base is judged by the
+last one's result, when that is the last feature that builds; otherwise Dutchman keeps the
+final imported shape and reports `the source states no result after this feature`. Where
+the source records the face at the opposite end of an identical profile, the extrusion
+starts from the end that the next feature's face or the final shape confirms. Unavailable
+checks and measured mismatches also keep the final imported shape. Surface checks cover up
+to eight bodies; larger states remain refused.
 
 Assembly visibility reports count source-hidden placements separately from retained
 editable history. An Info `visibility` note, `N editable-history component placements
@@ -464,7 +468,7 @@ Use `convert` with `dry_run: true` for a quick estimate without decoding or writ
 {"name":"convert","arguments":{"input":"/models/assembly.f3z","preset":"standard","dry_run":true}}
 ```
 
-The result contains `ok: true`, `estimate: {peak_bytes, seconds, seconds_exact, band, memory_band, time_band}`,
+The result contains `ok: true`, `estimate: {peak_bytes, seconds, seconds_exact, band, memory_band, time_band, history_memory_uncertain}`,
 `choices: {preset, history, sketches, joints}`, and `fits` (boolean, or `null` when
 memory or the estimate is unknown). `estimate` itself can be `null`. ZIP directory
 reads are bounded and no design is decoded. Memory includes fixed process overhead and independent measured read, conversion, and checking costs where calibrated. A pre-read cannot confirm archive assembly structure,
@@ -967,6 +971,10 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history.features[].category` | Refusal category. |
 | `history.features[].upstream` | Project responsible for the refusal. |
 | `history.features[].reason_raw` | Original refusal explanation. |
+| `history.features[].stated` | What the source states about a blocked feature with an operand that was not read. |
+| `history.features[].stated.kind` | Operation, such as fillet or extrude. |
+| `history.features[].stated.values` | Stated values by their place in the operation, in millimeters and radians; `unread` marks an operand that was not read. |
+| `history.features[].stated.truncated` | Whether some values were left out. |
 | `part_positions` | Assembly placement outcome; present when part positions were read. |
 | `part_positions.mode` | Placement mode used: `smart`, `last-shown`, or `first-placed`. |
 | `part_positions.total` | Occurrences considered, each counted once. |
@@ -1016,6 +1024,7 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `estimate.band` | Overall estimate band. |
 | `estimate.memory_band` | Memory estimate band. |
 | `estimate.time_band` | Duration estimate band. |
+| `estimate.history_memory_uncertain` | Whether the kept history can need far more memory than `peak_bytes`. |
 | `choices` | Effective conversion choices. |
 | `choices.preset` | Selected preset. |
 | `choices.history` | Whether history is retained. |
@@ -1757,16 +1766,17 @@ polls. `assembly_step_note` in the fetch report explains an optional export/save
 the bundle still converts. The STEP is an attachment, not a conversion input.
 
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
-new-body extrude without a decoded body name, provided only sketches intervene.
+new-body extrude or sheet-metal base flange without a decoded body name, provided only
+sketches intervene.
 Multiple unnamed producers, intervening body operations, and stored result bodies
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. On
 SolidCraft 0.52 and newer a face profile can also start at another face and end
-at a face or a parallel work plane. Older targets, and an object end after a
-starting face with an offset, retain `history/face-extrude-object` and the
-original geometry.
+at a face or a parallel work plane. Older targets keep the original geometry
+and report `history/face-extrude-object`. So does an object end after a starting
+face with an offset.
 
 Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
 writes datums, parameters, and mapped features as history; it reports

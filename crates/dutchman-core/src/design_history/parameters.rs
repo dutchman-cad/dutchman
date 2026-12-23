@@ -106,7 +106,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             return Err(format!("the parameter id {id} is repeated"));
         }
         let definition = text(row, "scope").ok_or("a parameter has no scope")?;
-        if definition != scope.definition {
+        if definition != scope.definition || unheld(id, || declared_kind(row)) {
             continue;
         }
         let owner = match row.get("owner") {
@@ -230,6 +230,9 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             return Err("a parameter name is too long".into());
         }
         let (value, unit) = amount(row)?;
+        // The user parameters a Creo relation names stay in a design with no sketch to drive.
+        let relation_parameter =
+            text(row, "id").is_some_and(|id| id.starts_with("creo:relsym:parameter#"));
         let definition = row
             .get("definition")
             .ok_or("a parameter has no definition")?;
@@ -281,10 +284,11 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             } else {
                 None
             },
-            retain_without_sketches: row
-                .pointer("/source_settings/dutchman:retain_without_sketches/value/value")
-                .and_then(Value::as_bool)
-                == Some(true),
+            retain_without_sketches: relation_parameter
+                || row
+                    .pointer("/source_settings/dutchman:retain_without_sketches/value/value")
+                    .and_then(Value::as_bool)
+                    == Some(true),
             entry: ParameterEntry {
                 name: name.into(),
                 value,
@@ -295,6 +299,26 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         });
     }
     Ok(out)
+}
+
+/// Whether a parameter is left out on its own: a Creo file states dimensions of a kind that is
+/// not read, and relations of quantities no parameter here can hold, beside parameters and
+/// formulas that are complete. Any other source's parameters are stated all or none.
+pub(super) fn unheld(id: &str, kind: impl FnOnce() -> Option<ValueKind>) -> bool {
+    id.starts_with("creo:")
+        && !match kind() {
+            Some(ValueKind::Quantity(quantity)) => {
+                [Quantity::LENGTH, Quantity::ANGLE, Quantity::REAL].contains(&quantity)
+            }
+            Some(ValueKind::Integer | ValueKind::Boolean | ValueKind::Text) => true,
+            Some(ValueKind::Native(_)) | None => false,
+        }
+}
+
+fn declared_kind(row: &Value) -> Option<ValueKind> {
+    row.get("kind")
+        .cloned()
+        .and_then(|kind| serde_json::from_value(kind).ok())
 }
 
 /// The value a parameter states. Onshape stores `0.0` beside an expression as a placeholder,
@@ -309,13 +333,10 @@ pub(super) fn stated_value(row: &Value) -> Option<&Value> {
 
 /// Whether the parameter is a length or an angle.
 fn dimensioned(row: &Value) -> bool {
-    row.get("kind")
-        .cloned()
-        .and_then(|declared| serde_json::from_value::<ValueKind>(declared).ok())
-        .is_some_and(|declared| {
-            matches!(declared, ValueKind::Quantity(quantity)
+    declared_kind(row).is_some_and(|declared| {
+        matches!(declared, ValueKind::Quantity(quantity)
                 if quantity == Quantity::LENGTH || quantity == Quantity::ANGLE)
-        })
+    })
 }
 
 /// Whether `expression` is source text that names neither a unit nor a parameter. The source
@@ -665,6 +686,9 @@ fn named_reference(design: &Value, row: &Value, reference: &str) -> bool {
     let Some(owner) = row.get("owner") else {
         return false;
     };
+    let Some(owner_id) = payload(owner).as_str() else {
+        return false;
+    };
     let arena = match kind(owner) {
         Some("feature") => "features",
         Some("container") => "containers",
@@ -676,9 +700,8 @@ fn named_reference(design: &Value, row: &Value, reference: &str) -> bool {
         } else {
             owner_row
         };
-        text(owner_row, "id") == payload(owner).as_str()
-            && (text(owner_row, "id") == Some(qualifier)
-                || text(owner_row, "name") == Some(qualifier))
+        text(owner_row, "id") == Some(owner_id)
+            && (owner_id == qualifier || text(owner_row, "name") == Some(qualifier))
     })
 }
 
@@ -736,48 +759,79 @@ fn fusion_stream_key(
     ))
 }
 
+/// A parameter identity apart from the member document that qualifies it.
+#[derive(PartialEq)]
+enum LocalIdentity {
+    /// A record of a Fusion stream, however the stream was encoded.
+    Stream(String, u32),
+    /// Any other identity, as written.
+    Written(String),
+}
+
+/// The member document `id` states, if any, and its identity within that document.
+fn member_and_local(id: &str) -> (Option<String>, LocalIdentity) {
+    if let Some((member, stream, record)) = fusion_parameter_key(id) {
+        let member = Some(member).filter(|member| !member.is_empty());
+        return (member, LocalIdentity::Stream(stream, record));
+    }
+    match unqualified(id) {
+        std::borrow::Cow::Owned(local) => {
+            let member = id
+                .split_once(':')
+                .and_then(|(_, rest)| rest.split_once('@'))
+                .map(|(member, _)| member.to_owned());
+            (member, LocalIdentity::Written(local))
+        }
+        std::borrow::Cow::Borrowed(local) => (None, LocalIdentity::Written(local.to_owned())),
+    }
+}
+
 /// The parameter row `id` names, in whichever scope of the design holds it: the row of that
-/// exact id, then its canonical stream identity, legacy identity, or qualified source name.
+/// exact id, else the one row of the same member and local identity, else the one row that
+/// leaves the member unstated on either side, else the one row of that source name.
 fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
     let all = || super::json::rows(design, "parameters");
+    let missing = || format!("dimension parameter {id} is missing");
+    let ambiguous = || format!("dimension parameter {id} is ambiguous");
     let mut exact = all().filter(|row| text(row, "id") == Some(id));
     if let Some(row) = exact.next() {
         return match exact.next() {
             None => Ok(row),
-            Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
+            Some(_) => Err(ambiguous()),
         };
     }
-    let key = fusion_parameter_key(id);
-    let canonical = |row: &Value| {
-        key.as_ref()
-            .is_some_and(|key| text(row, "id").and_then(fusion_parameter_key).as_ref() == Some(key))
-    };
-    let has_canonical = all().any(canonical);
-    let wanted = unqualified(id);
-    let qualified = |id: &str| matches!(unqualified(id), std::borrow::Cow::Owned(_));
-    let legacy = |row: &Value| {
-        // A document read alone leaves the member unstated. Two stream
-        // identities that state different members never match.
-        text(row, "id").is_some_and(|c| {
-            unqualified(c) == wanted && (key.is_none() || !(qualified(id) && qualified(c)))
+    let (member, local) = member_and_local(id);
+    // Every row of this local identity, with the member document it states.
+    let near: Vec<(Option<String>, &Value)> = all()
+        .filter_map(|row| {
+            let (stated, candidate) = member_and_local(text(row, "id")?);
+            (candidate == local).then_some((stated, row))
         })
-    };
-    let has_legacy = all().any(legacy);
-    let mut near = all().filter(|row| {
-        if has_canonical {
-            canonical(row)
-        } else if has_legacy {
-            legacy(row)
-        } else {
-            named_reference(design, row, id)
-        }
-    });
-    let row = near
-        .next()
-        .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
-    match near.next() {
+        .collect();
+    let mut same = near.iter().filter(|(stated, _)| *stated == member);
+    if let Some((_, row)) = same.next() {
+        return match same.next() {
+            None => Ok(*row),
+            Some(_) => Err(ambiguous()),
+        };
+    }
+    if !near.is_empty() {
+        // A document read alone leaves the member unstated, so one side may omit it. Two
+        // stated members differ here, and never match. Beside another member's row, a row
+        // that states no member is no proof of whose parameter it is.
+        return match near.as_slice() {
+            [(stated, row)] if stated.is_none() || member.is_none() => Ok(*row),
+            rows if member.is_some() && rows.iter().all(|(stated, _)| stated.is_some()) => {
+                Err(missing())
+            }
+            _ => Err(ambiguous()),
+        };
+    }
+    let mut named = all().filter(|row| named_reference(design, row, id));
+    let row = named.next().ok_or_else(missing)?;
+    match named.next() {
         None => Ok(row),
-        Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
+        Some(_) => Err(ambiguous()),
     }
 }
 
@@ -816,6 +870,36 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     }))
 }
 
+/// What a field takes, which a value worked out from an expression must give. A value the
+/// source stores is taken as stored.
+#[derive(Clone, Copy)]
+enum Takes {
+    Length,
+    Angle,
+    /// A number of instances or turns, a weight or a fraction.
+    Plain,
+    Any,
+}
+
+impl Takes {
+    /// Why `kind` does not fit, named by what the field takes.
+    fn refuses(self, kind: &ValueKind) -> Option<&'static str> {
+        let (fits, what) = match (self, kind) {
+            (Self::Length, ValueKind::Quantity(found)) => (*found == Quantity::LENGTH, "a length"),
+            (Self::Length, _) => (false, "a length"),
+            (Self::Angle, ValueKind::Quantity(found)) => (*found == Quantity::ANGLE, "an angle"),
+            (Self::Angle, _) => (false, "an angle"),
+            (Self::Plain, ValueKind::Integer) => (true, "a plain number"),
+            (Self::Plain, ValueKind::Quantity(found)) => {
+                (*found == Quantity::REAL, "a plain number")
+            }
+            (Self::Plain, _) => (false, "a plain number"),
+            (Self::Any, _) => (true, "a number"),
+        };
+        (!fits).then_some(what)
+    }
+}
+
 /// Resolves the dimensions of one feature at a time and remembers which parameters they
 /// bound, so the projected row can name them.
 pub(super) struct Binder<'a> {
@@ -834,11 +918,38 @@ impl<'a> Binder<'a> {
     }
 
     /// The number of a dimension: its literal, or the resolved value of the parameter it binds.
+    /// A value worked out from an expression must be a length here; an angle uses
+    /// [`Self::angle`] and a plain number [`Self::plain`].
     pub(super) fn number(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(dimension, Takes::Length)
+    }
+
+    /// [`Self::number`] for a field that takes an angle.
+    pub(super) fn angle(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(dimension, Takes::Angle)
+    }
+
+    /// [`Self::number`] for a count, a weight or a fraction.
+    pub(super) fn plain(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(dimension, Takes::Plain)
+    }
+
+    /// [`Self::number`] for a reader that does not know what its field takes.
+    pub(super) fn any(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(dimension, Takes::Any)
+    }
+
+    fn read(&self, dimension: &Value, takes: Takes) -> Result<f64, String> {
         if self.design.is_null() {
             return super::json::number(dimension);
         }
         if let Some((evaluation, negated)) = self.evaluation(dimension) {
+            if let Some(what) = takes.refuses(&evaluation.kind) {
+                return Err(format!(
+                    "the expression of the parameter {} does not give {what}",
+                    evaluation.name
+                ));
+            }
             self.used.borrow_mut().insert(evaluation.name.clone());
             return Ok(if negated {
                 -evaluation.value
@@ -853,6 +964,14 @@ impl<'a> Binder<'a> {
                 Ok(found.value)
             }
         }
+    }
+
+    /// The number of another feature's dimension. Its parameters are not this feature's.
+    pub(super) fn peek(&self, dimension: &Value) -> Result<f64, String> {
+        let used = self.used.borrow().clone();
+        let value = self.number(dimension);
+        *self.used.borrow_mut() = used;
+        value
     }
 
     /// The evaluated number a dimension binds, and whether the dimension negates it.
@@ -874,6 +993,18 @@ impl<'a> Binder<'a> {
             .filter(|name| names.contains(name))
             .cloned()
             .collect()
+    }
+
+    /// The source name of the parameter `dimension` binds; `None` for a literal. Call
+    /// after [`Self::number`], which names a dimension it cannot read.
+    pub(super) fn parameter(&self, dimension: &Value) -> Option<String> {
+        if self.design.is_null() {
+            return None;
+        }
+        bound(self.design, dimension)
+            .ok()
+            .flatten()
+            .map(|found| found.name)
     }
 
     /// The names of the parameters bound since the last call, in name order.

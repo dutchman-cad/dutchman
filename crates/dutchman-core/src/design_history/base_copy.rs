@@ -12,7 +12,6 @@ use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 use super::json::{kind, payload, rows, text};
-use super::states::StateIndex;
 
 /// Whether a design feature is a `FreeCAD` base feature. The reader states a refinement and a
 /// reversal as copies too, and marks each; a base feature has neither mark.
@@ -30,12 +29,13 @@ pub(super) fn is_base_copy(feature: &Value) -> bool {
 }
 
 /// The row of the base feature `feature`, and what the report says about it; why the file does
-/// not state the solid it starts from, else.
+/// not state the solid it starts from, else. `stored` counts the solids of the state the file
+/// keeps after it.
 pub(super) fn project(
     ir: &CadIr,
     design: &Value,
     feature: &Value,
-    states: &StateIndex<'_>,
+    stored: usize,
 ) -> Result<(Value, String), String> {
     let id = text(feature, "id").ok_or("its base copy has no identity")?;
     let (container, members) = ir
@@ -80,7 +80,7 @@ pub(super) fn project(
     let is_tip = current.is_some_and(|current| {
         matches!(&current.at, Position::After(Member::Feature(tip)) if tip.as_str() == id)
     });
-    let selection = selection(is_tip, states.made_by(id).len(), &bodies)?;
+    let selection = selection(is_tip, stored, &bodies)?;
     let source = source_name(design, feature)
         .map_or_else(|| "another object".to_owned(), |name| format!("\"{name}\""));
     Ok((

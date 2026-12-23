@@ -224,7 +224,8 @@ pub(crate) fn keep_sketches(doc: &mut Value, references: &History, model: &Model
 pub(crate) enum Live {
     /// The replayed history, as the design is written.
     History,
-    /// As `History`, for a history that already is the original geometry, which is left out.
+    /// As `History`, without the original geometry: for a history that already is that
+    /// geometry, and for replaying steps that build no body.
     Whole,
     /// The editable history, then a Remove of the bodies it made, then the original as one
     /// Import named for the feature it starts at, all in the part's own component.
@@ -681,7 +682,7 @@ mod tests {
             .unwrap(),
         );
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic".into(),
             source_file: None,
@@ -689,6 +690,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -837,6 +839,10 @@ mod history_tests {
             reapplied: 0,
             total: 2,
             blends: Vec::new(),
+            next_ends: Default::default(),
+            next_groups: Default::default(),
+            late_joins: Default::default(),
+            hole_sides: Default::default(),
             hidden: Vec::new(),
             shown: Vec::new(),
             hides_absorbed: false,
@@ -851,8 +857,8 @@ mod history_tests {
             replayed_bodies: None,
             rest_from: None,
             sources: Default::default(),
-            next_ends: Default::default(),
-            frozen: None,
+            frozen: Vec::new(),
+            frozen_losses: Vec::new(),
         }
     }
 
@@ -1462,6 +1468,7 @@ fn strip_outside_marks(features: &mut [Value]) {
         fields.remove(crate::history::SEVERAL_RESULT);
         fields.remove(crate::history::OUTSIDE_NOTE);
         fields.remove(crate::history::NEXT_RESULT);
+        fields.remove(crate::history::NAMES);
     }
 }
 

@@ -12,9 +12,12 @@ use std::f64::consts::TAU;
 use serde_json::{json, Value};
 
 use super::extrude::{body_names, first_body, operation};
+use super::live::Slot;
 use super::profile::profile;
 use super::sketch::{cross, dot, number, p2, unit, v3, Mapped};
 use super::{name, Context};
+
+pub(super) mod open;
 
 /// Marks a one-sided partial revolve of a face, whose angle was signed for the side its face
 /// sketch was assumed to be on: the replay that proves the face's side negates the angle when
@@ -22,7 +25,7 @@ use super::{name, Context};
 pub(super) const FACE_SIDE: &str = "_face_side";
 
 /// How far from a full turn (radians) a one-sided revolve may be and still be one.
-const FULL_TURN: f64 = 1e-9;
+pub(super) const FULL_TURN: f64 = 1e-9;
 
 /// How far from the sketch plane (mm, and as a cosine for the direction) the axis may lie.
 const IN_PLANE: f64 = 1e-6;
@@ -53,6 +56,13 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     // The fuse order and the single-face policy do not change the result of a revolve that
     // was built: the order only swaps the fuse operands, and the policy only rejects a
     // profile of several faces.
+    if !surface {
+        if let Some(side) = definition.get("open_side") {
+            if open::applies(construction.get("profile"), ctx)? {
+                return open::map(feature, definition, construction, side, ctx);
+            }
+        }
+    }
     // A surface turned from open curve chains: SolidCraft takes them as `curves`, not as
     // profiles, which must be closed.
     let open = if surface {
@@ -107,19 +117,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let placed = axis(construction.get("axis"), sketch.normal, sketch.origin)?;
     let axis =
         sketch_line(construction.get("axis"), &sketch_id, sketch).unwrap_or_else(|| placed.clone());
-    let extent = construction.get("extent");
-    if extent.is_some_and(|extent| {
-        ["termination", "first", "second"].iter().any(|key| {
-            extent
-                .get(key)
-                .and_then(|end| number(end.get("angle")))
-                .is_some_and(|angle| angle < 0.0)
-        })
-    }) && !crate::VersionGate::SignedRevolve.supported(ctx.target_version)
-    {
-        return Err("a negative revolve angle is not supported yet on targets before SolidCraft 0.60.0; kept the final geometry".to_owned());
-    }
-    let (mut angle, symmetric, mut other_side) = sweep(extent)?;
+    let (mut angle, symmetric, mut other_side) = turn(construction.get("extent"), ctx)?;
     let mut bound = None;
     let mut face_side = false;
     if let Some(second) = other_side {
@@ -165,6 +163,16 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             .bound_parameter(feature, angle.abs())
             .or_else(|| ctx.owned_parameter(feature, "AlongAngle", angle.abs()));
     }
+    // Where names are compared before they are written, a binding found above is offered
+    // like any other. The stored angle's own comes first: it covers symmetric turns, and
+    // does not rest on two numbers being equal.
+    // Neither angle of an unequal revolve is known to be the parameter's.
+    let offered = if other_side.is_none() && super::live::follows_parameters(ctx) {
+        let found = bound.take();
+        super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()).or(found)
+    } else {
+        None
+    };
     if surface && TAU - angle.abs() <= FULL_TURN {
         return Err(
             "full-turn surface revolves are not supported yet (SolidCraft closes them into a solid)"
@@ -188,10 +196,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         "sketch": sketch_feature,
         "profiles": profiles,
         "axis": axis,
-        "angle": bound.map_or_else(
-            || format!("{} deg", angle.to_degrees()),
-            |name| if angle < 0.0 { format!("-({name})") } else { name },
-        ),
+        "angle": angle_text(angle, bound),
         "operation": operation,
         "convention": "sketch_normal",
     });
@@ -216,6 +221,14 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         if face_side {
             fields.insert(FACE_SIDE.to_owned(), json!(true));
         }
+        if let Some(name) = offered {
+            let signed = if angle < 0.0 {
+                format!("-({name})")
+            } else {
+                name
+            };
+            super::live::offer(fields, "angle", signed);
+        }
         if let Some(names) = body_names {
             fields.insert("body_names".to_owned(), json!(names));
         }
@@ -226,6 +239,36 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
     }
     Ok(out)
+}
+
+/// The angles of the revolve `extent` states, as [`sweep`] gives them.
+fn turn(extent: Option<&Value>, ctx: &Context) -> Result<(f64, bool, Option<f64>), String> {
+    if extent.is_some_and(|extent| {
+        ["termination", "first", "second"].iter().any(|key| {
+            extent
+                .get(key)
+                .and_then(|end| number(end.get("angle")))
+                .is_some_and(|angle| angle < 0.0)
+        })
+    }) && !crate::VersionGate::SignedRevolve.supported(ctx.target_version)
+    {
+        return Err("a negative revolve angle is not supported yet on targets before SolidCraft 0.60.0; kept the final geometry".to_owned());
+    }
+    sweep(extent)
+}
+
+/// The angle as the feature states it: the source's parameter when one holds it.
+fn angle_text(angle: f64, bound: Option<String>) -> String {
+    bound.map_or_else(
+        || format!("{} deg", angle.to_degrees()),
+        |name| {
+            if angle < 0.0 {
+                format!("-({name})")
+            } else {
+                name
+            }
+        },
+    )
 }
 
 /// The sweep sign of a face profile on the side its sketch was assumed to be on: the face's

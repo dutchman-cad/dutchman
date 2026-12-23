@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
 use cadmpeg_ir::ids::{BodyId, FaceId};
 use cadmpeg_ir::tessellation::Meshed;
 use cadmpeg_ir::topology::BodyKind;
@@ -49,7 +50,8 @@ pub struct Preview {
 impl Preview {
     /// Measures the display mesh of `model`; `None` without one, or when the mesh can't be told
     /// to show the bodies that were read, in place: another configuration, hidden or surface
-    /// bodies, an assembly, or a part turned or moved against its mesh.
+    /// bodies, an assembly, a part turned or moved against its mesh, or a mesh older than the
+    /// bodies.
     pub fn of(model: &Model) -> Option<Self> {
         let ir = &model.ir;
         let geometry = &ir.geometry;
@@ -85,6 +87,8 @@ impl Preview {
         )?;
         let bodies: HashSet<&BodyId> = geometry.bodies.iter().map(|body| &body.id).collect();
 
+        let planes = planes(model);
+
         let mut bounds = Bounds::default();
         let mut seen = HashSet::new();
         // A face drawn by several meshes counts once, with the largest.
@@ -109,6 +113,15 @@ impl Preview {
                     [at.x, at.y, at.z]
                 })
                 .collect();
+            // A mesh that left its own flat face was drawn before the face moved there.
+            if let Some((_, [face])) = owner.map(|(body, faces)| (body, faces.as_slice())) {
+                if planes
+                    .get(face)
+                    .is_some_and(|plane| vertices.iter().any(|at| plane.is_off(*at)))
+                {
+                    return None;
+                }
+            }
             let triangles = mesh.triangles();
             let mut own = Bounds::default();
             let mut touches = false;
@@ -185,6 +198,54 @@ impl Model {
         });
         self.preview = comparable.then(|| Preview::of(self)).flatten();
     }
+}
+
+/// The plane of a flat face.
+struct Plane {
+    origin: [f64; 3],
+    normal: [f64; 3],
+}
+
+impl Plane {
+    /// Whether `at` is farther from the plane than a mesh vertex can be.
+    fn is_off(&self, at: [f64; 3]) -> bool {
+        let height: f64 = at
+            .iter()
+            .zip(self.origin)
+            .zip(self.normal)
+            .map(|((at, origin), normal)| (at - origin) * normal)
+            .sum();
+        height.abs() > PREVIEW_CORNER_MM
+    }
+}
+
+/// The planes of the flat faces that were read.
+fn planes(model: &Model) -> HashMap<&FaceId, Plane> {
+    let geometry = &model.ir.geometry;
+    let surfaces: HashMap<_, _> = geometry
+        .surfaces
+        .iter()
+        .filter_map(|surface| match surface.geometry.solved()? {
+            SolvedSurfaceGeometry::Plane(plane) => Some((&surface.id, plane)),
+            _ => None,
+        })
+        .collect();
+    geometry
+        .faces
+        .iter()
+        .filter_map(|face| {
+            let plane = surfaces.get(&face.surface)?;
+            let origin = plane.origin().get();
+            let normal = *plane.frame().axis().as_raw();
+            Some((
+                &face.id,
+                Plane {
+                    origin: [origin.x, origin.y, origin.z],
+                    normal: [normal.x, normal.y, normal.z],
+                },
+            ))
+        })
+        .collect()
 }
 
 /// The box around points added one by one.
@@ -512,35 +573,63 @@ mod tests {
         }
     }
 
+    /// Adds a mesh of the first face: the box flattened onto its plane, `off` away from it.
+    fn show_face(model: &mut Model, key: &str, extent: ([f64; 3], [f64; 3]), off: f64) {
+        let body = model.ir.geometry.bodies[0].id.clone();
+        let face = model.ir.geometry.faces[0].id.clone();
+        let Plane { origin, normal } = planes(model).remove(&face).unwrap();
+        show(model, key, extent, |at| {
+            let height: f64 = (0..3)
+                .map(|axis| (at[axis] - origin[axis]) * normal[axis])
+                .sum();
+            [0, 1, 2].map(|axis| at[axis] - (height - off) * normal[axis])
+        });
+        model.ir.model.tessellations.last_mut().unwrap().of = Meshed::Body {
+            body,
+            faces: vec![face],
+        };
+    }
+
     #[test]
     fn a_face_drawn_twice_counts_once() {
         let mut model = cube();
         let (low, high) = extent(&model);
         let side = high[0] - low[0];
-        let body = model.ir.geometry.bodies[0].id.clone();
-        let face = model.ir.geometry.faces[0].id.clone();
         show(&mut model, "part", (low, high), |at| at);
-        show(
-            &mut model,
-            "inner",
-            (
-                low.map(|at| at + side * 0.25),
-                high.map(|at| at - side * 0.25),
-            ),
-            |at| at,
+        show_face(&mut model, "face", (low, high), 0.0);
+        let inner = (
+            low.map(|at| at + side * 0.25),
+            high.map(|at| at - side * 0.25),
         );
-        for mesh in &mut model.ir.model.tessellations {
-            mesh.of = Meshed::Body {
-                body: body.clone(),
-                faces: vec![face.clone()],
-            };
-        }
-        close(Preview::of(&model).unwrap().area, surface(side));
+        show_face(&mut model, "again", inner, 0.0);
+        // The flattened box covers the face twice, from its top and its bottom.
+        close(
+            Preview::of(&model).unwrap().area,
+            surface(side) + 2.0 * side * side,
+        );
         // One mesh for the whole body and one for a face of it can't be added up.
+        let body = model.ir.geometry.bodies[0].id.clone();
         model.ir.model.tessellations[0].of = Meshed::Body {
             body,
             faces: Vec::new(),
         };
         assert_eq!(Preview::of(&model), None);
+    }
+
+    #[test]
+    fn a_mesh_older_than_its_face_is_not_used() {
+        let shown = |off: f64| {
+            let mut model = cube();
+            let extent = extent(&model);
+            show(&mut model, "part", extent, |at| at);
+            show_face(&mut model, "face", extent, off);
+            Preview::of(&model)
+        };
+        assert!(shown(0.0).is_some());
+        assert!(shown(PREVIEW_CORNER_MM * 0.5).is_some());
+        let (low, high) = extent(&cube());
+        let quarter = (high[0] - low[0]) * 0.25;
+        assert_eq!(shown(quarter), None);
+        assert_eq!(shown(-quarter), None);
     }
 }

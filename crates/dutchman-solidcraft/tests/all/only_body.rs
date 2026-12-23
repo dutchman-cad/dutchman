@@ -94,7 +94,7 @@ fn design(split_out: bool) -> Model {
     design["sketches"] = json!(sketches);
     design["sketch_entities"] = json!(entities);
     let source = model.ir.source.clone();
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model.ir.source = source;
     model.ir.fragment = split_out;
     model
@@ -166,15 +166,14 @@ fn the_finished_shape_keeps_a_step_on_the_only_body() {
 }
 
 #[test]
-fn a_finished_shape_that_differs_keeps_the_steps_before_the_only_body() {
+fn a_finished_shape_that_differs_keeps_no_step_on_the_body_the_cut_changes() {
     let _integration_test = crate::parallel_test();
+    // The original holds the body only as the right cut left it, so nothing shows whether the
+    // first step is right.
     let (steps, why) = converted(false, 14.0, 12.0);
-    assert_eq!(steps, [FeatureStatus::Mapped, FeatureStatus::Blocked]);
+    assert_eq!(steps, [FeatureStatus::Blocked; 2]);
     let why = why.unwrap();
-    assert!(
-        why.contains("Step 2") && why.contains("its target body can't be identified"),
-        "{why}"
-    );
+    assert!(why.contains("no step could be confirmed"), "{why}");
 }
 
 /// The cut belongs to this component, but changes a body of the other one: this part ends as

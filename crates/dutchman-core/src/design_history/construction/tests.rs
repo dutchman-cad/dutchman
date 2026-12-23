@@ -103,6 +103,7 @@ fn a_construction_step_nobody_uses_is_left_out_and_the_history_goes_on() {
     for operation in [
         copy(),
         offset(json!({"kind": "copy", "solid": "sheet", "boolean": {"kind": "new_body"}})),
+        offset(json!({"kind": "copy", "solid": "if_closed", "boolean": {"kind": "new_body"}})),
         native_construction(true),
     ] {
         let ir = part(vec![feature(2, "Surface", operation.clone())], blind(2.0));
@@ -121,15 +122,36 @@ fn a_step_that_can_change_a_solid_still_stops() {
     for operation in [
         native("test:surface"),
         native_construction(false),
-        offset(json!({"kind": "move"})),
         offset(json!({"kind": "copy", "solid": "if_closed"})),
         offset(json!({"kind": "copy", "boolean": {"kind": "apply", "op": {"kind": "join"}}})),
     ] {
         let ir = part(vec![feature(2, "Surface", operation.clone())], blind(2.0));
         let (_, _, report) = projected(&ir);
         assert!(notes(&report).is_empty(), "{operation}");
-        assert_eq!(stops(&report)[0].0, "Surface", "{operation}");
+        assert_eq!(
+            stops(&report).first().map(|stop| stop.0.as_str()),
+            Some("Surface"),
+            "{operation}"
+        );
     }
+}
+
+/// An offset of the solid's own faces keeps its type. With faces that are not resolved, its row
+/// says so, and the writer stops there.
+#[test]
+fn an_offset_of_unread_faces_is_handed_on_as_unresolved() {
+    let ir = part(
+        vec![feature(2, "Surface", offset(json!({"kind": "move"})))],
+        blind(2.0),
+    );
+    let (kinds, rows, report) = projected(&ir);
+    assert!(notes(&report).is_empty());
+    assert_eq!(kind_of(&kinds, "Surface"), "move_face");
+    let surface = rows.iter().find(|row| row["name"] == "Surface").unwrap();
+    assert_eq!(
+        surface["definition"]["value"]["value"]["faces"]["kind"],
+        "unresolved"
+    );
 }
 
 #[test]
@@ -280,4 +302,144 @@ fn a_construction_step_before_the_first_solid_makes_no_earlier_body() {
         let block = rows.iter().find(|row| row["name"] == "Block").unwrap();
         assert_eq!(block["definition"]["value"]["value"]["op"].as_str(), op);
     }
+}
+
+/// A mirror across the plane X = 0 of the steps `seeds`.
+fn mirror(seeds: &[u32]) -> Value {
+    let picks: Vec<Value> = seeds
+        .iter()
+        .map(|n| json!({"target": {"kind": "feature_result", "value": feature_id(*n)}}))
+        .collect();
+    json!({"kind": "pattern", "value": {
+        "seeds": {"kind": "features", "features": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": picks}}},
+        "instances": {"kind": "implicit", "value": []},
+        "layout": {"kind": "mirror", "value": {"plane": super::super::tests::construction(json!({
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "x_axis": {"x": 0.0, "y": 1.0, "z": 0.0}}))}},
+        "native_options": {}, "source_settings": {}}})
+}
+
+#[test]
+fn a_mirror_of_construction_steps_only_is_left_out_with_them() {
+    let ir = part(
+        vec![
+            feature(2, "Surface", copy()),
+            feature(3, "Mirrored surface", mirror(&[2])),
+            feature(4, "Mirrored again", mirror(&[2, 3])),
+        ],
+        blind(2.0),
+    );
+    let (kinds, _, report) = projected(&ir);
+    assert!(stops(&report).is_empty(), "{report:?}");
+    assert_eq!(
+        notes(&report),
+        ["Surface", "Mirrored surface", "Mirrored again"]
+    );
+    assert_eq!(kind_of(&kinds, "Pocket"), "extrude");
+}
+
+#[test]
+fn a_mirror_of_a_surface_and_a_solid_step_is_the_stop() {
+    let ir = part(
+        vec![
+            feature(2, "Surface", copy()),
+            feature(3, "Mirror", mirror(&[1, 2])),
+        ],
+        blind(2.0),
+    );
+    let (_, _, report) = projected(&ir);
+    assert_eq!(notes(&report), ["Surface"]);
+    let stops = stops(&report);
+    assert_eq!(stops[0].0, "Mirror");
+    assert!(
+        stops[0].1.contains("construction step \"Surface\""),
+        "{stops:?}"
+    );
+}
+
+/// A sheet extrusion of sketch `n` into a body of its own.
+fn sheet(n: u32) -> Value {
+    let mut operation = extrude(n, Some(blind(4.0)), new_body());
+    operation["value"]["output"]["body"] = json!({"kind": "sheet"});
+    operation
+}
+
+fn pick_of(target: Value) -> Value {
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{"target": target}]}})
+}
+
+/// The curve where the results of features 2 and 3 meet.
+fn meeting_curve() -> Value {
+    let result = |n| pick_of(json!({"kind": "feature_result", "value": feature_id(n)}));
+    json!({"kind": "curve", "value": {
+        "definition": {"kind": "intersection", "value": {"first": result(2), "second": result(3)}},
+        "native_options": {}, "source_settings": {}}})
+}
+
+/// A sweep of sketch 1 along one straight edge within feature 4.
+fn sweep_along_the_curve() -> Value {
+    let mut section =
+        pick_of(json!({"kind": "sketch", "value": super::super::tests::sketch_id(1)}));
+    section["kind"] = json!("profile");
+    let edge = json!({"target": {"kind": "native",
+            "value": {"within": {"kind": "feature", "value": feature_id(4)}}},
+        "witness": {"endpoints": [{"x": 0.0, "y": 0.0, "z": 0.0}, {"x": 0.0, "y": 0.0, "z": 8.0}]}});
+    json!({"kind": "sweep", "value": {
+        "section": section,
+        "path": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [edge]}},
+        "controls": {}, "guides": [], "limits": {},
+        "output": {"body": {"kind": "solid"},
+            "boolean": {"kind": "apply", "op": {"kind": "join"}}},
+        "native_options": {}, "source_settings": {}}})
+}
+
+#[test]
+fn sheets_that_only_a_meeting_curve_reads_are_left_out_and_the_sweep_takes_its_edges() {
+    let ir = part(
+        vec![
+            feature(2, "First sheet", sheet(1)),
+            feature(3, "Second sheet", sheet(1)),
+            feature(4, "Meeting curve", meeting_curve()),
+            feature(5, "Rib", sweep_along_the_curve()),
+        ],
+        blind(2.0),
+    );
+    let (kinds, rows, report) = projected(&ir);
+    assert!(stops(&report).is_empty(), "{report:?}");
+    assert_eq!(
+        notes(&report),
+        ["First sheet", "Second sheet", "Meeting curve"]
+    );
+    assert_eq!(kind_of(&kinds, "Rib"), "sweep");
+    let rib = rows.iter().find(|row| row["name"] == "Rib").unwrap();
+    let path = &rib["definition"]["value"]["value"]["path"];
+    assert_eq!(path["kind"], "wire_edges", "{rib}");
+    assert_eq!(path["value"]["edges"][0]["kind"], "line");
+}
+
+#[test]
+fn a_sheet_that_another_step_reads_or_none_reads_is_not_construction() {
+    // Nothing reads the only sheet, so it stays a surface of the part.
+    let ir = part(vec![feature(2, "Lone sheet", sheet(1))], blind(2.0));
+    let (kinds, _, report) = projected(&ir);
+    assert!(notes(&report).is_empty(), "{report:?}");
+    assert_eq!(kind_of(&kinds, "Lone sheet"), "extrude");
+
+    // A later extent also names the first sheet, so only the second is left out.
+    let ir = part(
+        vec![
+            feature(2, "First sheet", sheet(1)),
+            feature(3, "Second sheet", sheet(1)),
+            feature(4, "Meeting curve", meeting_curve()),
+        ],
+        to_native_face(&feature_id(2)),
+    );
+    let (_, _, report) = projected(&ir);
+    assert_eq!(
+        notes(&report),
+        ["Second sheet", "Meeting curve"],
+        "{report:?}"
+    );
 }

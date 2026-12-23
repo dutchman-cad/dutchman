@@ -894,6 +894,16 @@ fn use_samples_at(
             )
         }
         "ellipse" => ellipse_samples(geometry, from, to),
+        "nurbs" => {
+            let (low, high) = (from.min(to), from.max(to));
+            let tolerance = super::sketch::SPLINE_CHORD / if refined { 10.0 } else { 1.0 };
+            let (mut points, _) =
+                super::sketch::spline_part(geometry.get("curve"), low, high, tolerance)?;
+            if to < from {
+                points.reverse();
+            }
+            Some(points)
+        }
         _ => None,
     }
 }
@@ -1115,8 +1125,10 @@ fn rings_under_readings(
 
 /// Sagitta of the actual sampled interval, rather than the full carrier's angular step.
 fn chord_error(geometry: &Value, sweep: f64, samples: usize) -> Option<f64> {
-    if !matches!(geometry.get("kind")?.as_str()?, "arc" | "circle") {
-        return Some(0.0);
+    match geometry.get("kind")?.as_str()? {
+        "arc" | "circle" => {}
+        "nurbs" => return Some(super::sketch::SPLINE_CHORD),
+        _ => return Some(0.0),
     }
     let radius = number(geometry.get("radius"))?;
     let segments = samples.checked_sub(1)?;
@@ -1140,6 +1152,10 @@ pub(super) fn boundary_error(entities: &[&Value]) -> Option<f64> {
                 let radius = number(geometry.get("major_radius"))?;
                 error = error
                     .max(radius * (1.0 - (std::f64::consts::PI / CIRCLE_SAMPLES as f64).cos()));
+                continue;
+            }
+            "nurbs" => {
+                error = error.max(super::sketch::SPLINE_CHORD);
                 continue;
             }
             _ => continue,
@@ -1168,7 +1184,21 @@ pub(super) fn trimmed_bounds(
             high = high.max(value);
         }
         let geometry = entity_named(entities, use_.get("entity")?.as_str()?)?.get("geometry")?;
-        if geometry.get("kind")?.as_str()? == "ellipse" {
+        if geometry.get("kind")?.as_str()? == "nurbs" {
+            // The chords cut the curve short. Its poles bound it, and `at` is linear.
+            let (from, to) = range(use_)?;
+            let (_, hull) = super::sketch::spline_part(
+                geometry.get("curve"),
+                from.min(to),
+                from.max(to),
+                super::sketch::SPLINE_CHORD,
+            )?;
+            for point in hull {
+                let value = at(point);
+                low = low.min(value);
+                high = high.max(value);
+            }
+        } else if geometry.get("kind")?.as_str()? == "ellipse" {
             let (center, [ax, ay], [bx, by]) = ellipse_axes(geometry)?;
             let [cx, cy] = center;
             let base = at(center);
@@ -1369,6 +1399,38 @@ pub(super) fn inside(p: P2, polygon: &[P2]) -> bool {
         == 1
 }
 
+/// Whether two straight-sided closed outlines share some area while neither holds the other:
+/// one of them, cut where the other meets it, runs both inside and outside it. Outlines that
+/// only touch, and one within another, do not.
+pub(super) fn areas_overlap(a: &[P2], b: &[P2]) -> bool {
+    let straddles = |a: &[P2], b: &[P2]| {
+        let tolerance = tolerance(b);
+        let (mut within, mut outside) = (false, false);
+        for (p, q) in edges(a) {
+            let mut cuts = vec![0.0, 1.0];
+            cuts.extend(
+                edges(b).filter_map(|(r, s)| Some(intersection(p, q, r, s).ok().flatten()?.0)),
+            );
+            cuts.sort_by(f64::total_cmp);
+            for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
+                if to - from <= EPS {
+                    continue;
+                }
+                let middle = along(p, q, (from + to) / 2.0);
+                if !on_boundary(middle, b, tolerance) {
+                    if inside(middle, b) {
+                        within = true;
+                    } else {
+                        outside = true;
+                    }
+                }
+            }
+        }
+        within && outside
+    };
+    straddles(a, b) || straddles(b, a)
+}
+
 /// A line arrangement is deliberately bounded: intersections and directed edges grow
 /// quadratically. Larger arrangements keep the existing refusal.
 pub(super) const MAX_LINES: usize = 128;
@@ -1376,6 +1438,8 @@ const MAX_SELECTION_DEPTH: usize = 64;
 const MAX_EDGES: usize = 16_384;
 const MAX_POINTS: usize = 2048;
 const EPS: f64 = 1e-8;
+/// The largest distance between two curve ends of one ring, in the sketch's unit (mm).
+const RING_JOIN: f64 = 1e-6;
 
 /// How far from both of its ends, as a share of its length, a line must be met to be crossed
 /// there: nearer, the two only touch.
@@ -1612,6 +1676,96 @@ pub(super) fn restore_rectangles(document: &mut Value) -> Vec<String> {
         names.push(found.name);
     }
     names
+}
+
+/// States the loops of a sketch that states none, where its curves are closed rings of lines,
+/// arcs and circles and one ring lies inside another. A feature that takes the whole sketch then
+/// names its holes, which the selector `all` would fill.
+pub(super) fn state_nested_loops(document: &mut Value) {
+    let Some(model) = document.get_mut("model") else {
+        return;
+    };
+    let found: Vec<(String, Vec<Value>)> = rows(model, "sketches")
+        .filter(|sketch| {
+            sketch
+                .get("profiles")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+        .filter_map(|sketch| {
+            let id = sketch.get("id")?.as_str()?;
+            let entities: Vec<&Value> = rows(model, "sketch_entities")
+                .filter(|entity| {
+                    entity.get("sketch").and_then(Value::as_str) == Some(id)
+                        && entity.get("construction").and_then(Value::as_bool) != Some(true)
+                })
+                .collect();
+            let rings = closed_rings(&entities)?;
+            let wanted: Vec<usize> = (0..rings.len()).collect();
+            nesting(&json!({ "profiles": &rings }), &entities, &wanted)?;
+            Some((id.to_owned(), rings))
+        })
+        .collect();
+    for (id, rings) in found {
+        if let Some(sketch) = row_mut(model, "sketches", &id) {
+            sketch.insert("profiles".to_owned(), Value::Array(rings));
+        }
+    }
+}
+
+/// The closed rings of the curves, or `None` where a curve is of another kind, an end is open, or
+/// more than two curves meet in one point.
+fn closed_rings(entities: &[&Value]) -> Option<Vec<Value>> {
+    let near = |a: P2, b: P2| (a[0] - b[0]).hypot(a[1] - b[1]) <= RING_JOIN;
+    let mut rings = Vec::new();
+    let mut open: BTreeMap<&str, [P2; 2]> = BTreeMap::new();
+    for entity in entities {
+        let geometry = entity.get("geometry")?;
+        let id = entity.get("id")?.as_str()?;
+        match geometry.get("kind")?.as_str()? {
+            "point" | "reference_line" => {}
+            "circle" => rings.push(json!([{"entity": id, "reversed": false}])),
+            "line" => {
+                let start = super::sketch::p2(geometry.get("start"))?;
+                let end = super::sketch::p2(geometry.get("end"))?;
+                open.insert(id, [start, end]);
+            }
+            "arc" => {
+                let [u, v] = super::sketch::p2(geometry.get("center"))?;
+                let radius = number(geometry.get("radius"))?;
+                let at = |angle: f64| [u + radius * angle.cos(), v + radius * angle.sin()];
+                let start = number(geometry.get("start_angle"))?;
+                let end = number(geometry.get("end_angle"))?;
+                open.insert(id, [at(start), at(end)]);
+            }
+            _ => return None,
+        }
+    }
+    while let Some((id, [start, mut at])) = open.pop_first() {
+        let mut ring = vec![json!({"entity": id, "reversed": false})];
+        while !near(at, start) {
+            let joined: Vec<(&str, bool, P2)> = open
+                .iter()
+                .filter_map(|(id, [a, b])| {
+                    if near(*a, at) {
+                        Some((*id, false, *b))
+                    } else if near(*b, at) {
+                        Some((*id, true, *a))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let [(id, reversed, end)] = joined.as_slice() else {
+                return None;
+            };
+            open.remove(id);
+            ring.push(json!({"entity": id, "reversed": reversed}));
+            at = *end;
+        }
+        rings.push(Value::Array(ring));
+    }
+    (2..=MAX_LINES).contains(&rings.len()).then_some(rings)
 }
 
 fn rows<'a>(model: &'a Value, arena: &str) -> impl Iterator<Item = &'a Value> {
@@ -2931,6 +3085,31 @@ pub(super) fn nesting(
 mod tests {
     use serde_json::json;
 
+    #[test]
+    fn a_circle_inside_an_unstated_outline_is_stated_as_its_hole() {
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id": id, "sketch": "s", "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        let mut document = json!({"model": {"sketches": [{"id": "s", "profiles": []}],
+        "sketch_entities": [
+            line("a", [0.0, 0.0], [10.0, 0.0]),
+            line("b", [10.0, 0.0], [10.0, 10.0]),
+            line("c", [10.0, 10.0], [0.0, 10.0]),
+            line("d", [0.0, 0.0], [0.0, 10.0]),
+            {"id": "e", "sketch": "s", "geometry": {"kind": "circle",
+                "center": {"u": 5.0, "v": 5.0}, "radius": 2.0}},
+        ]}});
+        state_nested_loops(&mut document);
+        let rings = document["model"]["sketches"][0]["profiles"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rings.len(), 2);
+        assert_eq!(rings[0], json!([{"entity": "e", "reversed": false}]));
+        assert_eq!(rings[1].as_array().unwrap().len(), 4);
+        assert_eq!(rings[1][3], json!({"entity": "d", "reversed": true}));
+    }
+
     use super::*;
 
     /// The ring of a region's directed boundary uses, as the point pick reads it unpinched.
@@ -3745,5 +3924,38 @@ mod tests {
             };
             assert!((low - expected).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn a_trimmed_spline_bounds_a_region_with_its_used_part_only() {
+        // v = 2u - u² with its top at (1, 1); u is twice the parameter.
+        let hill = json!({"id":"hill","geometry":{"kind":"nurbs","curve":{"degree":2,
+            "periodic":false,"knots":[0.,0.,0.,1.,1.,1.],"poles":{"kind":"polynomial",
+            "points":[{"u":0.,"v":0.},{"u":1.,"v":2.},{"u":2.,"v":0.}]}}}});
+        let level = line("level", [-1.0, 0.75], [3.0, 0.75]);
+        let entities = vec![&hill, &level];
+        for (range, reversed) in [([0.25, 0.75], false), ([0.75, 0.25], true)] {
+            let uses = [
+                json!({"entity":"hill","parameter_range":range,"reversed":reversed}),
+                json!({"entity":"level","parameter_range":[0.375,0.625],"reversed":true}),
+            ];
+            for refined in [false, true] {
+                let (rings, error) =
+                    sampled_trimmed_rings(&[&uses], &entities, refined, &[false]).unwrap();
+                assert!(error < 1e-3);
+                // The cap above the level line: two thirds of its width times its height.
+                assert!((ring_area(&rings[0]) - 1.0 / 6.0).abs() < 1e-3);
+                let point = interior_point(&rings[0], &[], error).unwrap();
+                let top = 2.0 * point[0] - point[0] * point[0];
+                assert!(point[1] > 0.75 && point[1] < top);
+            }
+            let (low, high) = trimmed_bounds(&uses, &entities, |p| p[1]).unwrap();
+            assert!(low <= 0.75 && low > 0.7499 && high >= 1.0 && high < 1.0003);
+        }
+        let outside = [
+            json!({"entity":"hill","parameter_range":[0.25,1.5],"reversed":false}),
+            json!({"entity":"level","parameter_range":[0.375,0.625],"reversed":true}),
+        ];
+        assert!(sampled_trimmed_rings(&[&outside], &entities, false, &[false]).is_none());
     }
 }
