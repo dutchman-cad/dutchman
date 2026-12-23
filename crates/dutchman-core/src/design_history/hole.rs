@@ -287,7 +287,17 @@ pub(super) fn project(
         }
         None => extent(operation.get("extent"), binder)?,
     };
-    if both_sides && extent.as_ref().and_then(kind) == Some("blind") {
+    // A Solid Edge hole of fixed depth to both sides states placed positions at one end and
+    // the whole length from there. Without an entry form it is one hole from that end.
+    let one_length = both_sides
+        && feature.starts_with("solidedge:")
+        && kind(positions) == Some("placed")
+        && bore
+            .get("head")
+            .is_none_or(|head| head.is_null() || kind(head) == Some("plain"));
+    if one_length {
+        row.remove("both_sides");
+    } else if both_sides && extent.as_ref().and_then(kind) == Some("blind") {
         return Err("a hole of fixed depth to both sides of its sketch is not supported yet: the file does not settle how the depth divides between the two sides".to_owned());
     }
     let trimmed = matches!(drill, Drill::Trimmed);
@@ -300,7 +310,10 @@ pub(super) fn project(
     let form = form(bore, &drill, binder)?;
     let mut value = Map::new();
     value.insert("kind".to_owned(), form);
-    if let Some(specification) = specification(operation, binder)? {
+    if let Some(mut specification) = specification(operation, binder)? {
+        if feature.starts_with("solidedge:") {
+            solid_edge_thread(&mut specification, operation);
+        }
         value.insert("specification".to_owned(), specification);
     }
     let mut shape_row = Map::new();
@@ -425,6 +438,25 @@ fn placement_axis(placement: &Value) -> Result<Option<(Value, Value)>, String> {
         .and_then(vector)
         .ok_or("its placement axis direction is not resolved")?;
     Ok(Some((xyz(origin), xyz(direction))))
+}
+
+/// The Solid Edge reader states a thread's stored size name as its standard. The thread depth
+/// of a hole to both sides does not count from the start, so only its loss is stated.
+fn solid_edge_thread(specification: &mut Value, operation: &Value) {
+    let Some(fields) = specification.as_object_mut() else {
+        return;
+    };
+    if let Some(name) = fields.get("standard").cloned() {
+        fields.entry("designation").or_insert(name);
+    }
+    if operation
+        .pointer("/native_options/solidedge:thread-depth")
+        .is_some()
+    {
+        fields
+            .entry("depth")
+            .or_insert_with(|| json!({"kind": "blind"}));
+    }
 }
 
 /// A thread on a cylindrical face as a `cosmetic_thread` row.

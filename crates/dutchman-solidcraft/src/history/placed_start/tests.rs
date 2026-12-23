@@ -124,3 +124,51 @@ fn a_start_on_a_face_is_written_as_the_plain_hole() {
     let (result, _) = settled(Some("feature \"Other\" failed there: no"), &[]);
     assert_eq!(result, Ok(false));
 }
+
+/// Settles the side of a hole at sketch points that drills up from z = 10, on a replay that
+/// leaves the rims at `plain` without `flip` and at `flipped` with it.
+fn side_settled(plain: &[f64], flipped: &[f64]) -> (Result<bool, String>, Value) {
+    let mut history = History {
+        features: vec![
+            json!({"id": 1}),
+            json!({"id": 2, "name": "Bore", "position": [0.0, 0.0, 10.0],
+                "direction": [0.0, 0.0, 1.0], "points": {"sketch": 7, "ids": ["p1"]}}),
+        ],
+        ..History::default()
+    };
+    let result = settle_one(&mut history, 1, 2, &mut |history, after, _| {
+        let flip = history.features[1]["points"].get("flip").is_some();
+        let rims = if flip { flipped } else { plain };
+        Ok(after
+            .iter()
+            .map(|id| {
+                Ok(Replay {
+                    bodies: vec![(
+                        "Body".to_owned(),
+                        if *id == 2 {
+                            rims.iter().map(|z| rim(*z)).collect()
+                        } else {
+                            Vec::new()
+                        },
+                    )],
+                    faces: Vec::new(),
+                })
+            })
+            .collect())
+    });
+    (result, history.features[1].clone())
+}
+
+#[test]
+fn a_hole_at_sketch_points_is_flipped_where_it_drills_against_its_direction() {
+    // A sketch on a face: SolidCraft already drills into the material.
+    let (result, row) = side_settled(&[10.0, 16.0], &[]);
+    assert_eq!(result, Ok(true));
+    assert!(row["points"].get("flip").is_none());
+    // A sketch plane inside the material: it drills down until flipped.
+    let (result, row) = side_settled(&[10.0, 4.0], &[10.0, 16.0]);
+    assert_eq!(result, Ok(true));
+    assert_eq!(row["points"]["flip"], true);
+    let (result, _) = side_settled(&[10.0, 4.0], &[10.0, 4.0]);
+    assert_eq!(result, Err(WRONG_SIDE.to_owned()));
+}

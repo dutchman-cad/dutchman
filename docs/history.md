@@ -1574,6 +1574,13 @@ plain hole there. Without a replay the history stops at the hole. A hole that en
 square to its axis gets the depth to that plane, which then no longer follows the plane; a
 slanted plane keeps the original geometry.
 
+A hole at sketch points starts on its sketch plane, also inside the material, and SolidCraft
+drills it against the sketch normal there. Where a Solid Edge hole drills along the normal and
+no earlier step proves the material side, the replay shows the side and Dutchman flips the hole
+where needed; without a replay the history stops at the hole. A Solid Edge hole of fixed depth
+to both sides without a counterbore or countersink is one hole from the start the reader states,
+with the whole length. A thread on it keeps no stated thread length.
+
 Planar solid cuts with a stated left or right open profile material side use tangent
 extensions and helper boundary lines to close one chain of lines, arcs, and splines. A
 profile with separate lines or chains becomes one cut for each of them: every chain cuts

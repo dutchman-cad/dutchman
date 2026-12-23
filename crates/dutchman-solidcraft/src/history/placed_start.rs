@@ -2,6 +2,10 @@
 //! moves a free start onto the first face along the axis, so each such hole is written
 //! `from_position`. SolidCraft refuses that where the start already lies on a face; there the
 //! plain hole starts at the stated point. Only its replay tells which of the two applies.
+//!
+//! A hole at sketch points starts on its sketch plane, inside the material too, and SolidCraft
+//! drills it against the sketch normal there. Where a Solid Edge hole drills along the normal
+//! and no earlier step proves the material side, its replay tells whether it needs `flip`.
 
 use std::collections::BTreeSet;
 
@@ -9,16 +13,18 @@ use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
 use super::hole_sides::{edges, made, vector, Side};
+use super::sketch::V3;
 use super::{describe, extrude, hole, name, Context, History, Mapping, Replayed};
 
-/// Marks a written hole whose start is still to be settled.
-const PENDING: &str = "_placed_start";
+/// Marks a written hole whose start, or drilled side, is still to be settled.
+pub(super) const PENDING: &str = "_placed_start";
 /// The words of SolidCraft's refusal of `from_position` for a start on a face.
 const ON_A_FACE: &str = "already on a face";
 const NEWER: &str = "a hole that starts away from its sketch needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable";
 const PLACEMENT: &str = "a hole that starts away from its sketch needs stated positions, drilling directions, and target; not supported yet for this placement";
 const BEHIND: &str =
     "its start lies on a face, and from there SolidCraft drills behind it; not supported yet";
+const WRONG_SIDE: &str = "SolidCraft drills it against its stated direction from its sketch plane, and `flip` does not turn it; not supported yet";
 
 /// Whether the hole starts at its stated points, wherever the body's faces are. Only the Solid
 /// Edge reader places a hole that way; other readers' placed positions are entry points.
@@ -166,7 +172,7 @@ pub(super) fn settle(
 /// The holes that no replay settled, with why they cannot stay.
 pub(super) fn unsettled(pending: BTreeSet<u64>) -> impl Iterator<Item = (u64, String)> {
     pending.into_iter().map(|id| {
-        let why = "it starts away from its sketch, and no SolidCraft replay shows whether its start lies on a face";
+        let why = "no SolidCraft replay shows where the hole starts and which side it drills to";
         (id, why.to_owned())
     })
 }
@@ -186,6 +192,12 @@ fn settle_one(
         row.get("name").and_then(Value::as_str).unwrap_or("?")
     );
     let (position, direction) = (vector(row.get("position")), vector(row.get("direction")));
+    if row.get("points").is_some() {
+        let (Some(position), Some(direction)) = (position, direction) else {
+            return Err(WRONG_SIDE.to_owned());
+        };
+        return settle_side(history, at, id, &own, (position, direction), replay);
+    }
     let Some(step) = replay(history, &[id], false)
         .ok()
         .and_then(|mut steps| steps.pop())
@@ -227,6 +239,75 @@ fn settle_one(
         _ => {
             set_from_position(history, at, true);
             Ok(false)
+        }
+    }
+}
+
+/// Settles the side of the hole `id` at sketch points: `flip` where the replay shows it
+/// drilled against its stated direction.
+fn settle_side(
+    history: &mut History,
+    at: usize,
+    id: u64,
+    own: &str,
+    (position, direction): (V3, V3),
+    replay: &mut impl FnMut(&History, &[u64], bool) -> Replayed,
+) -> Result<bool, String> {
+    let Some(before) = at
+        .checked_sub(1)
+        .and_then(|before| history.features.get(before))
+        .and_then(id_of)
+    else {
+        return Err(WRONG_SIDE.to_owned());
+    };
+    // The sides the hole made edges on, against and along its direction.
+    let mut drilled = |history: &History| -> Result<Option<(bool, bool)>, String> {
+        let Ok(mut steps) = replay(history, &[before, id], false) else {
+            return Ok(None);
+        };
+        match (steps.pop(), steps.pop()) {
+            (Some(Ok(after)), Some(Ok(before))) => {
+                let before = edges(&before, position, direction);
+                let after = edges(&after, position, direction);
+                Ok(Some((
+                    made(&before, &after, Side::Against),
+                    made(&before, &after, Side::Along),
+                )))
+            }
+            (Some(Err(why)), _) if why.starts_with(own) => Err(format!(
+                "SolidCraft refused the hole at its sketch points: {why}"
+            )),
+            _ => Ok(None),
+        }
+    };
+    match drilled(history)? {
+        None => return Ok(false),
+        Some((false, _)) => return Ok(true),
+        Some((true, _)) => {}
+    }
+    set_flip(history, at, true);
+    match drilled(history) {
+        Ok(Some((false, true))) => Ok(true),
+        Ok(Some(_)) => Err(WRONG_SIDE.to_owned()),
+        Ok(None) => {
+            set_flip(history, at, false);
+            Ok(false)
+        }
+        Err(why) => Err(why),
+    }
+}
+
+fn set_flip(history: &mut History, at: usize, flip: bool) {
+    let points = history
+        .features
+        .get_mut(at)
+        .and_then(|row| row.get_mut("points"))
+        .and_then(Value::as_object_mut);
+    if let Some(fields) = points {
+        if flip {
+            fields.insert("flip".to_owned(), Value::Bool(true));
+        } else {
+            fields.remove("flip");
         }
     }
 }

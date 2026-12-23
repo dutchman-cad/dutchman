@@ -1735,3 +1735,40 @@ fn a_hole_to_a_plane_square_to_its_axis_takes_the_distance_from_each_start() {
     }));
     assert!(why.contains("aslant"), "{why}");
 }
+
+#[test]
+fn a_solid_edge_hole_of_fixed_depth_to_both_sides_runs_from_its_placed_start() {
+    let mut operation = hole_side(json!({"kind": "text", "value": lit(json!("both"))}));
+    let value = &mut operation["value"];
+    value["positions"] = json!({"kind": "placed", "value": [
+        {"inputs": [], "after": [], "resolved_in": {}, "resolved": xyz([5.0, 5.0, 8.0])}]});
+    value["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))});
+    value["thread"] = json!({"standard": {"standard": "M5"}});
+    value["native_options"]["solidedge:thread-depth"] =
+        json!({"kind": "length", "value": lit(json!(2.0))});
+    let mut feature_row = feature(2, "Hole", operation);
+    feature_row["id"] = json!("solidedge:model:feature#2");
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature_row,
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    super::super::project(&ir, &mut Report::default());
+    let model = crate::ir_wire::to_value(&ir).unwrap();
+    let row = model["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "solidedge:model:feature#2")
+        .unwrap()["definition"]["value"]["value"]
+        .clone();
+    assert!(row.get("both_sides").is_none());
+    assert_eq!(row["extent"], json!({"kind": "blind", "length": 6.0}));
+    assert_eq!(row["placements"][0]["position"], xyz([5.0, 5.0, 8.0]));
+    let specification = &row["shape"]["construction"]["value"]["specification"];
+    assert_eq!(specification["designation"], "M5");
+    assert_eq!(specification["depth"], json!({"kind": "blind"}));
+}

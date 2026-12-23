@@ -38,6 +38,12 @@ pub(crate) fn map(
     let normalized = datum_start(definition, ctx)?;
     let definition = &normalized;
     let (position, direction, points) = placement(feature, definition, ctx)?;
+    // A hole to both sides settles the sides of its pair itself.
+    let side_unproven = definition.get("both_sides").is_none()
+        && side_unproven(feature, points.as_ref(), direction, ctx);
+    if side_unproven && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("a hole drilled along its sketch normal, with no proven material side, needs SolidCraft 0.60 or newer".to_owned());
+    }
     let infers_body = definition.get("infer_target_body").and_then(Value::as_bool) == Some(true);
     if infers_body {
         ctx.blends.push(super::face_profile::inferred_hole_body(
@@ -320,6 +326,9 @@ pub(crate) fn map(
     }
     if let (Some(targets), Some(fields)) = (targets, out.as_object_mut()) {
         fields.insert("targets".to_owned(), json!(targets));
+    }
+    if let (true, Some(fields)) = (side_unproven, out.as_object_mut()) {
+        fields.insert(super::placed_start::PENDING.to_owned(), json!(true));
     }
     let plain = (first_faces.len() > 1).then(|| (out.clone(), tapped.clone()));
     let end = HoleEnd { wall, depth, to };
@@ -1384,6 +1393,27 @@ fn sketch_locations(
         }
     }
     Ok((position, direction, Some(points), worlds))
+}
+
+/// Whether a Solid Edge hole at sketch points drills along the sketch normal where no earlier
+/// step proves the material there. A sketch plane inside the material has SolidCraft drill the
+/// other way, so replay has to settle the side.
+fn side_unproven(feature: &Value, points: Option<&Value>, direction: V3, ctx: &Context) -> bool {
+    let solid_edge = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("solidedge:"));
+    let Some(points) = points.filter(|points| solid_edge && points.get("flip").is_none()) else {
+        return false;
+    };
+    let sketch = points.get("sketch").and_then(Value::as_u64);
+    // A helper sketch is not among these, and its side is chosen where it is written.
+    ctx.sketches
+        .values()
+        .find(|known| Some(known.feature) == sketch)
+        .is_some_and(|sketch| {
+            dot(direction, sketch.normal) > 0.0 && material_side(feature, sketch, ctx).is_none()
+        })
 }
 
 /// The way from `sketch`'s plane into the material, when the hole's sketch lies on or beyond
@@ -2966,6 +2996,44 @@ mod tests {
             &mut ctx,
             &mut Report::default(),
         )
+    }
+
+    #[test]
+    fn a_solid_edge_hole_up_from_an_unproven_sketch_plane_waits_for_replay() {
+        let written = |id: &str, z: f64| {
+            let model = json!({});
+            let mut ctx = Context::testing(&model);
+            ctx.sketches.insert("s".to_owned(), sketch());
+            let definition = hole(json!({"direction": {"x": 0.0, "y": 0.0, "z": z},
+                "extent": {"kind": "blind", "length": 6.0}}));
+            map(
+                &json!({"id": id, "name": "Hole"}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap()
+        };
+        let mark = super::super::placed_start::PENDING;
+        assert_eq!(written("solidedge:model:feature#1", 1.0)[mark], true);
+        // Against the normal is the way SolidCraft drills from a plane inside the material.
+        assert!(written("solidedge:model:feature#1", -1.0)
+            .get(mark)
+            .is_none());
+        assert!(written("creo:model:feature#1", 1.0).get(mark).is_none());
+    }
+
+    #[test]
+    fn a_thread_on_a_plain_hole_keeps_the_tap_drill_as_its_bore() {
+        let definition = hole(
+            json!({"shape": {"diameter": 5.0, "construction": {"kind": "form",
+            "value": {"kind": {"kind": "simple"},
+                "specification": {"kind": "threaded", "designation": "M6"}}}}}),
+        );
+        let out = mapped(&definition).unwrap();
+        assert_eq!(out["diameter"], "5 mm");
+        assert_eq!(out["thread"], "M6x1");
+        assert_eq!(out["hole"], json!({"type": "simple"}));
     }
 
     /// A new body extruded 10 mm (or `length`) from the whole sketch `s`.
