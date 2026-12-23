@@ -1519,6 +1519,13 @@ impl Rows {
                     .pointer("/value/unread_source_settings_count")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                let read_sheet_options: Vec<String> = definition
+                    .pointer("/value/read_sheet_options")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|key| key.as_str().map(str::to_owned))
+                    .collect();
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
@@ -1526,6 +1533,13 @@ impl Rows {
                         .get("native_options")
                         .and_then(Value::as_object)
                         .filter(|options| !options.is_empty());
+                    let unread: Vec<String> = options
+                        .into_iter()
+                        .flat_map(|options| options.keys())
+                        .filter(|key| !read_sheet_options.contains(key))
+                        .cloned()
+                        .collect();
+                    let all_read = options.is_some() && unread.is_empty();
                     if label == "datum" {
                         if let Some(options) = options {
                             report.push_coded(
@@ -1538,9 +1552,10 @@ impl Rows {
                                 ),
                             );
                         }
-                    } else if (matches!(label, "helical_sweep" | "loft") && options.is_some())
-                        || (unread_sheet_options
-                            && (options.is_some() || unread_source_settings_count == 0))
+                    } else if !all_read
+                        && ((matches!(label, "helical_sweep" | "loft") && options.is_some())
+                            || (unread_sheet_options
+                                && (options.is_some() || unread_source_settings_count == 0)))
                     {
                         let family = match label {
                             "helical_sweep" => "helix",
@@ -1548,7 +1563,7 @@ impl Rows {
                             _ => "sheet-metal native",
                         };
                         let keys = options
-                            .map(|options| options.keys().cloned().collect::<Vec<_>>().join(", "))
+                            .map(|_| unread.join(", "))
                             .unwrap_or_else(|| "sheet-metal rule options".to_owned());
                         report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; rebuilt geometry must match the original"));
                     }

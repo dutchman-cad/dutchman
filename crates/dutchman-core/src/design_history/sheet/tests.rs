@@ -579,3 +579,80 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     .unwrap_err()
     .contains("thickness conflicts"));
 }
+
+/// A wall as the FreeCAD reader states it.
+fn freecad_wall(edit: impl FnOnce(&mut Value)) -> Result<Value, String> {
+    let literal = |value: f64| json!({"kind":"literal","value":value});
+    let mut value = sheet(
+        "flange",
+        json!({"edges":selection(json!({"kind":"edge","value":"test:geometry:edge#e"})),
+        "height":{"kind":"distance","value":literal(20.0)},
+        "angle":literal(1.5),"width":{"kind":"full"},
+        "bend":{"radius":literal(1.0),"radius_side":"inside","relief":{
+            "shape":{"kind":"native","value":"fcstd:Rectangle"},
+            "width":literal(0.8),"depth":literal(1.0)}},
+        "height_datum":"inner_sharp","position":"at_edge"}),
+    );
+    value["native_options"] = json!({"fcstd:kfactor":{"kind":"real","value":literal(0.44)}});
+    edit(&mut value);
+    // Exercise the pinned wire type as well as the projection.
+    let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+        serde_json::from_value(value.clone()).unwrap();
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["test:geometry:edge#e"]}));
+    project(
+        &value,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .map(|(row, _)| row["value"].clone())
+}
+
+#[test]
+fn freecad_walls_keep_their_position_gaps_relief_and_k_factor() {
+    let row = freecad_wall(|_| {}).unwrap();
+    assert_eq!(row["height_datum"], "inner_faces");
+    assert_eq!(row["bend_position"], "at_edge");
+    assert_eq!(row["width"]["kind"], "full_edge");
+    assert_eq!(
+        row["relief"],
+        json!({"shape":"rectangle","width":0.8,"depth":1.0})
+    );
+    assert_eq!(row["neutral_factor"], 0.44);
+    assert_eq!(row["read_sheet_options"], json!(["fcstd:kfactor"]));
+    assert!(row.get("thickness").is_none() && row.get("miter_gap").is_none());
+
+    let row = freecad_wall(|wall| {
+        wall["kind"]["value"]["width"] = json!({"kind":"from_ends","value":{
+            "first":{"kind":"literal","value":30.0},"second":{"kind":"literal","value":20.0}}});
+        wall["native_options"]["fcstd:AutoMiter"] =
+            json!({"kind":"bool","value":{"kind":"literal","value":true}});
+        wall["native_options"]["fcstd:minGap"] =
+            json!({"kind":"length","value":{"kind":"literal","value":0.5}});
+    })
+    .unwrap();
+    assert_eq!(
+        row["width"],
+        json!({"kind":"from_ends","start":30.0,"end":20.0})
+    );
+    assert_eq!(row["miter_gap"], 0.5);
+}
+
+#[test]
+fn unknown_reliefs_and_one_sided_gaps_are_refused_by_name() {
+    assert!(freecad_wall(|wall| {
+        wall["kind"]["value"]["bend"]["relief"]["shape"] = json!({"kind":"obround"});
+    })
+    .unwrap_err()
+    .contains("bend relief shape"));
+    assert!(freecad_wall(|wall| {
+        wall["kind"]["value"]["width"] = json!({"kind":"from_ends","value":{
+            "first":{"kind":"literal","value":30.0}}});
+    })
+    .unwrap_err()
+    .contains("no distance from an end"));
+}
