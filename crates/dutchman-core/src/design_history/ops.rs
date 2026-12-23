@@ -2709,10 +2709,15 @@ pub(super) fn extrude(
         } else {
             span
         };
-        let (mut extent, against) = extent::extrude_selected(span, binder, |selection| {
-            extent::datum_plane(selection, plan)
-                .unwrap_or_else(|| extent::faces(Some(selection), feature, plan))
-        })?;
+        let (mut extent, against) = extent::extrude_between(
+            span,
+            binder,
+            |selection| {
+                extent::datum_plane(selection, plan)
+                    .unwrap_or_else(|| extent::faces(Some(selection), feature, plan))
+            },
+            |selection| extent::extended_plane(selection, feature, plan),
+        )?;
         extent::mark_unsettled_offsets(operation, &mut extent, binder)?;
         row.insert("extent".to_owned(), extent);
         if against {

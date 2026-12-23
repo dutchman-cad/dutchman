@@ -886,3 +886,90 @@ fn a_whole_sketch_of_crossing_outlines_stays_editable_and_a_bow_tie_does_not() {
     let bow_tie = [[0.0, 0.0], [0.01, 0.01], [0.0, 0.01], [0.01, 0.0]];
     assert_eq!(extruded_profile(&with_outlines(&[&bow_tie])), None);
 }
+
+/// A plate, then an extrude that ends on the flat face `top` of a round disc. The disc's rims are
+/// whole circles, which the bundle stores without end vertices.
+fn to_round_face(surface: &Value) -> Vec<u8> {
+    let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    let rim = |id: &str, z: f64| {
+        json!({"id": id, "vertices": [],
+            "curve": {"type": "CIRCLE", "origin": at(0.0, 0.0, z), "radius": 0.007,
+                "normal": at(0.0, 0.0, 1.0)},
+            "geometry": {"startPoint": at(0.007, 0.0, z), "endPoint": at(0.007, 0.0, z),
+                "midPoint": at(-0.007, 0.0, z), "arcSweep": std::f64::consts::TAU}})
+    };
+    let face = |id: &str, surface: Value, rims: &[&str]| {
+        let loops: Vec<Value> = rims
+            .iter()
+            .map(|rim| {
+                json!({"isOuter": rims.len() == 1,
+                    "coedges": [{"edgeId": rim, "orientation": true}]})
+            })
+            .collect();
+        json!({"id": id, "orientation": true, "surface": surface, "loops": loops})
+    };
+    let flat =
+        |z: f64| json!({"type": "PLANE", "origin": at(0.0, 0.0, z), "normal": at(0.0, 0.0, 1.0)});
+    let round = json!({"type": "CYLINDER", "origin": at(0.0, 0.0, 0.0),
+        "axis": at(0.0, 0.0, 1.0), "radius": 0.007});
+    changed(&fixture("plate-fillet"), |path, value| {
+        if path.ends_with("features.json") {
+            value["features"][2] = json!({"btType": "BTMFeature-134", "featureType": "extrude",
+                "featureId": "toFace", "name": "To face", "parameters": [
+                {"parameterId": "bodyType", "value": "SOLID"},
+                {"parameterId": "operationType", "value": "NEW"},
+                {"parameterId": "entities", "queries": [
+                    {"btType": "BTMIndividualSketchRegionQuery-140", "featureId": "Base sketch"}]},
+                {"parameterId": "endBound", "value": "UP_TO_SURFACE"},
+                {"parameterId": "endBoundEntityFace", "queries": [
+                    {"btType": "BTMIndividualQuery-138", "deterministicIds": ["top"]}]}
+            ]});
+        }
+        if path.ends_with("bodydetails/2.json") {
+            let body = &mut value["bodies"][0];
+            body["edges"] = json!([rim("low", 0.0), rim("high", 0.013)]);
+            body["faces"] = json!([
+                face("bottom", flat(0.0), &["low"]),
+                face("top", surface.clone(), &["high"]),
+                face("side", round.clone(), &["low", "high"])
+            ]);
+        }
+    })
+}
+
+#[test]
+fn an_extrude_ends_on_a_flat_face_whose_rim_is_a_whole_circle() {
+    let run = |surface: &Value| {
+        let mut report = Report::default();
+        let model = dutchman_core::read_onshape_codec(
+            std::path::Path::new("synthetic.onshape-bundle"),
+            &to_round_face(surface),
+            &mut report,
+        )
+        .unwrap();
+        let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let row = wire["model"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"].as_str().unwrap().ends_with("#toFace"))
+            .unwrap()
+            .clone();
+        (row, format!("{:?}", report.losses()))
+    };
+    let at = |z: f64| json!({"x": 0.0, "y": 0.0, "z": z});
+    let (row, losses) = run(&json!({"type": "PLANE", "origin": at(0.013), "normal": at(1.0)}));
+    let end = &row["definition"]["value"]["value"]["extent"]["side"]["termination"];
+    assert_eq!(end["kind"], "to_plane", "{losses}");
+    assert_eq!(end["plane"]["origin"], at(13.0));
+    // The same end on a curved face has no plane to stop at.
+    let (row, losses) = run(
+        &json!({"type": "CYLINDER", "origin": at(0.0), "axis": at(1.0),
+        "radius": 0.007}),
+    );
+    assert_eq!(row["definition"]["value"]["kind"], "native");
+    assert!(
+        losses.contains("extended to a curved (cylinder) surface"),
+        "{losses}"
+    );
+}
