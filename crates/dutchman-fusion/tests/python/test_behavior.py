@@ -167,22 +167,22 @@ class Kept(Run):
     PARAMETERS = [parameter('R', '2 mm', value=2.0), parameter('S', 'R * 2', value=4.0)]
 
     def test_a_user_parameter_read_differently(self):
-        self.world.misread['R * 2'] = 9.0
+        self.world.misread['R_ * 2'] = 9.0
         result = self.built([], parameters=self.PARAMETERS)
         added = {a[0]: a[1] for a in self.design.userParameters.added}
-        self.assertEqual(added['R'], '2 mm')
+        self.assertEqual(added['R_'], '2 mm')
         self.assertEqual(result['kept_as_numbers'], 1)
         values = [p.expression for p in self.world.made_parameters]
         self.assertIn('4 mm', values)
 
     def test_a_feature_input_read_differently(self):
-        self.world.misread['R * 3'] = 9.0
+        self.world.misread['R_ * 3'] = 9.0
         result = self.built(self.rows(), parameters=self.PARAMETERS[:1])
         self.assertEqual(self.extent()[1].value[0].text, '6 mm')
         self.assertEqual(result['kept_as_numbers'], 1)
 
     def test_a_dimension_fusion_rejects(self):
-        self.world.rejected_expressions.add('R')
+        self.world.rejected_expressions.add('R_')
         result = self.built(self.rows(), parameters=self.PARAMETERS[:1])
         self.assertEqual(self.world.named('dimension')[0][0].parameter.expression, '2 mm')
         self.assertGreaterEqual(result['kept_as_numbers'], 1)

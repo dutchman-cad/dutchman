@@ -97,9 +97,9 @@ class Parameters(Run):
             parameter('a.b', 'hypot(wall_t, 4 mm)'),
         ])
         added = self.design.userParameters.added
-        self.assertEqual([a[0] for a in added], ['wall_t', 'p_d1', 'p_mm', 'a_b'])
+        self.assertEqual([a[0] for a in added], ['wall_t', 'p_d1', 'mm_', 'a_b'])
         self.assertEqual(added[1][1], 'wall_t * 2 + 1 mm')
-        self.assertEqual(added[2], ('p_mm', '3', ''))
+        self.assertEqual(added[2], ('mm_', '3', ''))
         # Fusion has no hypot, so the value is written.
         self.assertTrue(added[3][1].endswith(' mm'))
         self.assertAlmostEqual(float(added[3][1].split()[0]), 20 ** 0.5)
@@ -124,7 +124,7 @@ class Sketches(Run):
             {'id': 'k1', 'type': 'radius', 'c': 0, 'value': 2, 'param': 'R'}])],
             parameters=[parameter('R', '2 mm', value=2.0)])
         self.assertEqual(self.world.named('addByCenterRadius'), [(0.2,)])
-        self.assertEqual(self.world.named('dimension')[0][0].parameter.expression, 'R')
+        self.assertEqual(self.world.named('dimension')[0][0].parameter.expression, 'R_')
 
     def test_a_refused_constraint_is_counted_and_the_sketch_kept(self):
         self.world.refuse.add('addHorizontal')
@@ -205,7 +205,7 @@ class Extrudes(Run):
                    parameters=[parameter('H', '10 mm', value=10.0)])
         name, distance, direction, taper = self.extent()
         self.assertEqual((name, direction, taper), ('setOneSideExtent', 'positive', '0 deg'))
-        self.assertEqual(distance.value[0].text, 'H / 2')
+        self.assertEqual(distance.value[0].text, 'H_ / 2')
 
     def test_a_negative_distance_turns_round(self):
         self.built(self.rows({'distance': '-5 mm', 'direction': 'positive'}))

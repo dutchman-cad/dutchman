@@ -44,6 +44,7 @@ class World:
         self.flip_xz = False  # an XZ plane whose second axis points the other way
         self.rejected_expressions = set()
         self.made_parameters = []  # user parameters, in order
+        self.refused_names = {'H', 'R', 'T', 'W', 'A', 'mm', 'in', 'PI', 'deg', 'Gauss'}
         self.empty_import = False  # an import that reports success and adds nothing
         self.stuck = False  # nothing can be deleted
         # What a thin wall on each of Fusion's two sides holds. Which is inside is not known,
@@ -767,8 +768,14 @@ class FarEvaluator(Strict):
         return False, None
 
 
+def spot(at, number):
+    """A face's centroid (cm): a little off `at`, so that no turn or shift leaves it there."""
+    return Point3D.create(at[0] + 0.17, at[1] + 0.09, at[2] + 0.03 * (number + 1))
+
+
 def far_face(owner, number):
-    return Face(evaluator=FarEvaluator(),
+    return Face(centroid=spot(owner.com, number + 1), area=2.0 + number,
+                evaluator=FarEvaluator(),
                 entityToken='%s other face %d' % (owner.entityToken, number), edges=[])
 
 
@@ -794,11 +801,13 @@ class Cylinder(Strict):
 
 
 class Face(Strict):
-    _fields = ('evaluator', 'entityToken', 'geometry', 'pointOnFace', 'edges')
+    _fields = ('evaluator', 'entityToken', 'geometry', 'pointOnFace', 'edges', 'centroid',
+               'area')
 
 
 def face_of(owner, normal):
-    return Face(evaluator=SurfaceEvaluator(normal=normal),
+    return Face(centroid=spot(owner.com, 0), area=1.0,
+                evaluator=SurfaceEvaluator(normal=normal),
                 entityToken='%s face %s' % (owner.entityToken, normal),
                 geometry=Cylinder(surfaceType='cylinder', origin=Point3D.create(),
                                   axis=Vector3D.create(0, 0, 1)),
@@ -839,8 +848,24 @@ def edge_of(owner):
     return edge
 
 
+class FaceVector:
+    """Fusion's BRepFaceVector: it can be sized and iterated, and it has no count."""
+
+    def __init__(self, faces):
+        self._faces = list(faces)
+
+    def __len__(self):
+        return len(self._faces)
+
+    def __iter__(self):
+        return iter(self._faces)
+
+    def __getitem__(self, index):
+        return self._faces[index]
+
+
 class Element(Strict):
-    _fields = ('transform', 'isSuppressed')
+    _fields = ('transform', 'isSuppressed', 'faces')
 
 
 class Feature(Deletable):
@@ -1104,7 +1129,10 @@ class Features(Strict):
     def _feature(self, bodies=()):
         """A new timeline feature that owns `bodies`; deleting it removes them."""
         root = self.design.rootComponent
-        made = Feature(healthState=0, bodies=Bodies(bodies))
+        number = len(self.design.timeline.entries)
+        own = Face(centroid=spot((1.5, 0.7, 0.0), number), area=1.0, entityToken=WORLD.token(),
+                   edges=[], evaluator=FarEvaluator())
+        made = Feature(healthState=0, bodies=Bodies(bodies), faces=Faces([own]))
         root.bRepBodies.extend(made.bodies)
         self.design.timeline.add(made)
 
@@ -1398,12 +1426,24 @@ class PatternFeatures(Features):
     def add(self, spec):
         made = super().add(spec)
         transforms = self.transforms(spec)
-        made.patternElements = [Element(transform=t, isSuppressed=False) for t in transforms]
+        source = [face for entity in spec.entities.items for face in entity.faces]
+
+        def element(index, motion):
+            faces = [Face(centroid=Point3D.create(*motion((f.centroid.x, f.centroid.y,
+                                                           f.centroid.z))), area=f.area)
+                     for f in source]
+            return Element(transform=self.stated(spec, index), isSuppressed=False,
+                           faces=FaceVector(faces))
+        made.patternElements = [element(i, t) for i, t in enumerate(transforms)]
         seeds = [e for e in spec.entities.items if isinstance(e, Body)]
         copies = [body(t(seed.com)) for seed in seeds for t in transforms[1:]]
         self.design.rootComponent.bRepBodies.extend(copies)
         made.bodies.extend(copies)
         return made
+
+    def stated(self, spec, index):
+        """PatternElement.transform, which does not say where the copy stands."""
+        return moved_by((0, 0, 0))
 
 
 class RectangularFeatures(PatternFeatures):
@@ -1435,6 +1475,11 @@ class RectangularFeatures(PatternFeatures):
 class CircularFeatures(PatternFeatures):
     def createInput(self, entities, axis):
         return self._made(CircularInput, entities=entities, axis=axis)
+
+    def stated(self, spec, index):
+        # The turns a real Fusion stated for four copies standing at 0, 90, 180, and 270.
+        turns = (0, math.pi, -math.pi / 2, 2 * math.pi)
+        return turned(*axis_of(spec.axis), turns[index % 4])
 
     def transforms(self, spec):
         origin, direction = axis_of(spec.axis)
@@ -1614,6 +1659,9 @@ class UserParameters(Strict):
 
     def add(self, name, value, units, comment):
         WORLD.log('userParameters.add', name, value.text, units)
+        # Units and constants, as a real Fusion refused them.
+        if name in WORLD.refused_names:
+            raise RuntimeError('3 : param name is not valid')
         self.added.append((name, value.text, units))
         WORLD.made_parameters.append(Parameter(expression=value.text))
         return WORLD.made_parameters[-1]

@@ -2,7 +2,8 @@
 # Dutchman rebuild script for Autodesk Fusion. Run it from Utilities > Scripts and Add-Ins.
 # It builds the part step by step in a new design. A step it cannot build is replaced by the
 # finished shape, which is embedded below, and named in the closing message.
-# Only the public scripting API is used. Calls marked "unverified" have not been run on Fusion.
+# Only the public scripting API is used. Measuring, the result file, and the plain forms of the
+# common steps were run on Fusion 2707.1.38. Calls marked "unverified" have not been run.
 import json
 import math
 import os
@@ -602,14 +603,28 @@ def close(a, b):
     return abs(a - b) <= 1e-9 * max(abs(a), abs(b), 1.0)
 
 
+# Names Fusion refused as "param name is not valid".
+FUSION_REFUSED = frozenset(('A', 'H', 'R', 'T', 'W', 'mm', 'in', 'PI', 'deg', 'Gauss'))
+
+
+def free_name(name, used):
+    """`name` with as many underscores after it as it takes to be new."""
+    while name in used:
+        name += '_'
+    return name
+
+
 def safe_name(name, used):
     """A parameter name Fusion accepts, not yet in `used`."""
     text = re.sub(r'[^A-Za-z0-9_]', '_', str(name))[:100]
     reserved = (set(FUNCTION_NAMES) | set(UNITS) | set(CONSTANTS) | set(FUSION_UNITS.values())
                 | {'e', 'E'})
     # dN names are the ones Fusion gives its own model parameters.
-    if not re.match(r'[A-Za-z]', text) or text in reserved or re.match(r'd\d+$', text):
+    if not re.match(r'[A-Za-z]', text) or re.match(r'd\d+$', text):
         text = 'p_' + text
+    # Units and constants, which Fusion refuses as names.
+    elif text in reserved or text in FUSION_REFUSED:
+        text += '_'
     candidate, number = text, 1
     while candidate in used:
         number += 1
@@ -753,6 +768,7 @@ class Ctx:
         self.lines = {}  # construction feature id -> (origin, direction)
         self.parameters = {}  # source name -> saved parameter
         self.renames = {}  # source name -> Fusion name
+        self.parameter_names = set()  # every Fusion name a parameter has or is to have
         self.values = {}
         self.planes = {}
         self.dropped = 0
@@ -834,7 +850,6 @@ class Ctx:
             return text
         expected = internal(self.number(expr, unit_name), unit_name)
         try:
-            # unverified: UnitsManager.evaluateExpression with parameter names
             read = self.design.unitsManager.evaluateExpression(text, unit_name)
         except RuntimeError:
             read = None
@@ -855,7 +870,7 @@ class Ctx:
             self.notes.append('expression kept as a number: Fusion read "%s" differently' % literal)
 
     def parameter_count(self):
-        return self.root.modelParameters.count  # unverified: Component.modelParameters
+        return self.root.modelParameters.count
 
     def verify_parameters(self, start):
         """Check the model parameters a step created against what its expressions mean."""
@@ -872,8 +887,10 @@ class Ctx:
             return
         for parameter in parameters:
             self.parameters[parameter['name']] = parameter
-        used = set()
-        names = {name: safe_name(name, used) for name in self.parameters}
+        used = self.parameter_names = set()
+        # Names that can stay are taken first, so that no renamed parameter takes one of them.
+        order = sorted(self.parameters, key=lambda name: safe_name(name, set()) != name)
+        names = {name: safe_name(name, used) for name in order}
 
         def needs(name):
             try:
@@ -917,22 +934,31 @@ class Ctx:
             text = found.text
         except Unsupported:
             text = None
-        for attempt in (text, literal):
-            if attempt is None:
-                continue
-            try:
-                made = self.design.userParameters.add(
-                    fusion_name, self.adsk.core.ValueInput.createByString(attempt), word, '')
-            except RuntimeError:
-                made = None
-            if made:
-                self.renames[name] = fusion_name
-                if attempt != text and str(expr).strip():
-                    self.kept_as_number(expr)
-                else:
-                    self.verify(made, expected, literal)  # unverified: Parameter.value
-                return
-        self.notes.append('parameter %s was not created' % name)
+        refusal = ''
+        # Fusion can refuse a name for reasons of its own, so one more name is tried.
+        for retry in (False, True):
+            candidate = free_name(fusion_name + '_', self.parameter_names) if retry \
+                else fusion_name
+            for attempt in (text, literal):
+                if attempt is None:
+                    continue
+                try:
+                    made = self.design.userParameters.add(
+                        candidate, self.adsk.core.ValueInput.createByString(attempt), word, '')
+                except RuntimeError as error:
+                    made, refusal = None, ': %s' % error
+                if made:
+                    self.parameter_names.add(candidate)
+                    self.renames[name] = candidate
+                    if candidate != name:
+                        self.notes.append('the parameter "%s" is named "%s" in Fusion'
+                                          % (name, candidate))
+                    if attempt != text and str(expr).strip():
+                        self.kept_as_number(expr)
+                    else:
+                        self.verify(made, expected, literal)
+                    return
+        self.notes.append('parameter %s was not created%s' % (name, refusal))
 
     # geometry
 
@@ -1571,7 +1597,7 @@ def drive(ctx, info, dimension, constraint, magnitude, unit_name):
         ctx.kept_as_number(text)
         parameter.expression = literal
         return dimension
-    ctx.verify(parameter, expected, literal)  # unverified: Parameter.value
+    ctx.verify(parameter, expected, literal)
     return dimension
 
 
@@ -1669,7 +1695,7 @@ def profile_loops(info, profile):
     loops = []
     for loop in profile.profileLoops:
         ids = [info.curve_id(curve.sketchEntity) for curve in loop.profileCurves]
-        loops.append((loop.isOuter, ids))  # unverified: ProfileLoop.isOuter
+        loops.append((loop.isOuter, ids))
     return loops
 
 
@@ -2422,7 +2448,7 @@ def step_combine(ctx, row):
     target = ctx.body(row['target'])
     tools = [ctx.body(name) for name in row['tools']]
     features = ctx.root.features.combineFeatures
-    spec = features.createInput(target, ctx.collection(tools))  # unverified: combineFeatures
+    spec = features.createInput(target, ctx.collection(tools))
     spec.operation = ctx.operation(row)
     spec.isKeepToolBodies = bool(row.get('keep_tools'))
     return features.add(spec)
@@ -2520,7 +2546,7 @@ HANDLERS['construction_axis'] = step_construction_axis
 
 def all_bodies(root):
     bodies = list(root.bRepBodies)
-    for occurrence in root.allOccurrences:  # unverified: allOccurrences
+    for occurrence in root.allOccurrences:
         bodies.extend(occurrence.bRepBodies)
     return bodies
 
@@ -2536,11 +2562,10 @@ def measure(adsk_module, bodies):
         properties = body.getPhysicalProperties(accuracy)
         volume += properties.volume * 1000
         area += properties.area * 100
-        # unverified: PhysicalProperties.centerOfMass
         center = scale(vector_list(properties.centerOfMass), 10)
         moment = add(moment, scale(center, properties.volume * 1000))
         count += 1
-        faces += body.faces.count  # unverified: BRepFaces.count
+        faces += body.faces.count
         box = body.preciseBoundingBox
         a = scale(vector_list(box.minPoint), 10)
         b = scale(vector_list(box.maxPoint), 10)

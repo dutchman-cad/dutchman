@@ -667,7 +667,6 @@ def step_hole(ctx, row):
         ok, outward = face.evaluator.getNormalAtPoint(ctx.point(position))
         if not ok or _more_dot(_more_dir(outward), direction) > -0.9999:
             raise Unsupported('a hole that is not square into its face is not supported yet')
-        # setPositionByPoint is unverified.
         _more_ok(inp.setPositionByPoint(face, ctx.point(position)))
     depth, to = row.get('depth'), row.get('to')
     if to is not None and depth is not None:
@@ -728,32 +727,68 @@ def _more_turn(point, origin, axis, angle):
 _MORE_PROBES = ((0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (0.0, 10.0, 0.0))
 
 
-def _more_images(ctx, element):
-    images = []
-    for probe in _MORE_PROBES:
-        point = ctx.point(list(probe))
-        # PatternElement.transform is unverified.
-        point.transformBy(element.transform)
-        images.append(_more_mm(point))
-    return images
+def _more_faces(faces):
+    """The centroid (mm) and area of each face. Fusion's face vectors have no count."""
+    return [(_more_mm(face.centroid), face.area) for face in faces]  # unverified
 
 
-def _more_match(ctx, feature, expected):
-    """Pair each expected slot with the pattern element at its place, or None."""
-    # The elements include the original (unverified).
-    elements = list(feature.patternElements)
-    if len(elements) != len(expected):
-        return None
-    images = [_more_images(ctx, element) for element in elements]
-    matched = {}
-    for slot, wanted in expected.items():
-        for element, got in zip(elements, images):
-            if element not in matched.values() and all(map(_more_close, got, wanted)):
-                matched[slot] = element
+def _more_source_faces(ctx, row):
+    """The faces of what a pattern repeats. Read before the pattern is made."""
+    return [face for entity in _more_entities(ctx, row) for face in _more_faces(entity.faces)]
+
+
+def _more_fits(faces, wanted):
+    """Whether every face in `faces` is its own one of the `wanted` faces."""
+    left = list(wanted)
+    for at, area in faces:
+        for index, (center, size) in enumerate(left):
+            if _more_close(at, center) and abs(size - area) <= 1e-6 * max(size, 1.0):
+                del left[index]
                 break
         else:
-            return None
-    return matched
+            return False
+    return bool(faces)
+
+
+def _more_slots(faces, moved):
+    return [slot for slot, wanted in moved.items() if _more_fits(faces, wanted)]
+
+
+def _more_place(ctx, feature, source, expected, suppress, doubted, known):
+    """See where the copies stand and suppress the slots in `suppress`.
+
+    False when that had to be told from the geometry and could not. PatternElement.transform
+    does not say where a copy stands, so only faces are compared. patternElements must not be
+    read while the timeline marker stands before the pattern: Fusion ends at once. This script
+    never moves the marker."""
+    if not suppress and not doubted:
+        return True  # the measurements of the finished part decide
+    moved = {}
+    for slot, images in expected.items():
+        motion = _more_rigid(images)
+        moved[slot] = [(motion(at), area) for at, area in source]
+    copies = set(expected) - {min(expected)}  # the first slot is the original
+    elements = list(feature.patternElements)
+    if len(elements) != len(expected):
+        return False
+    claims = {}
+    for element in elements:
+        slots = _more_slots(_more_faces(element.faces), moved)
+        if len(slots) == 1:
+            claims.setdefault(slots[0], []).append(element)
+    paired = {slot: found[0] for slot, found in claims.items() if len(found) == 1}
+    if doubted and not copies <= set(paired):
+        # The new bodies can tell where the elements cannot.
+        stood = [_more_slots(_more_faces(body.faces), moved)
+                 for body in _more_new_bodies(ctx, known)]
+        if not stood or any(len(slots) != 1 for slots in stood) \
+                or {slots[0] for slots in stood} != copies:
+            return False
+    if any(slot not in paired for slot in suppress):
+        return False
+    for slot in suppress:
+        paired[slot].isSuppressed = True  # unverified
+    return True
 
 
 def _more_skips(skip, columns, rows):
@@ -777,11 +812,6 @@ def _more_count(ctx, expression):
     return int(round(value))
 
 
-def _more_suppress(matched, slots):
-    for slot in slots:
-        matched[slot].isSuppressed = True  # unverified
-
-
 def _more_rigid(images):
     """The motion that takes the probe points to `images`."""
     origin = images[0]
@@ -801,7 +831,7 @@ def _more_rigid(images):
 def _more_mass(ctx, body):
     accuracy = ctx.adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy
     properties = body.getPhysicalProperties(accuracy)
-    return _more_mm(properties.centerOfMass), properties.volume  # centerOfMass is unverified
+    return _more_mm(properties.centerOfMass), properties.volume
 
 
 def _more_new_bodies(ctx, known):
@@ -981,6 +1011,7 @@ def _more_rectangular(ctx, row, layout):
     # A centered direction is symmetric in Fusion. Whether its quantity counts both sides or one
     # is unverified, so both are tried and the places of the copies decide.
     centered = any(d[4] == 'center' for d in directions)
+    source, known = _more_source_faces(ctx, row), ctx.body_tokens()
     for halve in ((False, True) if centered else (False,)):
         def quantity(direction):
             if halve and direction[4] == 'center':
@@ -1010,9 +1041,7 @@ def _more_rectangular(ctx, row, layout):
         else:
             inp.quantityTwo = ctx.value('1', '')
         feature = _more_add(ctx, features, inp)
-        matched = _more_match(ctx, feature, expected)
-        if matched is not None:
-            _more_suppress(matched, skipped + dropped)
+        if _more_place(ctx, feature, source, expected, skipped + dropped, centered, known):
             images = [None if (i, j) in skipped else _more_rigid(expected[(i, j)])
                       for i in range(first[6]) for j in range(wanted_rows) if (i, j) != (0, 0)]
             return _more_healthy(ctx, feature), images
@@ -1051,6 +1080,7 @@ def _more_circular(ctx, row, layout):
                                               _more_source(ctx, layout['count']),
                                               _more_source(ctx, layout['count']))
     features = ctx.root.features.circularPatternFeatures
+    source, known = _more_source_faces(ctx, row), ctx.body_tokens()
     for halve in ((False, True) if centered else (False,)):
         entity, sign = _more_axis(ctx, origin, axis)
         if not centered and (not full and alignment == 'left') != bool(reversed_):
@@ -1063,9 +1093,7 @@ def _more_circular(ctx, row, layout):
         inp.totalAngle = ctx.value(angle, 'deg')
         inp.isSymmetric = centered
         feature = _more_add(ctx, features, inp)
-        matched = _more_match(ctx, feature, expected)
-        if matched is not None:
-            _more_suppress(matched, skipped + dropped)
+        if _more_place(ctx, feature, source, expected, skipped + dropped, centered, known):
             images = [None if (i, 0) in skipped else _more_rigid(expected[(i, 0)])
                       for i in range(1, count)]
             return _more_healthy(ctx, feature), images
@@ -1307,6 +1335,7 @@ def _more_along_path(ctx, row, layout):
     features = _more_features(ctx, 'pathPatternFeatures')
     # PathPatternFeatures is unverified. Which way Fusion runs the path is not known, so both
     # are tried and the places of the copies decide.
+    source, known = _more_source_faces(ctx, row), ctx.body_tokens()
     for flipped in (False, True):
         inp = features.createInput(
             ctx.collection(_more_entities(ctx, row)), _more_path(ctx, entities),
@@ -1314,7 +1343,7 @@ def _more_along_path(ctx, row, layout):
         inp.isFlipDirection = flipped
         inp.isOrientationAlongPath = bool(layout.get('orient', False))
         feature = _more_add(ctx, features, inp)
-        if _more_match(ctx, feature, expected) is not None:
+        if _more_place(ctx, feature, source, expected, [], count > 1, known):
             return _more_healthy(ctx, feature), motions
         feature.deleteMe()
     raise Unsupported('the pattern copies do not land at the saved places')

@@ -64,8 +64,25 @@ class Spy:
         return [args for called, args in self.calls if called == name]
 
 
+SEED = (1.7, 0.9, 1.5)  # mm, the one face of whatever a pattern repeats
+
+
+def faces_at(point):
+    return [NS(centroid=cm(point), area=1.0)]
+
+
+def moved_faces(motion):
+    return faces_at(motion(SEED))
+
+
+class Named(str):
+    """A repeated feature that tests compare by name."""
+    faces = faces_at(SEED)
+
+
 class Body:
     count = 0
+    faces = faces_at(SEED)
 
     def __init__(self, inside=None, center=(0, 0, 0), volume=1.0, name=''):
         Body.count += 1
@@ -222,7 +239,8 @@ def rectangular(feature, inp):
         for j in rows[1][1]:
             move = [rows[0][0][k] * rows[0][2] * i + rows[1][0][k] * rows[1][2] * j
                     for k in range(3)]
-            elements.append(Spy(transform=lambda x, y, z, m=move: (x + m[0], y + m[1], z + m[2])))
+            elements.append(Spy(faces=moved_faces(
+                lambda p, m=move: (p[0] + m[0] * 10, p[1] + m[1] * 10, p[2] + m[2] * 10))))
     feature.__dict__['patternElements'] = elements
 
 
@@ -235,11 +253,11 @@ def circular(feature, inp):
     for k in slots(count, inp.isSymmetric):
         angle = math.radians(step * k) * dz
 
-        def turn(x, y, z, a=angle):
-            x, y = x - origin[0], y - origin[1]
-            return (origin[0] + x * math.cos(a) - y * math.sin(a),
-                    origin[1] + x * math.sin(a) + y * math.cos(a), z)
-        elements.append(Spy(transform=turn))
+        def turn(p, a=angle):
+            x, y = p[0] - origin[0] * 10, p[1] - origin[1] * 10
+            return (origin[0] * 10 + x * math.cos(a) - y * math.sin(a),
+                    origin[1] * 10 + x * math.sin(a) + y * math.cos(a), p[2])
+        elements.append(Spy(faces=moved_faces(turn)))
     feature.__dict__['patternElements'] = elements
 
 
@@ -641,16 +659,15 @@ def grid(**extra):
 class Pattern(Case):
     def setUp(self):
         super().setUp()
-        self.ctx.names['Boss'] = 'boss'
+        self.ctx.names['Boss'] = Named('boss')
         self.made = self.ctx.features.rectangularPatternFeatures
 
     def suppressed(self, feature):
         found = []
         for element in feature.patternElements:
             if element.__dict__.get('isSuppressed'):
-                point = Point(0, 0, 0)
-                point.transformBy(element.transform)
-                found.append((round(point.x * 10), round(point.y * 10)))
+                at = element.faces[0].centroid
+                found.append((round(at.x * 10 - SEED[0]), round(at.y * 10 - SEED[1])))
         return sorted(found)
 
     def test_one_direction(self):
@@ -679,7 +696,7 @@ class Pattern(Case):
         def make(feature, inp):
             count = int(mm_value(inp.args[2]))
             feature.__dict__['patternElements'] = [
-                Spy(transform=lambda x, y, z, k=k: (x + 2 * k, y, z))
+                Spy(faces=moved_faces(shift(20 * k)))
                 for k in range(1 - count, count)]
         self.made.make = make
         run(self.ctx, 'pattern', features=['Boss'], pattern=grid(alignment='center'))
@@ -711,14 +728,23 @@ class Pattern(Case):
 
     def test_wrong_places_are_refused(self):
         def make(feature, inp):
-            feature.__dict__['patternElements'] = [Spy(transform=lambda x, y, z: (x, y, z))] * 3
+            feature.__dict__['patternElements'] = elements(shift(0), shift(0), shift(0))
         self.made.make = make
-        self.refused('pattern', 'saved places', features=['Boss'], pattern=grid())
+        self.refused('pattern', 'saved places', features=['Boss'],
+                     pattern=grid(skip=[[[0, 1, 0]]]))
+        self.refused('pattern', 'saved places', features=['Boss'],
+                     pattern=grid(alignment='center'))
+
+    def test_copies_that_cannot_be_paired_leave_the_measurements_to_decide(self):
+        self.made.make = lambda feature, inp: feature.__dict__.update(patternElements=[])
+        run(self.ctx, 'pattern', features=['Boss'], pattern=grid())
+        run(self.ctx, 'pattern', features=['Boss'], pattern=dict(
+            type='circular', origin=[0, 0, 0], axis=[0, 0, 1], count='4', angle='360 deg'))
 
 
 class Mirror(Case):
     def test_features_and_bodies(self):
-        self.ctx.objects[4] = 'boss'
+        self.ctx.objects[4] = Named('boss')
         run(self.ctx, 'mirror', features=[4], plane={'type': 'custom'})
         body = self.ctx.add_body('Body1')
         features = self.ctx.features.mirrorFeatures
@@ -879,12 +905,10 @@ class LoftAndSweep(Case):
 
 
 def elements(*motions):
-    """Pattern elements from motions of a point in mm."""
-    def element(motion):
-        def transform(x, y, z):
-            return tuple(c / 10 for c in motion((x * 10, y * 10, z * 10)))
-        return Spy(transform=transform)
-    return [element(motion) for motion in motions]
+    """Pattern elements from motions of a point in mm. Like Fusion's, their transforms do not
+    say where they stand."""
+    return [Spy(transform=lambda x, y, z: (x, y, z), faces=moved_faces(motion))
+            for motion in motions]
 
 
 def shift(x, y=0, z=0):
@@ -1017,13 +1041,14 @@ class BodyNamesByPlace(Case):
 
     def test_new_bodies_of_one_repeated_feature(self):
         seed = self.ctx.add_body('Pin')
-        self.ctx.names['Pin'] = NS(bodies=[seed])
+        self.ctx.names['Pin'] = NS(bodies=[seed], faces=faces_at(SEED))
         near, far = self.copies((20, 0, 0), (40, 0, 0))
         run(self.ctx, 'pattern', features=['Pin'], pattern=grid(spacing1='20'))
         self.assertEqual((near.name, far.name), ('Pin (2)', 'Pin (3)'))
 
     def test_new_bodies_of_several_repeated_features_are_refused(self):
-        self.ctx.names.update(Pin=NS(bodies=[Body()]), Peg=NS(bodies=[Body()]))
+        self.ctx.names.update(Pin=NS(bodies=[Body()], faces=faces_at(SEED)),
+                              Peg=NS(bodies=[Body()], faces=faces_at(SEED)))
         self.copies((20, 0, 0))
         self.refused('pattern', 'not supported yet', features=['Pin', 'Peg'], pattern=grid())
 
@@ -1031,7 +1056,7 @@ class BodyNamesByPlace(Case):
 class Blend(Case):
     def setUp(self):
         super().setUp()
-        self.ctx.names.update(Boss='boss', Round='round', Twin='twin')
+        self.ctx.names.update(Boss=Named('boss'), Round=Named('round'), Twin=Named('twin'))
         self.ctx.rows = {1: {'id': 1, 'name': 'Boss', 'type': 'extrude'},
                          2: {'id': 2, 'name': 'Round', 'type': 'fillet'},
                          3: {'id': 3, 'name': 'Twin', 'type': 'mirror', 'features': [2]}}
@@ -1059,7 +1084,7 @@ class PathPattern(Case):
         def make(feature, inp):
             feature.__dict__['patternElements'] = elements(*motions(inp))
         made.make = make
-        self.ctx.names['Pin'] = 'pin'
+        self.ctx.names['Pin'] = Named('pin')
         return made
 
     def row(self, **layout):
@@ -1106,6 +1131,7 @@ class PathPattern(Case):
 
     def test_features_along_a_curve_need_their_place(self):
         self.path(ARC, lambda inp: [])
+        self.ctx.names['Pin'] = NS(faces=[])
         self.refused('pattern', 'cannot be told', **self.row(spacing=QUARTER))
 
     def test_copies_past_the_end_of_an_arc_are_refused(self):
@@ -1175,7 +1201,7 @@ class SolidCraftPlaces(Case):
                 self.setUp()
                 box = NS(minPoint=cm((seed[0] - 2, seed[1] - 2, 0)),
                          maxPoint=cm((seed[0] + 2, seed[1] + 2, 3)))
-                self.ctx.names['Pin'] = NS(faces=[NS(boundingBox=box)])
+                self.ctx.names['Pin'] = NS(faces=[NS(boundingBox=box, centroid=cm(SEED), area=1.0)])
                 places = [(0, 0)] + [(x - seed[0], y - seed[1]) for x, y in centers]
                 self.along([NS(entityToken='c1')], ((30, 0), (0, 30), (0, 0)), ARC, places,
                            dict(path=['c1'], count=count, spacing=spacing), features=['Pin'])
@@ -1184,13 +1210,13 @@ class SolidCraftPlaces(Case):
         made = self.ctx.features.rectangularPatternFeatures
         made.make = lambda f, i: f.__dict__.update(patternElements=elements(
             shift(0), shift(8), shift(-8), shift(16), shift(-16)))
-        self.ctx.names['Pin'] = 'pin'
+        self.ctx.names['Pin'] = Named('pin')
         feature = run(self.ctx, 'pattern', features=['Pin'], pattern=dict(
             type='rectangular', dir1=[1, 0, 0], count1='4', spacing1='8', alignment='center'))
         self.assertEqual(made.inputs[-1].args[2], ('V', '(4) + 1', ''))
-        suppressed = [e.transform(0, 0, 0)[0] for e in feature.patternElements
+        suppressed = [e.faces[0].centroid.x * 10 - SEED[0] for e in feature.patternElements
                       if e.__dict__.get('isSuppressed')]
-        self.assertEqual([round(x * 10) for x in suppressed], [-16])
+        self.assertEqual([round(x) for x in suppressed], [-16])
 
 
 class Findings(Case):
@@ -1276,7 +1302,7 @@ class IgnoredKeys(Case):
                      path_edges=[])
 
     def test_feature_mirror_does_not_combine(self):
-        self.ctx.objects[4] = 'boss'
+        self.ctx.objects[4] = Named('boss')
         run(self.ctx, 'mirror', features=[4], plane={'type': 'custom'}, combine=True)
         self.assertNotIn('isCombine', self.ctx.features.mirrorFeatures.inputs[0].__dict__)
 

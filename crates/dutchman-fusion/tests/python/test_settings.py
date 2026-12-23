@@ -7,7 +7,7 @@ import math
 import unittest
 
 from test_behavior import MORE
-from test_core import XY, fake_adsk, load
+from test_core import XY, Run, fake_adsk, load, parameter
 
 
 def rectangle(ident=1, low=(0, 0), high=(20, 10), more_points=(), more_curves=()):
@@ -256,6 +256,73 @@ class Splines(Case):
         area = abs(sum(a[0] * b[1] - b[0] * a[1]
                        for a, b in zip(outline, outline[1:] + outline[:1]))) / 2
         self.assertAlmostEqual(area * 5, 3151.6161038383375, delta=1e-3)
+
+
+def ring(**layout):
+    """Four copies about Z of what the step named Pull made."""
+    pattern = dict({'type': 'circular', 'origin': [0, 0, 0], 'axis': [0, 0, 1], 'count': '4',
+                    'angle': '360 deg'}, **layout)
+    return {'id': 3, 'name': 'Ring', 'type': 'pattern', 'features': ['Pull'], 'pattern': pattern}
+
+
+class PatternElements(Case):
+    def suppressed(self):
+        """Where the suppressed copies' faces stand, as turns from the first copy's."""
+        features = [e for e in self.design.timeline.entries
+                    if getattr(e, 'patternElements', None)]
+        elements = features[-1].patternElements
+        first = next(iter(elements[0].faces)).centroid
+        found = []
+        for element in elements:
+            if element.isSuppressed:
+                at = next(iter(element.faces)).centroid
+                turn = math.atan2(at.y, at.x) - math.atan2(first.y, first.x)
+                found.append(round(math.degrees(turn)) % 360)
+        return found
+
+    def test_a_skipped_copy_is_found_by_its_faces(self):
+        for index, turn in ((1, 90), (2, 180), (3, 270)):
+            with self.subTest(index):
+                self.built(rectangle(), pull({'distance': '5 mm'}), ring(skip=[[[0, index, 0]]]))
+                self.assertEqual(self.suppressed(), [turn])
+
+    def test_the_transforms_and_the_timeline_marker_are_left_alone(self):
+        with open(MORE, encoding='utf-8') as stream:
+            text = stream.read()
+        for never in ('.transform)', 'markerPosition', 'rollTo'):
+            self.assertNotIn(never, text)
+
+
+class ParameterNames(Run):
+    REFUSED = ('H', 'R', 'T', 'W', 'A', 'mm', 'in', 'PI', 'deg', 'Gauss')
+
+    def make(self, *parameters, refused=()):
+        self.world.refused_names |= set(refused)
+        self.notes = ' '.join(self.built([], parameters=list(parameters))['notes'])
+        return {name: text for name, text, _ in self.design.userParameters.added}
+
+    def said(self, words):
+        self.assertIn(words, self.notes)
+
+    def test_units_and_constants_get_an_underscore(self):
+        made = self.make(*[parameter(name, '2', unit='', value=2.0) for name in self.REFUSED])
+        self.assertEqual(set(made), {name + '_' for name in self.REFUSED})
+
+    def test_references_follow_and_a_name_in_use_is_not_taken(self):
+        made = self.make(parameter('H', '2 mm', value=2.0), parameter('H_', '3 mm', value=3.0),
+                         parameter('Sum', 'H + H_', value=5.0))
+        self.assertEqual(made, {'H__2': '2 mm', 'H_': '3 mm', 'Sum': 'H__2 + H_'})
+        self.said('the parameter "H" is named "H__2" in Fusion')
+
+    def test_another_refused_name_is_tried_with_an_underscore(self):
+        made = self.make(parameter('Q', '2 mm', value=2.0), parameter('Twice', 'Q * 2', value=4.0),
+                         refused=['Q'])
+        self.assertEqual(made, {'Q_': '2 mm', 'Twice': 'Q_ * 2'})
+        self.said('the parameter "Q" is named "Q_" in Fusion')
+
+    def test_a_failure_carries_the_reason_given_by_fusion(self):
+        self.make(parameter('Q', '2 mm', value=2.0), refused=['Q', 'Q_'])
+        self.said('parameter Q was not created: 3 : param name is not valid')
 
 
 if __name__ == '__main__':
