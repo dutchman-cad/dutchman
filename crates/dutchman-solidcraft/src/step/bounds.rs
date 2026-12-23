@@ -3,8 +3,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Count multi-coedge loops whose edges do not state end vertices.
-pub(super) fn endpoints_unstated(wire: &Value) -> Option<usize> {
-    let geometry = wire.get("geometry")?;
+pub(super) fn endpoints_unstated(geometry: &Value) -> Option<usize> {
     let rows = |key: &str| -> Option<BTreeMap<&str, &Value>> {
         Some(
             geometry
@@ -45,7 +44,7 @@ mod tests {
 
     #[test]
     fn a_loop_with_an_edge_that_states_no_vertices_is_counted_and_left_alone() {
-        let wire = json!({"geometry": {
+        let geometry = json!({
             "edges": [
                 {"id":"a","ends":{"start":"0","end":"1"}},
                 {"id":"b"},
@@ -55,10 +54,10 @@ mod tests {
                 {"id":"b","edge":"b","sense":"forward"},
                 {"id":"c","edge":"c","sense":"forward"}],
             "loops":[{"boundary":{"coedges":["a","c","b"]}},
-                     {"boundary":{"coedges":["b"]}}]}});
-        let before = wire.clone();
-        let done = endpoints_unstated(&wire).unwrap();
+                     {"boundary":{"coedges":["b"]}}]});
+        let before = geometry.clone();
+        let done = endpoints_unstated(&geometry).unwrap();
         assert_eq!(done, 1);
-        assert_eq!(wire, before);
+        assert_eq!(geometry, before);
     }
 }

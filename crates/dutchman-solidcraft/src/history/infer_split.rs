@@ -92,7 +92,7 @@ pub(super) fn recorded(feature: &Value, ctx: &Context, final_state: bool) -> Opt
     recorded.geometry = geometry;
     Some(Model {
         preview: None,
-        ir: recorded,
+        ir: recorded.into(),
         fidelity: None,
         name: source.name.clone(),
         source_file: source.source_file.clone(),
@@ -244,7 +244,7 @@ mod tests {
     fn cube() -> Model {
         Model {
             preview: None,
-            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
             fidelity: None,
             name: "cube".to_owned(),
             source_file: None,

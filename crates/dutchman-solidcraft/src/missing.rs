@@ -572,7 +572,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!(format!("{shell}99")));
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         model
     }
 
@@ -618,7 +618,7 @@ mod tests {
                 point["position"][axis] = json!(at * 1e-5);
             }
         }
-        alone.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *alone.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         assert_eq!(Source::of(&alone).faces, 12);
     }
 

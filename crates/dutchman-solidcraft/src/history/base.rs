@@ -792,7 +792,7 @@ pub(crate) fn records_model(
     ir.tolerances.clone_from(&model.ir.tolerances);
     ir.geometry = records;
     Model {
-        ir,
+        ir: ir.into(),
         fidelity: None,
         name: name.to_owned(),
         source_file: None,
@@ -1378,7 +1378,7 @@ mod tests {
             "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
             "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
         })));
-        source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
         let input = states.input_topology("test:design:feature#2").unwrap();
         let model = json!({"feature_input_topologies":[input]});

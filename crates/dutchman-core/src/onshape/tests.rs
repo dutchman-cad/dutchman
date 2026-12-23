@@ -1218,7 +1218,7 @@ fn two_part_studio(x: f64) -> Model {
             "instance_bodies":[]
         }));
     Model {
-        ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }

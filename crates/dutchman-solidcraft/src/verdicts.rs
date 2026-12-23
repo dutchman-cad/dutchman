@@ -188,7 +188,7 @@ impl SolidCraftWriter {
                 }
             }
             if let Ok(pruned) = dutchman_core::ir_wire::from_value(wire) {
-                ir = pruned;
+                *ir = pruned;
             }
         }
         let mut own = Model {

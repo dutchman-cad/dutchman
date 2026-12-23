@@ -549,6 +549,11 @@ fn read_cached(
                 Some(Ok(source)) => source.as_ref().clone(),
                 _ => {
                     let mut source = decode(format, input, report)?;
+                    // A part waits while the assembly's others are read: their history rows
+                    // are not all held at once.
+                    if !open.is_empty() {
+                        source.ir.release_history();
+                    }
                     if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
                         release_solidworks_display(&mut source, report);
                         reads
@@ -560,6 +565,9 @@ fn read_cached(
             };
             if let Some(requested) = configuration {
                 solidworks::select_configuration(&mut model, requested, report);
+                if !open.is_empty() {
+                    model.ir.release_history();
+                }
             }
             model
         }
@@ -618,7 +626,7 @@ fn keep_solid_edge_empty(
         )));
     }
     let mut empty = model.clone();
-    empty.ir = cadmpeg_ir::CadIr::empty();
+    *empty.ir = cadmpeg_ir::CadIr::empty();
     empty.assembly = None;
     empty.name = file.to_owned();
     empty.source_file = None;
@@ -1032,16 +1040,20 @@ fn local_components_with_threads(
     positions: crate::PartPositions,
     report: &mut Report,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
-    let packed = crate::ir_wire::to_string(&model.ir).map_err(|err| err.to_string())?;
-    let source = slicing::Packed::read(&packed)?;
-    let mut document = source.document()?;
+    let (source, mut document) = slicing::Source::of(&model.ir)?;
     restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
-    local_components_in_document(
+    let components = local_components_in_document(
         model, external, threads, positions, report, &source, document,
-    )
+    );
+    drop(source);
+    if matches!(components, Ok(Some(_))) {
+        // Each component has its own history now; the design's own sketches are still written.
+        model.ir.keep_sketch_rows();
+    }
+    components
 }
 
 /// Takes out each Fusion occurrence that states no placement: no transform of its own and no
@@ -1236,7 +1248,7 @@ fn local_components_in_document(
     threads: usize,
     positions: crate::PartPositions,
     report: &mut Report,
-    source: &slicing::Packed<'_>,
+    source: &slicing::Source,
     mut document: Value,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
     source_occurrence_order(&mut document);
@@ -1365,7 +1377,7 @@ fn local_components_in_document(
     }
     occurrences.sort_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
 
-    let slices = slicing::Index::packed(source, &document)?;
+    let slices = slicing::Index::new(source, &document);
 
     let definitions: BTreeMap<&str, &Value> = arena("product_definitions")
         .iter()
@@ -4092,7 +4104,7 @@ fn prepare_slices<'a>(
     // Slicing clones geometry and history arenas; a single dense body can dominate.
     let entities = crate::parts::entity_count(model);
     let entities_per_body = entities.div_ceil(model.ir.geometry.bodies.len().max(1) as u64);
-    // The row index and compact source are shared; workers allocate only their slice.
+    // The row index and the source rows are shared; workers allocate only their slice.
     let estimate =
         crate::parallel::part_peak_bytes(entities_per_body.saturating_mul(largest as u64), largest);
     // The shared empty template is a helper, not another part worker slot.
@@ -4967,8 +4979,7 @@ fn slice(
             continue;
         };
         let arena = entry.arena;
-        let value = entry.row.value()?;
-        let row = value.as_ref();
+        let row = entry.row;
         let mut refs: Vec<&str> = slices
             .children
             .get(id)
@@ -4994,8 +5005,8 @@ fn slice(
                     || (history
                         && !bodies.is_empty()
                         && entry.arena == "features"
-                        && !foreign(entry.row.value()?.as_ref())
-                        && !builds_solid(entry.row.value()?.as_ref()));
+                        && !foreign(entry.row)
+                        && !builds_solid(entry.row));
                 if follow && keep.insert(id.as_str(), ()).is_none() {
                     queue.push(id.as_str());
                 }
@@ -5042,8 +5053,7 @@ fn slice(
             let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
                 continue;
             };
-            let value = entry.row.value()?;
-            let row = value.as_ref();
+            let row = entry.row;
             if !(owned(row) || adopted(row)) || sketched(row).is_some() {
                 continue;
             }
@@ -5075,7 +5085,7 @@ fn slice(
             let mut owners = BTreeSet::new();
             for id in builders {
                 if let Some(entry) = rows.get(*id) {
-                    owners.insert(feature_owner(entry.row.value()?.as_ref()));
+                    owners.insert(feature_owner(entry.row));
                 }
             }
             let owners: Vec<Option<String>> = owners.into_iter().collect();
@@ -5093,11 +5103,8 @@ fn slice(
                     None => continue,
                 }
             };
-            let resolved = rows
-                .get(sketch)
-                .map(|entry| entry.row.value())
-                .transpose()?;
-            let movable = resolved.as_ref().is_some_and(|row| {
+            let resolved = rows.get(sketch).map(|entry| entry.row);
+            let movable = resolved.is_some_and(|row| {
                 row.pointer("/placement/kind").and_then(Value::as_str) == Some("resolved")
                     && row.pointer("/placement/frame").is_some()
             });
@@ -5113,14 +5120,11 @@ fn slice(
                     frame_of,
                     occurrences,
                     &there,
-                    resolved.as_ref().map(|row| row.as_ref()),
+                    resolved,
                     keep.keys()
                         .filter_map(|id| rows.get(*id))
                         .filter(|entry| entry.arena == "features")
-                        .map(|entry| entry.row.value())
-                        .collect::<Result<Vec<_>, _>>()?
-                        .iter()
-                        .map(|row| row.as_ref())
+                        .map(|entry| entry.row)
                         .filter(|row| owned(row) || adopted(row)),
                 )?,
             };
@@ -5142,7 +5146,6 @@ fn slice(
                 let Some(entry) = rows.get(id) else {
                     continue;
                 };
-                let value = entry.row.value()?;
                 let mut refs: Vec<&str> = slices
                     .children
                     .get(id)
@@ -5150,7 +5153,7 @@ fn slice(
                     .flatten()
                     .map(String::as_str)
                     .collect();
-                strings(value.as_ref(), &mut refs);
+                strings(entry.row, &mut refs);
                 for reference in refs {
                     if let Some((id, entry)) = rows.get_key_value(reference) {
                         if !NOT_GEOMETRY.contains(&entry.arena)
@@ -5168,8 +5171,7 @@ fn slice(
         let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
             continue;
         };
-        let value = entry.row.value()?;
-        let row = value.as_ref();
+        let row = entry.row;
         if adopted(row) || (sketched(row).is_some() && beside(row)) {
             carried_features.insert((*id).to_owned());
         }
@@ -5200,7 +5202,7 @@ fn slice(
         definition,
     )?;
     Ok(Model {
-        ir,
+        ir: ir.into(),
         fidelity: None,
         name,
         source_file: model.source_file.clone(),
@@ -5700,7 +5702,7 @@ mod tests {
             let mut wire = crate::ir_wire::to_value(&self.cube.ir).unwrap();
             wire["model"]["occurrences"] = Value::Array(rows);
             Ok(Model {
-                ir: crate::test_products::read(&wire),
+                ir: crate::test_products::read(&wire).into(),
                 fidelity: None,
                 name: name.trim_end_matches(".iam").to_owned(),
                 source_file: Some(name),
@@ -6120,7 +6122,7 @@ mod tests {
         };
         wire["model"]["occurrences"] = json!([placed(0, 0.0, root()), placed(1, 30.0, root())]);
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..part
         }
     }
@@ -6145,7 +6147,7 @@ mod tests {
                 "instance_bodies": []
             }));
         let model = Model {
-            ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+            ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
             ..model
         };
         let mut report = Report::default();
@@ -6225,7 +6227,7 @@ mod tests {
                 {"id":"f3d:Design/BulkStream.dat:design-component-occurrence#11", "transform": IDENTITY}
             ]);
             let model = Model {
-                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
                 ..model
             };
             let mut report = Report::default();
@@ -6309,7 +6311,7 @@ mod tests {
                 ]);
             }
             let model = Model {
-                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
                 ..model
             };
             let mut report = Report::default();
@@ -6445,7 +6447,7 @@ mod tests {
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["appearances"] = json!([{"id": "synthetic:test:appearance#red", "base_color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}, "properties": {}, "textures": []}]);
         wire["model"]["appearance_bindings"] = json!([{"id": "synthetic:test:appearance-binding#missing", "target": {"entity": {"kind": "face", "value": "synthetic:test:face#missing"}}, "appearance": "synthetic:test:appearance#red", "channels": {}}]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         assert!(matches!(
             local(
@@ -6493,7 +6495,7 @@ mod tests {
         }
         wire["model"]["appearances"] = json!([{"id": "synthetic:test:appearance#red", "base_color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}, "properties": {}, "textures": []}]);
         wire["model"]["appearance_bindings"] = json!([{"id": "synthetic:test:appearance-binding#unplaced", "target": {"entity": {"kind": "body", "value": body}}, "appearance": "synthetic:test:appearance#red", "channels": {}}]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         assert!(matches!(
             local(
@@ -6581,7 +6583,7 @@ mod tests {
         })).collect();
         geometry.insert("occurrences".into(), json!(rows));
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         for threads in [1, 4] {
@@ -6628,7 +6630,7 @@ mod tests {
         // to carry it, so it is reported as left out.
         wire["model"]["appearance_bindings"] = binding("occurrence");
         let mut model = with_components(true);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         assert!(matches!(
             local(
@@ -6676,7 +6678,7 @@ mod tests {
             .unwrap()
             .push(loose);
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let assembly = local_assembly(&model).unwrap().unwrap();
@@ -6713,7 +6715,7 @@ mod tests {
                 "scale": [1.0, 1.0, 1.0],
             }));
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let mut report = Report::default();
@@ -6806,7 +6808,7 @@ mod tests {
         }
         wire["model"]["occurrences"] = json!(occurrences);
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             fidelity: None,
             name: "Components".to_owned(),
             source_file: None,
@@ -7050,7 +7052,7 @@ mod tests {
             "status":"current", "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":design::feature_id(2)}}},
             "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
         }]);
-        model.ir = crate::test_products::read(&typed);
+        *model.ir = crate::test_products::read(&typed);
         let slices = slicing::Index::value(&document).unwrap();
         slice(
             &model,
@@ -7235,7 +7237,7 @@ mod tests {
             .get("bodies")
             .and_then(Value::as_array)
             .is_none_or(Vec::is_empty));
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         if stored {
             let mut resolver = model.ir.evaluation_resolver();
             let limits = cadmpeg_core::decode::ResourceLimits::default();
@@ -7405,7 +7407,7 @@ mod tests {
             .unwrap()
             .remove("span");
         let model = Model {
-            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
             ..model
         };
         let assembly = local_assembly(&model).unwrap().unwrap();
@@ -7533,7 +7535,7 @@ mod tests {
                 .unwrap()
                 .replace("component#block", "component#layout/stored-frame");
             let model = Model {
-                ir: crate::ir_wire::from_str(&wire).unwrap(),
+                ir: crate::ir_wire::from_str(&wire).unwrap().into(),
                 ..model
             };
             let assembly = local_assembly(&model).unwrap().unwrap();
@@ -7593,7 +7595,7 @@ mod tests {
         own["bodies"] = json!([]);
         definitions.push(own);
         let model = Model {
-            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
             ..model
         };
         let assembly = local_assembly(&model).unwrap().unwrap();
@@ -7729,7 +7731,7 @@ mod tests {
             placed(1, "block", root(), instances[1])
         ]);
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             fidelity: None,
             name: "Repeated part".to_owned(),
             source_file: None,
@@ -7772,7 +7774,7 @@ mod tests {
             {"id": "f3d:model:component#ring", "kind": "part", "label": "Ring", "bodies": ["synthetic:test:body#ring"], "bom_properties": {}},
         ]);
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
@@ -7846,7 +7848,7 @@ mod tests {
             parameter("synthetic:model:parameter#unrelated")
         ]);
         let model = Model {
-            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
             ..model
         };
         let part = slice_repeated_sketch(&model);
@@ -7895,7 +7897,7 @@ mod tests {
             feature.as_object_mut().unwrap().remove("component");
         }
         let model = Model {
-            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
             ..model
         };
         let document = placed_document(&model);
@@ -7929,7 +7931,7 @@ mod tests {
             "definition":{"kind":"expression","value":{"kind":"neutral","value":{"text":"1[mm]","refs":[],"measures":[]}}}
         }]);
         let with_loose = Model {
-            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
             ..model
         };
         let document = placed_document(&with_loose);
@@ -8003,7 +8005,7 @@ mod tests {
             .unwrap()
             .push(json!({"kind":"feature","value":witness_id}));
         let witnessed = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model.clone()
         };
         let without_metadata = local_assembly(&witnessed).unwrap().unwrap();
@@ -8027,7 +8029,7 @@ mod tests {
             "dutchman:historical_face_profiles": {"kind":"text", "value":{
                 "kind":"literal", "value":"0"}}
         });
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let projected = crate::ir_wire::to_value(&model.ir).unwrap();
         assert_eq!(
             projected["model"]["sketches"][0]["profiles"][0]
@@ -8148,7 +8150,7 @@ mod tests {
             .unwrap()
             .pop();
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let part = slice_repeated_sketch(&model);
@@ -8182,7 +8184,7 @@ mod tests {
             .unwrap()
             .push(json!({"kind":"feature","value":"synthetic:model:feature#native"}));
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let part = slice_repeated_sketch(&model);
@@ -8256,7 +8258,7 @@ mod tests {
             }
         }
         wire["design"]["evaluations"] = json!(evaluations);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         assert_eq!(model.ir.design.evaluations.len(), 4);
         let (assembly, _) = local_components_with_threads(
             &model,
@@ -8389,7 +8391,7 @@ mod tests {
                 &removed
             ),
         ]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let (assembly, _) = local_components_with_threads(
             &model,
             &BTreeMap::new(),
@@ -8535,7 +8537,7 @@ mod tests {
                     .unwrap()
                     .push(body);
                 Model {
-                    ir: crate::test_products::read(&wire),
+                    ir: crate::test_products::read(&wire).into(),
                     ..model
                 }
             } else {
@@ -8583,7 +8585,7 @@ mod tests {
         wire["design"] = crate::ir_wire::to_value(&source).unwrap()["design"].clone();
         wire["design"]["features"][0]["component"] = json!("f3d:model:component#frame");
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         for threads in [1, 4] {
@@ -8630,7 +8632,7 @@ mod tests {
             .push(edges);
         wire["model"]["product_definitions"][0]["bodies"] = json!(["synthetic:test:body#edges"]);
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..part
         };
         let assembly = local_assembly(&model).unwrap().unwrap();
@@ -8678,7 +8680,7 @@ mod tests {
                 "scale": [1.0, 1.0, 1.0],
             }));
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let assembly = local_assembly(&model).unwrap().unwrap();
@@ -8707,7 +8709,7 @@ mod tests {
             }
             wire["model"]["product_definitions"] = json!([]);
             let mut model = Model {
-                ir: crate::test_products::read(&wire),
+                ir: crate::test_products::read(&wire).into(),
                 ..part
             };
             let mut report = Report::default();
@@ -8775,7 +8777,7 @@ mod tests {
     fn nested(frame_owns: bool, rows: Option<Value>) -> Model {
         let (part, wire) = nested_wire(frame_owns, rows);
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..part
         }
     }
@@ -8877,7 +8879,7 @@ mod tests {
         wire["model"]["assembly_joints"] = joints;
         leaf_joint_picks(&mut wire);
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         }
     }
@@ -9289,7 +9291,7 @@ mod tests {
                     "value":{"family":"joint","native_options":{},"source_settings":{}}});
             }
         }
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let (_, notes) = local_components(&model).unwrap().unwrap();
         let expected = "joint 1 (\"Rigid '1'\"): what it holds together can't be read yet";
         assert!(notes.iter().any(|note| note == expected), "{notes:?}");
@@ -9847,7 +9849,7 @@ mod tests {
             let unstored = unstored_poses(&wire);
             assert_eq!(unstored.contains(&holder_id), holder_x == 100.0, "{record}");
             let model = Model {
-                ir: crate::test_products::read(&wire),
+                ir: crate::test_products::read(&wire).into(),
                 ..part
             };
             let mut assembly = local_components(&model).unwrap().unwrap().0;
@@ -10052,7 +10054,7 @@ mod tests {
                     ]);
                 }
                 let model = Model {
-                    ir: crate::test_products::read(&wire),
+                    ir: crate::test_products::read(&wire).into(),
                     ..model
                 };
                 let (assembly, notes) = local_components(&model).unwrap().unwrap();
@@ -10231,7 +10233,7 @@ mod tests {
         }).collect::<Vec<_>>();
         wire["native"]["f3d"]["design_component_occurrences"] = json!(records);
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         }
     }
@@ -10252,7 +10254,7 @@ mod tests {
             .unwrap()
             .push(json!({"id": "f3d:model:component#mid", "kind": "part", "label": "Mid", "bodies": [], "bom_properties": {}}));
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         }
     }
@@ -10529,7 +10531,7 @@ mod tests {
             {"id": "f3d:xref/member/Design:occurrence#2", "record_index": 12},
         ]);
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
@@ -10550,7 +10552,7 @@ mod tests {
         wire["native"]["f3d"]["xref_references"][0]["current_pose"] =
             json!({"carrier_record_index": 21, "transform": at([10.0, 0.0, 0.0], 0.0)});
         let own_pose = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let (assembly, notes) = local_components(&own_pose).unwrap().unwrap();
@@ -10619,7 +10621,7 @@ mod tests {
         wire["native"]["f3d"]["xref_references"] =
             json!([{"id": "f3d:xref:reference#1-occurrence-0"}]);
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let (assembly, _) = local_components(&model).unwrap().unwrap();
@@ -11223,7 +11225,7 @@ mod tests {
              "target_file_name": "gripper.f3d"},
         ]);
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         }
     }
@@ -11511,7 +11513,7 @@ mod tests {
         }
         assert_eq!(stated, 1);
         let model = Model {
-            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
             ..model
         };
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
@@ -11750,7 +11752,7 @@ mod tests {
         let mut wire = crate::ir_wire::to_value(&nested(false, None).ir).unwrap();
         wire["geometry"]["bodies"][0]["visible"] = json!(false);
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..nested(false, None)
         };
         let assembly = local_assembly(&model).unwrap().unwrap();
@@ -12010,7 +12012,7 @@ mod tests {
             .unwrap()
             .push(json!({"id": "f3d:model:component#outer", "kind": "part", "label": "Outer", "bodies": [], "bom_properties": {}}));
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let assembly = local_assembly(&model).unwrap().unwrap();
@@ -12083,9 +12085,7 @@ mod tests {
         // The new neutral graph cannot express a parent placement directly. Check
         // the assembly builder's refusal on a malformed projected placed tree.
         let model = nested(false, None);
-        let text = crate::ir_wire::to_string(&model.ir).unwrap();
-        let source = slicing::Packed::read(&text).unwrap();
-        let mut document = source.document().unwrap();
+        let (source, mut document) = slicing::Source::of(&model.ir).unwrap();
         products::project(&mut document["model"]).unwrap();
         document["model"]["occurrences"] = json!([
             placed(0, "block", root(), 0.0),
@@ -12105,6 +12105,59 @@ mod tests {
             err,
             "some components are placed inside components the design does not place"
         );
+    }
+
+    #[test]
+    fn a_design_of_two_components_projects_its_history_once() {
+        use crate::design_history::PROJECTION_CALLS;
+        let split = |model: &Model, report: &mut Report| {
+            local_components_with_threads(
+                model,
+                &BTreeMap::new(),
+                1,
+                crate::PartPositions::LastShown,
+                report,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let model = with_history();
+        let mut expected_report = Report::default();
+        let (expected_rows, _) =
+            crate::design_history::project(&model.ir, &mut expected_report).unwrap();
+        let expected_view = crate::ir_wire::to_value(&model.ir).unwrap();
+        let alone = model.clone();
+        let expected_parts = split(&alone, &mut expected_report);
+        assert!(!expected_report.losses().is_empty());
+
+        PROJECTION_CALLS.with(|calls| calls.set(0));
+        let mut report = Report::default();
+        // The decode keeps the rows and says what they hold.
+        let kept = model.ir.keep_history();
+        kept.tell(&mut report);
+        assert_eq!(kept.rows(), Some(&expected_rows));
+        drop(kept);
+        // The components are sliced from them, and the design's own sketches read the rest.
+        let parts = split(&model, &mut report);
+        let sketches = model.ir.sketch_rows().unwrap();
+        assert!(!model.ir.projects_nothing());
+        PROJECTION_CALLS.with(|calls| assert_eq!(calls.get(), 1));
+
+        assert!(parts.0.parts.len() >= 2);
+        assert_eq!(format!("{parts:?}"), format!("{expected_parts:?}"));
+        assert_eq!(format!("{report:?}"), format!("{expected_report:?}"));
+        for arena in crate::SKETCH_ARENAS {
+            assert_eq!(
+                sketches.get(arena),
+                expected_view["model"].get(arena),
+                "{arena}"
+            );
+        }
+        // One copy, shared by every pass over the sketches.
+        assert!(std::sync::Arc::ptr_eq(
+            &sketches,
+            &model.ir.sketch_rows().unwrap()
+        ));
     }
 
     #[test]
@@ -12169,7 +12222,7 @@ mod tests {
         for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
             definition.as_object_mut().unwrap().remove("name");
         }
-        unnamed.ir = crate::test_products::read(&wire);
+        *unnamed.ir = crate::test_products::read(&wire);
         for model in [
             nested(true, None),
             unnamed,
@@ -12195,7 +12248,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_component_rows_keep_headers_history_placements_and_arena_order() {
+    fn borrowed_component_rows_keep_headers_history_placements_and_arena_order() {
         for mut model in [
             nested(true, None),
             with_history(),
@@ -12206,11 +12259,9 @@ mod tests {
             model.ir.geometry.points.reverse();
             model.ir.fragment = true;
             let expanded = placed_document(&model);
-            let text = crate::ir_wire::to_string(&model.ir).unwrap();
-            let packed = slicing::Packed::read(&text).unwrap();
-            let mut document = packed.document().unwrap();
+            let (source, mut document) = slicing::Source::of(&model.ir).unwrap();
             products::project(&mut document["model"]).unwrap();
-            let index = slicing::Index::packed(&packed, &document).unwrap();
+            let index = slicing::Index::new(&source, &document);
             assert_eq!(source_posed(&expanded), source_posed(&document));
             for occurrence in listed(expanded.pointer("/model/occurrences")) {
                 assert_eq!(
@@ -12271,7 +12322,7 @@ mod tests {
                 ]);
             }
             let model = Model {
-                ir: crate::test_products::read(&wire),
+                ir: crate::test_products::read(&wire).into(),
                 ..model
             };
             let mut report = Report::default();
@@ -12343,7 +12394,7 @@ mod tests {
             }
             wire["native"]["f3d"]["xref_references"] = json!(records);
             let model = Model {
-                ir: crate::test_products::read(&wire),
+                ir: crate::test_products::read(&wire).into(),
                 ..model
             };
             let mut report = Report::default();
@@ -12384,7 +12435,7 @@ mod tests {
         }
         wire["native"]["f3d"]["design_component_occurrences"] = json!(records);
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let model = with_joints(
@@ -12422,7 +12473,7 @@ mod tests {
             }))
             .collect::<Vec<_>>());
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model.clone()
         }
     }
@@ -12511,7 +12562,7 @@ mod tests {
                 "storage":{"kind":"embedded"},"occurrences":[],"instance_bodies":[]
             }));
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let (x, left_out) = placed_x(&model);

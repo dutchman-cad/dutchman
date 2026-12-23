@@ -80,12 +80,12 @@ impl ReadView {
         Self { document }
     }
 
-    /// The document the view reads.
+    /// The document this view reads.
     pub(crate) fn document(&self) -> &Value {
         &self.document
     }
 
-    /// Gives back the document a view was made from.
+    /// The document, handed back.
     pub(crate) fn into_document(self) -> Value {
         self.document
     }

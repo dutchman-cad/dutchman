@@ -69,7 +69,7 @@ fn model(wire: &Value) -> Model {
         }
     }
     Model {
-        ir: dutchman_core::ir_wire::from_value(design).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(design).unwrap().into(),
         fidelity: None,
         name: "Synthetic edge selections".to_owned(),
         source_file: None,

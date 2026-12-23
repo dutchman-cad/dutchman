@@ -207,7 +207,7 @@ fn design_text_stays_inside_string_literals() {
 fn a_model_is_written_with_its_shape() {
     let model = Model {
         preview: None,
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "Synthetic".to_owned(),
         source_file: None,

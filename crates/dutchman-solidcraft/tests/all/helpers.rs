@@ -28,7 +28,7 @@ fn convert(path: &Path) -> Report {
 
 fn helper_pad(with_point: bool) -> dutchman_core::Model {
     let source = dutchman_core::Model {
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "Helper and pad".into(),
         source_file: None,
@@ -102,7 +102,7 @@ fn helper_pad(with_point: bool) -> dutchman_core::Model {
             .as_array_mut()
             .unwrap()
             .insert(0, json!({"kind":"feature","value":common::feature_id(0)}));
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     }
     model
 }
@@ -190,7 +190,7 @@ fn used_subshape_binder_reports_missing_source_geometry() {
             "picks":{"kind":"named","value":[{"target":{"kind":"datum",
                 "value":{"feature":common::feature_id(0)}}}]}}}
     }]);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let projected = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let sketch = projected["model"]["features"]
         .as_array()
@@ -318,7 +318,7 @@ fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
         "the secondary solid recipe must be removed"
     );
     let mut model = model;
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let mut report = Report::default();
     let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
     assert!(
