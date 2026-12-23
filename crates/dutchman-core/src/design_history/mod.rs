@@ -1489,7 +1489,11 @@ impl Rows {
         }
         let label = kind(operation).unwrap_or("unknown");
         let reason = match built {
-            Ok((definition, dependencies)) => {
+            Ok((mut definition, dependencies)) => {
+                let helix_sweep = definition
+                    .pointer_mut("/value/construction")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|fields| fields.remove("require_axis_plane"));
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
                 if kind(operation) == Some("datum") && payload(operation).get("link").is_some() {
@@ -1519,6 +1523,27 @@ impl Rows {
                     .pointer("/value/unread_source_settings_count")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                if label == "curve"
+                    && operation
+                        .pointer("/value/definition/kind")
+                        .and_then(Value::as_str)
+                        == Some("helix")
+                {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties.insert("helix_path".into(), json!("true"));
+                    }
+                }
+                if let Some(center) = helix_sweep {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties.insert("helix_sweep".into(), json!(center.to_string()));
+                    }
+                }
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);

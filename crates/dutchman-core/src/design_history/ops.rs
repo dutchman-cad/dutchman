@@ -85,7 +85,16 @@ fn project_operation(
             .to_owned());
     }
     match kind(operation) {
+        Some("curve")
+            if operation
+                .pointer("/value/definition/kind")
+                .and_then(Value::as_str)
+                == Some("helix") =>
+        {
+            super::helix::curve(payload(operation))
+        }
         Some("curve") => Err(curve_refusal(payload(operation))),
+        Some("emboss") => Err("wrap and emboss features are not supported yet; keep the original geometry".into()),
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),
         Some("loft") => super::loft::project(payload(operation), feature, plan, sketches, binder),
         Some("helical_sweep") => {
