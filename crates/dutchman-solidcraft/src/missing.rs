@@ -428,18 +428,25 @@ pub(crate) fn refused_solids(warning: &str) -> Vec<MissingBody> {
                 return None;
             }
             let why = warning.get(at.checked_add(REFUSED.len())?..)?;
-            let why = why.split_once("; ").map_or(why, |(first, _)| first);
+            let mut pieces = why.split("; ");
+            let first = pieces.next().unwrap_or(why);
             Some(MissingBody {
                 name: name.to_owned(),
-                reason: reason(why),
+                reason: reason(first, pieces.next()),
             })
         })
         .collect()
 }
 
-fn reason(why: &str) -> Option<MissingReason> {
+/// `next` is the piece after `why`. When faces failed it can hold what is wrong with the first
+/// of them; failed faces alone have other causes too, so they give no reason.
+fn reason(why: &str, next: Option<&str>) -> Option<MissingReason> {
     let says = |words: &[&str]| words.iter().any(|word| why.contains(word));
-    if says(&["fit together"]) {
+    let edge_off_its_face = why.starts_with("pcurves failed on")
+        && next.is_some_and(|next| {
+            next.starts_with("first: ") && next.contains("off the face's surface")
+        });
+    if edge_off_its_face || says(&["fit together"]) {
         Some(MissingReason::FacesDoNotFit)
     } else if says(&["not closed", "do not close", "don't close"]) {
         Some(MissingReason::NotClosed)
@@ -586,6 +593,28 @@ mod tests {
             Some(
                 "1 of 3 bodies is missing from \"Cover\": \"Rib\" (its faces don't fit together)."
             )
+        );
+    }
+
+    #[test]
+    fn a_face_that_failed_gives_a_reason_only_when_an_edge_lies_off_it() {
+        let failed = "solid 'Rib': not imported: pcurves failed on 2 of 9 faces (face #4, face #7)";
+        let why = |rest: &str| {
+            let found = refused_solids(&format!("{failed}{rest}"));
+            assert_eq!(found.len(), 1);
+            found.first().and_then(|body| body.reason)
+        };
+        let off = "first: face #4: SMLib pcurves: an edge lies 0.5 mm off the face's surface";
+        assert_eq!(why(&format!("; {off}")), Some(MissingReason::FacesDoNotFit));
+        assert_eq!(
+            why(&format!("; {off}; solid 'Boss': moved")),
+            Some(MissingReason::FacesDoNotFit)
+        );
+        assert_eq!(why(""), None);
+        assert_eq!(why("; first: face #4: SMLib pcurves: no loop"), None);
+        assert_eq!(
+            why("; solid 'Boss': an edge lies 0.5 mm off the face's surface"),
+            None
         );
     }
 
