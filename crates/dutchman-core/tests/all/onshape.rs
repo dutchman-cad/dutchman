@@ -2577,3 +2577,32 @@ fn variable_start_offset_keeps_its_value_and_reports_the_cut_link() {
         report.losses()
     );
 }
+
+/// A fillet sized by anything but its radius is left out by name.
+#[test]
+fn a_fillet_stated_by_width_stops_with_its_reason() {
+    for control in ["RADIUS", "WIDTH"] {
+        let bytes = changed(&fixture("plate-fillet"), |path, response| {
+            if !path.ends_with("features.json") {
+                return;
+            }
+            let parameters = response["features"][2]["parameters"]
+                .as_array_mut()
+                .unwrap();
+            parameters.retain(|p| p["parameterId"] != "blendControlType");
+            parameters.push(json!({"parameterId":"blendControlType","value":control}));
+        });
+        let (model, report) = read(&bytes).unwrap();
+        let refused = control == "WIDTH";
+        assert_eq!(kinds(&model).contains(&"fillet".into()), !refused);
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("blendControlType WIDTH")),
+            refused,
+            "{:?}",
+            report.losses()
+        );
+    }
+}

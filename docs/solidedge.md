@@ -5,7 +5,8 @@ Dutchman recognizes Solid Edge parts (`.par`), sheet-metal parts (`.psm`), and a
 and the SolidCraft plugin's File > Open offer all three extensions.
 
 Parts and sheet-metal parts convert as geometry; feature history is not read yet. Assemblies
-convert the bodies stored in the file; component placements are not read yet. See the
+convert as placed parts and sub-assemblies, read from their own files; assembly relationships
+are not supported yet, so no joints are written. See the
 [formats table](formats.md#solid-edge) for the current reader behavior.
 
 Drawings (`.dft`) are recognized, but their sheets are not read yet and the plugin does not

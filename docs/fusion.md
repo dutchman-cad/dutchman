@@ -91,7 +91,10 @@ or form Dutchman does not map stay blocked, with the final shape preserved.
 Fusion sheet-metal bends drawn on sketch lines, contour flanges, unfold and refold, mixed and
 partial chamfers, mesh removals, combinations and plane cuts, surface untrim settings, and
 timelines with empty slots also come through as neutral history. A Combine whose tools are
-generated in another component binds them to the feature that made them. Bodies a definition
+generated in another component binds them to the feature that made them. A Combine also maps
+when its input holds several bodies, as long as each body it selects is one an earlier feature
+named. Selecting the same body twice, or a native body reference that resolves to no body, is
+not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.
 

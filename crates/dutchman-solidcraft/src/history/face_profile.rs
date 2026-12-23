@@ -3370,6 +3370,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_boundary_read_refuses_more_input_states_than_the_limit() {
+        let feature = json!({"id": "feature"});
+        let selection = json!({"state": "state#0", "faces": ["face"]});
+        let read = |count: usize| {
+            let states: Vec<Value> = (0..count)
+                .map(|i| {
+                    json!({"id": format!("state#{i}"), "input_of": "feature",
+                        "faces": ["face"], "edge_geometry": []})
+                })
+                .collect();
+            let model = json!({ "feature_input_topologies": states });
+            boundaries(&feature, &selection, &Context::testing(&model)).err()
+        };
+        // At the limit the state is read, and only its missing edges refuse it.
+        assert_eq!(read(10_000).as_deref(), Some(NO_EDGE_GEOMETRY));
+        assert_eq!(
+            read(10_001).as_deref(),
+            Some("its input topology exceeds the face resolution limit")
+        );
+    }
+
+    #[test]
     fn resolved_circular_edges_use_face_pick_samples() {
         let model = json!({"curves": [{"id": "rim", "geometry": {"kind": "solved", "value": {
             "kind": "circle", "center": {"x": 0.0, "y": 0.0, "z": 0.0},

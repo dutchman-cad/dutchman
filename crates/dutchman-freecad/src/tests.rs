@@ -110,7 +110,121 @@ fn written(model: &Model, writer: FreeCadWriter) -> (String, Report) {
     let mut bytes = Vec::new();
     let mut report = Report::default();
     writer.write(model, &mut bytes, &mut report).unwrap();
+    python(
+        &["-c", "import ast, sys; ast.parse(sys.stdin.buffer.read())"],
+        &bytes,
+    );
     (String::from_utf8(bytes).unwrap(), report)
+}
+
+/// Runs Python over `input` and asserts that it succeeds. Without Python the check is skipped,
+/// except in CI, which always has it.
+fn python(arguments: &[&str], input: &[u8]) {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let started = ["python3", "python"].into_iter().find_map(|name| {
+        let mut command = dutchman_core::background_command(name);
+        command
+            .arg("-I")
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command.spawn().ok()
+    });
+    let Some(mut child) = started else {
+        assert!(std::env::var_os("CI").is_none(), "Python is not installed");
+        eprintln!("skipped: checking the macro needs Python 3");
+        return;
+    };
+    // A failed write means Python stopped early; its own message below says why.
+    let _ = child.stdin.take().unwrap().write_all(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_macro_reads_only_fields_the_history_writes() {
+    let table: Vec<Value> =
+        serde_json::from_str(include_str!("../tests/fields/rows.json")).unwrap();
+    let rows: Vec<Value> = table.iter().map(|entry| entry["row"].clone()).collect();
+    generate::history(&rows).unwrap();
+    generate::history_bodies(&rows).unwrap();
+    for kind in generate::KINDS {
+        assert!(
+            rows.iter().any(|row| row["type"] == kind),
+            "add a {kind} row to tests/fields/rows.json"
+        );
+    }
+    let krate = env!("CARGO_MANIFEST_DIR");
+    python(
+        &[
+            &format!("{krate}/tests/fields/check.py"),
+            &format!("{krate}/../.."),
+        ],
+        b"",
+    );
+}
+
+/// The unit cube's history as a square swept along a helix about Z.
+fn helix_model(change: impl FnOnce(&mut Value)) -> Model {
+    let mut source = model("pad");
+    let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+    let arena = &mut wire["model"];
+    arena["sketches"][0]["placement"]["frame"] = json!({
+        "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+        "normal": {"x": 0.0, "y": -1.0, "z": 0.0},
+        "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}
+    });
+    arena["features"][1]["definition"] = json!({"kind": "post_process", "value": {
+        "refine": true, "fuzzy_tolerance": {"kind": "kernel_default"},
+        "operation": {"kind": "helical_sweep", "value": {"op": "new_body", "construction": {
+            "profile": {"kind": "sketch", "value": "synthetic:test:sketch#1"},
+            "axis_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "axis_direction": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "law": "pitch_height_angle", "pitch": 5.0,
+            "travel": {"kind": "axial", "height": 20.0}, "turns": 4.0,
+            "cone_angle": 0.0, "left_handed": true, "reversed": false,
+            "tolerance": 0.0001, "allow_multi_profile_faces": false
+        }}}
+    }});
+    change(&mut arena["features"][1]["definition"]["value"]["operation"]["value"]["construction"]);
+    *source.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    source
+}
+
+#[test]
+fn a_helix_is_written_from_its_pitch_turns_and_hand() {
+    let model = helix_model(|_| {});
+    let mapped = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
+    let rows = mapped.features.unwrap();
+    let helix = rows.iter().find(|row| row["type"] == "coil").unwrap();
+    assert_eq!(helix["clockwise"], true);
+    assert!(helix.get("diameter").is_none());
+    let (script, report) = written(&model, FreeCadWriter::new());
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::History, "{outcome:?}");
+    assert!(script.contains(&generate::data(helix).unwrap()));
+}
+
+#[test]
+fn a_tapered_helix_is_left_out_and_named() {
+    let model = helix_model(|construction| construction["cone_angle"] = json!(0.1));
+    let (script, report) = written(&model, FreeCadWriter::new());
+    assert!(!script.contains("\\\"type\\\":\\\"coil\\\""));
+    let helix = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.kind == "helical_sweep")
+        .unwrap();
+    assert_ne!(helix.status, FeatureStatus::Mapped);
+    assert!(helix.reason.is_some());
 }
 
 #[test]
@@ -689,17 +803,84 @@ fn options_the_script_would_ignore_are_refused_with_a_reason() {
     assert!(generate::history(&[counterbore])
         .unwrap_err()
         .contains("counterbored"));
-    let tilted = json!({"id": 4, "name": "C", "type": "coil", "axis": [1.0, 0.0, 0.0]});
+    let tilted = json!({"id": 4, "name": "C", "type": "coil", "section": "circular",
+        "axis": [1.0, 0.0, 0.0]});
     assert!(generate::history(&[tilted])
         .unwrap_err()
         .contains("other than Z"));
-    let scoped = json!({"id": 4, "name": "C", "type": "coil", "axis": [0.0, 0.0, 1.0],
-        "operation": "cut", "targets": ["Spring"]});
+    let scoped = json!({"id": 4, "name": "C", "type": "coil", "section": "circular",
+        "axis": [0.0, 0.0, 1.0], "operation": "cut", "targets": ["Spring"]});
     assert!(generate::history(&[scoped])
         .unwrap_err()
         .contains("hollow coils beside other bodies"));
     let scaled = json!({"id": 5, "name": "S", "type": "sweep", "scale": "2"});
     assert!(generate::history(&[scaled]).is_err());
+    for (row, named) in [
+        (
+            json!({"type": "coil", "sketch": 1, "operation": "cut", "targets": ["Spring"]}),
+            "helices limited to named bodies",
+        ),
+        (
+            json!({"type": "coil", "sketch": 1, "base": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0],
+                "turns": "4", "clockwise": false}),
+            "helices without a resolved pitch",
+        ),
+        (
+            json!({"type": "extrude", "thin": {}, "extent": {}}),
+            "thin-wall extrudes",
+        ),
+        (
+            json!({"type": "extrude", "extent": {}, "profiles": {"type": "points"}}),
+            "profiles picked by a point",
+        ),
+        (
+            json!({"type": "sweep", "path_sketch": 0, "path": [], "path_edges": [[]]}),
+            "sweeps along body edges",
+        ),
+        (
+            json!({"type": "sweep", "path_sketch": 1, "path": ["w1"]}),
+            "sweeps along a 3D sketch",
+        ),
+        (
+            json!({"type": "pattern", "bodies": ["B"], "pattern": {}}),
+            "patterns of bodies",
+        ),
+        (
+            json!({"type": "pattern", "pattern": {"type": "path"}}),
+            "patterns along a path",
+        ),
+        (
+            json!({"type": "pattern", "pattern": {"type": "circular", "alignment": "centered"}}),
+            "patterns centered on their original",
+        ),
+        (
+            json!({"type": "sketch", "sketch": {"curves": [{"type": "conic"}]}}),
+            "conic sketch curves",
+        ),
+        (
+            json!({"type": "sketch", "sketch": {"constraints": [{"type": "arc_sweep"}]}}),
+            "arc sweep sketch constraints",
+        ),
+        (
+            json!({"type": "sketch", "sketch": {"links": [{"kind": "text"}]}}),
+            "sketches with text",
+        ),
+    ] {
+        let reason = generate::history(&[row]).unwrap_err();
+        assert!(reason.contains(named), "{reason}");
+    }
+}
+
+#[test]
+fn what_a_rebuilt_feature_loses_is_reported() {
+    let rows = [
+        json!({"type": "hole", "name": "Tapped", "thread": "M4x0.7"}),
+        json!({"type": "hole", "name": "Plain"}),
+        json!({"type": "sketch", "name": "Route", "sketch": {"wires": [{}]}}),
+    ];
+    let lost = generate::left_behind(&rows);
+    let names: Vec<&str> = lost.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["Tapped", "Route"]);
 }
 
 fn joint_model() -> Model {

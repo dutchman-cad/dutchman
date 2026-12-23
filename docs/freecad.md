@@ -254,6 +254,7 @@ link or vendor FreeCAD. Its interface references are the public
 [Part scripting](https://wiki.freecad.org/Part_scripting),
 [Pad](https://wiki.freecad.org/PartDesign_Pad),
 [Revolution](https://wiki.freecad.org/PartDesign_Revolution),
+[Additive helix](https://wiki.freecad.org/PartDesign_AdditiveHelix),
 [Linear pattern](https://wiki.freecad.org/PartDesign_LinearPattern),
 [Group](https://wiki.freecad.org/Std_Group) documentation, and the
 [public API reference](https://freecad.github.io/API/). No FreeCAD implementation source is
@@ -397,11 +398,17 @@ This output works independently of the `freecad` feature used to read `.FCStd` i
 The macro makes a Body for each placed part, preserving nested assembly placements. It
 uses Dutchman's existing history mapping and timeline order to rebuild planar sketches
 (lines, circles, arcs, ellipses, and supported B-splines), constraints, pads, and pockets,
-revolves, unguided lofts, sweeps, simple holes, linear and circular
-feature patterns, spheres, tori, and coils. Numeric feature values are retained; a dimension
+revolves, unguided lofts, sweeps along a planar sketch, helices, simple holes, linear and
+circular feature patterns, spheres, tori, and coils. Numeric feature values are retained; a dimension
 driven by a parameter is built with that parameter's solved value. A parameter object keeps
 evaluated scalar values and source expressions as text; source expressions are never executed. Coils are rebuilt with Part geometry and stored as a feature, with
 numeric properties; editing those properties does not recompute the coil.
+
+A helix along a sketched profile becomes FreeCAD's own additive or subtractive helix, with the
+history's pitch, turns, handedness, and axis; a stated height is turned into turns or pitch.
+The sketch gives the radius and the start angle, because the profile starts where it is drawn.
+A tapered or spiral helix, or one whose pitch, turns, handedness, or axis isn't resolved, is
+left out and named in the report.
 
 When a later feature cannot be rebuilt, the macro keeps the longest mapped prefix and
 all mapped sketches in a hidden group named **Rebuilt history (partial)**. The embedded
@@ -421,11 +428,21 @@ material from, and any other feature to the first body it joins without leaving 
 A feature that makes several bodies at once, or that fits no body, keeps the part as STEP.
 
 A part whose history cannot be rebuilt is kept as an embedded STEP solid or surface in a
-Body. Examples include unresolved source selections, intersect operations, fixed-orientation,
-guided, twisted, scaled, or binormal sweeps and lofts, lofts ending at a point, extrudes from
-or to a point or face or with taper, counterbored, countersunk, or face-ended holes, coils
-about an axis other than Z, hollow coils beside other bodies, two-direction patterns, and combines across bodies. The report gives one result per source feature, including the reason each feature
-was not rebuilt. `--import-only` keeps every part as STEP and leaves out joints.
+Body. Examples include:
+
+- Source selections that aren't resolved, profiles picked by a point inside them, and sketches
+  with text, conic curves, or a constraint the macro doesn't draw.
+- Intersect operations, and combines across bodies.
+- Extrudes with a thin wall or taper, or from or to a point or face, and counterbored,
+  countersunk, or face-ended holes.
+- Sweeps along body edges or a 3D sketch; fixed-orientation, guided, twisted, scaled, or
+  binormal sweeps and lofts; lofts ending at a point; coils about an axis other than Z; and hollow coils beside other
+  bodies.
+- Patterns of bodies, along a path, in two directions, or centered on their original.
+
+A hole's thread label and the curves of a 3D sketch are left out of a part that is otherwise
+rebuilt, with a note. The report gives one result per source feature, including the reason
+each feature was not rebuilt. `--import-only` keeps every part as STEP and leaves out joints.
 Assemblies retain placements and rebuild supported joints as described below.
 Pattern counts are limited to 10,000. Solid lines drawn corner to
 corner across a profile taken whole (a center rectangle's diagonals, when the source does

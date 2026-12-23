@@ -1476,7 +1476,7 @@ fn change_design_operation(mut model: Model, family: &str, change: impl Fn(&mut 
         .find(|f| f["definition"]["operation"]["kind"] == family)
         .unwrap();
     change(&mut feature["definition"]["operation"]["value"]);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     model
 }
 
@@ -11640,7 +11640,7 @@ fn features_history(features: &[(Value, Value)]) -> Model {
         })
         .collect();
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -14317,7 +14317,7 @@ fn edge_flange_heights_from_the_inner_faces_are_written_from_the_outer_ones() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][2]["definition"]["value"]["value"]["height_datum"] =
         json!("inner_faces");
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -14333,7 +14333,7 @@ fn a_flange_with_an_unread_edge_waits_for_the_comparison() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][2]["definition"]["value"]["value"]["edges"] =
         json!({"kind":"unread"});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -14357,7 +14357,7 @@ fn only_an_outer_face_flange_height_follows_its_parameter() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["parameters"] = json!([{"id": "f3d:model:parameter#1", "owner": "f3d:model:feature#3", "name": "d1", "expression": "30 mm", "dependencies": [], "value": {"kind": "length", "value": 30.0}, "properties": {}, "ordinal": 0}]);
         wire["model"]["features"][2]["definition"]["value"]["value"]["height_datum"] = json!(datum);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
         // The design states which parameter sets an operand; a matching value does not.
         let mut design = serde_json::to_value(&model.ir).unwrap();
         let flange = design["design"]["features"]
@@ -14368,7 +14368,7 @@ fn only_an_outer_face_flange_height_follows_its_parameter() {
             .unwrap();
         flange["definition"]["operation"]["value"]["kind"]["value"]["height"]["value"] =
             json!({"kind":"parameter","value":"f3d:model:parameter#1"});
-        model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+        model.ir = dutchman_core::ir_wire::from_value(design).unwrap().into();
         let (document, _) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -22740,6 +22740,85 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
         0,
     );
     check(twins.path.as_path(), |_| {}, "cannot be proven");
+}
+
+/// The refusals of the test above that the design layer can state, each on the fillet's own
+/// input state.
+#[cfg(unix)]
+#[test]
+fn blends_refuse_input_edges_their_design_state_does_not_prove() {
+    let _integration_test = crate::parallel_test();
+    let cube = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
+    let base = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
+    let check = |case: &str, change: fn(&mut Value, &mut Value), reason: &str| {
+        let mut wire = unshared_value(&base.ir).unwrap();
+        let input = input_topology_index(&wire, "f3d:model:feature#3");
+        let mut state = wire["model"]["feature_input_topologies"][input].take();
+        // A stored carrier outranks the samples beside it: drop it, so that a changed sample
+        // is the input edge.
+        for sample in state["edge_geometry"].as_array_mut().unwrap() {
+            sample.as_object_mut().unwrap().remove("carrier");
+        }
+        let fillet = feature_row(&mut wire, "f3d:model:feature#3");
+        change(
+            &mut state,
+            &mut fillet["definition"]["value"]["value"]["groups"][0]["edges"],
+        );
+        wire["model"]["feature_input_topologies"][input] = state;
+        let model = Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+            ..base.clone()
+        };
+        let (document, report) = convert(&model, &replaying(&cube.path));
+        let types = types(&document);
+        assert_eq!(
+            types.iter().any(|(kind, _)| kind == "fillet"),
+            reason.is_empty(),
+            "{case}: {types:?}; {report:?}"
+        );
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(reason)),
+            "{case}: {report:?}"
+        );
+    };
+    fn near(state: &mut Value) -> &mut Value {
+        state["edge_geometry"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|sample| sample["edge"] == "test:input:entity#near")
+            .unwrap()
+    }
+    // Unchanged samples still map without their carriers, so each refusal is its change's.
+    check("unchanged", |_, _| {}, "");
+    check(
+        "no samples",
+        |state, _| state["edge_geometry"] = json!([]),
+        "its input edge geometry is missing",
+    );
+    check(
+        "edge not in the state",
+        |state, _| state["edges"] = json!(["test:input:entity#opposite"]),
+        "its selected edges are not in its historical input topology",
+    );
+    check(
+        "edge of the final body",
+        |_, edges| *edges = json!({"kind": "edges", "value": ["synthetic:cube:edge#8"]}),
+        "its selected edges are not in its historical input topology",
+    );
+    check(
+        "midpoint on no rebuilt edge",
+        |state, _| near(state)["interior"] = json!({"x": 5.0, "y": 5.0, "z": 5.0}),
+        "no rebuilt edge passes through it",
+    );
+    check(
+        "other ends",
+        |state, _| near(state)["end"]["z"] = json!(9.0),
+        "the rebuilt edge through it has other ends",
+    );
 }
 
 #[test]
@@ -46061,4 +46140,96 @@ fn a_profile_that_may_close_is_not_called_open() {
         line(4, [0.0, 10.0], [5.0, 0.0]),
     ]);
     assert!(extruded && !reason.contains("is open"), "{reason}");
+}
+
+/// Exact input identities bind although the input state holds several bodies. An operand that
+/// names another position's body, a body nothing made, or one body twice does not.
+#[test]
+fn combine_resolves_exact_bodies_in_its_multi_body_input_state() {
+    let _integration_test = crate::parallel_test();
+    for (operand, body) in [
+        ("target", "synthetic:cube:body#0"),
+        ("tools", "synthetic:tool:body#0"),
+    ] {
+        for failure in ["none", "wrong owner", "not held", "duplicate"] {
+            let (mut model, mut wire) = combined_spheres_fixture("cut", false);
+            wire["model"]["feature_input_topologies"] = json!([{
+                "id": "synthetic:combine:input#0", "input_of": "f3d:model:feature#4",
+                "bodies": ["synthetic:cube:body#0", "synthetic:tool:body#0"],
+                "faces": [], "face_owners": [], "face_geometry": [], "body_writers": [],
+                "edges": [], "vertices": [], "edge_geometry": []}]);
+            let bodies = if failure == "duplicate" {
+                json!([body, body])
+            } else {
+                json!([body])
+            };
+            feature_row(&mut wire, "f3d:model:feature#4")["definition"]["value"]["value"]
+                ["operands"][operand] = json!({"kind": "historical", "value": {
+                "state": "synthetic:combine:input#0", "bodies": bodies,
+                "native": "synthetic input selection"}});
+            let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            // The model rows cannot state these two faults: edit the design's own selection.
+            let mut design = serde_json::to_value(&ir).unwrap();
+            let combine = design["design"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == "f3d:model:feature#4")
+                .unwrap();
+            let selection = &mut combine["definition"]["operation"]["value"][operand];
+            assert_eq!(selection["picks"]["value"][0]["resolved"][0]["value"], body);
+            if failure == "wrong owner" {
+                selection["at"] = json!({"kind": "pinned", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": "f3d:model:feature#2"}}});
+            } else if failure == "not held" {
+                selection["picks"]["value"][0]["resolved"][0]["value"] =
+                    json!("synthetic:absent:body#0");
+            }
+            *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            let mapped = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == "combine");
+            assert_eq!(
+                mapped.is_some(),
+                failure == "none",
+                "{operand} {failure}: {report:?}"
+            );
+            if let Some(mapped) = mapped {
+                assert_eq!(mapped["target"], document["features"][0]["body_names"][0]);
+                assert_eq!(mapped["tools"], json!(["Tool"]));
+                assert_eq!(mapped["keep_tools"], false);
+            }
+        }
+    }
+}
+
+/// One operand with only an opaque native reference refuses the Combine, whichever it is.
+#[test]
+fn combine_keeps_a_named_reason_for_opaque_native_operands() {
+    let _integration_test = crate::parallel_test();
+    for operand in ["target", "tools"] {
+        let (mut model, mut wire) = combined_spheres_fixture("cut", false);
+        feature_row(&mut wire, "f3d:model:feature#4")["definition"]["value"]["value"]["operands"]
+            [operand] = json!({"kind": "native", "value": "synthetic opaque reference"});
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["type"] != "combine"));
+        assert!(
+            history_line(&report).contains("a native body reference is not supported yet"),
+            "{operand}: {report:?}"
+        );
+    }
 }

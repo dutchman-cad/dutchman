@@ -625,9 +625,9 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
         return;
     }
     let detail = if format == Format::SolidEdgeAssembly {
-        "the bodies the assembly file holds are written as geometry; Solid Edge feature history and component placements are not read yet, so neither is written"
+        "the bodies the assembly file holds are written as geometry; no feature history could be read from it, so none is written"
     } else {
-        "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches, or parameters are written"
+        "the bodies are written as geometry; no feature history could be read from this file, so no history, sketches, or parameters are written"
     };
     report.push_at(Stage::Decode, Severity::Degraded, "feature history", detail);
 }
@@ -681,7 +681,7 @@ pub(crate) fn no_geometry_message(format: Format) -> String {
     }
     if format == Format::SolidEdgeAssembly {
         message.push_str(
-            "; an assembly holds its parts in their own files and Dutchman does not read Solid Edge component placements yet. Convert the part files (.par, .psm) instead",
+            "; an assembly holds its parts in their own files. Keep the part files (.par, .psm) in the folder of the assembly, or convert them instead",
         );
     } else if solid_edge(format) {
         message.push_str(
