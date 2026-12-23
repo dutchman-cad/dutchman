@@ -2347,6 +2347,33 @@ pub(crate) fn helper_notes(report: &Report) -> Report {
     kept
 }
 
+/// `why`, a step's refusal, checked against SolidCraft 0.69 when the target is older: the step is
+/// mapped once more for 0.69 on a copy of the state, and nothing of that mapping is written.
+fn older_reason(feature: &Value, ctx: &Context, preceding: &[Value], why: String) -> String {
+    if ctx.target_version >= crate::SolidCraftVersion::V0_69_0 {
+        return why;
+    }
+    let mut newer = ctx.clone();
+    newer.target_version = crate::SolidCraftVersion::V0_69_0;
+    newer.extra.clear();
+    let mut preceding = preceding.to_vec();
+    let mapped = map_feature(feature, &mut newer, &mut Report::default(), &mut preceding);
+    release_reason(why, mapped.map(|_| ()))
+}
+
+/// The reason an older target gives, from its own refusal `why` and what 0.69 makes of the step.
+/// 0.69 is named only where it maps the step; a refusal that promised it for a step 0.69 can't
+/// map either gives way to that release's reason.
+fn release_reason(why: String, newer: Result<(), String>) -> String {
+    match newer {
+        Ok(()) if !why.contains("SolidCraft 0.") => format!(
+            "{why}; Dutchman can write this step for SolidCraft 0.69 or newer, where it is checked against the original"
+        ),
+        Err(reason) if why.contains("SolidCraft 0.69") => reason,
+        _ => why,
+    }
+}
+
 /// Maps the model's history, or says why it cannot be replayed. Losses of a history that is
 /// written go to `report`.
 pub(crate) fn map(
@@ -3332,7 +3359,10 @@ fn map_into(
                 last_builder == Some(position),
                 check,
             )
-            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features));
+            .unwrap_or_else(|| {
+                map_feature(feature, &mut ctx, report, &mut history.features)
+                    .map_err(|why| older_reason(feature, &ctx, &history.features, why))
+            });
             match assumed {
                 // The step is kept only if its result is the source's, so a wrong pick
                 // can't pass.
@@ -10417,5 +10447,26 @@ mod end_face_chain_tests {
             reason.starts_with(BASE_FACE_UNPROVEN) && reason.ends_with(NO_RESULT_AFTER),
             "{reason}"
         );
+    }
+}
+
+#[cfg(test)]
+mod release_reason_tests {
+    use super::release_reason;
+
+    #[test]
+    fn only_a_step_069_maps_names_it() {
+        let plain = || "not supported yet".to_owned();
+        let promised = || "this target needs SolidCraft 0.69 or newer".to_owned();
+        let other = || Err("no body is stored after the step".to_owned());
+        assert!(release_reason(plain(), Ok(())).contains("SolidCraft 0.69 or newer"));
+        assert_eq!(release_reason(plain(), other()), plain());
+        assert_eq!(release_reason(promised(), Ok(())), promised());
+        assert_eq!(
+            release_reason(promised(), other()),
+            "no body is stored after the step"
+        );
+        let earlier = "requires SolidCraft 0.52 or newer".to_owned();
+        assert_eq!(release_reason(earlier.clone(), Ok(())), earlier);
     }
 }

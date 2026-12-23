@@ -3144,6 +3144,13 @@ impl SolidCraftWriter {
                 }
             }
         }
+        let outcome = match outcome {
+            verify::Outcome::Differs(why) => {
+                let circles = !history::spline_loft::circle_lofts(history, model).is_empty();
+                verify::Outcome::Differs(spline_release(self.resolved_version(), circles, why))
+            }
+            other => other,
+        };
         report.append(first);
         Ok(outcome)
     }
@@ -5417,6 +5424,17 @@ pub fn restate_step(model: &Model, report: &mut Report) -> Result<String, Error>
     step::restate(model, report)
 }
 
+/// Below 0.69 a loft to a circle whose volume differs is not retried with a spline section, so its
+/// reason says which release does that.
+fn spline_release(target: SolidCraftVersion, circle_lofts: bool, why: String) -> String {
+    if circle_lofts && target < SolidCraftVersion::V0_69_0 && volume_differs(&why) {
+        return format!(
+            "{why}; on SolidCraft 0.69 or newer Dutchman also tries its circle section as a spline"
+        );
+    }
+    why
+}
+
 /// Below 0.69 a Solid Edge blend that SolidCraft refused for its tangent chains is not retried
 /// with its listed edges, so the reason it is left with says which release does that.
 fn listed_only_release(
@@ -5432,6 +5450,23 @@ fn listed_only_release(
         return format!("{why}; blending only its listed edges needs SolidCraft 0.69 or newer");
     }
     why.to_owned()
+}
+
+#[cfg(test)]
+mod spline_release_tests {
+    use super::*;
+
+    #[test]
+    fn a_loft_that_is_not_retried_names_the_release_below_0_69() {
+        let older: SolidCraftVersion = "0.68.0".parse().unwrap();
+        let why = "body \"A\" volume differs: 1 mm3 and 2 mm3".to_owned();
+        assert!(spline_release(older, true, why.clone()).contains("0.69 or newer"));
+        assert_eq!(spline_release(older, false, why.clone()), why);
+        assert_eq!(
+            spline_release(SolidCraftVersion::V0_69_0, true, why.clone()),
+            why
+        );
+    }
 }
 
 #[cfg(test)]

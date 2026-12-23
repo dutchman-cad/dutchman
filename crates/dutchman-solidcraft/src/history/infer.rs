@@ -694,6 +694,10 @@ fn flange_edge(
     let Some((trial, measure)) = found.pop() else {
         let mut none =
             format!("{UNREAD_EDGE}, and none of {total} candidate flanges matches the original");
+        none.push_str(super::sheet::untried_position(
+            definition,
+            ctx.target_version,
+        ));
         // Each candidate is one flange along one whole edge, so none can stand for these.
         if absent("width") && super::sheet::from_creo(ctx) {
             none.push_str(
