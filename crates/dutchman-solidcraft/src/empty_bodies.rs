@@ -550,8 +550,12 @@ fn part_names(doc: &Value, component: Option<u64>) -> Vec<String> {
 /// Takes each left-out body out of everything that names it: joins, looks and hidden bodies.
 /// A join that loses its target goes on with its first tool; one left without a tool goes.
 fn forget_bodies(doc: &mut Value, bodies: &[Body], removed: &mut BTreeSet<u64>) {
-    // A name some import still lists is another body's too.
+    // A name some import that stays still lists is another body's too.
     let kept: BTreeSet<String> = rows(doc, "features")
+        .filter(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64);
+            !id.is_some_and(|id| removed.contains(&id))
+        })
         .flat_map(|feature| rows(feature, "body_names"))
         .filter_map(|name| name.as_str().map(str::to_owned))
         .collect();
