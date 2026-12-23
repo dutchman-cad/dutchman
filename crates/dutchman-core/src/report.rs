@@ -310,6 +310,8 @@ pub struct Report {
     completeness: Option<Completeness>,
     /// Parts whose written geometry lacks something the source has, one entry per part.
     missing_geometry: Vec<MissingGeometry>,
+    /// Bodies whose edges lie off their faces; see [`Report::record_edge_gaps`].
+    pub(crate) edge_gaps: Vec<crate::EdgeGap>,
     /// The check the writer gave, before anything missing made it partial.
     written_check: Option<Check>,
     joints: std::collections::BTreeMap<String, u64>,
@@ -324,6 +326,9 @@ pub struct Report {
     /// What the decoder said about the role of the file's bodies, for a file that another one
     /// copies a body from. It is about that one file, so no other report takes it over.
     pub(crate) body_roles: BodyRoles,
+    /// The measures of display meshes that were released after reading, for the writer's check
+    /// of the converted shape. They are not part of the report.
+    released_meshes: Vec<crate::source_shape::ReleasedMesh>,
 }
 
 /// Which bodies of a file its decoder marked as construction geometry. CADIR has no field for
@@ -517,6 +522,52 @@ pub struct MissingGeometry {
     pub bodies: u64,
     /// SolidCraft did not open the result, so only what was read is known.
     pub unchecked: bool,
+    /// The solids that are there with every face, but whose volume is not the source's.
+    pub volumes: Vec<VolumeDifference>,
+}
+
+/// The most solids with another volume that a message names one by one.
+const NAMED_VOLUMES: usize = 3;
+
+/// A solid whose volume in the result clearly differs from what the source gives for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolumeDifference {
+    /// The solid's name, when it has one of its own.
+    pub body: Option<String>,
+    /// Its volume in the result, in cubic millimeters.
+    pub written: f64,
+    /// Its volume by the source, in cubic millimeters.
+    pub source: f64,
+    /// Where the source gives it.
+    pub from: crate::ShapeSource,
+}
+
+/// Both volumes are finite: only measured numbers are compared.
+impl Eq for VolumeDifference {}
+
+impl VolumeDifference {
+    /// The sentence for a solid of the part called `part`, in quotes where it has a name.
+    pub fn words(&self, part: &str) -> String {
+        let name = match &self.body {
+            Some(body) if !body.trim().is_empty() && format!("\"{body}\"") != part => {
+                format!("\"{body}\" in {part}")
+            }
+            _ => part.to_owned(),
+        };
+        // Small solids need more places to tell the two apart.
+        let places = if self.written.min(self.source) < 1.0 {
+            6
+        } else {
+            3
+        };
+        format!(
+            "{name} has a volume of {:.places$} mm³, but {} gives {:.places$} mm³, so its shape \
+             may be wrong",
+            self.written,
+            self.from.words(),
+            self.source,
+        )
+    }
 }
 
 impl MissingGeometry {
@@ -529,6 +580,7 @@ impl MissingGeometry {
             && self.preview_size.is_none()
             && self.preview_area.is_none()
             && self.bodies_missing == 0
+            && self.volumes.is_empty()
     }
 
     /// Whether both describe the same part of the design.
@@ -649,6 +701,19 @@ impl MissingGeometry {
         if let Some(measures) = measures {
             said.push(format!(
                 "geometry is missing from {name}: the preview in the file {measures}. Export the part as STEP from the program that made it to get the whole shape"
+            ));
+        }
+        said.extend(
+            self.volumes
+                .iter()
+                .take(NAMED_VOLUMES)
+                .map(|volume| volume.words(&name)),
+        );
+        let more = self.volumes.len().saturating_sub(NAMED_VOLUMES);
+        if more > 0 {
+            said.push(format!(
+                "{more} more solid{} with another volume than in the source",
+                if more == 1 { "" } else { "s" }
             ));
         }
         if self.unchecked {
@@ -1357,6 +1422,9 @@ impl Report {
     pub fn append(&mut self, other: Report) {
         self.missing_geometry
             .extend(other.missing_geometry.iter().cloned());
+        self.edge_gaps.extend(other.edge_gaps.iter().cloned());
+        self.released_meshes
+            .extend(other.released_meshes.iter().cloned());
         self.refused_commands
             .extend(other.refused_commands.iter().cloned());
         if let Some(note) = &other.result_note {
@@ -1411,6 +1479,8 @@ impl Report {
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
+        self.released_meshes
+            .extend(other.released_meshes.iter().cloned());
         for missing in &other.missing_geometry {
             let name = if missing.name == prefix || missing.name.is_empty() {
                 prefix.to_owned()
@@ -1420,6 +1490,17 @@ impl Report {
             self.missing_geometry.push(MissingGeometry {
                 name,
                 ..missing.clone()
+            });
+        }
+        for gap in &other.edge_gaps {
+            let name = if gap.name == prefix || gap.name.is_empty() {
+                prefix.to_owned()
+            } else {
+                format!("{prefix}: {}", gap.name)
+            };
+            self.edge_gaps.push(crate::EdgeGap {
+                name,
+                ..gap.clone()
             });
         }
         self.refused_commands
@@ -1515,7 +1596,7 @@ impl Report {
 
     /// Makes the outcome's check say what is missing now: partial while something is, and the
     /// writer's own check otherwise.
-    fn refresh_check(&mut self) {
+    pub(crate) fn refresh_check(&mut self) {
         let message = self.incomplete_message();
         if let (Some(outcome), Some(written)) = (&mut self.outcome, &self.written_check) {
             outcome.check = message.map_or_else(|| written.clone(), Check::Partial);
@@ -1530,12 +1611,16 @@ impl Report {
             .as_ref()
             .and_then(Completeness::unplaced_message);
         let geometry = self.missing_geometry_message();
-        if unplaced.is_none() && geometry.is_none() {
+        let edges = self.edge_gap_message();
+        if unplaced.is_none() && geometry.is_none() && edges.is_none() {
             return None;
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, geometry].into_iter().flatten().collect();
+        let said: Vec<String> = [links, unplaced, geometry, edges]
+            .into_iter()
+            .flatten()
+            .collect();
         Some(said.join(" "))
     }
 
@@ -1766,6 +1851,18 @@ impl Report {
     /// The joints written, by kind; empty when none were.
     pub fn joints(&self) -> &std::collections::BTreeMap<String, u64> {
         &self.joints
+    }
+
+    /// Keeps the measures of a display mesh that is about to be released.
+    pub(crate) fn keep_released_mesh(&mut self, released: crate::source_shape::ReleasedMesh) {
+        if self.released_meshes.len() < MAX_NAMES {
+            self.released_meshes.push(released);
+        }
+    }
+
+    /// The measures of the display meshes released after reading.
+    pub(crate) fn released_meshes(&self) -> &[crate::source_shape::ReleasedMesh] {
+        &self.released_meshes
     }
 
     /// The recorded losses, in the order they occurred.

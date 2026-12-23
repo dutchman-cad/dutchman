@@ -68,8 +68,10 @@ enum Action {
     #[command(verbatim_doc_comment)]
     List(ListArgs),
     /// Download a community module, check it, and install it.
+    #[command(verbatim_doc_comment)]
     Install(InstallArgs),
     /// Remove a module that `dutchman module install` installed.
+    #[command(verbatim_doc_comment)]
     Remove(RemoveArgs),
 }
 

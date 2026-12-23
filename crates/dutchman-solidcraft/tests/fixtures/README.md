@@ -66,11 +66,9 @@ the licence, FreeCAD build, recipe, and measured geometry. The root fixtures use
 | `freecad-1.1.4/S13c.FCStd` | S13, variant c, generated in FreeCAD 1.1.4: the same six-hole plate, with a construction origin point in the decoded sketch. | One solid, 11660.70799341 mm³; six holes. |
 | `P08b.FCStd` | P08, variant b: a round plate with a hole and a full-turn polar pattern with eight occurrences. | One solid, 13006.19358586 mm³; eight distinct holes. |
 
-At the current cadmpeg pin, P08b's neutral pattern uses -Y for the saved Z axis and includes
-0 and 360 degrees among its eight explicit locations. The raw fixture test exposes that
-mapping, and replay after correcting only the neutral axis must refuse the seven-hole
-result by volume. A separate neutral model with the recipe's axis and eight distinct
-locations verifies the expected volume. The native fixture itself is never modified.
+P08b's full-turn polar pattern converts to eight evenly spaced holes about the saved Z axis.
+The test also edits the neutral pattern to seven holes, which replay must refuse by volume.
+The native fixture itself is never modified.
 
 ## CC0 FreeCAD partial-history fixture
 

@@ -516,13 +516,27 @@ mod tests {
     fn prove(
         ctx: &mut Context,
         last: Value,
-        mut result: impl FnMut(
+        result: impl FnMut(
             &mut super::super::History,
             u64,
             bool,
             bool,
         ) -> Result<super::super::infer::Fit, String>,
     ) -> Vec<Value> {
+        proved(ctx, last, result).unwrap()
+    }
+
+    /// [`prove`], or why no history stays at all.
+    fn proved(
+        ctx: &mut Context,
+        last: Value,
+        mut result: impl FnMut(
+            &mut super::super::History,
+            u64,
+            bool,
+            bool,
+        ) -> Result<super::super::infer::Fit, String>,
+    ) -> Result<Vec<Value>, String> {
         let mut features = std::mem::take(&mut ctx.extra);
         features.push(last);
         let main = features.len() - 1;
@@ -556,12 +570,12 @@ mod tests {
             },
             |_, _, _| Ok(super::super::infer::Fit::Unknown),
         );
-        let rows = mapping.result.unwrap().features;
+        let rows = mapping.result?.features;
         for row in &rows {
             let fields = row.as_object().unwrap();
             assert!(fields.keys().all(|key| !key.starts_with('_')), "{row}");
         }
-        rows
+        Ok(rows)
     }
 
     fn extrudes(rows: &[Value]) -> Vec<&Value> {
@@ -695,13 +709,18 @@ mod tests {
         let (mut ctx, last, _) = open_step(&model, &a, &b, "cut");
         let first = ctx.extra[1]["id"].as_u64().unwrap();
         // The last sweep agrees with the source, and still cannot keep the step.
-        let rows = prove(&mut ctx, last.unwrap(), |_, id, _, _| {
+        // These rows hold no earlier step, so refusing this one leaves no history.
+        let reason = proved(&mut ctx, last.unwrap(), |_, id, _, _| {
             if id == first {
                 return Err("the region does not hold the body".to_owned());
             }
             matches()
-        });
-        assert!(extrudes(&rows).is_empty(), "{rows:?}");
+        })
+        .unwrap_err();
+        assert!(
+            reason.contains("the region does not hold the body"),
+            "{reason}"
+        );
     }
 
     #[test]

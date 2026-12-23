@@ -2260,6 +2260,19 @@ the preview in the file has an area of 900.0 mm², the result only 700.0 mm². E
 STEP from the program that made it to get the whole shape." We don't compare them when the
 preview may show something else, such as another configuration or hidden bodies.
 
+A solid can also have every face and still be wrong, for example when a face is trimmed on the
+wrong side. So for a single part, we compare the volume SolidCraft measures with the source
+file's own: a volume stated for checking, or a closed display mesh of the same shape. When they
+clearly disagree, the report names the solid with both volumes, the design is still written, and
+the exit code is 3. Compare that solid with your source before using it.
+
+Many files have nothing reliable to compare with: no such volume, or a mesh that is open, too
+coarse, or perhaps older than the model. The JSON report and `--verbose` then say that the shape
+was not compared, and the exit code doesn't change. They say so too when the file has something
+to compare with, but SolidCraft didn't open the result or couldn't verify the history. A part
+already reported as smaller than its display mesh gets that one message. `--no-verify` skips the
+comparison.
+
 A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
 code. The result line then starts with "incomplete" and names the part.
 

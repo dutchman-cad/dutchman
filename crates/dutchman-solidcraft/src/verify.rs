@@ -832,6 +832,10 @@ pub enum VersionGate {
     /// starts at the default target, which is inside the support window. Older targets keep the
     /// original geometry.
     FlangeMaterialOutside,
+    /// A coil of hollow section, written as an outer coil and a coil cut along it. SolidCraft
+    /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
+    /// window.
+    HollowCoil,
 }
 
 impl VersionGate {
@@ -877,7 +881,8 @@ impl VersionGate {
             | Self::MirroredPartCopy
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
-            | Self::FlangeMaterialOutside => SolidCraftVersion::V0_60_0,
+            | Self::FlangeMaterialOutside
+            | Self::HollowCoil => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -3005,6 +3010,33 @@ pub(crate) struct Opened {
     pub omitted: bool,
     /// The bodies SolidCraft may show nothing of: no bounding box, and no faces or no measure.
     pub empty: u64,
+    /// The bodies with a finite, positive volume, one by one.
+    pub solids: Vec<Solid>,
+}
+
+/// One solid as SolidCraft opens it, in millimeters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Solid {
+    pub volume: f64,
+    /// How far the volume can be off, as SolidCraft measures it from a mesh.
+    pub slack: f64,
+    /// The sides of its box in ascending order, when SolidCraft gives the box.
+    pub sides: Option<[f64; 3]>,
+}
+
+impl Solid {
+    fn of(body: &Measured) -> Self {
+        Self {
+            volume: body.volume,
+            // Only this side of the comparison is SolidCraft's mesh.
+            slack: mesh_slack(body, body) * 0.5,
+            sides: body.bounds.map(|([ax, ay, az], [bx, by, bz])| {
+                let mut sides = [bx - ax, by - ay, bz - az];
+                sides.sort_by(f64::total_cmp);
+                sides
+            }),
+        }
+    }
 }
 
 impl Opened {
@@ -3026,6 +3058,7 @@ impl Opened {
             if body.volume.is_finite() && body.volume > NO_VOLUME {
                 opened.with_volume = opened.with_volume.saturating_add(1);
                 opened.volume += body.volume;
+                opened.solids.push(Solid::of(body));
             } else if body.closed == Some(true) {
                 opened.closed_without_volume = opened.closed_without_volume.saturating_add(1);
             }
@@ -3886,6 +3919,53 @@ fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
             .and_then(|index| usize::try_from(index).ok()),
         circle: None,
     })
+}
+
+/// The warnings the CLI prints for reading the STEP file `step`; `None` when the run gave no
+/// answer. They go to a file, so a long list cannot stall the run.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn step_warnings(
+    cli: &Path,
+    timeout: Duration,
+    dir: &Path,
+    name: &str,
+    step: &[u8],
+) -> Option<Vec<String>> {
+    let input = dir.join(format!("{name}.step"));
+    let output = dir.join(format!("{name}-result.json"));
+    let log = dir.join(format!("{name}-warnings.txt"));
+    std::fs::write(&input, step).ok()?;
+    let mut child = spawn(cli, "list the import's warnings", |command| {
+        command
+            .arg("eval")
+            .arg(&input)
+            .arg("--allow-errors")
+            .arg("--quiet")
+            .arg("--json-out")
+            .arg(&output)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from));
+    })
+    .ok()?;
+    let status = wait(&mut child, cli, Instant::now().checked_add(timeout)).ok()?;
+    if !status.success() {
+        return None;
+    }
+    use std::io::Read;
+    let mut text = Vec::new();
+    std::fs::File::open(&log)
+        .ok()?
+        .take(16 << 20)
+        .read_to_end(&mut text)
+        .ok()?;
+    Some(
+        String::from_utf8_lossy(&text)
+            .lines()
+            .filter_map(|line| line.split_once(": warning: "))
+            .map(|(_, warning)| warning.to_owned())
+            .collect(),
+    )
 }
 
 /// Runs `script` on `design` with the CLI and returns its per-command results.
@@ -6301,6 +6381,11 @@ mod cli_tests {
                 area: None,
                 omitted: true,
                 empty: 0,
+                solids: vec![super::Solid {
+                    volume: 1000.0,
+                    slack: 0.0,
+                    sides: None,
+                }],
             }
         );
         // The box goes around all bodies and the areas add up; both are unknown when one body

@@ -105,10 +105,20 @@ pub(super) fn project(
     };
     let profile = match kind(stated) {
         Some("circle") => {
+            let outer = size("diameter")?;
+            let mut round = json!({"kind": "circular", "diameter": outer});
             if payload(stated).get("inner_diameter").is_some() {
-                return Err("a coil of hollow section is not mapped yet".into());
+                let inner = size("inner_diameter")?;
+                if inner <= 0.0 || inner >= outer {
+                    return Err("a coil of hollow section is not mapped yet when its inner \
+                                diameter is zero or not smaller than its outer diameter"
+                        .into());
+                }
+                if let Some(fields) = round.as_object_mut() {
+                    fields.insert("inner_diameter".into(), json!(inner));
+                }
             }
-            json!({"kind": "circular", "diameter": size("diameter")?})
+            round
         }
         Some("square") => json!({"kind": "square", "size": size("size")?}),
         Some("triangle") => {
@@ -148,6 +158,14 @@ pub(super) fn project(
     };
     let result = match op {
         "new_body" => json!({"kind": "new_body"}),
+        "join" | "cut" | "intersect" if profile.get("inner_diameter").is_some() => {
+            return Err(
+                "a coil of hollow section that joins, cuts, or intersects a body is not \
+                        mapped yet: cutting its inside could also remove material that was \
+                        there before"
+                    .into(),
+            )
+        }
         op @ ("join" | "cut" | "intersect") => json!({"kind": "boolean", "operation": op}),
         _ => return Err("its result is not stated".into()),
     };
@@ -160,3 +178,6 @@ pub(super) fn project(
     boolean_scope::insert(&mut row, targets);
     Ok((json!({"kind": "coil", "value": row}), Vec::new()))
 }
+
+#[cfg(test)]
+mod tests;
