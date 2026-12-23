@@ -1299,7 +1299,7 @@ source feature checkpoint or final body before the reduction is kept. Missing ev
 an inconclusive replay keeps the original geometry.
 
 Some sources run an extrude end on past the target face's bounds, to its whole surface
-(NX until extended; an Onshape end keeps the bounded face). Where the target face is resolved and that surface is a plane parallel to the sketch, Dutchman writes a
+(NX until extended; an Onshape end that states it stops with the reason). Where the target face is resolved and that surface is a plane parallel to the sketch, Dutchman writes a
 blind distance from the start to the plane, plus the source's offset along the end's travel. It
 is the distance to the plane wherever the profile lies, so the face's trim does not matter; a
 later edit that moves the face does not move the end. Any other target

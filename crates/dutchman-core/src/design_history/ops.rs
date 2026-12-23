@@ -2725,6 +2725,14 @@ pub(super) fn extrude(
         } else {
             span
         };
+        // Whether an Onshape end runs past its face's bounds is not read.
+        if feature.starts_with("onshape:") {
+            for limit in ["start", "end"].into_iter().filter_map(|key| span.get(key)) {
+                if payload(limit).get("extend").is_some() {
+                    refuse_stated(payload(limit), &["target", "offset"], &[])?;
+                }
+            }
+        }
         let (mut extent, against) = extent::extrude_selected(span, binder, |selection| {
             extent::datum_plane(selection, plan)
                 .unwrap_or_else(|| extent::faces(Some(selection), feature, plan))
