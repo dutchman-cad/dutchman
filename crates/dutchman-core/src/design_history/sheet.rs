@@ -26,6 +26,14 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    // The reader keeps an Inventor corner seam in its native form, with its gap, overlap, and
+    // relief as options. Name the seam before the option checks list those keys.
+    if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("native")
+        && sheet.pointer("/kind/value").and_then(Value::as_str)
+            == Some("inventor:SheetMetalCornerSeam")
+    {
+        return Err("Inventor corner seams aren't supported yet".into());
+    }
     let inherited = governing_sheet(sheet, feature, plan, binder)?;
     let sheet = &inherited;
     let source_settings = unread_source_settings(sheet, plan);

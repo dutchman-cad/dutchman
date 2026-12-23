@@ -1562,8 +1562,9 @@ fn sole_unnamed_seed(preceding: &[Value]) -> bool {
                 Some("join" | "cut" | "intersect") if seeded => {}
                 _ => return false,
             },
-            // A contour flange always makes a body of its own.
-            Some("sheet_contour") if !seeded => seeded = true,
+            // A sheet-metal base or contour flange always makes a body of its own, so it
+            // states no operation.
+            Some("sheet_base" | "sheet_contour") if !seeded => seeded = true,
             Some("hole" | "fillet" | "chamfer") if seeded => {}
             Some("pattern" | "mirror") if seeded => {
                 // Body patterns and patterns of a new-body feature add bodies.
@@ -2969,6 +2970,12 @@ mod tests {
         assert!(!sole_unnamed_seed(&[sheet.clone(), sheet.clone()]));
         assert!(!sole_unnamed_seed(&[seed.clone(), sheet]));
         assert!(!sole_unnamed_seed(&[join, seed.clone()]));
+        let base = json!({"type":"sheet_base"});
+        let sketch = json!({"type":"sketch"});
+        assert!(sole_unnamed_seed(&[sketch.clone(), base.clone(), sketch]));
+        assert!(!sole_unnamed_seed(&[base.clone(), seed.clone()]));
+        assert!(!sole_unnamed_seed(&[base, json!({"type":"sheet_flange"})]));
+        assert!(!sole_unnamed_seed(&[]));
         assert!(!sole_unnamed_seed(&[seed.clone(), seed.clone()]));
         for kind in [
             "unknown",
