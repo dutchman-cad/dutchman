@@ -15678,17 +15678,25 @@ fn attached_plates_refuse_unproven_nonrectangular_base_picks() {
 #[test]
 fn attached_plates_name_base_profiles_that_cannot_be_proven() {
     let _integration_test = crate::parallel_test();
-    for points in [
-        // Crossing perimeter.
-        vec![[0.0, 0.0], [30.0, 30.0], [0.0, 30.0], [30.0, 0.0]],
+    const PERIMETER: &str = "one closed, non-crossing base perimeter with distinct straight edges";
+    for (points, reason) in [
+        // Crossing perimeter. Its curves don't settle the base's holes either, so with nothing
+        // to check the result the base is cut too, and its reason is the one shown.
+        (
+            vec![[0.0, 0.0], [30.0, 30.0], [0.0, 30.0], [30.0, 0.0]],
+            "its sketch doesn't say which of its loops are holes",
+        ),
         // Two consecutive collinear sides would merge in SolidCraft.
-        vec![
-            [0.0, 0.0],
-            [15.0, 0.0],
-            [30.0, 0.0],
-            [30.0, 30.0],
-            [0.0, 30.0],
-        ],
+        (
+            vec![
+                [0.0, 0.0],
+                [15.0, 0.0],
+                [30.0, 0.0],
+                [30.0, 30.0],
+                [0.0, 30.0],
+            ],
+            PERIMETER,
+        ),
     ] {
         let model = polygon_attached_plate(&points, 0, true);
         let (_, report) = convert(
@@ -15696,8 +15704,7 @@ fn attached_plates_name_base_profiles_that_cannot_be_proven() {
             &SolidCraftWriter::new().verification(Verification::Off),
         );
         assert!(
-            history_line(&report)
-                .contains("one closed, non-crossing base perimeter with distinct straight edges"),
+            history_line(&report).contains(reason),
             "{}",
             history_line(&report)
         );
@@ -31192,8 +31199,8 @@ fn dividing_line() -> Model {
 }
 
 /// A projected row takes no shortcut: with the design-silent line read as geometry the
-/// profile region may be wrong, so the extrude is unconfirmed without a source body check
-/// and refused when the check finds the replay differs.
+/// profile region may be wrong, so the extrude is cut without a source body check and
+/// refused when the check finds the replay differs.
 #[test]
 fn a_projected_sketch_goes_through_the_same_region_check_as_model_rows() {
     let _integration_test = crate::parallel_test();
@@ -31203,8 +31210,10 @@ fn a_projected_sketch_goes_through_the_same_region_check_as_model_rows() {
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
     );
+    // The line meets the square partway along its sides, so the curves don't settle which
+    // loops are holes, and nothing checks the result.
     assert!(
-        history_line(&unchecked).contains("unverified: verification turned off"),
+        history_line(&unchecked).contains("its sketch doesn't say which of its loops are holes"),
         "{}",
         history_line(&unchecked)
     );
