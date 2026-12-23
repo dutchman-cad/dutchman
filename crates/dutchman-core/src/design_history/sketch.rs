@@ -1002,10 +1002,16 @@ impl<'a> Sketches<'a> {
         let mut rows = Vec::new();
         let mut unstated = false;
         for entity in self.entities.get(sketch).into_iter().flatten() {
-            unstated |= entity
-                .get("construction")
-                .and_then(Value::as_bool)
-                .is_none();
+            // The end or center of a curve states no flag of its own: its curve does.
+            let locus = entity
+                .get("roles")
+                .and_then(Value::as_array)
+                .is_some_and(|roles| !roles.is_empty());
+            unstated |= !locus
+                && entity
+                    .get("construction")
+                    .and_then(Value::as_bool)
+                    .is_none();
             if blocks::is_instance(entity) {
                 let (expanded, _) = blocks::expand(self, self.design, entity, sketch, 0)?;
                 if rows.len().saturating_add(expanded.len()) > 100_000 {
