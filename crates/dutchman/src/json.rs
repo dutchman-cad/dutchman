@@ -1917,12 +1917,17 @@ pub fn release_notice(report: &Value, reader: Reader) -> Option<String> {
         == Some("no_cli")
     {
         let choose = match reader {
-            Reader::CommandLine => "add --solidcraft-version x.y.z (0.18.2 or newer)",
-            Reader::Desktop => "pick it in the Target SolidCraft selector",
-            Reader::Web => "enter it as Target SolidCraft version on the upload page",
+            Reader::CommandLine => {
+                "For an older SolidCraft, add --solidcraft-version x.y.z (0.18.2 or newer)."
+            }
+            // One line in the desktop's results column.
+            Reader::Desktop => "For an older one, change Target SolidCraft.",
+            Reader::Web => {
+                "For an older SolidCraft, enter it as Target SolidCraft version on the upload page."
+            }
         };
         return Some(format!(
-            "This file needs SolidCraft {target} or newer. For an older SolidCraft, {choose}."
+            "This file needs SolidCraft {target} or newer. {choose}"
         ));
     }
     let named = dutchman_solidcraft::SolidCraftVersion::V0_69_0;
@@ -2528,7 +2533,7 @@ mod tests {
         let needs = format!("This file needs SolidCraft {major}.{minor} or newer.");
         for (reader, choose) in [
             (Reader::CommandLine, "--solidcraft-version"),
-            (Reader::Desktop, "Target SolidCraft selector"),
+            (Reader::Desktop, "change Target SolidCraft"),
             (Reader::Web, "Target SolidCraft version"),
         ] {
             let notice = solidcraft_notice_for(&report(None, "no_cli"), reader).unwrap();
