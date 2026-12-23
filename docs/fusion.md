@@ -618,6 +618,13 @@ anchoring (which can sit differently in SolidCraft's font box) are reported as d
 A text with no stored placement, such as one laid out along a curve, is left out of its sketch
 with a degraded note, and the rest of the sketch maps.
 
+For fonts other than Arial and Verdana the file's font size is used as the height of the capitals,
+with a degraded note, because the two can differ. Text with a slant, extra letter spacing, or
+outline-only letters is not supported yet and stops the history at its sketch with that reason.
+
+A feature that uses a sketch with text, such as an extrude of the letters, still stops: Fusion's
+file does not state the letters' outlines. Steps that don't use the sketch are rebuilt.
+
 ## Sketches without a timeline row
 
 Fusion keeps some sketches with no Sketch step in the timeline; cadmpeg then lists the sketch

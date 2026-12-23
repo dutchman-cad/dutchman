@@ -239,7 +239,7 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
     let mut entities = Vec::new();
     for record in json::rows(design, "sketches") {
         let id = text(record, "id")?;
-        let (row, built_entities, _) = match sketches.build(id) {
+        let (row, built_entities, _) = match sketches.build_own(id) {
             Ok(built) => built,
             Err(reason) => {
                 report.push(
@@ -544,7 +544,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         if plan.sketch_features.contains_key(id) {
             continue;
         }
-        match sketches.build(id) {
+        match sketches.build_own(id) {
             Ok((row, entities, _)) => {
                 out.sketches.push(row);
                 out.entities.extend(entities);
@@ -944,7 +944,7 @@ impl Plan {
                 .unwrap_or_default();
             let label = sketches.name(sketch).unwrap_or(&name).to_owned();
             report_without_geometry(sketches, sketch, &label, report);
-            let built = sketches.build(sketch).map(|(row, entities, unstated)| {
+            let built = sketches.build_own(sketch).map(|(row, entities, unstated)| {
                 (sketch_operation(sketch), row, entities, unstated)
             });
             out.sketch_feature(
@@ -1077,7 +1077,7 @@ impl Plan {
                 Some(reason) => Err(reason),
                 None => {
                     report_without_geometry(sketches, sketch, &header.name, report);
-                    sketches.build(sketch).map(|(row, entities, unstated)| {
+                    sketches.build_own(sketch).map(|(row, entities, unstated)| {
                         (sketch_operation(sketch), row, entities, unstated)
                     })
                 }
@@ -1298,7 +1298,7 @@ fn sketch_operation(sketch: &str) -> Value {
 }
 
 /// The sketch a feature of the `sketch` operation names.
-fn sketch_of(feature: &Value) -> Option<&str> {
+pub(crate) fn sketch_of(feature: &Value) -> Option<&str> {
     let operation = feature.pointer("/definition/operation")?;
     (kind(operation) == Some("sketch")).then(|| payload(operation).as_str())?
 }

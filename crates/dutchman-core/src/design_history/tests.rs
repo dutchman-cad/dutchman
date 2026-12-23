@@ -64,6 +64,21 @@ pub(crate) fn square_sketch(n: u32, owner: u32) -> (Value, Vec<Value>) {
     (sketch, entities)
 }
 
+/// A text entity of sketch `n` with the given form value, and the point at (1, 2) anchoring it.
+pub(crate) fn sketch_text(n: u32, form: Value) -> Vec<Value> {
+    let id = format!("test:design:sketch-entity#{n}-text");
+    vec![
+        json!({"id": id, "sketch": sketch_id(n),
+            "definition": {"kind": "defined", "value": {"form": {"kind": "text", "value": form}}},
+            "roles": [], "native_options": {}, "source_settings": {}}),
+        json!({"id": format!("{id}:anchor"), "sketch": sketch_id(n),
+            "definition": {"kind": "free", "value": {"kind": "point",
+                "value": {"u": 1.0, "v": 2.0}}},
+            "roles": [{"of": id, "role": {"kind": "anchor"}}], "construction": true,
+            "native_options": {}, "source_settings": {}}),
+    ]
+}
+
 pub(crate) fn whole_sketch(n: u32) -> Value {
     json!({"at": {"kind": "input"},
         "picks": {"kind": "named", "value": [{"target": {"kind": "sketch", "value": sketch_id(n)}}]}})
@@ -1987,6 +2002,130 @@ fn a_defined_entity_with_no_curve_carries_no_geometry_and_is_reported() {
         .unwrap();
     assert!(note.detail.contains("sketch-entity#90 (creo:saved_dummy)"));
     assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
+}
+
+/// A sketch step holding a square and `text`, then an extrude of sketch `used`.
+fn beside_text(text: Vec<Value>, used: u32, parameters: Vec<Value>) -> (Value, Report) {
+    let (sketch, mut entities) = square_sketch(1, 1);
+    entities.extend(text);
+    let ir = design_with_parameters(
+        vec![
+            feature(1, "Label", json!({"kind": "sketch", "value": sketch_id(1)})),
+            feature(2, "Block", extrude(used, Some(blind(5.0)), new_body())),
+        ],
+        vec![(sketch, entities), square_sketch(2, 2)],
+        None,
+        parameters,
+    );
+    let mut report = Report::default();
+    let (rows, _) = super::project(&ir, &mut report).unwrap();
+    (rows, report)
+}
+
+fn row_kinds(rows: &Value) -> Vec<&str> {
+    super::json::rows(rows, "features")
+        .map(|row| row["definition"]["value"]["kind"].as_str().unwrap())
+        .collect()
+}
+
+fn text_geometry(rows: &Value) -> Value {
+    super::json::rows(rows, "sketch_entities")
+        .find(|row| row["geometry"]["kind"] == "text")
+        .unwrap()["geometry"]
+        .clone()
+}
+
+#[test]
+fn sketch_text_projects_as_text_and_the_history_goes_on() {
+    let form = json!({"text": {"content": "Hi", "font": "Arial", "height": lit(json!(5.0)),
+        "width_factor": lit(json!(0.8)), "angle": lit(json!(0.5)),
+        "horizontal": {"kind": "start"}, "vertical": {"kind": "end"}}});
+    let mut entities = sketch_text(1, form);
+    entities[0]["native_options"] =
+        json!({"f3d:font_weight": {"kind": "integer", "value": lit(json!(700))}});
+    let (rows, report) = beside_text(entities, 2, Vec::new());
+    assert!(
+        !row_kinds(&rows).contains(&"native"),
+        "{:?}",
+        report.losses()
+    );
+    assert_eq!(
+        text_geometry(&rows),
+        json!({"kind": "text", "text": "Hi", "font_family": "Arial", "font_weight": 700.0,
+            "height": 5.0, "width_factor": 0.8,
+            "horizontal_alignment": {"kind": "left"}, "vertical_alignment": {"kind": "top"},
+            "placement": {"anchor": {"u": 1.0, "v": 2.0}, "rotation": 0.5}})
+    );
+    assert!(!codes(&report).contains(&super::CODE_NO_GEOMETRY.to_owned()));
+}
+
+#[test]
+fn sketch_text_takes_its_height_from_a_parameter_or_the_stored_font_size() {
+    let bound = json!({"text": {"content": "Hi", "font": "Arial",
+        "height": {"kind": "parameter", "value": "test:design:parameter#7"},
+        "angle": lit(json!(0.0))}});
+    let parameter = json!({"id": "test:design:parameter#7", "name": "d7", "scope": SCOPE,
+        "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+        "unit": [{"symbol": "mm", "power": 1}], "definition": {"kind": "driven"},
+        "value": {"kind": "number", "value": 4.0}, "native_options": {}, "source_settings": {}});
+    let (rows, _) = beside_text(sketch_text(1, bound), 2, vec![parameter]);
+    assert_eq!(text_geometry(&rows)["height"], 4.0);
+    assert!(text_geometry(&rows).get("height_is_font_size").is_none());
+
+    let form = json!({"text": {"content": "Hi", "font": "Other", "angle": lit(json!(0.0))}});
+    let mut entities = sketch_text(1, form);
+    entities[0]["native_options"] =
+        json!({"f3d:text_height": {"kind": "length", "value": lit(json!(6.0))}});
+    let (rows, _) = beside_text(entities, 2, Vec::new());
+    assert_eq!(text_geometry(&rows)["height"], 6.0);
+    assert_eq!(text_geometry(&rows)["height_is_font_size"], true);
+}
+
+#[test]
+fn text_along_a_curve_has_no_placement() {
+    let form = json!({"text": {"content": "Hi", "font": "Arial", "height": lit(json!(5.0)),
+            "angle": lit(json!(0.0))},
+        "layout": {"kind": "path", "value": {"curve": "test:design:sketch-entity#10"}}});
+    let (rows, _) = beside_text(sketch_text(1, form), 2, Vec::new());
+    assert!(text_geometry(&rows).get("placement").is_none());
+}
+
+#[test]
+fn a_feature_that_uses_a_sketch_with_text_still_stops() {
+    // The design states no outline for the letters, so what the extrude takes is not known.
+    let form = json!({"text": {"content": "Hi", "font": "Arial", "height": lit(json!(5.0)),
+        "angle": lit(json!(0.0))}});
+    let (rows, report) = beside_text(sketch_text(1, form), 1, Vec::new());
+    let kinds = row_kinds(&rows);
+    assert!(kinds.contains(&"native"), "{kinds:?}");
+    assert!(!kinds.contains(&"extrude"), "{kinds:?}");
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("the sketch contains text")));
+}
+
+#[test]
+fn text_without_a_height_or_with_letter_spacing_stops_its_sketch() {
+    for (content, reason) in [
+        (json!({"content": "Hi", "font": "Arial"}), "no height"),
+        (
+            json!({"content": "Hi", "font": "Arial", "height": lit(json!(5.0)),
+                "tracking": lit(json!(1.0))}),
+            "letter spacing",
+        ),
+    ] {
+        let (rows, report) = beside_text(sketch_text(1, json!({"text": content})), 2, Vec::new());
+        assert!(row_kinds(&rows).contains(&"native"));
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(reason)),
+            "{:?}",
+            report.losses()
+        );
+    }
 }
 
 #[test]

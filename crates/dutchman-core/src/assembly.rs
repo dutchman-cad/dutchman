@@ -4653,6 +4653,14 @@ fn slice(
             keep.insert(id, ());
         }
     }
+    // A sketch the whole design's projection refuses has no model row, so nothing above reaches
+    // it. Its record still goes with the feature that builds it: the part then stops at the
+    // sketch for the sketch's own reason, not as if the design never stated it.
+    if history {
+        for id in unprojected_sketches(&model.ir.design, rows, &keep)? {
+            keep.insert(id, ());
+        }
+    }
     let ir = typed_part(
         model,
         slices,
@@ -4672,6 +4680,40 @@ fn slice(
         merge_bodies: false,
         openscad: None,
     })
+}
+
+/// The design's sketches without a model row in `rows` that a feature in `keep` builds: one it
+/// owns, or the one its operation names.
+fn unprojected_sketches<'a>(
+    design: &'a cadmpeg_ir::document::Design,
+    rows: &BTreeMap<String, slicing::Entry<'_>>,
+    keep: &BTreeMap<&str, ()>,
+) -> Result<Vec<&'a str>, String> {
+    let missing: Vec<_> = design
+        .sketches
+        .iter()
+        .filter(|sketch| !rows.contains_key(sketch.id.as_str()))
+        .collect();
+    if missing.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut built = BTreeSet::new();
+    for feature in &design.features {
+        if !keep.contains_key(feature.id.as_str()) {
+            continue;
+        }
+        let row = serde_json::to_value(feature).map_err(|err| err.to_string())?;
+        if let Some(sketch) = crate::design_history::sketch_of(&row) {
+            built.insert(sketch.to_owned());
+        }
+    }
+    Ok(missing
+        .into_iter()
+        .filter(|sketch| {
+            keep.contains_key(sketch.owner.as_str()) || built.contains(sketch.id.as_str())
+        })
+        .map(|sketch| sketch.id.as_str())
+        .collect())
 }
 
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
@@ -4694,7 +4736,6 @@ fn typed_part(
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
-    history_slice::parameters(&mut ir.design, &source.design)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches
@@ -4708,6 +4749,8 @@ fn typed_part(
         .filter(|entity| sketch_ids.contains(entity.sketch.as_str()))
         .cloned()
         .collect();
+    // After the sketch entities: a sketch text can take its height from a parameter.
+    history_slice::parameters(&mut ir.design, &source.design)?;
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
     crate::ir_retain::drop_unowned_shells(&mut ir.geometry);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
@@ -6298,6 +6341,91 @@ mod tests {
         let builder =
             crate::design_history::synthetic(&design::feature_id(2), &design::sketch_id(2));
         (model, builder)
+    }
+
+    /// Component `Block` with a sketch step beside its extrude, the sketch holding `form`.
+    fn block_with_a_sketch_holding(form: Value) -> Model {
+        use crate::design_history::tests as design;
+        let (sketch, mut entities) = design::square_sketch(3, 3);
+        entities.extend(design::sketch_text(3, form));
+        component_histories(
+            design::two_scopes(
+                vec![
+                    design::feature(
+                        3,
+                        "Label",
+                        json!({"kind": "sketch", "value": design::sketch_id(3)}),
+                    ),
+                    design::feature(
+                        1,
+                        "Block",
+                        design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                    ),
+                    design::feature(
+                        2,
+                        "Other",
+                        design::extrude(2, Some(design::blind(6.0)), design::new_body()),
+                    ),
+                ],
+                vec![
+                    design::square_sketch(1, 1),
+                    design::square_sketch(2, 2),
+                    (sketch, entities),
+                ],
+                &[2],
+            ),
+            "other",
+            true,
+            0,
+        )
+    }
+
+    fn block_history(model: &Model) -> (Value, String) {
+        let assembly = local_assembly(model).unwrap().unwrap();
+        let block = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        let mut report = Report::default();
+        let (rows, _) = crate::design_history::project(&block.ir, &mut report).unwrap();
+        let notes = report
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        (rows, notes)
+    }
+
+    #[test]
+    fn a_part_keeps_its_sketch_with_text() {
+        let model = block_with_a_sketch_holding(json!({"text": {"content": "Hi",
+            "font": "Arial", "height": {"kind": "literal", "value": 5.0},
+            "angle": {"kind": "literal", "value": 0.0}}}));
+        let (rows, notes) = block_history(&model);
+        let rows = rows["features"].as_array().unwrap();
+        assert!(
+            rows.iter()
+                .all(|row| row["definition"]["value"]["kind"] != "native"),
+            "{rows:?} {notes}"
+        );
+    }
+
+    #[test]
+    fn a_part_names_why_its_sketch_stops_not_that_it_is_missing() {
+        // The whole design refuses this text, so the sketch has no model row to slice by.
+        let model = block_with_a_sketch_holding(json!({"text": {"content": "Hi",
+            "font": "Arial", "height": {"kind": "literal", "value": 5.0},
+            "oblique": {"kind": "literal", "value": 0.2}}}));
+        let (rows, notes) = block_history(&model);
+        assert!(notes.contains("slant"), "{notes}");
+        assert!(!notes.contains("is not stated"), "{notes}");
+        assert!(rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["definition"]["value"]["kind"] == "native"));
     }
 
     #[test]

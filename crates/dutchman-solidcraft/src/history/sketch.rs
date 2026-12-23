@@ -1469,6 +1469,12 @@ fn text_link(geometry: &Value, report: &mut Report) -> Result<Option<Value>, Str
         }
         None => {}
     }
+    if geometry.get("height_is_font_size").and_then(Value::as_bool) == Some(true) {
+        notes.push(
+            "the source's font size is used as the height of the capitals, which can differ in \
+             this font",
+        );
+    }
     if let Some(factor) = number(geometry.get("width_factor")) {
         if (factor - 1.0).abs() > 1e-9 {
             notes.push(
@@ -2768,6 +2774,13 @@ mod tests {
             .losses()
             .iter()
             .all(|loss| loss.severity == Severity::Degraded));
+        // A font size the reader does not prove to be the height of the capitals is named.
+        let mut sized = Report::default();
+        Builder::default()
+            .entity(&text(json!({"height_is_font_size": true})), &mut sized)
+            .unwrap();
+        assert_eq!(sized.losses().len(), 1);
+        assert!(sized.losses()[0].detail.contains("font size"));
         // A width factor of one states nothing the target cannot.
         let mut quiet = Report::default();
         Builder::default()

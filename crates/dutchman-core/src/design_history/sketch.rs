@@ -18,6 +18,7 @@ const RING_GAP: f64 = 1e-3;
 
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
+    design: &'a Value,
     planes: BTreeMap<&'a str, Value>,
     sketches: BTreeMap<&'a str, &'a Value>,
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
@@ -91,6 +92,7 @@ impl<'a> Sketches<'a> {
             })
             .collect();
         Self {
+            design,
             planes,
             sketches,
             entities,
@@ -163,7 +165,7 @@ impl<'a> Sketches<'a> {
             text(edge, "entity")
                 .and_then(|id| self.entity(id))
                 .and_then(|entity| entity.get("definition"))
-                .is_some_and(|definition| form_name(definition) == "sldprt:text")
+                .is_some_and(|definition| matches!(form_name(definition), "sldprt:text" | "text"))
         }) {
             return Err("the sketch contains text, which is not projected yet".into());
         }
@@ -504,8 +506,19 @@ impl<'a> Sketches<'a> {
         text(self.sketches.get(sketch)?, "name")
     }
 
-    /// The `model.sketches` row and `model.sketch_entities` rows of a sketch.
+    /// The `model.sketches` row and `model.sketch_entities` rows of a sketch, for a feature
+    /// that uses it. A sketch with text is refused: its letters could change what the feature
+    /// takes from the sketch, and the design states no outline for them.
     pub(super) fn build(&self, sketch: &str) -> Result<Built, String> {
+        self.built(sketch, false)
+    }
+
+    /// [`Sketches::build`] for the sketch's own step, which keeps the sketch's text as text.
+    pub(super) fn build_own(&self, sketch: &str) -> Result<Built, String> {
+        self.built(sketch, true)
+    }
+
+    fn built(&self, sketch: &str, with_text: bool) -> Result<Built, String> {
         let record = self
             .sketches
             .get(sketch)
@@ -517,9 +530,12 @@ impl<'a> Sketches<'a> {
                 .get("construction")
                 .and_then(Value::as_bool)
                 .is_none();
-            if let Some(row) = entity_row(entity, sketch)? {
-                rows.push(row);
-            }
+            let row = if with_text && is_text(entity) {
+                Some(self.text_row(entity, sketch)?)
+            } else {
+                entity_row(entity, sketch)?
+            };
+            rows.extend(row);
         }
         loci::bindings(
             self.entities.get(sketch).map_or(&[][..], Vec::as_slice),
@@ -530,6 +546,127 @@ impl<'a> Sketches<'a> {
             object.insert("name".to_owned(), json!(name));
         }
         Ok((row, rows, unstated))
+    }
+
+    /// The row of a sketch text: its words, font, height, and alignment, and where the design
+    /// anchors it. A text without a stated anchor and angle, or laid along a curve, has no
+    /// placement; the writer leaves it out and says so.
+    fn text_row(&self, entity: &Value, sketch: &str) -> Result<Value, String> {
+        let id = text(entity, "id").ok_or("a sketch entity has no id")?;
+        let refuse = |reason: String| format!("the text {id}: {reason}");
+        let form = entity
+            .pointer("/definition/value/form/value")
+            .unwrap_or(&Value::Null);
+        let content = form.get("text").unwrap_or(&Value::Null);
+        let words = text(content, "content").ok_or_else(|| refuse("it states no words".into()))?;
+        if [
+            "tracking",
+            "oblique",
+            "filled",
+            "horizontal_box",
+            "vertical_box",
+        ]
+        .iter()
+        .any(|key| content.get(key).is_some_and(|value| !value.is_null()))
+        {
+            return Err(refuse(
+                "its letter spacing, slant, fill, or alignment box is not projected yet".into(),
+            ));
+        }
+        let number = |value: &Value| match super::parameters::bound(self.design, value)? {
+            Some(bound) => Ok(bound.value),
+            None => super::json::number(value),
+        };
+        let option = |key: &str| {
+            entity
+                .get("native_options")
+                .and_then(|options| options.get(key))
+                .map(payload)
+        };
+        // cadmpeg proves the capital height for some fonts only; for the others it keeps the
+        // stored font size apart.
+        let (height, nominal) = match (content.get("height"), option("f3d:text_height")) {
+            (Some(height), _) => (height, false),
+            (None, Some(height)) => (height, true),
+            (None, None) => return Err(refuse("it states no height".into())),
+        };
+        let height = number(height).map_err(refuse)?;
+        let mut geometry = json!({"kind": "text", "text": words, "height": height});
+        let mut set = |key: &str, value: Value| {
+            if let Some(fields) = geometry.as_object_mut() {
+                fields.insert(key.to_owned(), value);
+            }
+        };
+        if nominal {
+            set("height_is_font_size", json!(true));
+        }
+        if let Some(font) = text(content, "font") {
+            set("font_family", json!(font));
+        }
+        if let Some(weight) = option("f3d:font_weight") {
+            set("font_weight", json!(number(weight).map_err(refuse)?));
+        }
+        if let Some(factor) = content.get("width_factor") {
+            set("width_factor", json!(number(factor).map_err(refuse)?));
+        }
+        for (key, source, names) in [
+            (
+                "horizontal_alignment",
+                "horizontal",
+                ["left", "center", "right"],
+            ),
+            (
+                "vertical_alignment",
+                "vertical",
+                ["bottom", "middle", "top"],
+            ),
+        ] {
+            let [start, center, end] = names;
+            let name = match content.get(source).and_then(kind) {
+                Some("start") => start,
+                Some("center") => center,
+                Some("end") => end,
+                Some("baseline") | None => continue,
+                Some(_) => "native",
+            };
+            set(key, json!({"kind": name}));
+        }
+        let along_curve = form.get("layout").and_then(kind) == Some("path");
+        if let (false, Some(anchor), Some(angle)) =
+            (along_curve, self.anchor(id, sketch), content.get("angle"))
+        {
+            let angle = number(angle).map_err(refuse)?;
+            set("placement", json!({"anchor": anchor, "rotation": angle}));
+        }
+        let construction = entity.get("construction").and_then(Value::as_bool);
+        Ok(
+            json!({"id": id, "sketch": sketch, "endpoint_refs": [], "geometry": geometry,
+            "construction": construction.unwrap_or(false)}),
+        )
+    }
+
+    /// The position of the one point of `sketch` that anchors the text `id`.
+    fn anchor(&self, id: &str, sketch: &str) -> Option<Value> {
+        let mut anchors = self
+            .entities
+            .get(sketch)
+            .into_iter()
+            .flatten()
+            .filter(|entity| {
+                rows(entity, "roles").any(|role| {
+                    text(role, "of") == Some(id)
+                        && role.get("role").and_then(kind) == Some("anchor")
+                })
+            });
+        let anchor = anchors.next()?;
+        if anchors.next().is_some() {
+            return None;
+        }
+        let row = entity_row(anchor, sketch).ok()??;
+        let geometry = row.get("geometry")?;
+        (kind(geometry) == Some("point"))
+            .then(|| geometry.get("position").cloned())
+            .flatten()
     }
 }
 
@@ -647,6 +784,11 @@ fn unsolved(entity: &Value) -> bool {
         && payload(definition).get("solved").is_none_or(Value::is_null)
 }
 
+/// Whether an entity is text the design states with its words.
+fn is_text(entity: &Value) -> bool {
+    entity.pointer("/definition/value/form").and_then(kind) == Some("text")
+}
+
 /// The entities of a sketch that carry no geometry, with the form that defines each.
 pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Vec<String> {
     sketches
@@ -654,7 +796,7 @@ pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Ve
         .get(sketch)
         .into_iter()
         .flatten()
-        .filter(|entity| unsolved(entity))
+        .filter(|entity| unsolved(entity) && !is_text(entity))
         .filter_map(|entity| {
             let definition = entity.get("definition")?;
             Some(format!(
