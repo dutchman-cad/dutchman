@@ -581,6 +581,80 @@ fn a_rollback_is_not_a_suppression() {
     assert!(codes(&report).contains(&CODE_ROLLED_BACK.to_owned()));
 }
 
+/// [`design_only`] whose history is one body, as FreeCAD states a Body and its last active step.
+fn one_body(
+    features: Vec<Value>,
+    sketches: Vec<(Value, Vec<Value>)>,
+    rollback: Option<u32>,
+) -> CadIr {
+    let ir = design_only(features, sketches, rollback);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["containers"][0]["value"]["kind"] = json!("body");
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+#[test]
+fn a_bodys_steps_after_its_last_active_one_are_left_out_by_name() {
+    let block = || feature(1, "Block", extrude(1, Some(blind(5.0)), new_body()));
+    let mut whole = one_body(vec![block()], vec![square_sketch(1, 1)], None);
+    project(&mut whole, &mut Report::default()).unwrap();
+
+    let mut ir = one_body(
+        vec![
+            block(),
+            feature(2, "Flat pattern", native("fcstd:PartDesign::FeaturePython")),
+            feature(3, "Pocket", extrude(3, Some(blind(2.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(3, 3)],
+        Some(2),
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0);
+    assert_eq!(rows(&ir), rows(&whole));
+    assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()));
+    let left_out: Vec<&str> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(CODE_ROLLED_BACK))
+        .map(|loss| loss.subject.as_str())
+        .collect();
+    assert_eq!(left_out, ["Flat pattern", "Pocket"]);
+}
+
+#[test]
+fn a_sketch_after_a_bodys_last_active_step_stays() {
+    // A Body that holds only a sketch has no active step at all.
+    let sketch = json!({"kind": "sketch", "value": sketch_id(1)});
+    let mut ir = one_body(
+        vec![feature(1, "Outline", sketch)],
+        vec![square_sketch(1, 1)],
+        Some(1),
+    );
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert_eq!(rows(&ir)[0]["name"], "Outline");
+    assert!(!codes(&report).contains(&CODE_ROLLED_BACK.to_owned()));
+}
+
+#[test]
+fn a_kept_step_that_uses_a_left_out_one_is_refused_by_name() {
+    let mut block = feature(1, "Block", extrude(1, Some(blind(5.0)), new_body()));
+    block["driven_by"] = json!([feature_id(2)]);
+    let design = json!({
+        "scopes": [{"definition": "part", "roots": ["root"]}],
+        "containers": [{"kind": "ordered", "value": {"id": "root", "kind": "body",
+            "members": [{"kind": "feature", "value": feature_id(1)},
+                {"kind": "feature", "value": feature_id(2)}],
+            "rollback": {"kind": "before", "value": {"kind": "feature", "value": feature_id(2)}}}}],
+        "features": [block, feature(2, "Later", native("fcstd:PartDesign::FeaturePython"))],
+    });
+    let plan = super::Plan::new(&design).unwrap();
+    assert_eq!(plan.order.members, [feature_id(1)]);
+    let why = &plan.order.refusals[&feature_id(1)];
+    assert!(why.contains("\"Later\""), "{why}");
+}
+
 #[test]
 fn a_feature_out_of_scope_stops_the_history_with_a_reason() {
     let mut ir = design_only(

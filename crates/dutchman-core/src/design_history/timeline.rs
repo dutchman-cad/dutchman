@@ -18,6 +18,9 @@ pub(super) struct Order {
     pub refusals: BTreeMap<String, String>,
     /// The members the source rolled back: the one the rollback names and every later one.
     pub rolled_back: BTreeSet<String>,
+    /// The members after the last active step of a body container. Such a container builds one
+    /// body, and its saved shape is the one at that step, so these are no part of it.
+    pub left_out: BTreeSet<String>,
     /// Each scope's own history, in the order the design states the scopes.
     pub scopes: Vec<ScopeOrder>,
 }
@@ -28,6 +31,8 @@ pub(super) struct ScopeOrder {
     pub definition: String,
     pub members: Vec<String>,
     pub rolled_back: BTreeSet<String>,
+    /// The scope's part of [`Order::left_out`].
+    pub left_out: BTreeSet<String>,
 }
 
 // Sketch owners, spreadsheets and explicit structural nodes build no body geometry. Their
@@ -67,6 +72,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
         members: Vec::new(),
         refusals: BTreeMap::new(),
         rolled_back: BTreeSet::new(),
+        left_out: BTreeSet::new(),
         scopes: Vec::new(),
     };
     for scope in scopes {
@@ -80,12 +86,17 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
             .map_or(&[][..], Vec::as_slice);
         let first = flat.members.len();
         let mut rolled_back = BTreeSet::new();
+        let mut left_out = BTreeSet::new();
         match roots {
             [] if several => {}
             [root] => {
                 let root_id = root.as_str().ok_or("the scope's root is not an id")?;
                 if let Some(start) = timeline(&containers, root_id, 0, &mut flat)? {
-                    rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                    if is_body(containers.get(root_id).copied()) {
+                        left_out.extend(flat.members.iter().skip(start).cloned());
+                    } else {
+                        rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                    }
                 }
             }
             // One timeline beside root groups of sketch owners (Creo states its sections no
@@ -146,13 +157,20 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     [only, ..] => *only,
                 };
                 if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
-                    rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                    if is_body(containers.get(only).copied()) {
+                        left_out.extend(flat.members.iter().skip(start).cloned());
+                    } else {
+                        rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                    }
                 }
                 let mut root_members = vec![flat.members.get(first..).unwrap_or_default().to_vec()];
                 for id in timelines.into_iter().filter(|id| *id != only) {
                     let start = flat.members.len();
-                    if timeline(&containers, id, 0, &mut flat)?.is_some() {
-                        return Err(format!("the side root {id} is rolled back"));
+                    if let Some(start) = timeline(&containers, id, 0, &mut flat)? {
+                        if !is_body(containers.get(id).copied()) {
+                            return Err(format!("the side root {id} is rolled back"));
+                        }
+                        left_out.extend(flat.members.iter().skip(start).cloned());
                     }
                     let members = flat.members.get(start..).unwrap_or_default().to_vec();
                     if modelling.contains(&id) {
@@ -193,6 +211,9 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                         .map(|(_, m)| m)
                     {
                         for id in other {
+                            if left_out.contains(id.as_str()) {
+                                continue;
+                            }
                             if features.get(id.as_str()).is_some_and(|feature| {
                                 // A base feature comes over as the shape stored for it, so it
                                 // reads nothing of the Body it copies.
@@ -240,10 +261,12 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
             }
         }
         order.rolled_back.extend(rolled_back.iter().cloned());
+        order.left_out.extend(left_out.iter().cloned());
         order.scopes.push(ScopeOrder {
             definition,
             members: flat.members.get(first..).unwrap_or_default().to_vec(),
             rolled_back,
+            left_out,
         });
     }
     order.members = flat.members;
@@ -362,6 +385,13 @@ fn is_group(container: Option<&Value>) -> bool {
     })
 }
 
+/// Whether a container is a body: an ordered history whose solid features all build one body.
+fn is_body(container: Option<&Value>) -> bool {
+    container.is_some_and(|container| {
+        kind(container) == Some("ordered") && text(payload(container), "kind") == Some("body")
+    })
+}
+
 /// Flattens a group inside a timeline: its features take its place in the history, in the
 /// order the wire form lists them (id order, as a group states no order). Only a group of
 /// sketch owners is projected: a sketch builds nothing another sketch reads, so their order
@@ -402,8 +432,8 @@ fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Resu
     Ok(())
 }
 
-/// Flattens a timeline. The result is the position the root's rollback names, when it names
-/// one.
+/// Flattens a timeline. The result is the position among `flat.members` the root's rollback
+/// names, when it names one.
 fn timeline(
     containers: &BTreeMap<&str, &Value>,
     id: &str,

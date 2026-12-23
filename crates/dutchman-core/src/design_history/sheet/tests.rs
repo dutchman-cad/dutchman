@@ -1276,3 +1276,221 @@ fn unknown_reliefs_and_one_sided_gaps_are_refused_by_name() {
     .unwrap_err()
     .contains("no distance from an end"));
 }
+
+fn number(value: f64) -> Value {
+    json!({"kind":"literal","value":value})
+}
+
+/// A FreeCAD base wall along `curves` of the test square, as the reader states one.
+fn base_wall(curves: usize, edit: impl FnOnce(&mut Value)) -> Result<Value, String> {
+    let mut d = design();
+    d["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(curves);
+    let mut operation = sheet(
+        "contour_flange",
+        json!({
+        "profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "extent":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":number(40.0)}},
+        "thickness":{"kind":"one_side","value":{"value":number(2.0),"side":{"kind":"left"}}},
+        "bend":{"radius":number(3.0),"radius_side":"inside"},"vertex_bends":[]}),
+    );
+    edit(&mut operation["kind"]["value"]);
+    let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+        serde_json::from_value(operation.clone()).unwrap();
+    project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .map(|(row, _)| row["value"]["construction"].clone())
+}
+
+#[test]
+fn a_base_wall_keeps_its_place_about_the_profile_and_its_inner_radius() {
+    let wall = base_wall(2, |_| {}).unwrap();
+    assert_eq!(wall["side"], "left");
+    assert_eq!(wall["inside_radius"], 3.0);
+
+    let wall = base_wall(2, |wall| {
+        wall["thickness"] = json!({"kind":"symmetric","value":number(2.0)});
+        wall["extent"] = json!({"kind":"symmetric","amount":number(40.0),"measure":"total"});
+        wall["bend"]["radius_side"] = json!("outside");
+    })
+    .unwrap();
+    assert_eq!(wall["side"], "centered");
+    assert_eq!(wall["thickness"], 2.0);
+    assert_eq!(wall["inside_radius"], 1.0);
+    assert_eq!(wall["extent"]["kind"], "symmetric");
+    assert_eq!(wall["extent"]["side"]["termination"]["length"], 40.0);
+
+    let back = base_wall(2, |wall| {
+        wall["extent"] = json!({"kind":"between","start":{"kind":"amount","value":number(40.0)},
+            "end":{"kind":"at_origin"}});
+    })
+    .unwrap();
+    assert_eq!(back["direction"]["z"], -1.0);
+}
+
+#[test]
+fn a_base_wall_without_a_corner_needs_no_side_for_its_radius() {
+    let unsided = |wall: &mut Value| {
+        wall["bend"].as_object_mut().unwrap().remove("radius_side");
+    };
+    let straight = base_wall(1, unsided).unwrap();
+    assert!(straight.get("inside_radius").is_none());
+    assert_eq!(straight["unused_bend_radius"], 3.0);
+    // With a corner, the radius bends the sheet and its side matters.
+    assert!(base_wall(2, unsided)
+        .unwrap_err()
+        .contains("inside radius is not stated"));
+    assert!(base_wall(2, |wall| {
+        wall["bend"] = json!({"radius":number(2.0),"radius_side":"outside"});
+    })
+    .unwrap_err()
+    .contains("no larger than its thickness"));
+}
+
+#[test]
+fn a_drawn_profile_travels_the_way_its_first_line_runs() {
+    let line = |n: u32, a: [f64; 2], b: [f64; 2]| {
+        json!({"id":format!("fcstd:design:sketch-entity#Sketch:{n}"),
+            "geometry":{"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
+    };
+    let order = |curves: Vec<Value>| {
+        drawn_chain(curves).map(|chain| {
+            chain
+                .iter()
+                .map(|curve| {
+                    let id = curve["id"].as_str().unwrap();
+                    id.rsplit(':').next().unwrap().to_owned()
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    // Entity 2 was drawn first; the design lists entity 10 before it.
+    let first = line(2, [10.0, 0.0], [0.0, 0.0]);
+    let arc = json!({"id":"fcstd:design:sketch-entity#Sketch:10","geometry":{"kind":"arc",
+        "center":{"u":10.0,"v":5.0},"radius":5.0,
+        "start_angle":-std::f64::consts::FRAC_PI_2,"end_angle":0.0}});
+    let last = line(11, [0.0, 0.0], [0.0, 8.0]);
+    assert_eq!(
+        order(vec![arc.clone(), last.clone(), first.clone()]).unwrap(),
+        ["10", "2", "11"]
+    );
+    let apart = line(12, [50.0, 0.0], [60.0, 0.0]);
+    assert!(order(vec![first.clone(), last.clone(), apart])
+        .unwrap_err()
+        .contains("one open chain"));
+    let branch = line(12, [0.0, 0.0], [-5.0, 0.0]);
+    assert!(order(vec![first.clone(), last, branch])
+        .unwrap_err()
+        .contains("one open chain"));
+    let mut arc = arc;
+    arc["id"] = json!("fcstd:design:sketch-entity#Sketch:1");
+    assert!(order(vec![arc, first])
+        .unwrap_err()
+        .contains("is not a line"));
+}
+
+/// A FreeCAD fold along the first line of the test sketch, as the reader states one.
+fn fold_along(edit: impl FnOnce(&mut Value)) -> Result<(Value, Vec<String>), String> {
+    let mut operation = sheet(
+        "bend",
+        json!({"line":selection(json!({"kind":"sketch_entity","value":"test:design:sketch-entity#10"})),
+        "angle":number(1.5),"radius":number(1.0),"radius_side":"inside",
+        "zone":"centered","line_face":"inner","fixed_side":"left"}),
+    );
+    operation["native_options"] = json!({"fcstd:kfactor":{"kind":"real","value":number(0.44)}});
+    edit(&mut operation);
+    run(operation)
+}
+
+#[test]
+fn a_fold_keeps_its_line_zone_sides_and_k_factor() {
+    let (row, dependencies) = fold_along(|fold| {
+        let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+            serde_json::from_value(fold.clone()).unwrap();
+    })
+    .unwrap();
+    assert_eq!(row["kind"], "sheet_metal_fold");
+    let fold = &row["value"];
+    assert_eq!(
+        fold["line"],
+        json!({"sketch":sketch_id(1),"entity":"test:design:sketch-entity#10"})
+    );
+    assert_eq!(fold["angle"], 1.5);
+    assert_eq!(fold["bend_radius"], 1.0);
+    assert_eq!(fold["neutral_factor"], 0.44);
+    assert_eq!(fold["zone"], "centered");
+    assert_eq!(fold["line_face"], "inner");
+    assert_eq!(fold["fixed_side"], "left");
+    assert!(fold.get("unread_sheet_options").is_none());
+    assert_eq!(dependencies, [feature_id(1)]);
+}
+
+#[test]
+fn a_fold_that_leaves_something_open_is_refused_by_name() {
+    let without = |key: &'static str| {
+        fold_along(move |fold| {
+            fold["kind"]["value"].as_object_mut().unwrap().remove(key);
+        })
+        .unwrap_err()
+    };
+    assert!(without("angle").contains("angle is not stated"));
+    assert!(without("radius").contains("radius is not stated"));
+    assert!(without("radius_side").contains("inside radius is not stated"));
+    assert!(without("zone").contains("where its bend lies"));
+    assert!(without("line_face").contains("inside or outside the bend"));
+    assert!(without("fixed_side").contains("stays in place"));
+    let refused = |edit: fn(&mut Value)| fold_along(edit).unwrap_err();
+    assert!(
+        refused(|fold| fold["kind"]["value"]["flat_length"] = number(3.0)).contains("flat length")
+    );
+    assert!(refused(|fold| fold["native_options"] = json!({})).contains("K-factor"));
+    assert!(refused(|fold| {
+        fold["native_options"]["fcstd:other"] = json!({"kind":"real","value":number(1.0)});
+    })
+    .contains("fcstd:other"));
+    assert!(refused(|fold| {
+        let picks = fold["kind"]["value"]["line"]["picks"]["value"]
+            .as_array_mut()
+            .unwrap();
+        picks.push(
+            json!({"target":{"kind":"sketch_entity","value":"test:design:sketch-entity#11"}}),
+        );
+    })
+    .contains("more than one line"));
+    assert!(refused(|fold| {
+        fold["source_settings"] = json!({"synthetic:setting":true});
+    })
+    .contains("source_settings"));
+}
+
+#[test]
+fn a_wall_set_in_by_its_outer_radius_keeps_that_position() {
+    // The pinned wire type doesn't name this position yet, so only the projection is run.
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["e"]}));
+    let value = sheet(
+        "flange",
+        json!({"edges":selection(json!({"kind":"edge","value":"e"})),
+        "height":{"kind":"distance","value":number(20.0)},"angle":number(1.0),
+        "width":{"kind":"full"},"bend":{"radius":number(1.0),"radius_side":"inside"},
+        "height_datum":"inner_sharp","position":"outer_radius_inside"}),
+    );
+    let (row, _) = project(
+        &value,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["bend_position"], "outer_radius_inside");
+}

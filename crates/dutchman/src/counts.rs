@@ -112,6 +112,7 @@ words!(Kind {
     SheetMetalBaseFlange => "sheet_metal_base_flange",
     SheetMetalAttachedPlate => "sheet_metal_attached_plate",
     SheetMetalBend => "sheet_metal_bend",
+    SheetMetalFold => "sheet_metal_fold",
     SheetMetalContourFlange => "sheet_metal_contour_flange",
     SheetMetalUnfold => "sheet_metal_unfold",
     SheetMetalRefold => "sheet_metal_refold",

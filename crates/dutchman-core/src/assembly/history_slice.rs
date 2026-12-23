@@ -146,15 +146,22 @@ pub(super) fn retain(
                 .filter(|id| kept.contains(id)),
         )
         .collect();
+    // A body's steps after its last active one stay after every active step, so that the
+    // slice's own history ends where the source's does.
+    let (members, after_the_body): (Vec<&str>, Vec<&str>) = members
+        .into_iter()
+        .partition(|id| !primary.left_out.contains(*id));
+    let ends_early = !after_the_body.is_empty();
+    let members: Vec<&str> = members.into_iter().chain(after_the_body).collect();
     let rollback = members
         .iter()
-        .find(|id| primary.rolled_back.contains(**id))
+        .find(|id| primary.rolled_back.contains(**id) || primary.left_out.contains(**id))
         .map_or_else(
             || json!({"kind": "end"}),
             |id| json!({"kind": "before", "value": {"kind": "feature", "value": id}}),
         );
     let timeline = json!({"kind": "ordered", "value": {
-        "id": TIMELINE, "kind": "timeline",
+        "id": TIMELINE, "kind": if ends_early { "body" } else { "timeline" },
         "members": members.iter().map(|id| json!({"kind": "feature", "value": id})).collect::<Vec<_>>(),
         "folders": [], "rollback": rollback}});
     let container = serde_json::from_value(timeline).map_err(|err| err.to_string())?;

@@ -156,6 +156,8 @@ pub(crate) struct ScopeHistory {
     pub members: Vec<String>,
     /// The members the source rolled back.
     pub rolled_back: BTreeSet<String>,
+    /// The members after the last active step of a body.
+    pub left_out: BTreeSet<String>,
 }
 
 /// The history of every scope of `design`, scope by scope in the design's own order, or `None`
@@ -176,6 +178,7 @@ pub(crate) fn histories(design: &cadmpeg_ir::document::Design) -> Option<Vec<Sco
                 definition: scope.definition,
                 members: scope.members,
                 rolled_back: scope.rolled_back,
+                left_out: scope.left_out,
             })
             .collect(),
     )
@@ -421,6 +424,17 @@ fn project_planned<'a>(
             return None;
         }
     };
+    for id in &plan.order.left_out {
+        report.push_coded(
+            Severity::Info,
+            plan.features
+                .get(id)
+                .and_then(|feature| text(feature, "name"))
+                .unwrap_or(id),
+            CODE_ROLLED_BACK,
+            "the step was left out because the source rolled it back: it comes after the last active step of its body",
+        );
+    }
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
@@ -900,6 +914,13 @@ fn project_planned<'a>(
         if plan.sketch_features.contains_key(id) {
             continue;
         }
+        // The sketch of a step the source rolled back is left out with it.
+        if plan.order.left_out.iter().any(|step| {
+            text(record, "owner") == Some(step.as_str())
+                || plan.features.get(step).copied().and_then(sketch_of) == Some(id)
+        }) {
+            continue;
+        }
         match sketches.build(id) {
             Ok((row, entities, _)) => {
                 out.sketches.push(row);
@@ -1229,6 +1250,7 @@ impl<'a> Plan<'a> {
             .retain(|scope| !linked.contains(scope.definition.as_str()));
         order.members.retain(|id| !source_members.contains(id));
         sort_scopes(design, &features, &mut order)?;
+        leave_out_rolled_back(design, &features, &mut order);
         let several = order.scopes.len() > 1;
         let mut owners = BTreeMap::new();
         for scope in &order.scopes {
@@ -2196,6 +2218,161 @@ fn sort_scopes(
         .flat_map(|scope| scope.members.iter().cloned())
         .collect();
     Ok(())
+}
+
+/// Takes the steps after a body's last active one out of the history, and leaves in
+/// `order.left_out` the ones taken out.
+///
+/// The body's saved shape ends at that step, so a later step that makes or changes a shape is no
+/// part of it. A sketch builds nothing and stays when it can be read, as does what only
+/// structures the design. A sketch or datum that a kept step uses always stays; a kept step
+/// that uses anything else left out is refused by name.
+fn leave_out_rolled_back(
+    design: &Value,
+    features: &BTreeMap<String, &Value>,
+    order: &mut timeline::Order,
+) {
+    if order.left_out.is_empty() {
+        return;
+    }
+    let operation_of = |id: &str| {
+        features
+            .get(id)
+            .and_then(|feature| feature.pointer("/definition/operation"))
+            .unwrap_or(&Value::Null)
+    };
+    let label = |id: &str| {
+        features
+            .get(id)
+            .and_then(|feature| text(feature, "name"))
+            .unwrap_or(id)
+            .to_owned()
+    };
+    let is_sketch = |id: &str| matches!(kind(operation_of(id)), Some("sketch" | "spatial_sketch"));
+    let after: BTreeSet<String> = std::mem::take(&mut order.left_out)
+        .into_iter()
+        .filter(|id| {
+            is_sketch(id)
+                || features
+                    .get(id)
+                    .is_none_or(|feature| !timeline::independent_group_feature(feature))
+        })
+        .collect();
+    let sketches = sketch::Sketches::new(design);
+    // The step that carries each sketch, and the planes of the sketches each step owns.
+    let mut carriers: BTreeMap<&str, &str> = BTreeMap::new();
+    for (id, feature) in features {
+        match kind(operation_of(id)) {
+            Some("sketch") => {
+                if let Some(sketch) = sketch_of(feature).and_then(|id| sketches.resolve(id)) {
+                    carriers.insert(sketch, id);
+                }
+            }
+            Some("spatial_sketch") => {
+                if let Some(sketch) = payload(operation_of(id)).as_str() {
+                    carriers.insert(sketch, id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut planes: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    for row in json::rows(design, "sketches") {
+        let (Some(id), Some(plane)) = (text(row, "id"), row.get("plane")) else {
+            continue;
+        };
+        if let Some(by) = carriers.get(id).copied().or_else(|| text(row, "owner")) {
+            planes.entry(by).or_default().push(plane);
+        }
+    }
+    let readable = |id: &str| -> Result<(), String> {
+        match kind(operation_of(id)) {
+            Some("sketch") => {
+                let sketch = features
+                    .get(id)
+                    .and_then(|feature| sketch_of(feature))
+                    .ok_or("its sketch is not stated")?;
+                sketches.build(sketch).map(|_| ())
+            }
+            Some("spatial_sketch") => {
+                let sketch = payload(operation_of(id))
+                    .as_str()
+                    .ok_or("the 3D sketch it binds is not resolved")?;
+                spatial::project(design, sketch).map(|_| ())
+            }
+            _ => Ok(()),
+        }
+    };
+    let mut stays: BTreeSet<&str> = BTreeSet::new();
+    let mut pending: Vec<&str> = order
+        .members
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !after.contains(*id))
+        .collect();
+    while let Some(user) = pending.pop() {
+        let Some(feature) = features.get(user) else {
+            continue;
+        };
+        let mut used = Vec::new();
+        for value in ["definition", "inputs", "placement", "driven_by"]
+            .iter()
+            .filter_map(|key| feature.get(*key))
+            .chain(planes.get(user).into_iter().flatten().copied())
+        {
+            crate::assembly::strings(value, &mut used);
+        }
+        for name in used {
+            let target = if after.contains(name) {
+                name
+            } else {
+                let sketch = sketches
+                    .resolve(name)
+                    .or_else(|| sketches.sketch_of(name))
+                    .unwrap_or(name);
+                match carriers.get(sketch).copied() {
+                    Some(id) if after.contains(id) => id,
+                    _ => continue,
+                }
+            };
+            if target == user {
+                continue;
+            }
+            let usable = if is_sketch(target) || kind(operation_of(target)) == Some("datum") {
+                readable(target)
+            } else {
+                Err("it makes or changes a shape".to_owned())
+            };
+            match usable {
+                Ok(()) => {
+                    if stays.insert(target) {
+                        pending.push(target);
+                    }
+                }
+                Err(why) if !after.contains(user) => {
+                    order.refusals.entry(user.to_owned()).or_insert_with(|| {
+                        format!(
+                            "it uses \"{}\", which comes after the last active step of its body: {why}; this is not supported yet",
+                            label(target)
+                        )
+                    });
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    let left_out: BTreeSet<String> = after
+        .iter()
+        .filter(|id| {
+            !stays.contains(id.as_str()) && !(is_sketch(id.as_str()) && readable(id).is_ok())
+        })
+        .cloned()
+        .collect();
+    order.members.retain(|id| !left_out.contains(id));
+    for scope in &mut order.scopes {
+        scope.members.retain(|id| !left_out.contains(id));
+    }
+    order.left_out = left_out;
 }
 
 /// The scopes in an order where each follows the ones it needs, else as given. `None` when

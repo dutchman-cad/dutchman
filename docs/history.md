@@ -143,6 +143,12 @@ suppressed feature is still left out and reported, separate from the rolled-back
 marker is written when the history is `verified` or the whole design; a `partial`, `flattened`
 or `unverified` result writes none.
 
+A FreeCAD Body ends at its Tip, and its saved shape is the one at that step. A step after the Tip
+that makes or changes a shape is left out, and the report names it as rolled back, so a step there
+that can't be written doesn't stop the ones before it. Sketches after the Tip still come over when
+they can be read. A step before the Tip that uses a left-out step stops the history there, with
+both named.
+
 ### Verification tolerances
 
 Every number below is a constant in `crates/dutchman-solidcraft/src/tolerances.rs`, and the
@@ -776,7 +782,8 @@ outer face, and rolled, teardrop, and unresolved hem forms are not supported yet
 corner that cadmpeg proves leaves its body unchanged (a single flange's corner, with nothing to
 relieve) needs no SolidCraft feature and is counted as not needed. Contour flanges map when
 cadmpeg supplies one open chain of sketch lines and arcs, one blind distance along the sketch
-normal, and material on the left or right. Thickness,
+normal, and material on the left or right. For SolidCraft 0.60 and newer, a distance split evenly
+to both sides of the sketch and a thickness centered on the chain map too. Thickness,
 inside bend radius and any supplied K-factor become a separate sheet rule. A flange that states its
 own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
@@ -794,8 +801,23 @@ than the relief, and gaps on several edges are not supported yet. Walls mitered 
 90 degrees inside the sheet's edges. The K-factor, a cut relief, and the miter gap become fixed
 numbers in the sheet's rule, and the report says so.
 
-Centered,
-symmetric, two-sided, drafted, object-ended, oblique, and closed-profile contour flanges keep
+A bend that starts its outer radius inside the edge ("material inside" at an angle other than 90
+degrees) is written as an offset from the edge, a fixed number.
+
+The add-on's base wall along an open sketch, when cadmpeg states it as a contour flange, becomes a
+SolidCraft contour flange. A base wall along a single line has no corner, so its bend radius is
+left out and named. A wall can stand on a base wall made of straight lines when it is the first
+step after it, takes the whole edge, and that edge lies at either end of the profile; on a base
+wall along a single line, any edge of its two faces will do. The base wall's rule then takes the
+wall's K-factor. Walls on the other edges of a base wall with bends are not supported yet, because
+SolidCraft cuts a notch beside the bend.
+
+The add-on's fold along a sketched line, when cadmpeg states it as a bend, becomes a SolidCraft
+fold for SolidCraft 0.60 and newer. The line must lie on a face of the base sheet, or of the pad
+that is then written as one, and the fold must state the sheet's own K-factor, because SolidCraft's
+fold has none of its own. A fold of a base wall is not supported yet.
+
+Two-sided, drafted, object-ended, oblique, and closed-profile contour flanges keep
 the source geometry and report the reason. Unfold/refold history and corner relief that
 changes geometry are not supported yet; sheet rules keep SolidCraft's defaults for relief
 settings. The report names the first feature that stops the history; the original geometry

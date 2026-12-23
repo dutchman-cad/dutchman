@@ -22,6 +22,8 @@ pub(super) fn project(
     }
     let mut row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
         flange(sheet, feature, plan, binder)?
+    } else if is_fold(sheet) {
+        fold(sheet, feature, plan, sketches, binder)?
     } else {
         operation(sheet, feature, sketches, binder, plan)?
     };
@@ -31,7 +33,8 @@ pub(super) fn project(
     ) {
         fields.insert("unread_bend_relief".into(), json!(shape));
     }
-    if unread_options(sheet, plan) || source_settings > 0 {
+    // `fold` refuses every option it doesn't read.
+    if (unread_options(sheet, plan) && !is_fold(sheet)) || source_settings > 0 {
         if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
             fields.insert("unread_sheet_options".into(), json!(true));
             if source_settings > 0 {
@@ -54,6 +57,7 @@ pub(super) fn project(
             row.pointer("/value/construction/profile/value/sketch")
                 .and_then(Value::as_str)
         })
+        .or_else(|| row.pointer("/value/line/sketch").and_then(Value::as_str))
     {
         dependencies.push(super::ops::carrier(sketch, feature, plan, sketches)?.to_owned());
     }
@@ -499,23 +503,21 @@ fn operation(
             let thickness = data
                 .get("thickness")
                 .ok_or("its contour thickness is missing")?;
-            if kind(thickness) == Some("symmetric") {
-                return Err("its contour thickness is centered on its profile".into());
-            }
-            if kind(thickness) != Some("one_side") {
-                return Err("its contour thickness is not on one side".into());
-            }
-            let thickness = payload(thickness);
-            let side = match thickness.get("side").and_then(kind) {
-                Some("left") => "left",
-                Some("right") => "right",
-                _ => return Err("its contour thickness side is not supported yet".into()),
+            let (thickness, side) = match kind(thickness) {
+                Some("symmetric") => (Some(payload(thickness)), "centered"),
+                Some("one_side") => {
+                    let thickness = payload(thickness);
+                    let side = match thickness.get("side").and_then(kind) {
+                        Some("left") => "left",
+                        Some("right") => "right",
+                        _ => return Err("its contour thickness side is not supported yet".into()),
+                    };
+                    (thickness.get("value"), side)
+                }
+                _ => return Err("its contour thickness is not on one side".into()),
             };
             let bend = data.get("bend").ok_or("its contour bend is missing")?;
             super::ops::refuse_stated(bend, &["radius", "radius_side"], &[])?;
-            if text(bend, "radius_side") != Some("inside") {
-                return Err("its contour inside radius is not stated".into());
-            }
             let (extent, reversed) = super::extent::extrude(
                 data.get("extent").ok_or("its contour extent is missing")?,
                 binder,
@@ -546,10 +548,21 @@ fn operation(
                         .as_str()
                         .ok_or("its contour sketch identity is missing")?;
                     let (_, curves, _) = sketches.build(owner)?;
+                    let mut curves: Vec<Value> = curves
+                        .into_iter()
+                        .filter(|curve| {
+                            curve.get("construction").and_then(Value::as_bool) != Some(true)
+                        })
+                        .collect();
+                    // A FreeCAD sketch lists its curves in the order they were drawn, points
+                    // among them, and its first line gives the direction the side is judged by.
+                    if feature.starts_with("fcstd:") {
+                        curves.retain(|curve| {
+                            curve.pointer("/geometry/kind").and_then(Value::as_str) != Some("point")
+                        });
+                        curves = drawn_chain(curves)?;
+                    }
                     for curve in curves {
-                        if curve.get("construction").and_then(Value::as_bool) == Some(true) {
-                            continue;
-                        }
                         let id = curve
                             .get("id")
                             .and_then(Value::as_str)
@@ -589,18 +602,33 @@ fn operation(
             } else {
                 direction
             };
-            let thickness = binder.number(
-                thickness
-                    .get("value")
-                    .ok_or("its contour thickness is missing")?,
-            )?;
-            let radius =
+            let thickness = binder.number(thickness.ok_or("its contour thickness is missing")?)?;
+            let stated =
                 binder.number(bend.get("radius").ok_or("its contour radius is missing")?)?;
+            let radius = match text(bend, "radius_side") {
+                Some("inside") => Some(stated),
+                Some("outside") => Some(stated - thickness).filter(|radius| *radius > 0.0),
+                // A profile of one curve has no corner, so the radius bends nothing.
+                None if bend.get("radius_side").is_none() && entities.len() == 1 => None,
+                _ => return Err("its contour inside radius is not stated".into()),
+            };
+            if radius.is_none() && text(bend, "radius_side") == Some("outside") {
+                return Err("its contour bend has an outside radius no larger than its thickness; this is not supported yet".into());
+            }
             let mut construction = json!({
                 "profile":{"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}},
-                "direction":super::json::xyz(direction),"extent":extent,"thickness":thickness,"inside_radius":radius,"side":side
+                "direction":super::json::xyz(direction),"extent":extent,"thickness":thickness,"side":side
             });
-            let mut operands = json!({"thickness":thickness,"bend_radius":radius});
+            let mut operands = json!({"thickness":thickness});
+            if let Some(fields) = construction.as_object_mut() {
+                match radius {
+                    Some(radius) => fields.insert("inside_radius".into(), json!(radius)),
+                    None => fields.insert("unused_bend_radius".into(), json!(stated)),
+                };
+            }
+            if let (Some(radius), Some(fields)) = (radius, operands.as_object_mut()) {
+                fields.insert("bend_radius".into(), json!(radius));
+            }
             rule(data, feature, &mut operands, plan, binder)?;
             if let (Some(factor), Some(fields)) =
                 (operands.get("neutral_factor"), construction.as_object_mut())
@@ -701,6 +729,223 @@ fn operation(
             "sheet-metal {other} operands are not supported yet"
         )),
         None => Err("a sheet-metal kind is missing".into()),
+    }
+}
+
+/// Whether the sheet operation bends a sheet along a line, rather than joining two plates.
+fn is_fold(sheet: &Value) -> bool {
+    sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("bend")
+        && sheet.pointer("/kind/value/line").is_some()
+}
+
+/// A bend of a sheet along one line of a sketch on it.
+fn fold(
+    sheet: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
+    super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
+    let data = sheet
+        .pointer("/kind/value")
+        .ok_or("its bend operands are missing")?;
+    super::ops::refuse_stated(
+        data,
+        &[
+            "line",
+            "angle",
+            "radius",
+            "radius_side",
+            "zone",
+            "line_face",
+            "fixed_side",
+            "rule",
+        ],
+        &[("flat_length", "a flat length of its bend")],
+    )?;
+    let selection = data.get("line").ok_or("its bend line is missing")?;
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || selection.get("native").is_some()
+    {
+        return Err("its bend line has no complete input selection".into());
+    }
+    let picks = selection.pointer("/picks/value").and_then(Value::as_array);
+    let Some([pick]) = picks.map(Vec::as_slice) else {
+        return Err("a bend along more than one line is not supported yet".into());
+    };
+    let target = pick.get("target").ok_or("its bend line is missing")?;
+    if kind(target) != Some("sketch_entity") || !states_only(pick, NAME_AND_WITNESS) {
+        return Err("a bend along anything but a sketch line is not supported yet".into());
+    }
+    let line = payload(target)
+        .as_str()
+        .ok_or("its bend line identity is missing")?;
+    let sketch = sketches
+        .sketch_of(line)
+        .ok_or("its bend line belongs to no sketch")?;
+    if !super::sketch::unsolved_entities(sketches, sketch).is_empty() {
+        return Err(
+            "its bend line sketch has curves without solved geometry; this is not supported yet"
+                .into(),
+        );
+    }
+    let (_, curves, _) = sketches.build(sketch)?;
+    if !curves.iter().any(|curve| {
+        text(curve, "id") == Some(line)
+            && curve.pointer("/geometry/kind").and_then(Value::as_str) == Some("line")
+    }) {
+        return Err("a bend along anything but a sketch line is not supported yet".into());
+    }
+    if text(data, "radius_side") != Some("inside") {
+        return Err("its bend's inside radius is not stated".into());
+    }
+    let one_of = |key: &str, allowed: &[&str], missing: &str| -> Result<String, String> {
+        text(data, key)
+            .filter(|value| allowed.contains(value))
+            .map(str::to_owned)
+            .ok_or_else(|| missing.to_owned())
+    };
+    let zone = one_of(
+        "zone",
+        &["moving_side", "centered", "fixed_side"],
+        "where its bend lies about its line is not stated in a supported form yet",
+    )?;
+    let line_face = one_of(
+        "line_face",
+        &["inner", "outer"],
+        "whether its line lies inside or outside the bend is not stated",
+    )?;
+    let fixed_side = one_of(
+        "fixed_side",
+        &["left", "right"],
+        "which side of its line stays in place is not stated",
+    )?;
+    let mut row = json!({
+        "line": {"sketch": sketch, "entity": line},
+        "angle": binder.number(data.get("angle").ok_or("its bend angle is not stated")?)?,
+        "bend_radius": binder.number(data.get("radius").ok_or("its bend radius is not stated")?)?,
+        "zone": zone, "line_face": line_face, "fixed_side": fixed_side,
+    });
+    // Every setting of a bend can move it, so an option that isn't read refuses it.
+    let options = sheet.get("native_options").and_then(Value::as_object);
+    if let Some(unread) = options
+        .into_iter()
+        .flat_map(|options| options.keys())
+        .find(|key| *key != "fcstd:kfactor")
+    {
+        return Err(format!(
+            "its bend setting {unread} is not supported yet; it could change the bend"
+        ));
+    }
+    freecad_wall_options(sheet, &mut row, binder)?;
+    let mut operands = json!({"bend_radius": row.get("bend_radius")});
+    if let (Some(factor), Some(fields)) = (row.get("neutral_factor"), operands.as_object_mut()) {
+        fields.insert("neutral_factor".into(), factor.clone());
+    }
+    rule(data, feature, &mut operands, plan, binder)?;
+    let factor = operands
+        .get("neutral_factor")
+        .cloned()
+        .ok_or("its bend states no K-factor, so how long the bend is flat is not known")?;
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("neutral_factor".into(), factor);
+        if let Some(thickness) = operands.get("thickness") {
+            fields.insert("thickness".into(), thickness.clone());
+        }
+    }
+    Ok(json!({"kind":"sheet_metal_fold","value":row}))
+}
+
+/// The curves of a drawn profile as one chain, traveling the way its first listed line runs.
+fn drawn_chain(curves: Vec<Value>) -> Result<Vec<Value>, String> {
+    const OPEN: &str = "its contour profile is not one open chain of lines and arcs";
+    /// More curves than any sheet profile has.
+    const LIMIT: usize = 2_000;
+    if curves.len() > LIMIT {
+        return Err("its contour profile has too many curves".into());
+    }
+    if curves.len() < 2 {
+        return Ok(curves);
+    }
+    // The design lists entities by id, so the drawn order is their number's.
+    let number = |curve: &Value| {
+        text(curve, "id")
+            .and_then(|id| id.rsplit(':').next())
+            .and_then(|number| number.parse::<u64>().ok())
+    };
+    let mut left: Vec<(Value, [[f64; 2]; 2])> = Vec::new();
+    for curve in curves {
+        let ends = curve_ends(&curve).ok_or(OPEN)?;
+        left.push((curve, ends));
+    }
+    if left.iter().any(|(curve, _)| number(curve).is_none()) {
+        return Err("the order its contour profile was drawn in is not known".into());
+    }
+    left.sort_by_key(|(curve, _)| number(curve));
+    let near = |a: [f64; 2], b: [f64; 2]| {
+        let [au, av] = a;
+        let [bu, bv] = b;
+        (au - bu).hypot(av - bv) < 1e-6
+    };
+    let (first, [start, end]) = left.remove(0);
+    if first.pointer("/geometry/kind").and_then(Value::as_str) != Some("line") {
+        return Err("the first curve of its contour profile is not a line, so the side of its thickness is not known".into());
+    }
+    let mut take = |at: [f64; 2]| -> Result<Option<(Value, [f64; 2])>, String> {
+        let mut touching = left
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, [a, b]))| near(*a, at) || near(*b, at))
+            .map(|(index, _)| index);
+        let Some(index) = touching.next() else {
+            return Ok(None);
+        };
+        if touching.next().is_some() {
+            return Err(OPEN.into());
+        }
+        let (curve, [a, b]) = left.remove(index);
+        Ok(Some((curve, if near(a, at) { b } else { a })))
+    };
+    let mut before = Vec::new();
+    let mut at = start;
+    while let Some((curve, next)) = take(at)? {
+        before.push(curve);
+        at = next;
+    }
+    let mut chain: Vec<Value> = before.into_iter().rev().collect();
+    chain.push(first);
+    at = end;
+    while let Some((curve, next)) = take(at)? {
+        chain.push(curve);
+        at = next;
+    }
+    if !left.is_empty() {
+        return Err(OPEN.into());
+    }
+    Ok(chain)
+}
+
+/// The end points of a projected line or arc.
+fn curve_ends(curve: &Value) -> Option<[[f64; 2]; 2]> {
+    let geometry = curve.get("geometry")?;
+    let point = |key: &str| {
+        let at = geometry.get(key)?;
+        Some([at.get("u")?.as_f64()?, at.get("v")?.as_f64()?])
+    };
+    match kind(geometry)? {
+        "line" => Some([point("start")?, point("end")?]),
+        "arc" => {
+            let [u, v] = point("center")?;
+            let radius = geometry.get("radius")?.as_f64()?;
+            let at = |key: &str| {
+                let angle = geometry.get(key)?.as_f64()?;
+                Some([u + radius * angle.cos(), v + radius * angle.sin()])
+            };
+            Some([at("start_angle")?, at("end_angle")?])
+        }
+        _ => None,
     }
 }
 
@@ -971,6 +1216,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
                 "material_outside" => "outside",
                 "at_edge" => "at_edge",
                 "tangent_to_side" => "tangent_to_side",
+                "outer_radius_inside" => "outer_radius_inside",
                 _ => return Err("its flange bend position is not supported yet".into()),
             }),
         );
