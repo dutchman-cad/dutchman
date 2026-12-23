@@ -10,6 +10,7 @@ mod from_solidcraft;
 mod link_record;
 mod mcp;
 mod module;
+mod module_check;
 mod module_export;
 mod onshape;
 mod onshape_bearer;

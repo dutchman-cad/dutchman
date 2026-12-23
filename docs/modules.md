@@ -380,6 +380,8 @@ dutchman module write part.FCStd --with summary
 dutchman module write part.FCStd --with ./target/debug/dutchman-summary --out part.txt --json
 ```
 
+To see whether a module you wrote keeps the contract, use [`module check`](#check-a-module-you-wrote).
+
 `--with` takes a module's name, or a path (anything with a `/` or `\` in it) for an author
 trying a build. [`examples/module-summary`](../examples/module-summary/README.md) is a small module
 that writes a text summary, made to be copied. If you don't write Rust,
@@ -525,6 +527,45 @@ unless `overwrite` is true, and its result names the module and says what became
 Installing and removing a module are left to a person, with `dutchman module install` and
 `dutchman module remove` or in Settings. A module's own text, and text from a design file, reaches
 the assistant with control characters taken out and marked as data.
+
+### Check a module you wrote
+
+```sh
+dutchman module check ./target/debug/dutchman-workpiece
+dutchman module check workpiece --file part.FCStd --json
+```
+
+`module check` runs the program you name, and no other, and says for each point of this page
+whether it keeps the contract. A point is **passed**, **failed** with a sentence about what to
+change, or **not checked** with the reason. The command exits 0 only when no point failed. A point
+that is not checked is not a pass: it says what stopped the check from looking.
+
+The check uses the same code as `module write`: the same limits, the same reading of `info`, the
+same reading of the reply, and the same look at the file. A module that passes the check is not
+refused by `module write` for any of these reasons.
+
+Without `--file`, the module gets a small design built into Dutchman: a block with a pad, a pocket,
+and a fillet, from a public FreeCAD file ([the first example](examples/module-history/README.md)),
+so you need no design file. It has no exact shape (`shape` in the manifest is `null`). With
+`--file`, the module gets what `module export` writes for that file, shape included.
+
+| Group | What is checked |
+|---|---|
+| `program` | The program is found, and its file name is `dutchman-NAME` with a name Dutchman accepts. A program with another name is never started. |
+| `info` | `info --json` starts, ends with status 0, and writes no files; answers within 15 seconds, with at most 1 MiB, with a JSON object; and each field is as [described above](#info---json). The check goes on to `write` only when the schema, name, and interface are right and `writes` names an extension. |
+| `write` | `write` ends with status 0 and `ok: true` for a small design, within 10 minutes, with at most 16 MiB of reply, and without leaving more than 4 GiB or 100,000 files. The reply is one `dutchman.module-written/1` object with `ok` and `history`. A module that is stopped for time, size, or files is not started again. |
+| `file` | The file is where `--out` said (the check asks for `check-output.EXT`, with the first extension of `writes`), nothing else is beside it, it is a plain file, and it is not empty or too large. |
+| `handover` | Nothing is written into the folder the module reads. |
+| `steps` | Every step id is one of `history.json`, every step of `history.json` is reported, none twice, every entry has an id and one of the three outcomes, and reasons and notes are within their limits with a severity from the list. Dutchman works around each of these, so a module that breaks them is not refused, but its report is not what it meant. |
+| `refusal` | Given a folder with no history, `write` fails (a status other than 0, or `ok: false`) and says why, in `message` or on standard error. |
+| `future` | A copy of the design with one more field in every object is written as before, and a copy with one more step of a kind that does not exist is written with that step reported as `dropped` or `frozen`, not `mapped`: [new fields and kinds can appear within version 1](module-history.md#rules-for-the-whole-document), and a kind you do not know is like `unread`. |
+
+Everything the module says is shown as plain text, cut to a length that fits, with control
+characters taken out. The check starts the program up to five times (once for `info`, and up to four
+times for `write`), each time in a folder of its own, with the same environment as `module write`.
+It starts nothing else, and it never looks for modules on its own. Like `module write`, it runs a
+program with your rights: check only a program you trust. See [the report](json.md#check-a-module-dutchmanmodule-check1)
+for the JSON form.
 
 ### What is not checked
 

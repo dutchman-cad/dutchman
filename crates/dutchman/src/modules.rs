@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::module_list::{self, InstallArgs, ListArgs, RemoveArgs};
 use dutchman_core::design_history::handover;
+use dutchman_core::module_check::{self, Checked, Verdict};
 use dutchman_core::module_host::{self, Outcome, Written};
 use dutchman_core::{Error, Format, Report, Severity};
 use serde_json::{json, Value};
@@ -62,6 +63,24 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Check that a module keeps the contract for modules that write, point by point.
+    ///
+    /// Runs the program it is given on a small design, and says what to change where the module
+    /// breaks the contract. Exits 0 only when no point failed.
+    #[command(verbatim_doc_comment)]
+    Check {
+        /// The module: its name, such as workpiece, or the path to its program.
+        #[arg(value_name = "NAME_OR_PATH")]
+        #[arg(verbatim_doc_comment)]
+        program: String,
+        /// A design file to hand to the module. By default, a small design built into Dutchman.
+        #[arg(long, value_name = "FILE")]
+        #[arg(verbatim_doc_comment)]
+        file: Option<PathBuf>,
+        /// Print one JSON object (dutchman.module-check/1) instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the community modules: programs other people made, and which of them you have.
     List(ListArgs),
     /// Download a community module, check it, and install it.
@@ -70,7 +89,8 @@ enum Action {
     Remove(RemoveArgs),
 }
 
-/// Why a command failed: what to say, and the JSON to print instead when `--json` was asked for.
+/// Why a command failed: what to say, and what to print on standard output instead of it: the
+/// JSON when `--json` was asked for, or the report of `module check`, which has failed points.
 pub struct Failure {
     pub message: String,
     pub json: Option<String>,
@@ -96,6 +116,11 @@ pub fn run(command: &Command) -> Result<String, Failure> {
         Action::List(args) => module_list::run_list(args).map_err(Failure::from),
         Action::Install(args) => module_list::run_install(args).map_err(Failure::from),
         Action::Remove(args) => module_list::run_remove(args).map_err(Failure::from),
+        Action::Check {
+            program,
+            file,
+            json,
+        } => check(program, file.as_deref(), *json),
         Action::Export { input, out } => {
             let manifest = export(input, out)?;
             let count = |state: &str| manifest.pointer(state).and_then(Value::as_u64).unwrap_or(0);
@@ -134,6 +159,119 @@ pub fn run(command: &Command) -> Result<String, Failure> {
             }
         }
     }
+}
+
+/// The schema name of `module check --json`.
+pub const CHECK_SCHEMA: &str = "dutchman.module-check/1";
+
+/// Runs `module check`: the handover is the built-in sample, or `file` exported.
+fn check(with: &str, file: Option<&Path>, json: bool) -> Result<String, Failure> {
+    let refuse = |message: String| Failure {
+        json: json.then(|| check_failure(file, &message).to_string()),
+        message,
+    };
+    let scratch = tempfile::Builder::new()
+        .prefix("dutchman-handover-")
+        .tempdir()
+        .map_err(|err| refuse(format!("could not make a temporary folder: {err}")))?;
+    let folder = scratch.path().join("handover");
+    match file {
+        Some(file) => {
+            export(file, &folder).map_err(refuse)?;
+        }
+        None => module_check::sample_handover(&folder).map_err(refuse)?,
+    }
+    let checked = module_check::check(with, &folder);
+    let report = if json {
+        check_report(file, &checked).to_string()
+    } else {
+        check_text(file, &checked)
+    };
+    if checked.failed() == 0 {
+        Ok(report)
+    } else {
+        Err(Failure {
+            message: report.clone(),
+            json: Some(report),
+        })
+    }
+}
+
+fn check_failure(file: Option<&Path>, message: &str) -> Value {
+    json!({
+        "schema": CHECK_SCHEMA,
+        "ok": false,
+        "module": null,
+        "program": null,
+        "design": file.map(|file| file.display().to_string()),
+        "counts": null,
+        "points": [],
+        "message": message,
+    })
+}
+
+/// The `dutchman.module-check/1` object.
+fn check_report(file: Option<&Path>, checked: &Checked) -> Value {
+    let points: Vec<Value> = checked
+        .points
+        .iter()
+        .map(|point| {
+            json!({
+                "id": point.id,
+                "title": point.title,
+                "result": point.verdict.as_str(),
+                "message": (!point.message.is_empty()).then_some(point.message.as_str()),
+            })
+        })
+        .collect();
+    json!({
+        "schema": CHECK_SCHEMA,
+        "ok": checked.failed() == 0,
+        "module": checked.module.as_ref().map(|(name, version)| json!({"name": name, "version": version})),
+        "program": checked.program.as_ref().map(|path| path.display().to_string()),
+        "design": file.map(|file| file.display().to_string()),
+        "counts": {
+            "passed": checked.passed(),
+            "failed": checked.failed(),
+            "not_checked": checked.not_checked(),
+        },
+        "points": points,
+        "message": null,
+    })
+}
+
+/// The report a person reads.
+fn check_text(file: Option<&Path>, checked: &Checked) -> String {
+    let who = match (&checked.module, &checked.program) {
+        (Some((name, version)), Some(path)) => {
+            format!("the {name} module {version} at {}", path.display())
+        }
+        (None, Some(path)) => format!("the program at {}", path.display()),
+        _ => "the module".to_owned(),
+    };
+    let design = file.map_or_else(
+        || "the built-in sample design".to_owned(),
+        |file| file.display().to_string(),
+    );
+    let mut text = format!("Checked {who} with {design}.\n");
+    for point in &checked.points {
+        let mark = match point.verdict {
+            Verdict::Passed => "passed",
+            Verdict::Failed => "FAILED",
+            Verdict::NotChecked => "not checked",
+        };
+        text.push_str(&format!("\n[{mark}] {}", point.title));
+        if !point.message.is_empty() {
+            text.push_str(&format!("\n    {}", point.message));
+        }
+    }
+    text.push_str(&format!(
+        "\n\n{} passed, {} failed, {} not checked.",
+        checked.passed(),
+        checked.failed(),
+        checked.not_checked()
+    ));
+    text
 }
 
 /// What a `module write` has settled on so far, for the report.

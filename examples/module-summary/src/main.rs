@@ -21,6 +21,27 @@ const INFO_SCHEMA: &str = "dutchman.module-info/1";
 const HANDOVER_SCHEMA: &str = "dutchman.handover/1";
 const HISTORY_SCHEMA: &str = "dutchman.history/1";
 const WRITTEN_SCHEMA: &str = "dutchman.module-written/1";
+/// The kinds of step this module knows. A kind it does not know is treated like `unread`, because
+/// new kinds can appear within version 1 of the history.
+const KNOWN_KINDS: &[&str] = &[
+    "sketch",
+    "extrude",
+    "revolve",
+    "fillet",
+    "chamfer",
+    "hole",
+    "shell",
+    "box",
+    "cylinder",
+    "cone",
+    "sphere",
+    "torus",
+    "plane",
+    "axis",
+    "point",
+    "stored_shape",
+    "no_shape",
+];
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -95,6 +116,9 @@ fn write(args: &[String]) -> Result<Value, String> {
                     "dropped",
                     why.unwrap_or("Dutchman could not read this step"),
                 )
+            }
+            Some(kind) if !KNOWN_KINDS.contains(&kind) => {
+                ("dropped", "this module does not know this kind of step yet")
             }
             Some(_) => ("mapped", ""),
         };

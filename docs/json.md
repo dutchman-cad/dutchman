@@ -2651,6 +2651,47 @@ those steps and what they use. With `summary: true` it returns this document ins
 | `parameters`, `sketches`, `bodies` | How many of each the history holds. |
 | `notes` | `{"total", "by_severity"}`. |
 
+## Check a module: `dutchman.module-check/1`
+
+`dutchman module check PROGRAM --json` prints one object, and exits 0 only when no point failed.
+See [Check a module you wrote](modules.md#check-a-module-you-wrote).
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-check/1`. |
+| `ok` | True when no point failed. Points that were not checked do not make it false. |
+| `module` | `{"name", "version"}` as the module said them, or null when it did not. |
+| `program` | The path of the program that was checked, or null when none was found. |
+| `design` | The file given with `--file`, or null for the built-in design. |
+| `counts` | `{"passed", "failed", "not_checked"}`. Null when the design could not be read. |
+| `points` | Every point, in the order of the contract, as `{"id", "title", "result", "message"}`. `result` is `passed`, `failed`, or `not_checked`. `message` is what to change for a failed point, why for a point not checked, and otherwise null. It is plain text. Empty when the design could not be read. |
+| `message` | Only when the design could not be read: why. |
+
+The ids are `program.found`, `program.name`, `info.run`, `info.time`, `info.size`, `info.json`,
+`info.schema`, `info.name`, `info.interface`, `info.version`, `info.reads`, `info.writes`,
+`info.text`, `write.run`, `write.time`, `write.reply_size`, `write.disk`, `write.reply`,
+`file.exists`, `file.only`, `file.plain`, `file.content`, `handover.untouched`, `steps.known`,
+`steps.complete`, `steps.once`, `steps.values`, `steps.text`, `refusal.exit`, `refusal.message`,
+`future.field`, and `future.kind`. A new version can add points; read an id you do not know as a
+point like the others. The example shows three of them.
+
+```json
+{
+  "schema": "dutchman.module-check/1",
+  "ok": false,
+  "module": {"name": "workpiece", "version": "0.3.0"},
+  "program": "./target/debug/dutchman-workpiece",
+  "design": null,
+  "counts": {"passed": 30, "failed": 1, "not_checked": 1},
+  "points": [
+    {"id": "info.version", "title": "`version` is a SemVer version", "result": "passed", "message": null},
+    {"id": "steps.complete", "title": "Every step in history.json is reported", "result": "failed", "message": "2 of 5 steps are not in the reply, such as Pad, Fillet. Report every step: mapped, frozen, or dropped, with a reason for the last two."},
+    {"id": "future.kind", "title": "A step of a kind it does not know is treated like an unread step", "result": "not_checked", "message": "the first `write` did not pass, so this would say nothing"}
+  ],
+  "message": null
+}
+```
+
 ## Community modules: `dutchman.modules/1`
 
 `dutchman module list --json` prints one document:

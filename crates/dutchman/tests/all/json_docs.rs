@@ -18,6 +18,7 @@ fn json_docs_examples_parse_with_documented_schemas() -> Result<(), Box<dyn std:
         "dutchman.diagnostics/1",
         "dutchman.diagnostics/1",
         "dutchman.module-write/1",
+        "dutchman.module-check/1",
         "dutchman.preflight/1",
     ];
     let mut examples = Vec::new();

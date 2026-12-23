@@ -45,6 +45,7 @@ mod joints;
 mod locate;
 mod memory;
 pub mod module;
+pub mod module_check;
 pub mod module_host;
 pub mod module_package;
 mod module_process;

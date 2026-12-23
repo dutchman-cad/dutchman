@@ -735,6 +735,27 @@ more").
 
 When anything fails, the output file is as it was and nothing is left behind.
 
+### Check a module you wrote: module check
+
+```sh
+dutchman module check ./target/debug/dutchman-workpiece
+dutchman module check workpiece --file part.FCStd
+dutchman module check workpiece --json
+```
+
+`module check NAME_OR_PATH` runs a module that writes, on a small design built into Dutchman, and
+says point by point whether it keeps [the contract](modules.md#check-a-module-you-wrote): `info`, a
+`write` run, the file it leaves, its report for each step, its exit codes, and how it treats a
+field and a step kind it does not know. Each point is passed, failed with what to change, or not
+checked with the reason. It prints the report on standard output, and exits 0 only when no point
+failed. The program is started only for the name or path you give.
+
+| Option | Meaning |
+|---|---|
+| `NAME_OR_PATH` | The module: its name, looked up in your modules folder, beside Dutchman, and on `PATH`; or the path to its program (anything with a `/` or `\` in it). Required. |
+| `--file FILE` | Hand the module this design (as `module export` writes it) instead of the built-in one, for example to try a design that has an exact shape. |
+| `--json` | Print one `dutchman.module-check/1` object instead of text, also when a point failed. See [the JSON reference](json.md#check-a-module-dutchmanmodule-check1). |
+
 ## Other Dutchman CAD tools
 
 Install `dutchman-pilot` or `dutchman-fixtures` next to `dutchman` or on `PATH`; the copy
@@ -889,6 +910,7 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman module` | Work with modules: separate programs that add a file format. |
 | `dutchman module export` | Write the folder a module gets for a design. |
 | `dutchman module write` | Write a design as another program's file, with a module. |
+| `dutchman module check` | Check that a module that writes keeps the contract, point by point. |
 | `dutchman module list` | Show the community modules and which you have. |
 | `dutchman module install` | Download, check, and install a community module. |
 | `dutchman module remove` | Remove a module that `module install` installed. |
