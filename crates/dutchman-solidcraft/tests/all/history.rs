@@ -3715,6 +3715,40 @@ fn a_fusion_sketch_on_an_offset_construction_plane_starts_at_the_projected_model
 }
 
 #[test]
+fn a_sketch_whose_design_states_its_origin_stays_on_it() {
+    use cadmpeg_ir::design::ops::sketch::SketchOrigin;
+    let _integration_test = crate::parallel_test();
+    // The same frame, 150 mm along Y on the plane's own anchor, now stated by the source.
+    let mut model = cut_from_a_construction_plane();
+    let sketch = model
+        .ir
+        .design
+        .sketches
+        .iter_mut()
+        .find(|sketch| sketch.id.as_str().ends_with("#3"))
+        .unwrap();
+    sketch.origin = Some(SketchOrigin::Stored);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let sketch = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|feature| feature["type"] == "sketch")
+        .unwrap();
+    assert_eq!(
+        sketch["plane"]["plane"]["origin"],
+        json!([0.0, -150.0, 10.0])
+    );
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("anchor was replaced")));
+}
+
+#[test]
 fn solidcraft_cuts_material_with_a_sketch_on_an_offset_construction_plane() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };

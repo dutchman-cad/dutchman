@@ -865,11 +865,12 @@ sketches is not projected yet, and the design keeps its final geometry with a na
 
 ## Sketches on construction planes
 
-A Fusion sketch starts at the model origin projected onto its plane. When the decoder gives a
-sketch on a construction plane that plane's own anchor point as its origin, it is written at the
-projected origin instead, so a cut sketched on it removes material where Fusion does. A sketch moved
-in Fusion keeps its own origin. This rule is for Fusion only: a sketch of any other source keeps the
-origin that the source states.
+Most Fusion sketches start at the model origin projected onto their plane, and some start at a point
+of their own. When the decoder states which, the sketch is written there. When it doesn't, and the
+sketch's origin is exactly the anchor point of its construction plane, the sketch is written at the
+projected origin instead, and the report says to check it. A sketch moved in Fusion keeps its own
+origin. This rule is for Fusion only: a sketch of any other source keeps the origin that the source
+states.
 
 ## A design whose timeline did not decode
 

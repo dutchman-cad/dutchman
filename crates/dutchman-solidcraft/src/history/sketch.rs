@@ -194,7 +194,8 @@ pub(crate) fn map(
     }
     let (plane, frame) = plane(sketch)?;
     let source_origin = frame.origin;
-    let (plane, frame) = source_plane_origin(sketch_id, plane, frame, ctx);
+    let stated = sketch.pointer("/placement/origin").is_some();
+    let (plane, frame) = source_plane_origin(sketch_id, stated, plane, frame, ctx);
     if source_origin
         .iter()
         .zip(frame.origin)
@@ -772,21 +773,29 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
 
 // Only a Fusion sketch can carry its plane's anchor in place of its own origin. Every other
 // source supplies the sketch's own model-space origin, even when it coincides with a datum
-// anchor: the correction would erase its in-plane offset and move the profile.
-fn source_plane_origin(id: &str, plane: Value, frame: Frame, ctx: &Context) -> (Value, Frame) {
-    if id.starts_with("f3d:") {
+// anchor: the correction would erase its in-plane offset and move the profile. The same goes for
+// a Fusion sketch whose design states which point its coordinates start from (`stated`).
+fn source_plane_origin(
+    id: &str,
+    stated: bool,
+    plane: Value,
+    frame: Frame,
+    ctx: &Context,
+) -> (Value, Frame) {
+    if id.starts_with("f3d:") && !stated {
         at_projected_origin(plane, frame, ctx)
     } else {
         (plane, frame)
     }
 }
 
-/// A Fusion sketch's coordinates start at the model origin projected onto its plane. The frame
+/// Most Fusion sketches start at the model origin projected onto their plane. The frame
 /// of a sketch on a construction plane can carry the plane's own anchor point instead (a plane
 /// offset from an origin plane whose anchor lies far along it), which moves every profile by the
 /// anchor's in-plane part, so a cut through it misses its body. A frame that is exactly an
 /// earlier datum plane's own anchor is put back at the projected origin; a moved sketch, whose
-/// origin is its own, never matches one.
+/// origin is its own, never matches one. This is a guess, for sketches whose design does not
+/// state their origin.
 fn at_projected_origin(plane: Value, frame: Frame, ctx: &Context) -> (Value, Frame) {
     let height = dot(frame.origin, frame.normal);
     let projected = [
@@ -2274,14 +2283,15 @@ mod tests {
                 x: [1.0, 0.0, 0.0],
             },
         );
-        for (id, expected) in [
-            ("sldprt:design:sketch#section", origin),
-            ("solidedge:model:sketch#section", origin),
-            ("creo:model:sketch#section", origin),
-            ("inventor:model:sketch#section", origin),
-            ("onshape:model:sketch#section", origin),
-            ("freecad:model:sketch#section", origin),
-            ("f3d:design:sketch#section", [0.0; 3]),
+        for (id, stated, expected) in [
+            ("sldprt:design:sketch#section", false, origin),
+            ("solidedge:model:sketch#section", false, origin),
+            ("creo:model:sketch#section", false, origin),
+            ("inventor:model:sketch#section", false, origin),
+            ("onshape:model:sketch#section", false, origin),
+            ("freecad:model:sketch#section", false, origin),
+            ("f3d:design:sketch#section", false, [0.0; 3]),
+            ("f3d:design:sketch#section", true, origin),
         ] {
             let frame = Frame {
                 origin,
@@ -2289,7 +2299,8 @@ mod tests {
                 x: [1.0, 0.0, 0.0],
                 y: cross(normal, [1.0, 0.0, 0.0]),
             };
-            let (_, mapped) = source_plane_origin(id, json!({"type":"custom"}), frame, &ctx);
+            let (_, mapped) =
+                source_plane_origin(id, stated, json!({"type":"custom"}), frame, &ctx);
             assert_eq!(mapped.origin, expected);
             assert_eq!(mapped.normal, normal);
         }
