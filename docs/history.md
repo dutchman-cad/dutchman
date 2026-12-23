@@ -600,6 +600,9 @@ remain editable; a guide rail requires the default orientation without twist or 
 A sweep whose section keeps its angle to the path tangent is written with the default
 orientation when the path is drawn in one plane sketch; on any other path it is not mapped
 yet.
+An Onshape sweep that twists its profile, trims its ends, extends along the full path, or keeps
+its profile's orientation through the older setting keeps the original geometry and names the
+setting, also when it cuts or scales.
 
 Loft settings that state the plain loft keep the loft editable: trimming at the end sections,
 a position-only or default section condition, and smoothing that is off. A surface style,

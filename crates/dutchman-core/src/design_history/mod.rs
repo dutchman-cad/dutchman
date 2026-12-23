@@ -55,6 +55,7 @@ mod parameters;
 mod pattern;
 mod pick;
 pub(crate) use pattern::restates_note;
+pub(crate) use sweep::unread_control;
 mod plane;
 mod primitive;
 mod profile_reference;
