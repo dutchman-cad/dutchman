@@ -243,6 +243,16 @@ fn end_of(faces: &[EndFace], copies: &[OffsetCopy]) -> Result<End, &'static str>
     })
 }
 
+/// Refuses an end whose stated place in the body the rebuilt end does not keep. A body of one
+/// flat face is met at one place, so either value ends there.
+fn keeps_place(limit: &Value, faces: &[EndFace], end: &End) -> Result<(), &'static str> {
+    let one_flat = faces.len() == 1 && matches!(end, End::Plane(_));
+    if super::extent::stated_far(payload(limit))?.is_none() || one_flat {
+        return Ok(());
+    }
+    Err("it states whether it ends at the nearest or the farthest place of a surface body, which is not supported yet")
+}
+
 /// The body that a limit picks as a whole.
 fn picked_body(limit: &Value) -> Option<&str> {
     if kind(limit) != Some("to_geometry") || payload(limit).get("offset").is_some() {
@@ -340,16 +350,21 @@ pub(super) fn resolve<'a>(
             continue;
         };
         for side in ["start", "end"] {
-            let Some(body) = payload(operation)
-                .pointer(&format!("/span/{side}"))
-                .and_then(picked_body)
-            else {
+            let Some(limit) = payload(operation).pointer(&format!("/span/{side}")) else {
+                continue;
+            };
+            let Some(body) = picked_body(limit) else {
                 continue;
             };
             let Some(faces) = sheet_faces(ir, body) else {
                 continue;
             };
-            match faces.and_then(|faces| end_of(&faces, &copies(plan, *position, &binder))) {
+            let end = faces.and_then(|faces| {
+                let end = end_of(&faces, &copies(plan, *position, &binder))?;
+                keeps_place(limit, &faces, &end)?;
+                Ok(end)
+            });
+            match end {
                 Ok(end) => changes.push((id.clone(), side, end)),
                 Err(reason) => refusals.push((id.clone(), reason)),
             }

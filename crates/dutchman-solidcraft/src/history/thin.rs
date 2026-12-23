@@ -737,11 +737,21 @@ fn to_geometry_termination(end: &Value) -> Result<Value, String> {
     let value = end
         .get("value")
         .ok_or_else(|| refusal("span end geometry"))?;
-    for key in ["offset", "extend", "far"] {
+    for key in ["offset", "extend"] {
         if value.get(key).is_some() {
             return Err(refusal(&format!("span end {key}")));
         }
     }
+    // The place on the target matters only on a curved face. One plane is met at one place.
+    let far = value
+        .get("far")
+        .map(|far| {
+            far.get("value")
+                .filter(|_| far.get("kind").and_then(Value::as_str) == Some("literal"))
+                .and_then(Value::as_bool)
+                .ok_or_else(|| refusal("span end far"))
+        })
+        .transpose()?;
     let picks = value
         .pointer("/target/picks/value")
         .and_then(Value::as_array)
@@ -760,7 +770,12 @@ fn to_geometry_termination(end: &Value) -> Result<Value, String> {
                         .and_then(Value::as_str)
                 })
                 .ok_or_else(|| refusal("span end target entity (not a face id)"))?;
-            Ok(json!({"kind":"to_face","face":{"kind":"faces","value":[face]}}))
+            let mut termination = json!({"kind":"to_face","face":{"kind":"faces","value":[face]}});
+            // The extrude mapper proves whether the face is flat.
+            if let (Some(far), Some(fields)) = (far, termination.as_object_mut()) {
+                fields.insert("far".to_owned(), json!(far));
+            }
+            Ok(termination)
         }
         Some("native") => {
             let surface = pick
@@ -1056,6 +1071,25 @@ mod tests {
     }
 
     #[test]
+    fn a_stated_place_goes_with_a_face_and_not_with_a_plane() {
+        let mut op = operation();
+        let plane = typed(&op).unwrap().definition;
+        for far in [true, false] {
+            op["span"]["end"] = end_at(json!([plane_pick()]));
+            op["span"]["end"]["value"]["far"] = json!({"kind":"literal","value":far});
+            assert_eq!(typed(&op).unwrap().definition, plane);
+            op["span"]["end"] =
+                end_at(json!([{"target":{"kind":"entity","value":"synthetic:face"}}]));
+            op["span"]["end"]["value"]["far"] = json!({"kind":"literal","value":far});
+            assert_eq!(
+                typed(&op).unwrap().definition["extent"]["side"]["termination"],
+                json!({"kind":"to_face","face":{"kind":"faces","value":["synthetic:face"]},
+                    "far":far})
+            );
+        }
+    }
+
+    #[test]
     fn a_reversed_direction_flips_the_start_offset_and_its_expression() {
         let mut operation = operation();
         operation["direction"]["reversed"]["value"] = json!(true);
@@ -1132,7 +1166,7 @@ mod tests {
         let mut offset_end = end_at(json!([plane_pick()]))["value"].clone();
         offset_end["offset"] = json!({"kind":"literal","value":1});
         let mut far_end = end_at(json!([plane_pick()]))["value"].clone();
-        far_end["far"] = json!({"kind":"literal","value":true});
+        far_end["far"] = json!({"kind":"parameter","value":"synthetic:p"});
         let datum_end = end_at(json!([{"target":{"kind":"datum","value":{}}}]))["value"].clone();
         let curved_end = end_at(json!([{"target":{"kind":"native","value":{}},
             "witness":{"curves":[],"surface":{"kind":"sphere"}}}]))["value"]

@@ -692,6 +692,9 @@ fn map_ends(
         {
             // The first face is proven only over the drawn profile. The region of such a cut
             // reaches past it, where another face can come first.
+            if termination_far(definition.pointer("/extent/side/termination")) == Some(true) {
+                return Err(place_refusal(true, "of several end faces"));
+            }
             if cuts_a_region(definition) {
                 return Err("a cut outside a profile or beside an open profile that ends at the next face or at the first of several faces is not supported yet: that face is not proven for the whole cut region".to_owned());
             }
@@ -2542,6 +2545,12 @@ fn side(
 ) -> Result<Side, String> {
     let side = side.ok_or("its extent has no side")?;
     let termination = side.get("termination").unwrap_or(&Value::Null);
+    // Several faces reach this point only where no first face was proven.
+    if let Some(far) = termination_far(Some(termination)) {
+        if target_faces(termination).is_some_and(|faces| faces > 1) {
+            return Err(place_refusal(far, "of several end faces"));
+        }
+    }
     if termination.get("offset_side").is_some() {
         return settled_end(feature, termination, ctx, normal, travel)
             .map_err(|why| format!("{UNSETTLED_SIDE}: {why}"));
@@ -2659,6 +2668,13 @@ fn side(
                     (point, super::faces::EndSurface::Curved)
                 }
             };
+            // Every line along the travel meets a flat face once, so its place does not matter.
+            if let Some(far) = termination_far(Some(termination))
+                .filter(|_| surface == super::faces::EndSurface::Curved)
+            {
+                ctx.curved_end = true;
+                return Err(place_refusal(far, CURVED_PLACE));
+            }
             // ToShape carries only a face selection in CADIR; it has no offset or flip.
             // Keep the same face proof and replay checks as a ToFace termination.
             Ok(match to_face_offset(termination, surface, travel)? {
@@ -2710,6 +2726,37 @@ fn side(
         Some(other) => Err(format!("{other} extrude ends are not mapped yet")),
         None => Err("its extent is malformed".to_owned()),
     }
+}
+
+/// Why the place on a curved end face stops the extrude. SolidCraft 0.69 ends at the side of a
+/// cylinder that the picked point lies on, but only where the face covers the whole profile there.
+/// Otherwise it ends where the profile first meets the body. On other curved faces it ends at the
+/// first crossing.
+const CURVED_PLACE: &str = "on its curved end face: SolidCraft picks the place by how the face covers the profile, so the same end is not proven";
+
+/// The refusal of an end at a stated place that the written end is not proven to keep.
+fn place_refusal(far: bool, target: &str) -> String {
+    let place = if far { "farthest" } else { "nearest" };
+    format!("an extrude ending at the {place} place {target}; this is not supported yet")
+}
+
+/// Whether the source ends this side at the farthest place where the profile meets its target, or
+/// at the nearest. `None` when it does not say.
+fn termination_far(termination: Option<&Value>) -> Option<bool> {
+    termination?.get("far")?.as_bool()
+}
+
+/// How many faces a termination's target names, where it is read as faces.
+fn target_faces(termination: &Value) -> Option<usize> {
+    let selection = termination
+        .get("face")
+        .or_else(|| termination.get("target"))?;
+    let faces = match selection.get("kind").and_then(Value::as_str)? {
+        "faces" => selection.get("value"),
+        "resolved" | "historical" => selection.pointer("/value/faces"),
+        _ => None,
+    };
+    faces?.as_array().map(Vec::len)
 }
 
 /// An end that runs on to the whole surface of its target. A plane along the sketch is met at
@@ -5155,6 +5202,19 @@ mod open_cut_tests {
     }
 
     #[test]
+    fn the_first_of_several_faces_is_never_the_farthest_place() {
+        let model = open_cut_model();
+        for (far, reason) in [(true, "farthest place"), (false, "whole cut region")] {
+            let faces = json!({"kind":"one_sided","side":{"termination":{"kind":"to_shape",
+                "far":far,"target":{"kind":"historical",
+                    "value":{"state":"input","faces":["near","far"]}}}}});
+            let mut ctx = Context::testing(&model);
+            let why = mapped_open_cut(&mut ctx, &model, faces).unwrap_err();
+            assert!(why.contains(reason), "{why}");
+        }
+    }
+
+    #[test]
     fn an_open_cut_to_the_next_face_on_both_sides_is_proven_once() {
         let mut model = open_cut_model();
         model["feature_input_topologies"] = json!([]);
@@ -5293,6 +5353,100 @@ mod open_cut_tests {
         assert!(bounds["low"][0].as_f64().unwrap() < -30.0, "{bounds}");
         assert!(bounds["high"][0].as_f64().unwrap() > 30.0, "{bounds}");
         assert!(bounds["high"][1].as_f64().unwrap() > 50.0, "{bounds}");
+    }
+}
+
+#[cfg(test)]
+mod place_in_target_tests {
+    use super::*;
+
+    fn row(edge: &str, start: V3, end: V3, interior: V3, tangent: V3) -> Value {
+        let xyz = |[x, y, z]: V3| json!({"x": x, "y": y, "z": z});
+        json!({"edge": edge, "faces": ["face"], "start": xyz(start), "end": xyz(end),
+            "interior": xyz(interior), "tangent": xyz(tangent)})
+    }
+
+    /// The extent along +X to `faces`, whose one face has these edges, and whether the refusal
+    /// lets the stored result stand in.
+    fn ended(rows: &[Value], faces: &[&str], far: Option<bool>) -> (Result<Value, String>, bool) {
+        let model = json!({"feature_input_topologies": [{"id": "input", "input_of": "feature",
+            "faces": ["face", "other"], "edge_geometry": rows}]});
+        let mut termination = json!({"kind": "to_shape", "target": {"kind": "historical",
+            "value": {"state": "input", "faces": faces}}});
+        if let Some(far) = far {
+            termination["far"] = json!(far);
+        }
+        let extent = json!({"kind": "one_sided", "side": {"termination": termination}});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+        let out = super::extent(
+            &json!({"id": "feature"}),
+            Some(&extent),
+            true,
+            &mut ctx,
+            [1.0, 0.0, 0.0],
+        );
+        (out.map(Value::Object), ctx.curved_end)
+    }
+
+    #[test]
+    fn a_stated_place_on_one_flat_face_changes_nothing() {
+        let corners = [
+            [7.0, 0.0, 0.0],
+            [7.0, 4.0, 0.0],
+            [7.0, 4.0, 4.0],
+            [7.0, 0.0, 4.0],
+        ];
+        let rows: Vec<Value> = (0..4)
+            .map(|k| {
+                let (a, b): (V3, V3) = (corners[k], corners[(k + 1) % 4]);
+                let mid = [0, 1, 2].map(|i| (a[i] + b[i]) / 2.0);
+                let way = unit([0, 1, 2].map(|i| b[i] - a[i])).unwrap();
+                row(&format!("edge{k}"), a, b, mid, way)
+            })
+            .collect();
+        let plain = ended(&rows, &["face"], None).0.unwrap();
+        assert!(plain.get("to").is_some(), "{plain}");
+        for far in [true, false] {
+            assert_eq!(ended(&rows, &["face"], Some(far)).0.unwrap(), plain);
+        }
+    }
+
+    #[test]
+    fn a_stated_place_on_a_cylinder_is_refused() {
+        let rim = |edge: &str, z: f64| {
+            let start = [5.0, 0.0, z];
+            row(edge, start, start, [-5.0, 0.0, z], [0.0, 1.0, 0.0])
+        };
+        let rows = [
+            rim("low", 0.0),
+            rim("high", 8.0),
+            row(
+                "seam",
+                [5.0, 0.0, 0.0],
+                [5.0, 0.0, 8.0],
+                [5.0, 0.0, 4.0],
+                [0.0, 0.0, 1.0],
+            ),
+        ];
+        let (plain, _) = ended(&rows, &["face"], None);
+        assert!(plain.unwrap().get("to").is_some());
+        for (far, place) in [(true, "farthest place"), (false, "nearest place")] {
+            let (refused, curved) = ended(&rows, &["face"], Some(far));
+            let why = refused.unwrap_err();
+            assert!(why.contains(place) && why.contains("curved"), "{why}");
+            assert!(curved);
+        }
+    }
+
+    #[test]
+    fn a_stated_place_on_several_faces_is_refused() {
+        for far in [true, false] {
+            let why = ended(&[], &["face", "other"], Some(far)).0.unwrap_err();
+            assert!(why.contains("several end faces"), "{why}");
+        }
+        let why = ended(&[], &["face", "other"], None).0.unwrap_err();
+        assert!(!why.contains("several end faces"), "{why}");
     }
 }
 

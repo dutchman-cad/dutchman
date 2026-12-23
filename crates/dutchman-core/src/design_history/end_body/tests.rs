@@ -118,3 +118,28 @@ fn only_a_whole_body_pick_is_read_as_a_body_end() {
         None
     );
 }
+
+#[test]
+fn a_stated_place_is_kept_only_by_a_body_of_one_flat_face() {
+    let limit = |far: Value| json!({"kind": "to_geometry", "value": {"far": far}});
+    let unstated = json!({"kind": "to_geometry", "value": {}});
+    let flat = [face("f", level(5.0, UP))];
+    let flat_copy = [copy(&[level(2.0, UP)], 3.0)];
+    let curved = [face("f", round(0.0, 13.0))];
+    let curved_copy = [copy(&[round(0.0, 10.0)], 3.0)];
+    let pair = [face("a", level(5.0, UP)), face("b", level(5.0, UP))];
+    let pair_copy = [copy(&[level(2.0, UP), level(2.0, UP)], 3.0)];
+    for (body, copies, kept) in [
+        (&flat[..], &flat_copy, true),
+        (&curved[..], &curved_copy, false),
+        (&pair[..], &pair_copy, false),
+    ] {
+        let end = end_of(body, copies).unwrap();
+        assert_eq!(keeps_place(&unstated, body, &end), Ok(()));
+        for far in [true, false] {
+            let stated = limit(json!({"kind": "literal", "value": far}));
+            assert_eq!(keeps_place(&stated, body, &end).is_ok(), kept);
+        }
+        assert!(keeps_place(&limit(json!("far")), body, &end).is_err());
+    }
+}

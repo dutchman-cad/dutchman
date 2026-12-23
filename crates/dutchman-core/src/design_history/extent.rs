@@ -1266,6 +1266,28 @@ pub(super) fn mark_unsettled_offsets(
     Ok(())
 }
 
+/// Why an end at several faces stops when the source states at which of their places it lies.
+const SEVERAL_FACES: &str = "it states whether it ends at the nearest or the farthest place of several end faces, which is not supported yet";
+
+/// Whether an end at an object lies at the farthest of the places where the profile meets the
+/// object along the travel (`true`), or at the nearest (`false`). `None` when it is not stated.
+pub(super) fn stated_far(limit: &Value) -> Result<Option<bool>, &'static str> {
+    limit
+        .get("far")
+        .map(|far| {
+            super::json::literal(far)
+                .and_then(Value::as_bool)
+                .ok_or("the far setting of its end is not resolved, so it is not supported yet")
+        })
+        .transpose()
+}
+
+/// Whether `target` lists exactly one pick.
+fn picks_one(target: &Value) -> bool {
+    listed_picks(target.get("picks").unwrap_or(&Value::Null))
+        .is_ok_and(|picks| picks.is_some_and(|picks| picks.len() == 1))
+}
+
 /// [`extrude_between`] where every face has to be read with its bounds.
 #[cfg(test)]
 pub(super) fn extrude_selected(
@@ -1404,7 +1426,8 @@ pub(super) fn extrude_between(
             };
         }
         let body = payload(limit);
-        super::ops::refuse_stated(body, &["target", "offset", "extend"], &[])?;
+        super::ops::refuse_stated(body, &["target", "offset", "extend", "far"], &[])?;
+        let far = stated_far(body)?;
         let extend = match body.get("extend") {
             None => false,
             Some(value) => super::json::literal(value)
@@ -1428,6 +1451,13 @@ pub(super) fn extrude_between(
                 ))
             }
         };
+        // One plane is met at one place, so either value ends there.
+        if far.is_some()
+            && matches!(kind(&face), Some("datum_plane" | PINNED_PLANE))
+            && !picks_one(target)
+        {
+            return Err(SEVERAL_FACES.into());
+        }
         if kind(&face) == Some("datum_plane") {
             if offset != 0.0 {
                 return Err("an offset from a datum plane limit is not supported yet".into());
@@ -1449,8 +1479,8 @@ pub(super) fn extrude_between(
             }
             return Ok(json!({"termination":termination}));
         }
-        if body.get("offset").is_none() && !extend {
-            Ok(json!({"termination":{"kind":"to_shape","target":face}}))
+        let mut termination = if body.get("offset").is_none() && !extend {
+            json!({"kind":"to_shape","target":face})
         } else {
             // The writer needs to know what the length is measured along.
             let mut termination = json!({"kind":"to_face","face":face,"offset":offset});
@@ -1464,8 +1494,14 @@ pub(super) fn extrude_between(
                     fields.insert("extend".into(), json!(true));
                 }
             }
-            Ok(json!({"termination":termination}))
+            termination
+        };
+        // Whether the face is flat is proven where its geometry is read, so the writer decides
+        // whether the place matters.
+        if let (Some(far), Some(fields)) = (far, termination.as_object_mut()) {
+            fields.insert("far".into(), json!(far));
         }
+        Ok(json!({"termination":termination}))
     };
     if kind(start) == Some("at_origin") {
         Ok((json!({"kind":"one_sided","side":side(stop)?}), false))
@@ -1905,6 +1941,90 @@ mod object_tests {
         assert!(extrude_selected(&span, &binder, |v| Ok(v.clone()))
             .unwrap_err()
             .contains("far"));
+    }
+
+    /// An end at an object with these picks, and with `far` where it is stated.
+    fn object(picks: usize, far: Option<Value>) -> Value {
+        let picks = vec![json!({"target":{"kind":"native"}}); picks];
+        let mut object = json!({"kind":"to_geometry","value":{"target":{
+            "at":{"kind":"input"},"picks":{"kind":"named","value":picks}}}});
+        if let Some(far) = far {
+            object["value"]["far"] = far;
+        }
+        object
+    }
+
+    fn literal_far(far: bool) -> Option<Value> {
+        Some(json!({"kind":"literal","value":far}))
+    }
+
+    #[test]
+    fn a_stated_place_reaches_the_writer_on_its_own_side() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let face = json!({"kind":"faces","value":["face"]});
+        let project = |start: Value, end: Value| {
+            let span = json!({"kind":"between","start":start,"end":end});
+            extrude_selected(&span, &binder, |_| Ok(face.clone())).map(|(row, _)| row)
+        };
+        let origin = || json!({"kind":"at_origin"});
+        let plain = project(origin(), object(1, None)).unwrap();
+        assert_eq!(
+            plain["side"]["termination"],
+            json!({"kind":"to_shape","target":face})
+        );
+        for far in [true, false] {
+            for (start, end) in [
+                (origin(), object(1, literal_far(far))),
+                (object(1, literal_far(far)), origin()),
+            ] {
+                let mut row = project(start, end).unwrap();
+                let fields = row["side"]["termination"].as_object_mut().unwrap();
+                assert_eq!(fields.remove("far"), Some(json!(far)));
+                assert_eq!(row, plain);
+            }
+            let row = project(object(1, literal_far(far)), object(1, None)).unwrap();
+            assert_eq!(row["second"]["termination"]["far"], far);
+            assert!(row["first"]["termination"].get("far").is_none());
+            let row = project(object(1, None), object(1, literal_far(far))).unwrap();
+            assert_eq!(row["first"]["termination"]["far"], far);
+            assert!(row["second"]["termination"].get("far").is_none());
+        }
+        for malformed in [
+            json!(null),
+            json!(true),
+            json!({"kind":"literal","value":"far"}),
+            json!({"kind":"parameter","value":"test:design:parameter#1"}),
+        ] {
+            let why = project(origin(), object(1, Some(malformed))).unwrap_err();
+            assert!(why.contains("far setting"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_stated_place_on_one_plane_changes_nothing() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let plane = json!({"origin":{"x":0.0,"y":0.0,"z":7.0},"normal":{"x":0.0,"y":0.0,"z":1.0},
+            "u_axis":{"x":1.0,"y":0.0,"z":0.0}});
+        for resolved in [
+            json!({"kind":PINNED_PLANE,"plane":plane}),
+            json!({"kind":"datum_plane","value":plane}),
+        ] {
+            let project = |picks: usize, far: Option<Value>| {
+                let span = json!({"kind":"between","start":{"kind":"at_origin"},
+                    "end":object(picks, far)});
+                extrude_selected(&span, &binder, |_| Ok(resolved.clone())).map(|(row, _)| row)
+            };
+            let plain = project(1, None).unwrap();
+            assert_eq!(plain["side"]["termination"]["kind"], "to_plane");
+            for far in [true, false] {
+                assert_eq!(project(1, literal_far(far)).unwrap(), plain);
+                let why = project(2, literal_far(far)).unwrap_err();
+                assert!(why.contains("several end faces"), "{why}");
+            }
+            assert_eq!(project(2, None).unwrap(), plain);
+        }
     }
 }
 
