@@ -905,5 +905,5 @@ fn a_native_face_pick_without_one_proven_face_is_refused() {
         .remove("witness");
     assert!(selection_ids(&bare, "face", &box_state(), "f")
         .unwrap_err()
-        .contains("no resolved input face"));
+        .contains("neither a resolved input face"));
 }

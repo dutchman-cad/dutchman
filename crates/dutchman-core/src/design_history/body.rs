@@ -1631,40 +1631,59 @@ fn normalize_inventor_options(operation: &Value) -> Result<Value, String> {
     Ok(result)
 }
 
-/// [`normalize`], also taking a body split whose native options are not read. Its row names
-/// those options in `unread_options`, and a writer keeps the split only when its own check of
-/// the result proves which pieces the source kept. Every other form with options is refused.
+/// [`normalize`], also taking a body split with native options or source settings that are not
+/// read. Its row names them in `unread_options`, and a writer keeps the split only when its own
+/// check of the result proves which pieces the source kept. Every other form with them is refused.
 fn normalize_unread(operation: &Value) -> Result<Value, String> {
-    let options = payload(operation)
-        .get("native_options")
-        .and_then(Value::as_object)
-        .filter(|options| {
-            kind(operation) == Some("split")
-                && !options.is_empty()
-                // [`normalize`] reads the Inventor side control itself.
-                && !options.contains_key("inventor:property_6_boolean")
-        });
-    let Some(options) = options else {
-        return normalize(operation);
+    let names = |key: &str| -> Vec<String> {
+        payload(operation)
+            .get(key)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            // [`normalize`] reads the setting that extends the tool, and ignores identities.
+            .filter(|(name, option)| {
+                key == "native_options"
+                    || name.as_str() != EXTEND_TOOL && !dependency_identities(name, option)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
     };
-    let refusal = || "split native_options is not supported yet".to_owned();
+    let options = names("native_options");
+    let settings = names("source_settings");
+    // [`normalize`] reads the Inventor side control itself.
+    let inventor = options
+        .iter()
+        .any(|name| name == "inventor:property_6_boolean");
+    if kind(operation) != Some("split") || inventor || (options.is_empty() && settings.is_empty()) {
+        return normalize(operation);
+    }
+    let refusal = || match settings.first() {
+        Some(name) if options.is_empty() => {
+            format!("split source_settings is not supported yet: {name}")
+        }
+        _ => "split native_options is not supported yet".to_owned(),
+    };
     let mut stated = operation.clone();
-    *stated
-        .pointer_mut("/value/native_options")
-        .ok_or_else(refusal)? = json!({});
+    for (key, unread) in [("native_options", &options), ("source_settings", &settings)] {
+        if let Some(fields) = stated
+            .pointer_mut(&format!("/value/{key}"))
+            .and_then(Value::as_object_mut)
+        {
+            fields.retain(|name, _| !unread.contains(name));
+        }
+    }
     let mut row = normalize(&stated).map_err(|_| refusal())?;
     if kind(&row) != Some("split_body")
         || row.pointer("/value/tool/kind").and_then(Value::as_str) == Some("sketch")
     {
         return Err(refusal());
     }
+    let unread: Vec<String> = options.iter().chain(&settings).cloned().collect();
     row.get_mut("value")
         .and_then(Value::as_object_mut)
         .ok_or_else(refusal)?
-        .insert(
-            "unread_options".into(),
-            json!(options.keys().collect::<Vec<_>>()),
-        );
+        .insert("unread_options".into(), json!(unread));
     Ok(row)
 }
 

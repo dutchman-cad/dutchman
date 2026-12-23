@@ -359,7 +359,8 @@ fn a_sweep_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
         "members":[{"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}]);
     doc["design"].as_object_mut().unwrap().remove("evaluations");
     let operation = &mut doc["design"]["features"][0]["definition"]["operation"]["value"];
-    operation["section"] = json!({"kind":"generated","shape":{"kind":"circle","value":{}}});
+    operation["section"] = json!({"kind":"generated","shape":{"kind":"circle",
+        "value":{"diameter":{"kind":"literal","value":2.0}}}});
     operation["output"]["boolean"] = json!({"kind":"apply","op":{"kind":"join"},
         "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
     let design = &doc["design"];

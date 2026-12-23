@@ -109,7 +109,9 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
             if let Some(Value::Array(states)) =
                 rows.get_mut("feature_input_topologies").map(Value::take)
             {
-                plan.input_topologies = states;
+                plan.input_topologies.extend(states);
+                // Their order changed, so the positions by step are found again.
+                plan.input_index.take();
             }
             if let Some(Value::Array(entries)) =
                 rows.get_mut(crate::state_parts::ARENA).map(Value::take)

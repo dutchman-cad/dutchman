@@ -42061,7 +42061,7 @@ fn split_unread_options_no_verify_keeps_the_named_refusal() {
         &SolidCraftWriter::new().verification(Verification::Off),
     );
     assert!(!has_unread_split_note(&report));
-    assert!(history_line(&report).contains("split native_options is not supported yet"));
+    assert!(history_line(&report).contains("split options are not read yet"));
     assert!(!types(&doc).iter().any(|(kind, _)| kind == "split"));
 }
 
@@ -42104,7 +42104,7 @@ fn split_unread_options_refuse_wrong_position_count_and_missing_state() {
         );
         assert!(!has_unread_split_note(&report));
         assert!(
-            history_line(&report).contains("split native_options is not supported yet"),
+            history_line(&report).contains("split options are not read yet"),
             "{}",
             history_line(&report)
         );
@@ -42131,7 +42131,7 @@ fn split_unread_options_refuse_ambiguous_recorded_states() {
         &SolidCraftWriter::new().verification(Verification::With(cli)),
     );
     assert!(!has_unread_split_note(&report));
-    assert!(history_line(&report).contains("split native_options is not supported yet"));
+    assert!(history_line(&report).contains("split options are not read yet"));
 }
 
 #[test]
@@ -42198,7 +42198,7 @@ fn split_unread_options_refuse_a_target_without_side_removal() {
             .target_version(Some("0.18.2".parse().unwrap())),
     );
     assert!(!has_unread_split_note(&report));
-    assert!(history_line(&report).contains("split native_options is not supported yet"));
+    assert!(history_line(&report).contains("split options are not read yet"));
 }
 
 /// Adds a step after the extrude that Dutchman cannot convert.

@@ -101,6 +101,11 @@ impl OmittedBodies {
         }))
     }
 
+    /// Whether the decode stated no omission, so that no state has to be read to ask.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Whether a state of `scope` holding `records` leaves bodies out: it holds none of the
     /// bodies of a history the scope stopped.
     pub fn hides(&self, scope: &str, records: &Topology) -> bool {

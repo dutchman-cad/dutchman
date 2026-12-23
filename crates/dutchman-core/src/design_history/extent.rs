@@ -1548,7 +1548,7 @@ mod constructed_limit_tests {
         let binder = Binder::new(&design);
         let plane = json!({"kind":"to_plane","value":{"inputs":[],"after":[],"resolved_in":{},
             "resolved":{"origin":{"x":37,"y":-23,"z":10},
-            "normal":{"x":0,"y":0,"z":-2},"x_axis":{"x":1,"y":0,"z":0}}}});
+            "normal":{"x":0,"y":0,"z":-1},"x_axis":{"x":1,"y":0,"z":0}}}});
         for reversed in [false, true] {
             let origin = json!({"kind":"at_origin"});
             let span = if reversed {
@@ -1603,7 +1603,7 @@ mod constructed_limit_tests {
     }
 
     #[test]
-    fn face_surface_limits_preserve_provenance_and_refuse_extra_constraints() {
+    fn face_surface_limits_keep_provenance_and_extra_constraints_keep_the_stored_position() {
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"feature_result","value":"test:design:feature#1"},
             "resolved":[{"kind":"face","value":"test:shape:face#1"}]}]}});
@@ -1642,14 +1642,21 @@ mod constructed_limit_tests {
             unsupported["end"]["value"]["mode"]["method"]["value"] = json!(method);
             assert!(extrude_selected(&unsupported, &binder, |_| Ok(Value::Null)).is_err());
         }
-        for field in ["after", "inputs"] {
-            let mut unsupported = span.clone();
-            unsupported["end"]["value"][field]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({}));
-            assert!(extrude_selected(&unsupported, &binder, |_| Ok(Value::Null)).is_err());
-        }
+        let mut unreadable = span.clone();
+        unreadable["end"]["value"]["after"] = json!([{}]);
+        assert!(extrude_selected(&unreadable, &binder, |_| Ok(Value::Null)).is_err());
+        // With a second constraint the plane is not the face's own. Its stored position counts.
+        let mut constrained = span.clone();
+        constrained["end"]["value"]["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({}));
+        let (row, _) = extrude_selected(&constrained, &binder, |_| Ok(Value::Null)).unwrap();
+        assert!(row["side"]["termination"].get("source").is_none());
+        assert_eq!(
+            row["side"]["termination"]["plane"]["origin"],
+            construction["resolved"]["origin"]
+        );
         let mut configured = span.clone();
         configured["end"]["value"]["resolved_in"] =
             json!({"test:design:configuration#1":construction["resolved"]});

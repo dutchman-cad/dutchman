@@ -741,12 +741,14 @@ impl<'a> StateIndex<'a> {
     }
 
     fn omits_at(&self, scope: &DesignScope, position: &Position) -> bool {
-        self.evaluations
-            .at(scope, position)
-            .is_some_and(|evaluation| {
-                self.resolve(evaluation)
-                    .is_some_and(|state| self.hides(evaluation, &state))
-            })
+        !self.omitted.is_empty()
+            && self
+                .evaluations
+                .at(scope, position)
+                .is_some_and(|evaluation| {
+                    self.resolve(evaluation)
+                        .is_some_and(|state| self.hides(evaluation, &state))
+                })
     }
 
     fn omits_around(&self, place: &Place<'_>) -> bool {
