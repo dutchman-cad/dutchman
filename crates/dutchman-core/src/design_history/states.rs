@@ -725,6 +725,36 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// Whether the states stored exactly before and after `feature` hold different numbers of
+    /// bodies, faces, edges or vertices. `false` where either state is not stored.
+    pub(super) fn changes_topology(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let counts = |at: &Position| {
+            let mut evaluations = self.ir.design.evaluations.iter().filter(|evaluation| {
+                evaluation.scope == place.scope.definition
+                    && evaluation.configuration == place.scope.active_configuration
+                    && evaluation.of == Evaluated::State(at.clone())
+            });
+            let evaluation = evaluations.next()?;
+            if evaluations.next().is_some()
+                || evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+            {
+                return None;
+            }
+            let state = self.resolve(evaluation)?;
+            let records = state.state.records();
+            Some([
+                records.bodies.len(),
+                records.faces.len(),
+                records.edges.len(),
+                records.vertices.len(),
+            ])
+        };
+        matches!((counts(&place.before), counts(&place.after)), (Some(a), Some(b)) if a != b)
+    }
+
     /// The bodies that exist right after `feature` and not right before it, final or not.
     /// Without a readable state before it, every body after it counts as new.
     pub(super) fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {

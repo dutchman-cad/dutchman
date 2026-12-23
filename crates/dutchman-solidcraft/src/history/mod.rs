@@ -3741,6 +3741,59 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> us
     count
 }
 
+/// The source rows before the first stop that a corner read as changing no shape has.
+pub(crate) fn unchanged_corners(mapping: &Mapping) -> Vec<usize> {
+    mapping
+        .features
+        .iter()
+        .take_while(|feature| feature.status != FeatureStatus::Blocked)
+        .enumerate()
+        .filter(|(_, feature)| {
+            feature.kind == "sheet_metal_corner" && feature.status == FeatureStatus::NotNeeded
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The [`unchanged_corners`] before the last kept step that builds or edits a body. The bodies
+/// the source stores where the history stops are the ones after that step, so they say nothing
+/// about a corner that follows it.
+pub(crate) fn corners_before_the_end(mapping: &Mapping) -> Confirmed {
+    let Ok(history) = &mapping.result else {
+        return Confirmed::new();
+    };
+    let last = history
+        .live_features()
+        .iter()
+        .rev()
+        .find(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+        .and_then(|feature| history.sources.get(&feature.get("id")?.as_u64()?));
+    unchanged_corners(mapping)
+        .into_iter()
+        .filter(|corner| last.is_some_and(|last| corner < last))
+        .collect()
+}
+
+/// Marks each corner of [`unchanged_corners`] whose body no check compared, and counts them.
+pub(crate) fn mark_unchecked_corners(mapping: &mut Mapping, confirmed: &Confirmed) -> usize {
+    if mapping.result.is_err() {
+        return 0;
+    }
+    let mut count = 0;
+    for index in unchanged_corners(mapping) {
+        if confirmed.contains(&index) {
+            continue;
+        }
+        if let Some(feature) = mapping.features.get_mut(index) {
+            feature.body_unchecked = true;
+            feature.reason =
+                Some("read as changing no shape; its body was not compared".to_owned());
+            count += 1;
+        }
+    }
+    count
+}
+
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
     let first_blocker = mapping
@@ -5353,6 +5406,73 @@ mod tests {
                 .collect();
             assert_eq!((count, found), (marked.len(), marked));
         }
+        // A corner read as changing no shape stays unchecked until its body was compared, and
+        // one after the stop is not looked at.
+        for index in [1, 3] {
+            mapping.features[index].kind = "sheet_metal_corner".into();
+            mapping.features[index].status = FeatureStatus::NotNeeded;
+        }
+        mapping.features[2].status = FeatureStatus::Blocked;
+        assert_eq!(unchanged_corners(&mapping), [1]);
+        assert_eq!(mark_unchecked_corners(&mut mapping, &[1].into()), 0);
+        assert_eq!(mark_unchecked_corners(&mut mapping, &Confirmed::new()), 1);
+        assert!(mapping.features[1].body_unchecked);
+        assert!(mapping.features[1]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("was not compared")));
+    }
+
+    #[test]
+    fn the_bodies_at_the_end_say_nothing_about_a_corner_after_the_last_step() {
+        let row = |kind: &str, status| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        };
+        let corner = || row("sheet_metal_corner", FeatureStatus::NotNeeded);
+        let mut mapping = Mapping {
+            notes: Report::default(),
+            result: Ok(History {
+                features: vec![
+                    json!({"id": 1, "type": "extrude"}),
+                    json!({"id": 2, "type": "fillet"}),
+                    // A sketch builds no body, so no body is stored after it.
+                    json!({"id": 3, "type": "sketch"}),
+                ],
+                sources: [(1, 0), (2, 2), (3, 4)].into(),
+                ..History::default()
+            }),
+            features: vec![
+                row("extrude", FeatureStatus::Mapped),
+                corner(),
+                row("fillet", FeatureStatus::Mapped),
+                corner(),
+                row("sketch", FeatureStatus::Mapped),
+                row("native", FeatureStatus::Blocked),
+            ],
+            references: History::default(),
+            keep_sketches: true,
+        };
+        let compared = corners_before_the_end(&mapping);
+        assert_eq!(compared, [1].into());
+        assert_eq!(mark_unchecked_corners(&mut mapping, &compared), 1);
+        assert!(!mapping.features[1].body_unchecked && mapping.features[3].body_unchecked);
+        mapping.result = Err("nothing is kept".to_owned());
+        assert!(corners_before_the_end(&mapping).is_empty());
     }
 
     /// The reference sketches map the same from the arenas they read as from the whole

@@ -1261,7 +1261,8 @@ impl SolidCraftWriter {
                 "{message}; {why}, but the state the source stores there can lack its last changes"
             )
         });
-        Ok(Check::Partial(match unchecked {
+        let corners = history::mark_unchecked_corners(mapping, &compared.corners);
+        let message = match unchecked {
             // Said only here: a count of 0 without a comparison proves nothing.
             0 if !compared.confirmed.is_empty() => format!(
                 "{message}; the bodies they make match the ones the original stores at that point"
@@ -1274,6 +1275,17 @@ impl SolidCraftWriter {
             n => format!(
                 "{message}; the position and shape of {n} rebuilt features could not be \
                  confirmed against the original"
+            ),
+        };
+        Ok(Check::Partial(match corners {
+            0 => message,
+            1 => format!(
+                "{message}; 1 sheet-metal corner was read as changing no shape, and its body \
+                 could not be compared with the original"
+            ),
+            n => format!(
+                "{message}; {n} sheet-metal corners were read as changing no shape, and their \
+                 bodies could not be compared with the original"
             ),
         }))
     }
@@ -1536,6 +1548,9 @@ impl SolidCraftWriter {
                     }
                     if let Ok(history) = &mapping.result {
                         *compared = Compared::of(history, walked.as_ref(), whole);
+                    }
+                    if whole {
+                        compared.corners = history::corners_before_the_end(mapping);
                     }
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
@@ -2476,6 +2491,8 @@ struct Compared {
     confirmed: history::Confirmed,
     /// The differences found at kept steps whose stored state may be short.
     unsure: Vec<String>,
+    /// The corners read as changing no shape that a comparison of the whole shape covers.
+    corners: history::Confirmed,
 }
 
 impl Compared {
@@ -2503,6 +2520,7 @@ impl Compared {
         Self {
             confirmed,
             unsure: unsure.into_iter().map(|(_, why)| why.clone()).collect(),
+            corners: history::Confirmed::new(),
         }
     }
 }

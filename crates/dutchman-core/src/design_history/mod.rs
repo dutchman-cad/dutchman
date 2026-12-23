@@ -345,6 +345,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .filter(|id| outputs_index.has_current_input(id))
         .cloned()
         .collect();
+    plan.collect_changed_corners(&outputs_index);
     plan.collect_join_proofs(&outputs_index);
     plan.collect_target_producers(&outputs_index);
     // The faces and edges a pick can only name in the state just before its feature.
@@ -683,6 +684,8 @@ struct Plan {
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
     datum_inputs: BTreeSet<String>,
+    /// The corners read as changing no shape whose stored states before and after differ.
+    changed_corners: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
@@ -702,6 +705,28 @@ struct Plan {
 }
 
 impl Plan {
+    /// Compares the states stored around every corner that is read as changing no shape. It
+    /// doesn't go through the sampled input state, which is missing for a large body.
+    fn collect_changed_corners(&mut self, index: &states::StateIndex<'_>) {
+        self.changed_corners = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features
+                    .get(*id)
+                    .and_then(|feature| feature.pointer("/definition/operation"))
+                    .is_some_and(|operation| {
+                        kind(operation) == Some("sheet_metal")
+                            && operation.pointer("/value/kind/kind").and_then(Value::as_str)
+                                == Some("unchanged_corner")
+                    })
+            })
+            .filter(|id| index.changes_topology(id))
+            .cloned()
+            .collect();
+    }
+
     fn collect_join_proofs(&mut self, index: &states::StateIndex<'_>) {
         self.proven_joins = self
             .order
@@ -836,6 +861,7 @@ impl Plan {
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
+            changed_corners: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
