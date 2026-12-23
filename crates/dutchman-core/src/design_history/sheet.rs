@@ -1119,7 +1119,13 @@ fn historical_edges(picks: &[Value], feature: &str, plan: &Plan) -> Result<Value
         return Err("its selected flange edge does not belong to its input body".into());
     }
     for (pick, edge) in picks.iter().zip(&edges) {
-        if pick.get("target").and_then(kind) == Some("native")
+        // An Onshape pick without a stated identity was placed by its witness alone; its
+        // native id names no producing feature and can't be compared.
+        let witnessed_only = feature.starts_with("onshape:")
+            && pick.get("resolved").is_none()
+            && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape");
+        if !witnessed_only
+            && pick.get("target").and_then(kind) == Some("native")
             && super::native_picks::resolve(pick, state, Some("edge"))
                 != Some(json!({"kind":"edge","value":edge}))
         {
