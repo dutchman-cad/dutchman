@@ -691,7 +691,9 @@ profile curves can be bounded on one side of it: lines, circles, ellipses, and a
 whole carrier circle lies on that side. Reversing the source axis reverses the sweep.
 They also keep symmetric angles, equal angles on two sides, and full turns, including unequal
 sides that add up to a full turn. An axis that is a line of the profile's sketch stays that
-line; an edge or datum axis becomes a fixed line in the sketch plane. Surface revolves keep
+line; an edge or datum axis becomes a fixed line in the sketch plane. A Fusion axis beside
+that plane is moved onto it when the stored round faces show the line
+([fusion.md](fusion.md)). Surface revolves keep
 their symmetric history short of a full turn, from closed profiles or from picked sketch curves
 that form open chains (a single line, say); a pick mixing open chains and closed loops stops
 the history. Unproven one-sided sweep sides, one-sided

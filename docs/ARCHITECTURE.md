@@ -390,6 +390,8 @@ the blind distance from the start to the point (`fix_point_ends` in `history/ext
 the negative-normal end is blind.
 Extrudes map as new body, join, cut or intersect (a new body keeps its source name and color);
 revolves about a line in the sketch plane (a line of the profile's sketch stays that line)
+or about one beside it, moved onto the plane where the stored round faces show it
+(`history/revolve/projected.rs`),
 that are symmetric, equal-angle two-sided or a full turn, including unequal sides that add up
 to one, as solids or, short of a full turn, as surfaces; one-sided partial solid revolves
 follow the oriented CADIR axis when bounds on the selected lines, circles, ellipses, or whole

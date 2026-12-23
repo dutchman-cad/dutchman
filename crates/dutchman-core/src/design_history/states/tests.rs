@@ -298,6 +298,28 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
 }
 
 #[test]
+fn the_records_around_a_feature_are_those_stored_right_beside_it() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let index = StateIndex::new(&ir);
+    assert_eq!(index.records_before(&feature_id(2)).unwrap().faces.len(), 6);
+    assert!(index
+        .records_after(&feature_id(2))
+        .unwrap()
+        .faces
+        .is_empty());
+    assert!(index.records_before(&feature_id(1)).is_none());
+    // Only the last step that can build a body is followed by the final geometry.
+    assert!(index.ends_history(&feature_id(2)));
+    assert!(!index.ends_history(&feature_id(1)));
+    assert!(!index.ends_history(&feature_id(9)));
+    // Without the state after the first feature, nothing says what the second started from.
+    let ir = history(|_, nothing| vec![state(2, 2, nothing)]);
+    let index = StateIndex::new(&ir);
+    assert!(index.records_before(&feature_id(2)).is_none());
+    assert!(index.records_after(&feature_id(1)).is_none());
+}
+
+#[test]
 fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
     let mut ir = history(|_, _| Vec::new());
     let geometry = serde_json::to_value(&ir.geometry).unwrap();
@@ -3184,6 +3206,7 @@ fn states_that_omit_a_history_prove_no_body_absent_or_alone() {
         let unproven = index.changed_bodies(&feature_id(2)).unwrap_err();
         assert!(unproven.contains("leaves bodies out"), "{unproven}");
         assert_eq!(index.new_bodies(&feature_id(2)), None);
+        assert!(index.records_before(&feature_id(2)).is_none());
         // The body the state does hold stays listed, but not as the only one.
         let input = index.input_topology(&feature_id(2)).unwrap();
         assert_eq!(

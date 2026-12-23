@@ -4865,6 +4865,143 @@ fn revolve_axis_sources_use_the_resolved_line_placement() {
     }
 }
 
+/// The ring with its axis stated `beside` mm from the plane of its profile, and one face of the
+/// final shape on a cylinder of `radius` about the Z axis through (0, `y`).
+fn ring_beside_its_axis(beside: f64, y: f64, radius: f64) -> Model {
+    let mut model = changed_ring(|construction| {
+        construction["value"]["axis"]["origin"]["y"] = json!(beside);
+    });
+    put_cylinder(&mut model, y, radius);
+    model
+}
+
+/// Puts one face of the final shape of `model` on a cylinder of `radius` about the Z axis
+/// through (0, `y`).
+fn put_cylinder(model: &mut Model, y: f64, radius: f64) {
+    let mut wire = unshared_value(&model.ir).unwrap();
+    wire["geometry"]["surfaces"][0]["geometry"] = json!({"kind": "solved", "value": {
+        "kind": "cylinder", "origin": {"x": 0.0, "y": y, "z": 0.0},
+        "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+        "radius": radius}});
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+}
+
+#[test]
+fn only_the_last_building_step_takes_the_final_shape_for_the_one_it_left() {
+    let _integration_test = crate::parallel_test();
+    let mut model = ring_beside_its_axis(4.0, 0.0, 5.0);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let mut later = wire["model"]["features"][1].clone();
+    later["id"] = json!("f3d:model:feature#3");
+    later["ordinal"] = json!(2);
+    later["name"] = json!("Later");
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(later);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    // The face on the moved line could be the later step's.
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("no round face of the stored result shows"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_sketch_line_stated_beside_its_sketch_is_written_as_the_proven_line() {
+    let _integration_test = crate::parallel_test();
+    let mut model = ring_beside_its_axis(4.0, 0.0, 5.0);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["definition"]["value"]["value"]["construction"]["value"]["axis"]
+        ["reference"] = json!({"kind": "sketch_curves",
+            "value": {"sketch": SKETCH, "curves": ["f3d:model:sketch-entity#4"]}});
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(
+        document["features"][1]["axis"],
+        json!({"type": "line", "origin": [0.0, 0.0, 0.0], "dir": [0.0, 0.0, 1.0]}),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_partial_revolve_beside_its_profile_turns_about_the_moved_line() {
+    let _integration_test = crate::parallel_test();
+    // The profile stands at +X of a sketch whose normal is +Y: the right-hand turn about +Z
+    // goes toward the normal, the one about -Z away from it.
+    for (direction, angle) in [(1.0, "90 deg"), (-1.0, "-90 deg")] {
+        let mut model = ring_history(json!({"kind": "one_sided",
+            "termination": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2}}));
+        let mut wire = unshared_value(&model.ir).unwrap();
+        let axis = &mut wire["model"]["features"][1]["definition"]["value"]["value"]
+            ["construction"]["value"]["axis"];
+        axis["origin"]["y"] = json!(4.0);
+        axis["direction"]["z"] = json!(direction);
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        put_cylinder(&mut model, 0.0, 5.0);
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert_eq!(
+            document["features"][1]["axis"],
+            json!({"type": "line", "origin": [0.0, 0.0, 0.0], "dir": [0.0, 0.0, direction]}),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(document["features"][1]["angle"], json!(angle));
+    }
+}
+
+#[test]
+fn a_revolve_axis_beside_its_profile_moves_onto_the_plane_a_round_face_shows() {
+    let _integration_test = crate::parallel_test();
+    let written = |model: &Model| {
+        convert(
+            model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        )
+    };
+    let (document, report) = written(&ring_beside_its_axis(4.0, 0.0, 5.0));
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(
+        document["features"][1]["axis"],
+        json!({"type": "line", "origin": [0.0, 0.0, 0.0], "dir": [0.0, 0.0, 1.0]})
+    );
+    // A round face of another size proves nothing, and one about the stated axis shows a shape
+    // SolidCraft can't turn.
+    for (model, reason) in [
+        (
+            ring_beside_its_axis(4.0, 0.0, 6.0),
+            "no round face of the stored result shows",
+        ),
+        (
+            ring_beside_its_axis(4.0, 4.0, 41.0_f64.sqrt()),
+            "it turns about an axis outside the plane",
+        ),
+    ] {
+        let (_, report) = written(&model);
+        assert!(
+            history_line(&report).contains(reason),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
 #[test]
 fn a_revolve_about_a_line_of_its_sketch_keeps_that_line() {
     let _integration_test = crate::parallel_test();
