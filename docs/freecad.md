@@ -169,23 +169,45 @@ expressions and signed-distance bindings remain editable.
 
 Numeric spreadsheet cells become editable SolidCraft parameters. Aliases keep their names;
 unaliased cells include their sheet name, with punctuation replaced by underscores
-(`Sheet.A1` becomes `Sheet_A1`). Formula cells can remain live without a saved evaluated
-value. Text and empty cells are omitted silently. An unused numeric cell is retained with
+(`Sheet.A1` becomes `Sheet_A1`). When a feature property has the same name as an alias, the
+alias keeps it, and the property becomes `Length_2`. Formula cells (`=Width * 2 / 3`) stay
+formulas. A cell that holds an area, a mass, or another quantity SolidCraft parameters do
+not have is left out and named in the report. Text and empty cells are omitted silently. An unused numeric cell is retained with
 an `Info` note; the spreadsheet grid and formatting are not reproduced.
 
 Expressions such as `Parameters.plate_w / 2` bind to the parameter owned by the named
 object, including cell addresses and aliases. Renamed parameters remain linked through
 formulas. Length units such as `mm` and `in`, angles in `deg`, arithmetic, `pi`, and supported
 functions such as `min`, `max`, `abs`, `sqrt`, and degree-based trigonometry remain live.
-Unsupported functions, conditionals (`? :`), unresolved or ambiguous references, and cycles
-use the saved scalar value when available, with a specific reason. A formula with neither
-a supported expression nor a scalar value is dropped with that reason.
+FreeCAD's `log` is the natural logarithm, so it is written as `ln`, and its constant `e` as
+`exp(1)`. Unsupported functions (`cbrt`, `cosh`), conditionals (`? :`), unresolved or
+ambiguous references, and cycles use the saved scalar value when available, with a specific
+reason. The saved value is also used when SolidCraft would read the formula as another one:
+`mod`, a power after a unit (`4 mm ^ 2`), and `-a^b` or `a^b^c` without parentheses. Every
+other formula is evaluated as SolidCraft does and compared with the saved value; if they
+differ, the saved value is kept, and the report gives both. A formula with neither a
+supported expression nor a scalar value is dropped with that reason.
 
-Only bindings supplied by the decoder can be restored. Named sketch constraint bindings
-saved as `.Constraints.width` are not projected by the current decoder; their dimensions
-retain their evaluated values. Non-sketch feature dimensions such as pad depth are fixed
-scalars in the current neutral model, without parameter links to their geometry inputs;
-a live formula in the parameter table alone cannot drive those dimensions. Object-label
+These sizes are written as the parameter that sets them, so a changed cell changes the model
+as it does in FreeCAD:
+
+| Feature | Sizes |
+| --- | --- |
+| Sketch | Named and numbered dimensions, including those that read another sketch's dimension (`Sketch.Constraints.Width / 2`) |
+| Pad, Pocket | Length of each side |
+| Hole | Diameter, depth, the counterbore's or countersink's diameter, depth, and angle, and the drill point's angle |
+| Linear and polar pattern | Occurrences, and the length, angle, or offset |
+| Revolution, Groove | Angle, except a full turn |
+
+A hole depth that FreeCAD measures to the drill point becomes a formula of the depth, the
+diameter, and the angle, since SolidCraft measures to the shoulder. A pattern that states its
+whole length gets the spacing `Length / (Occurrences - 1)`. Hole, pattern, and revolution
+sizes need SolidCraft 0.60 or newer; older targets keep the numbers. A size you typed into
+the feature, with no reference to another parameter, stays a number.
+
+Expressions on other properties, such as a fillet radius, a thread depth, or a placement,
+keep the saved value, and the report names each one. So do the patterns inside a
+MultiTransform: the decoder does not state their parameters. Object-label
 references also need an unambiguous decoded label identity. A verified initial volume checks the saved shape; it does not prove that
 all source dependencies remain editable. Check the resulting geometry after editing a
 parameter. A flattened design retains only parameters needed by its reference sketches.
@@ -520,5 +542,5 @@ even when its timeline reports success.
 
 - Associative sketch references from external geometry and carbon copies are not supported yet; the report names the sketch. Stored geometry can still convert.
 - Spreadsheet grids, formatting, and text cells are left out. Numeric cells and aliases follow the parameter rules above.
-- Source expression bindings that the decoder cannot resolve, including named sketch constraints, are left out; saved dimension values can still convert.
+- Expressions on properties other than [sketch dimensions and the listed feature sizes](#spreadsheet-parameters-and-expressions) are left out; the report names the object and the property, and the saved value converts.
 - Assembly3 and Assembly4 solver and attachment behavior is not supported yet. Stored App::Link placements can still convert; workbench properties are reported by object name.

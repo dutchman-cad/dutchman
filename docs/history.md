@@ -614,8 +614,10 @@ FreeCAD numeric spreadsheet cells and supported formulas become parameters, with
 or names such as `Sheet_A1`. Qualified object properties bind to their resolved parameters;
 renaming keeps those links. Text cells are omitted silently, and unused numeric cells get
 an `Info` note. Unsupported functions, conditionals, ambiguous references, and cycles retain
-available scalar values with a specific reason. See [FreeCAD expressions](freecad.md#spreadsheet-parameters-and-expressions)
-for decoder limitations, including named sketch constraint bindings. Verification checks
+available scalar values with a specific reason, as does a formula SolidCraft would give another
+value. Lengths of extrudes, sizes of holes, spacings of patterns, and angles of revolves
+that a FreeCAD formula sets are written as their parameter; other sizes keep their number. See
+[FreeCAD expressions](freecad.md#spreadsheet-parameters-and-expressions). Verification checks
 the initial geometry; check geometry again after changing a parameter.
 
 When a typed thin extrusion disagrees with its model-history projection, its refusal

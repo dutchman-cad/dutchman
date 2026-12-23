@@ -2997,6 +2997,11 @@ A binding finds its parameter in whichever design scope states it (the root or a
 by its id, or by the id without a member-document qualifier (`f3d:<document>@model:...` and
 `f3d:model:...`) when exactly one parameter matches. The SolidCraft history writer reads the
 bound parameter names from `source_properties.bound_parameter`, for every feature kind.
+For a FreeCAD feature, `source_properties` also names the parameter of each size by its id:
+`drives.diameter`, `drives.depth`, `drives.head_diameter`, `drives.head_depth`,
+`drives.head_angle`, and `drives.tip_angle` for a hole. The sides of an extrusion or
+revolution are `drives.first` and `drives.second`. A pattern has `drives.count`,
+`drives.spacing`, and `drives.span`, with a `1` or `2` for each direction of a linear one.
 
 Datum history projection reports provenance keys retained as notes with Info code
 `design-history/native-options-kept`; the subject names the datum and the detail lists
@@ -3216,7 +3221,7 @@ the subject. They describe omitted relationships, even when stored geometry conv
 | --- | --- |
 | `freecad/sketch-reference` | Associative external geometry or carbon-copy sketch references. |
 | `freecad/spreadsheet-layout` | Spreadsheet grid, formatting, and text cells; numeric parameters can still convert. |
-| `freecad/expression-binding` | Source bindings the decoder does not resolve; supported formulas and saved scalar values can still convert. |
+| `freecad/expression-binding` | Expressions on properties that keep only their saved value, listed by property (`Radius`, `Placement.Base.x`). Sketch dimensions and feature sizes that keep their expression are not listed. |
 | `freecad/assembly-workbench` | Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert. |
 
 Reports retain these rows even when a document has no convertible geometry. The failure
