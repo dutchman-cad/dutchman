@@ -164,7 +164,7 @@ pub(super) fn resolve(
                 .map_err(|why| (Stage::Map, why))?;
                 holder.assembly = Some(Assembly {
                     own_part: None,
-                    parts: vec![selected],
+                    parts: vec![selected].into(),
                     placements: vec![Placement {
                         unproven: false,
                         hidden: false,

@@ -410,6 +410,72 @@ impl Completeness {
     }
 }
 
+/// The sides of a box, in thousandths of a millimeter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size([u64; 3]);
+
+impl Size {
+    /// The size with these sides in millimeters.
+    pub fn from_mm(sides: [f64; 3]) -> Self {
+        // A side is finite and not negative; anything else becomes 0 in the cast.
+        Self(sides.map(|side| (side * 1000.0).round() as u64))
+    }
+
+    /// The sides in millimeters.
+    pub fn mm(&self) -> [f64; 3] {
+        self.0.map(|side| side as f64 / 1000.0)
+    }
+}
+
+impl std::fmt::Display for Size {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [x, y, z] = self.mm();
+        write!(out, "{x:.1} × {y:.1} × {z:.1} mm")
+    }
+}
+
+/// An area, in thousandths of a square millimeter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area(u64);
+
+impl Area {
+    /// The area with this many square millimeters.
+    pub fn from_mm2(area: f64) -> Self {
+        Self((area * 1000.0).round() as u64)
+    }
+
+    /// The area in square millimeters.
+    pub fn mm2(&self) -> f64 {
+        self.0 as f64 / 1000.0
+    }
+}
+
+impl std::fmt::Display for Area {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{:.1} mm²", self.mm2())
+    }
+}
+
+/// The size of the mesh a file keeps to draw a part, beside the smaller part that was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewSize {
+    /// The size of the mesh.
+    pub preview: Size,
+    /// The size of the result.
+    pub written: Size,
+}
+
+/// The area of the mesh a file keeps to draw a part, beside the smaller area that was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewArea {
+    /// The area of the mesh.
+    pub preview: Area,
+    /// The area of the result.
+    pub written: Area,
+    /// The area the file states for the part, when it agrees with the mesh.
+    pub stated: Option<Area>,
+}
+
 /// What a written part lacks of the source's geometry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MissingGeometry {
@@ -425,6 +491,11 @@ pub struct MissingGeometry {
     pub open_solids: u64,
     /// Source solids that open closed, but without a valid volume.
     pub no_volume: u64,
+    /// The mesh the file keeps for the screen is clearly larger than the result, and nothing
+    /// else here says what is missing.
+    pub preview_size: Option<PreviewSize>,
+    /// That mesh has clearly more area than the result, and nothing else says what is missing.
+    pub preview_area: Option<PreviewArea>,
     /// Source solids in the part.
     pub solids: u64,
     /// Source bodies that the result does not show.
@@ -442,6 +513,8 @@ impl MissingGeometry {
             && self.edges_unread == 0
             && self.open_solids == 0
             && self.no_volume == 0
+            && self.preview_size.is_none()
+            && self.preview_area.is_none()
             && self.bodies_missing == 0
     }
 
@@ -543,6 +616,27 @@ impl MissingGeometry {
                     )
                 }
             });
+        }
+        let measures = match (&self.preview_size, &self.preview_area) {
+            (Some(size), _) => Some(format!(
+                "measures {}, the result only {}",
+                size.preview, size.written
+            )),
+            (None, Some(area)) => {
+                let agrees = area.stated.map_or_else(String::new, |stated| {
+                    format!(". The area saved in the file, {stated}, agrees with the preview")
+                });
+                Some(format!(
+                    "has an area of {}, the result only {}{agrees}",
+                    area.preview, area.written
+                ))
+            }
+            (None, None) => None,
+        };
+        if let Some(measures) = measures {
+            said.push(format!(
+                "geometry is missing from {name}: the preview in the file {measures}. Export the part as STEP from the program that made it to get the whole shape"
+            ));
         }
         if self.unchecked {
             said.push("SolidCraft didn't check the result".to_owned());
@@ -801,6 +895,8 @@ pub struct Inferred {
 pub enum InferredSelection {
     /// The sketch profile region an extrude, revolve or loft sweeps.
     ProfileRegion,
+    /// The inward or outward direction of a one-sided shell.
+    ShellDirection,
     /// The edges a fillet or chamfer rounds.
     Edges,
 }
@@ -826,6 +922,9 @@ pub enum FeatureStatus {
     LeftOut,
     /// It stops body-building history, or follows the first blocking feature.
     Blocked,
+    /// It can't be rebuilt, so the target holds the body the source stores right after it, as a
+    /// fixed shape, and the later features build on that. Not rebuilt.
+    Frozen,
 }
 
 impl Report {
@@ -957,6 +1056,19 @@ impl Report {
         detail: impl Into<String>,
     ) {
         self.push_at(Stage::Map, severity, subject, detail);
+    }
+
+    /// Takes back one loss recorded with [`Report::push`], for something that turned out not
+    /// to be written.
+    pub fn withdraw(&mut self, subject: &str, detail: &str) {
+        let detail = crate::counted_text(detail);
+        if let Some(at) = self
+            .losses
+            .iter()
+            .position(|loss| loss.subject == subject && loss.detail == detail)
+        {
+            self.losses.remove(at);
+        }
     }
 
     /// Records a dropped appearance with a fixed cause and a human-readable explanation.

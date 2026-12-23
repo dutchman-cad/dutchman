@@ -1358,7 +1358,7 @@ fn on_boundary(p: P2, polygon: &[P2], tolerance: f64) -> bool {
 }
 
 /// Whether `p` is inside the polygon, by the even-odd rule.
-fn inside(p: P2, polygon: &[P2]) -> bool {
+pub(super) fn inside(p: P2, polygon: &[P2]) -> bool {
     edges(polygon)
         .filter(|(a, b)| {
             (a[1] > p[1]) != (b[1] > p[1])
@@ -2242,6 +2242,68 @@ pub(super) fn loop_regions(sketch: &Value, entities: &[&Value]) -> Option<Vec<Ve
     Some(regions)
 }
 
+/// Resolve point picks only in a complete, separated loop arrangement. A point on
+/// or near a sampled boundary cannot prove which side of the curve was selected.
+pub(super) fn point_regions(
+    sketch: &Value,
+    entities: &[&Value],
+    points: &[P2],
+) -> Option<Vec<Vec<usize>>> {
+    if points.is_empty() || points.len() > MAX_LINES {
+        return None;
+    }
+    let members: BTreeSet<&str> = loops(sketch)
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member.get("entity").and_then(Value::as_str))
+        .collect();
+    if entities.iter().any(|entity| {
+        entity.get("construction").and_then(Value::as_bool) != Some(true)
+            && !matches!(
+                entity.pointer("/geometry/kind").and_then(Value::as_str),
+                Some("point" | "reference_line")
+            )
+            && !entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| members.contains(id))
+    }) {
+        return None;
+    }
+    let polygons = clear_loops(sketch, entities)?;
+    let regions = loop_regions(sketch, entities)?;
+    let mut selected: Vec<Vec<usize>> = Vec::new();
+    for &point in points {
+        if !point.iter().all(|v| v.is_finite())
+            || polygons
+                .iter()
+                .any(|ring| on_boundary(point, ring, tolerance(ring) * 10_000.0))
+        {
+            return None;
+        }
+        let matches = regions
+            .iter()
+            .filter(|region| {
+                region
+                    .first()
+                    .and_then(|i| polygons.get(*i))
+                    .is_some_and(|ring| inside(point, ring))
+                    && region
+                        .iter()
+                        .skip(1)
+                        .all(|i| polygons.get(*i).is_some_and(|ring| !inside(point, ring)))
+            })
+            .collect::<Vec<_>>();
+        let [region] = matches.as_slice() else {
+            return None;
+        };
+        if !selected.contains(region) {
+            selected.push((**region).clone());
+        }
+    }
+    Some(selected)
+}
+
 /// The area (mm squared) of the region the source loops `wanted` (indices into the sketch's
 /// profile table) bound under even-odd nesting: material minus the holes inside it. Arcs and
 /// circles are followed as fine polygons. `None` when a loop cannot be followed, crosses itself,
@@ -2401,18 +2463,11 @@ fn nesting_boundary(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, 
     (ring.len() >= 3).then_some((ring, error + 2.0 * EPS, false))
 }
 
-/// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
-/// table) under even-odd nesting: a selected loop inside an odd number of other selected
-/// loops is a hole of the nearest one around it, one inside an even number is material. `None`
-/// when no selected loop lies inside another (nothing to nest), or when the loops touch,
-/// cross or cannot be followed, so no unique nesting tree exists.
-pub(super) fn nesting(
-    sketch: &Value,
-    entities: &[&Value],
-    wanted: &[usize],
-) -> Option<Vec<(usize, Vec<usize>)>> {
+/// For each of the loops `wanted`, the other wanted loops around it. `None` when the loops
+/// touch, cross or cannot be followed, so no unique nesting tree exists.
+fn containment(sketch: &Value, entities: &[&Value], wanted: &[usize]) -> Option<Vec<Vec<usize>>> {
     let loops = loops(sketch);
-    if wanted.len() < 2 || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
+    if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
         return None;
     }
     let boundaries = wanted
@@ -2461,6 +2516,30 @@ pub(super) fn nesting(
                 .collect()
         })
         .collect();
+    Some(around)
+}
+
+/// Whether the sketch has profile loops and none of them lies inside, touches or crosses
+/// another.
+pub(super) fn apart(sketch: &Value, entities: &[&Value]) -> bool {
+    let wanted: Vec<usize> = (0..loops(sketch).len()).collect();
+    containment(sketch, entities, &wanted).is_some_and(|around| around.iter().all(Vec::is_empty))
+}
+
+/// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
+/// table) under even-odd nesting: a selected loop inside an odd number of other selected
+/// loops is a hole of the nearest one around it, one inside an even number is material. `None`
+/// when no selected loop lies inside another (nothing to nest), or when the loops touch,
+/// cross or cannot be followed, so no unique nesting tree exists.
+pub(super) fn nesting(
+    sketch: &Value,
+    entities: &[&Value],
+    wanted: &[usize],
+) -> Option<Vec<(usize, Vec<usize>)>> {
+    if wanted.len() < 2 {
+        return None;
+    }
+    let around = containment(sketch, entities, wanted)?;
     if around.iter().all(Vec::is_empty) {
         return None;
     }

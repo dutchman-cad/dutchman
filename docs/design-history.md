@@ -276,6 +276,9 @@ loops follow the outer loop is refused by name.
 ## Bodies named without geometry
 
 A feature result can name a body without its shape. Later features can still target that body.
+Profile picks naming one feature result retain that producer identity when they also carry
+native names or geometry witnesses. Picks with context, domain restrictions, or resolved
+targets still require their own proof.
 
 Source STEP pcurve warnings remain visible when a finite endpoint/locus witness
 cannot establish global model-space curve equivalence and direction. Core maps
@@ -334,3 +337,24 @@ shell, draft, pattern, or blend replay checks.
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside
 its original geometry.
+
+A hole start pick may retain its native name beside a typed face target. Dutchman
+uses that target only when it belongs to the hole's unique stored input topology;
+it does not interpret the native name. Native-only targets, trimmed or split
+picks, witnesses, and missing or ambiguous input topology still stop the history
+and preserve the original geometry.
+
+Datum history accepts a driving feature as provenance only when the datum's own
+construction has a complete resolved value. A feature's resolved result placement
+is applied once after its operation; the placement construction's stored steps are
+already included in its resolved frame. Unread operands, assembly participants,
+configured placements, and placements without a complete finite rigid frame are
+not supported yet. Existing datum construction steps remain part of the datum's
+resolved value and are not replayed on that value.
+
+Input profile picks with a surface witness use the stored topology immediately before
+that step. A witness must identify exactly one face; the writer still proves its
+complete boundary and matches it against the replayed input body. Mixed face and
+sketch picks are refused as a complete selection. A feature reference used as a
+sketch must carry exactly one sketch. Existing feature-result sweep operands retain
+their producer identity and the writer's existing proof.

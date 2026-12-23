@@ -136,7 +136,7 @@ fn level<'a>(
     }
     let mut assembly = Assembly {
         own_part: None,
-        parts: Vec::new(),
+        parts: Default::default(),
         definitions: Vec::new(),
         identities: Vec::new(),
         placements: Vec::new(),
@@ -188,6 +188,7 @@ fn level<'a>(
                     assembly: None,
                     source_step: None,
                     configuration_geometry: Default::default(),
+                    preview: None,
                     merge_bodies: false,
                     openscad: None,
                 });
@@ -213,6 +214,7 @@ fn level<'a>(
             assembly: inner,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
             merge_bodies: false,
             openscad: None,
         });

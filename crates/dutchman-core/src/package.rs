@@ -466,7 +466,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
 
     let mut assembly = Assembly {
         own_part: None,
-        parts: Vec::new(),
+        parts: Default::default(),
         definitions: Vec::new(),
         identities: Vec::new(),
         placements: Vec::new(),
@@ -735,6 +735,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         assembly: Some(assembly),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
     })
@@ -804,7 +805,7 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
                     group.clone(),
                     Assembly {
                         own_part: None,
-                        parts: Vec::new(),
+                        parts: Default::default(),
                         definitions: Vec::new(),
                         identities: Vec::new(),
                         placements: Vec::new(),
@@ -859,6 +860,7 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
             assembly: Some(inner),
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
             merge_bodies: false,
             openscad: None,
         });
@@ -902,7 +904,7 @@ fn drop_unplaced_parts(assembly: &mut Assembly) {
     for placement in &mut assembly.placements {
         placement.part = next.get(&placement.part).copied().unwrap_or(placement.part);
     }
-    assembly.parts = parts;
+    assembly.parts = parts.into();
     assembly.definitions = definitions;
     assembly.identities = identities;
 }
