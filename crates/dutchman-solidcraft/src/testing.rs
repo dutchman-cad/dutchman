@@ -35,7 +35,10 @@ pub(crate) fn from_format(format: &str) -> Model {
     wire["source"] = serde_json::json!({"identity": {"kind": "unclassified", "format": format},
         "attributes": {}});
     let ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    Model { ir, ..model }
+    Model {
+        ir: ir.into(),
+        ..model
+    }
 }
 
 /// `model` with a design whose history holds the given feature rows and parameter rows. The

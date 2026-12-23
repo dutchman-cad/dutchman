@@ -1166,6 +1166,7 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
                 None,
                 &mut Report::default(),
                 None,
+                None,
             )
             .unwrap();
         format!("{check:?}")

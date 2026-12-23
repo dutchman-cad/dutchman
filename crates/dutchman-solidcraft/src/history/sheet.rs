@@ -2114,6 +2114,19 @@ fn tip_edges(
     (tips, flanged)
 }
 
+/// A length written as a bare number or as `"{x} mm"`.
+fn millimetres(value: Option<&Value>) -> Option<f64> {
+    let value = value?;
+    if let Some(n) = value.as_f64() {
+        return Some(n);
+    }
+    let text = value.as_str()?;
+    text.strip_suffix(" mm")?
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+}
+
 /// A stored `[x, y, z]` point.
 fn point3(value: &Value) -> Option<V3> {
     let a = value.as_array()?;
@@ -3345,7 +3358,15 @@ mod typed_tests {
                 "position": "material_inside",
                 "bend": {"radius": 2.0, "radius_side": "inside"}}}});
             // The refusal after the datum's: no width is stated.
-            let refused = typed(&json!({}), &flange, &mut ctx, &[]).err().unwrap();
+            let refused = typed(
+                &json!({}),
+                &flange,
+                &mut ctx,
+                &mut [],
+                &mut Report::default(),
+            )
+            .err()
+            .unwrap();
             assert!(refused.contains("part of its edge"), "{datum}: {refused}");
         }
     }
@@ -3380,18 +3401,46 @@ mod typed_tests {
             ([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
             ([0.0, 0.0, 1.0], [10.0, 0.0, 1.0]),
         ];
-        for (position, count) in [("inside", 1), ("material_outside", 0), ("outside", 0)] {
-            let flange = json!({"type": "sheet_flange", "height": "30 mm",
-                "edges": [[5.0, 0.0, 1.0]], "position": position});
-            let tips = tip_edges(
-                &[flange],
-                &edges,
-                &[[0.0, -1.0, 0.0]],
-                1,
-                [0.0, 0.0, 1.0],
-                1.0,
+        let base = Base {
+            edges: edges.to_vec(),
+            thickness: 1.0,
+            k_factor: DEFAULT_K_FACTOR,
+            growth: [0.0, 0.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+            perimeter: 1,
+            outward: vec![[0.0, -1.0, 0.0]],
+            modified: false,
+            tips: Vec::new(),
+            flanged: Vec::new(),
+        };
+        let model = json!({});
+        for (position, setback, over_the_edge) in [
+            ("inside", false, true),
+            ("inside", true, false),
+            ("material_outside", false, false),
+            ("tangent", false, false),
+            ("outside", false, false),
+        ] {
+            let mut ctx = Context::new(&model);
+            ctx.sheet_flanges.insert(
+                4,
+                FlangeSize {
+                    height: 30.0,
+                    angle: std::f64::consts::FRAC_PI_2,
+                    radius: 2.0,
+                    outside: position == "outside",
+                },
             );
-            assert_eq!(tips.len(), count, "{position}");
+            let mut flange = json!({"id": 4, "type": "sheet_flange", "height": "30 mm",
+                "edges": [[5.0, 0.0, 1.0]], "position": position});
+            if setback {
+                flange["start_setback"] = json!("3 mm");
+            }
+            let (tips, flanged) = tip_edges(&ctx, &[flange], &base, false);
+            let above = tips.iter().any(|tip| tip.a[1].abs() < 1e-9);
+            assert_eq!(above, over_the_edge, "{position}");
+            // No further flange takes its side of the sheet, wherever its end is.
+            assert_eq!(flanged, vec![0], "{position}");
         }
     }
 

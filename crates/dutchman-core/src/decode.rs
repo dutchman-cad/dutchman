@@ -5500,7 +5500,7 @@ mod tests {
                 "onshape/history.parameter-not-projected",
                 format!("parameter {parameter} has no projected design field; subject: Groove"),
             );
-            preserve_onshape_refusals(&mut ir, &report).unwrap();
+            preserve_onshape_refusals(&mut ir, &mut report).unwrap();
             let design = serde_json::to_value(&ir.design).unwrap();
             let row = design["features"]
                 .as_array()

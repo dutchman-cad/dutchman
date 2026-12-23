@@ -88,6 +88,7 @@ fn native_edge_picks_require_unique_members_of_the_captured_input() {
         "edges":["test:brep:edge#rail"]}),
     );
     let pinned_reader = Selections {
+        curves: &curves,
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -280,6 +281,7 @@ fn a_sketch_curve_path_pick_may_carry_its_native_name_and_cache() {
     let entities = BTreeMap::from([("test:model:entity#c", &entity)]);
     let positions = BTreeMap::from([("sk", 0), ("sw", 1)]);
     let reader = Selections {
+        curves: &BTreeSet::new(),
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -342,6 +344,7 @@ fn a_path_across_sketches_keeps_each_curve_with_its_sketch() {
         {"target":{"kind":"sketch_entity","value":"e2"}}]}});
     let read = |positions: &BTreeMap<&str, usize>, what: &str| {
         Selections {
+            curves: &BTreeSet::new(),
             sketches: &sketches,
             entities: &entities,
             positions,

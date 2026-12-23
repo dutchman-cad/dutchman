@@ -544,7 +544,7 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool, Option<f64>), String> {
         .into_iter()
         .any(through_all)
     {
-        return Ok((TAU, false));
+        return Ok((TAU, false, None));
     }
     match extent.get("kind").and_then(Value::as_str) {
         Some("symmetric") => Ok((angle(extent.get("termination"))?.abs(), true, None)),
@@ -616,7 +616,7 @@ mod tests {
             json!({"kind": "two_sided", "first": through_all, "second": through_all}),
             json!({"kind": "two_sided", "first": angle(1.0), "second": through_all}),
         ] {
-            assert_eq!(sweep(Some(&extent)), Ok((TAU, false)), "{extent}");
+            assert_eq!(sweep(Some(&extent)), Ok((TAU, false, None)), "{extent}");
         }
         for kind in ["through_next", "to_first", "to_last"] {
             let extent = json!({"kind": "one_sided", "termination": {"kind": kind}});
