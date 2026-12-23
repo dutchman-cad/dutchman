@@ -38,6 +38,7 @@ mod late_join;
 mod live;
 pub(crate) use live::{drop_names, settle, NAMES};
 mod loft;
+mod modeled_thread;
 mod modify;
 mod move_body;
 mod move_face;
@@ -1742,6 +1743,8 @@ pub(crate) struct Context<'a> {
     pattern_features: BTreeMap<String, Vec<String>>,
     /// Source ids of hollow coils, each written as an outer coil and a cut along it.
     hollow_coils: BTreeSet<String>,
+    /// Source ids of modeled threads, each written as a groove body that is then taken away.
+    cut_threads: BTreeSet<String>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
     native_loft_replay_required: bool,
@@ -1933,6 +1936,7 @@ impl<'a> Context<'a> {
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             hollow_coils: BTreeSet::new(),
+            cut_threads: BTreeSet::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
             native_loft_replay_required: false,

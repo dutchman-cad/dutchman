@@ -1521,8 +1521,10 @@ ambiguous and are refused; native identifiers and final geometry do not establis
 a historical match. A Combine, Mirror, Move, or pattern that selects that body by its final
 identity also finds the one body, not two bodies sharing a name.
 
-Modeled thread history remains blocked even on SolidCraft 0.45: SolidCraft's nominal
-profile without tolerance allowances cannot prove an exact helical reconstruction. The final modeled geometry is
+A modeled thread is cut with the groove the file stores for it, on SolidCraft 0.60 and newer:
+see [modeled threads](history.md). Without a stored groove its history stays blocked:
+SolidCraft's nominal profile without tolerance allowances cannot prove an exact helical
+reconstruction. The final modeled geometry is
 retained, with the source designation in a Degraded `history/modeled-thread-retained`
 loss. See [modeled threads](history.md) for the profile and face-selection limits.
 

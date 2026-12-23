@@ -870,7 +870,7 @@ fn stated_size<'a>(
 }
 
 /// Whether the source holds the evaluation, and every state it is stated from, to be up to date.
-fn is_current<'a>(
+pub(super) fn is_current<'a>(
     index: &StateIndex<'a>,
     evaluation: &'a Evaluation,
     known: &mut HashMap<&'a str, bool>,

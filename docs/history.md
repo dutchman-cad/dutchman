@@ -429,14 +429,30 @@ geometry is not reconstructed. Cosmetic annotations do not change the body's geo
 
 Fusion may store a cosmetic thread's face at the thread class's diameter (Ø9.85 for an M10 thread) while the sketch that made the cylinder keeps the nominal size (Ø10). A SolidCraft cosmetic thread cannot make that change, so the history writes it as an offset-face feature that sets the cylinder to the stored size, followed by the cosmetic thread; the sketch and its extrude or revolve keep their history and the rebuilt body is checked against the stored one. Only a face within 3 % of the nominal radius counts, along the axis of a sketch circle of the nominal size (an extruded cylinder) or of a sketch line parallel to the axis at the nominal radius, in a sketch that holds the axis (a revolved one).
 
-Modeled threads retain their original helical geometry and stop the editable history.
+A Fusion modeled thread is cut as real geometry when the file stores the body right after the
+thread, or ends with it. Dutchman reads the groove from that body: the two helical flanks, the
+crest and root cylinders, the pitch, the hand, and where the thread starts and ends. For
+SolidCraft 0.60 and newer it writes them as an offset of the cylinder to its crest size, a coil
+of the groove's section, an extrude that keeps the coil between the ends of the thread, and a
+cut that carries the thread's name. The Info entry `history/modeled-thread-cut` says so. The
+result is a coil and a cut, not a SolidCraft Thread: its size and class can't be changed as
+settings, and a pattern of the thread alone is not supported yet. The rebuilt body is checked
+against the original as for any other step.
+
+The groove has to be exactly a straight-sided thread along the whole cylinder, with the sizes,
+pitch, and hand the thread's own record states. A thread along part of a face, a run-out, a
+groove interrupted by another cut, rounded flanks, ends that are not square to the axis, more
+than 100 turns, or an older target keep the refusal below, with the reason.
+
+Other modeled threads retain their original helical geometry and stop the editable history.
 The Degraded loss `history/modeled-thread-retained` keeps the source designation when
 available and names the missing construction data. SolidCraft 0.45 can cut a modeled
 thread, but its documented design profiles use flat crests and roots and omit tolerance
 allowances. Even when CADIR supplies hand, standard/class, major/minor/pitch diameters
 and pitch, those values do not establish an exact mapping to that nominal profile.
 Equal volumes also cannot distinguish right- and left-hand grooves. A helix and sweep
-would need the exact profile and placement too. No editable modeled thread is claimed.
+would need the exact profile and placement too, so without a stored groove no editable
+modeled thread is written.
 
 Replacing the thread with a cosmetic feature on the earlier body would lose the groove.
 Attaching a cosmetic feature to the imported final body also needs a proven cylindrical

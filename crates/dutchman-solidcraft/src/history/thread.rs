@@ -1,4 +1,5 @@
-//! Cosmetic thread annotations on resolved cylindrical faces.
+//! Cosmetic thread annotations on resolved cylindrical faces. A modeled thread is cut by
+//! [`super::modeled_thread`] where the source stores its groove.
 
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
@@ -16,6 +17,12 @@ pub(super) fn map(
     let bridged = design_definition(feature, definition, ctx)?;
     let definition = bridged.as_ref().unwrap_or(definition);
     if definition.get("modeled").and_then(Value::as_bool) == Some(true) {
+        // The groove the source stores after the thread needs no recipe.
+        let unread = match super::modeled_thread::map(feature, ctx, report) {
+            Some(Ok(cut)) => return Ok(cut),
+            Some(Err(why)) => Some(why),
+            None => None,
+        };
         // A nominal designation is not a helical construction recipe. Hand, class
         // and diameters alone do not establish the exact groove profile. The nominal
         // target profile omits tolerance allowances. An annotation on the unthreaded
@@ -26,6 +33,19 @@ pub(super) fn map(
             .filter(|text| text.len() <= 128)
             .map(|text| format!(" {text:?}"))
             .unwrap_or_default();
+        if let Some(why) = unread {
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/modeled-thread-retained",
+                format!(
+                    "Modeled thread{designation} kept in the imported final geometry; its exact groove can't be written as an editable cut yet: {why}"
+                ),
+            );
+            return Err(format!(
+                "the groove of its modeled thread can't be written as an editable cut yet: {why}"
+            ));
+        }
         report.push_coded(
             Severity::Degraded,
             describe(feature),
@@ -749,7 +769,7 @@ fn band_point(ctx: &Context, face: &Value, geometry: &Value) -> Option<(V3, f64,
 
 /// The one earlier body a pick can be scoped to (SolidCraft 0.45 and later); none when
 /// there are several or the target does not scope picks.
-fn single_live_body(ctx: &Context) -> Option<String> {
+pub(super) fn single_live_body(ctx: &Context) -> Option<String> {
     if ctx.target_version < crate::SolidCraftVersion::V0_45_0 {
         return None;
     }

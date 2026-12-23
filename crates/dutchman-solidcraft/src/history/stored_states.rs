@@ -219,6 +219,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_state_after_a_step_is_its_own_or_where_the_design_stands() {
+        use dutchman_core::design_history::states::StateIndex;
+        let model = design();
+        let index = StateIndex::new(&model.ir);
+        // The third step has no state of its own: the design stands right after it.
+        assert_eq!(*index.after(&feature_id(3)).unwrap(), model.ir.geometry);
+        let second = index.after(&feature_id(2)).unwrap();
+        assert_ne!(*second, model.ir.geometry);
+        let held = StateIndex::body_faces(&second);
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].0.as_str(), held[0].1.len()), (CUBE, 6));
+        assert!(index.after("test:design:feature#9").is_none());
+
+        // A state stated from one that is out of date proves nothing.
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        for row in wire["design"]["evaluations"].as_array_mut().unwrap() {
+            if row["id"] == "test:design:evaluation#2" {
+                row["status"] = json!("stale");
+            }
+        }
+        let stale = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let index = StateIndex::new(&stale);
+        assert!(index.after(&feature_id(1)).is_none());
+        assert!(index.after(&feature_id(2)).is_none());
+    }
+
     /// The stored states taken for a history of [`design`]: an extrude, a fillet and a chamfer.
     /// `imported`: the first step is written as the body the design ends with.
     fn measured_design(imported: bool, losses: &[(&str, &str)]) -> BTreeMap<usize, StoredStep> {

@@ -1108,10 +1108,12 @@ floating-point unit-conversion noise. UNC/UNF values in millimeters or TPI are c
 SolidCraft 0.50 and newer; earlier targets report it. See
 [cosmetic threads](history.md) for details. Historical thread selections use the cylinder from their own input snapshot, scoped to one earlier named body. Inch threads explicitly retain the Unified form so SolidCraft rebuilds their designation.
 
-Separate modeled Thread features keep their helical shape in the imported final geometry
-and stop editable history. When reached in the timeline, a Degraded `history/modeled-thread-retained` loss
+A Fusion modeled Thread whose groove the file stores exactly is cut as real geometry on SolidCraft
+0.60 and newer: a coil of the groove's section and a cut, noted as `history/modeled-thread-cut`.
+Its size and class are not settings there. Other separate modeled Thread features keep their helical
+shape in the imported final geometry and stop editable history. When reached in the timeline, a Degraded `history/modeled-thread-retained` loss
 preserves the designation when available and explains that an exact groove profile with tolerance allowances cannot be reproduced by
-the target modeled thread. Resolved hand, class and diameters alone do not establish an exact mapping.
+the target modeled thread, or why a stored groove could not be used. Resolved hand, class and diameters alone do not establish an exact mapping.
 The designation remains in the report; no cosmetic face selection is guessed on the
 threaded final body. See [thread history](history.md).
 

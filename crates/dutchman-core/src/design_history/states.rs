@@ -10,7 +10,7 @@
 //! the state again through [`topology`].
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, ResourceLimits};
@@ -1448,6 +1448,39 @@ impl<'a> StateIndex<'a> {
             .collect();
         held.len() == edges.len()
     }
+
+    /// The one state the source stores right after `feature`, up to date with every state it is
+    /// stated from. The design's own geometry when `feature` is where the design now stands.
+    /// `None` when nothing is stored there, or when two states of its scope claim the position.
+    pub fn after(&self, feature: &str) -> Option<Rc<Topology>> {
+        let place = self.outputs.places.get(feature)?;
+        let own = (place.scope.definition.as_str(), place.after.clone());
+        if let Some(stated) = self.scoped_positions.get(&own) {
+            let evaluation = (*stated)?;
+            return measures::is_current(self, evaluation, &mut HashMap::new())
+                .then(|| self.records(evaluation.id.as_str()))
+                .flatten();
+        }
+        // Occurrences can stand at different places of one timeline.
+        let mut stands = place.scope.current.iter().peekable();
+        stands.peek()?;
+        stands
+            .all(|state| state.at == place.after && state.status == EvaluationStatus::Current)
+            .then(|| Rc::new(self.ir.geometry.clone()))
+    }
+
+    /// The bodies of `records` and the ids of the faces each one has.
+    pub fn body_faces(records: &Topology) -> Vec<(String, BTreeSet<String>)> {
+        records
+            .bodies
+            .iter()
+            .map(|body| {
+                let id = body.id.as_str();
+                (id.to_owned(), faces(records, id))
+            })
+            .collect()
+    }
+
     /// Records held by a historical body.
     pub fn topology(&self, body: &StateBody) -> Option<Topology> {
         let evaluation = self.evaluations.ids.get(body.evaluation.as_str())?;

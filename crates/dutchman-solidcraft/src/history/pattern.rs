@@ -77,6 +77,9 @@ pub(crate) fn map(
                 if ctx.hollow_coils.contains(id) {
                     return Err("patterns of a coil of hollow section are not supported yet: SolidCraft builds it from two features, and copies of the second one would not cut the copies of the first".to_owned());
                 }
+                if ctx.cut_threads.contains(id) {
+                    return Err("patterns of a modeled thread are not supported yet: SolidCraft cuts it with a body of its groove, and copies of the cut would find that body gone".to_owned());
+                }
                 if let Some(group) = ctx.pattern_features.get(id) {
                     if splits_a_new_body(group, preceding) {
                         return Err("patterns of a two-sided extrude that makes a new body, or of a new body from several sketches, are not supported yet: the later sweeps would join the original body".to_owned());

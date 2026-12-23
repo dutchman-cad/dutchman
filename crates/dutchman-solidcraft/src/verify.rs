@@ -858,6 +858,9 @@ pub enum VersionGate {
     /// (`driven_param`), which point patterns follow. New work, so it starts at the default target, inside the support
     /// window; older targets keep the original geometry.
     MeasuredDimension,
+    /// A modeled thread whose groove the source stores exactly, cut with a sketch-profile coil.
+    /// New work, so it starts at the oldest release of the support window.
+    ModeledThreadCut,
 }
 
 impl VersionGate {
@@ -912,6 +915,7 @@ impl VersionGate {
             | Self::DatumPointedHoleEnd
             | Self::FlangeMaterialOutside
             | Self::MeasuredDimension => SolidCraftVersion::V0_69_0,
+            Self::ModeledThreadCut => SolidCraftVersion::V0_60_0,
         }
     }
 

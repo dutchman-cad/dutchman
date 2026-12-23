@@ -246,10 +246,14 @@ Cosmetic thread contradictions name the designation’s nominal dimensions and s
 values. Decimal rounding and floating-point conversion noise are accepted for metric labels.
 A matching UNC/UNF designation is written as a Unified Thread for SolidCraft 0.50 and newer,
 and earlier targets report that missing support. These use the existing loss fields; no report schema or field changes.
-When reached in the timeline, a `cosmetic_thread` feature with `modeled: true` adds a
+A `cosmetic_thread` feature with `modeled: true` whose groove the source stores exactly is
+`mapped` for SolidCraft 0.60 and newer, and adds an Info loss with code
+`history/modeled-thread-cut`: it is written as a coil and a cut, not as a Thread feature.
+Any other one, when reached in the timeline, adds a
 Degraded loss with code `history/modeled-thread-retained`.
 Its `detail` includes the source designation when available and explains that an exact groove profile
-with tolerance allowances cannot be reproduced by the target modeled thread. The feature remains
+with tolerance allowances cannot be reproduced by the target modeled thread, or, when a stored
+groove was found and could not be used, why. The feature remains
 `blocked`; it is not counted as rebuilt or replaced with a cosmetic thread. The imported
 final geometry retains the helical shape. Existing loss fields and schema remain unchanged.
 
