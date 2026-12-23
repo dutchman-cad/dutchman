@@ -1283,6 +1283,87 @@ fn a_creo_entry_face_that_restates_its_placements_is_not_bound() {
     }
 }
 
+/// A hole 4 mm across and 6 mm deep down from (3, 4, 10) of the block's top, with an unread
+/// target and `start`, projected as step `feature` of `plan`.
+fn project_from(
+    start: Value,
+    feature: &str,
+    plan: &super::Plan,
+    design: &Value,
+    change: impl FnOnce(&mut Value),
+) -> Result<Value, String> {
+    let operation = hole(bore(4.0), |v| {
+        v["positions"] = json!({"kind": "placed", "value": [{"inputs": [], "after": [],
+            "resolved_in": {}, "resolved": xyz([3.0, 4.0, 10.0])}]});
+        v["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
+            "picks": {"kind": "unread"}});
+        v["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))});
+        v["start"] = start;
+        change(v);
+    });
+    super::project(
+        &operation["value"],
+        feature,
+        plan,
+        &super::Sketches::new(design),
+        &super::Binder::new(design),
+    )
+    .map(|(row, _)| row["value"].clone())
+}
+
+/// A start face named only by the feature that made it.
+fn made_start(producer: &str) -> Value {
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+        "target": {"kind": "entity", "value": {"kind": "generated",
+            "value": {"kind": "face", "feature": producer}}}}]}})
+}
+
+#[test]
+fn a_creo_entry_face_named_by_its_feature_is_left_to_the_rebuilt_body() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
+    let creo = "creo:model:feature#2";
+    for at in [creo, "test:other#2"] {
+        plan.positions.insert(at.to_owned(), 100);
+    }
+    plan.positions
+        .insert("creo:model:feature#3".to_owned(), 101);
+    let made = made_start(&feature_id(1));
+    let row = project_from(made.clone(), creo, &plan, &design, |_| {}).unwrap();
+    assert_eq!(row["infer_target_face"], true);
+    assert_eq!(row["entry_producer"], json!(feature_id(1)));
+    assert!(row.get("face").is_none());
+    assert!(row.get("infer_target_body").is_none());
+    assert_eq!(row["extent"]["kind"], "blind");
+    // Another source, a later feature, and a pick that says more than its feature.
+    let refused = |start: Value, feature: &str| {
+        let reason = project_from(start, feature, &plan, &design, |_| {}).unwrap_err();
+        assert!(!reason.is_empty());
+    };
+    refused(made.clone(), "test:other#2");
+    refused(made_start("creo:model:feature#3"), creo);
+    let mut capped = made.clone();
+    capped["picks"]["value"][0]["target"]["value"]["value"]["role"] = json!({"kind": "end"});
+    refused(capped, creo);
+    let mut trimmed = made.clone();
+    trimmed["picks"]["value"][0]["domain"] = json!({});
+    refused(trimmed, creo);
+    // Without a stated direction nothing says from which side the drill enters.
+    assert!(project_from(made, creo, &plan, &design, |v| {
+        v.as_object_mut().unwrap().remove("direction");
+    })
+    .is_err());
+}
+
 fn hole_side(value: Value) -> Value {
     hole(bore(4.0), |hole| {
         hole["native_options"] = json!({"solidedge:hole-side": value});

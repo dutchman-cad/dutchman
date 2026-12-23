@@ -77,7 +77,10 @@ pub(super) fn project(
     refuse_stated(operation, HOLE_KEYS, &[("series", "a series of stages")])?;
     // Recover an explicitly unread target only with unique input-body or
     // rebuilt entry-face proof, never by selecting every input body.
-    let infer_body = unread_target_body(operation.get("targets"), feature, plan)?;
+    let made_by = entry_producer(operation, feature, plan);
+    // The one rebuilt face at the positions also names the body, so it stands for that proof.
+    let infer_body =
+        unread_target_body(operation.get("targets"), feature, plan)? && made_by.is_none();
     let design_body = !infer_body && design_target_body(operation, feature, plan)?;
     let on_entry_plane = restates_entry_plane(operation, feature);
     let infer_target = !infer_body
@@ -92,8 +95,9 @@ pub(super) fn project(
             == Some("input")
         && operation.pointer("/positions/kind").and_then(Value::as_str) == Some("placed")
         && operation.pointer("/shape/kind").and_then(Value::as_str) == Some("bore")
-        && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
-        && (on_entry_plane || operation.get("start").is_none_or(Value::is_null));
+        && (made_by.is_some()
+            || operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
+                && (on_entry_plane || operation.get("start").is_none_or(Value::is_null)));
     let mut scoped = None;
     if let Some(targets) = operation.get("targets").filter(|targets| {
         !design_body
@@ -150,6 +154,9 @@ pub(super) fn project(
     }
     if infer_target {
         row.insert("infer_target_face".to_owned(), json!(true));
+        if let Some(producer) = made_by {
+            row.insert("entry_producer".to_owned(), json!(producer));
+        }
     }
     let mut dependencies = Vec::new();
     let direction = direction(operation.get("direction"))?;
@@ -165,6 +172,7 @@ pub(super) fn project(
         .get("start")
         .filter(|start| {
             !on_entry_plane
+                && made_by.is_none()
                 && !restates_sketch_plane(start, positions, feature)
                 && !starts_on_its_sketch(start, positions, sketches)
         })
@@ -965,6 +973,59 @@ fn restates_entry_plane(operation: &Value, feature: &str) -> bool {
         )
     };
     entry() == Some(true)
+}
+
+/// The earlier feature that made a Creo hole's entry face, where the face is named by nothing
+/// else. The placed positions and the direction then have to find the face: the writer takes
+/// the one rebuilt face of that feature that holds every position and faces the drill, and
+/// refuses the hole without it. Only for a hole whose target is unread and without a stored
+/// state, which would name the face itself.
+fn entry_producer<'o>(operation: &'o Value, feature: &str, plan: &Plan) -> Option<&'o str> {
+    let start = operation.get("start")?;
+    if !feature.starts_with("creo:")
+        || !operation.get("targets").is_some_and(unread_input)
+        || plan
+            .input_topologies
+            .iter()
+            .any(|state| super::implicit_input_of(state, feature))
+        || start.pointer("/at/kind")?.as_str()? != "input"
+        || start.pointer("/picks/kind")?.as_str()? != "named"
+        || operation.pointer("/shape/kind")?.as_str()? != "bore"
+        || operation.pointer("/positions/kind")?.as_str()? != "placed"
+    {
+        return None;
+    }
+    vector(operation.pointer("/direction/resolved")?)?;
+    let placed = payload(operation.get("positions")?).as_array()?;
+    if placed.is_empty()
+        || !placed
+            .iter()
+            .all(|position| position.get("resolved").and_then(vector).is_some())
+    {
+        return None;
+    }
+    let [pick] = start.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let only = |value: &Value, known: &[&str]| {
+        value
+            .as_object()
+            .is_some_and(|fields| fields.keys().all(|key| known.contains(&key.as_str())))
+    };
+    let target = pick.get("target")?;
+    let made = payload(payload(target));
+    // A role, a generator, a surface or a trim says more than the feature, and nothing here
+    // would check it.
+    if !only(pick, &["target", "native"])
+        || kind(target)? != "entity"
+        || kind(payload(target))? != "generated"
+        || kind(made)? != "face"
+        || !only(made, &["kind", "feature"])
+    {
+        return None;
+    }
+    let producer = made.get("feature")?.as_str()?;
+    (plan.positions.get(producer)? < plan.positions.get(feature)?).then_some(producer)
 }
 
 /// Whether a SolidWorks hole's start only names what its own location sketch lies on. The

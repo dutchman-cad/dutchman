@@ -3261,7 +3261,10 @@ No match or several matches remain feature refusals.
 
 A Creo hole's placed position and direction fix its cut. Where its entry face is named only by
 the feature that made it and the plane it lies on, and every position is on that plane with the
-direction into it, the hole is rebuilt from the positions without binding the face. The Creo
+direction into it, the hole is rebuilt from the positions without binding the face. Where the
+entry face is named only by the feature that made it and the target is unread, a rebuilt face of
+that feature has to hold every position and face the drill. The hole then takes the body of that
+one face, whatever its depth, with the note about the face at the hole positions. The Creo
 reader takes the direction of a hole with no entry face from the sign of its stored axis, which
 the file does not confirm. If that sense points away from the only body and would remove
 nothing, the feature reports `blocked`. A hole whose file states its direction is kept as

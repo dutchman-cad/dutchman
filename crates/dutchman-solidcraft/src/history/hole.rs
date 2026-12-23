@@ -60,6 +60,12 @@ pub(crate) fn map(
                 == Some(true);
         if let Some(proof) = &mut pending.face {
             proof.inferred_point_side = inferred_point_side;
+            if let Some(producer) = definition.get("entry_producer").and_then(Value::as_str) {
+                let output = ctx.feature_ids.get(producer).ok_or(
+                    "the feature that made its start face is not in the rebuilt history before it",
+                )?;
+                proof.made_by(*output);
+            }
         }
         ctx.blends.push(pending);
     }
