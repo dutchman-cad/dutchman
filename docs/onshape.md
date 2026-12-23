@@ -590,12 +590,18 @@ The ZIP contains `manifest.json` and raw response bytes without rewriting the JS
   `documentId` and `elementId`, plus `microversionId` and `versionId` when known;
   configuration is copied byte for byte from assembly instances and parts records.
   Versioned external Part Studios that assembly instances use (including standard
-  content) are fetched, up to 100 entries, and an automatic call budget grows by 9
-  calls for each. A fetched entry carries `fetched: "external/<n>"`, where `<n>`
-  counts all entries in manifest order. The manifest adds `external_format: 1` when
-  any entry is fetched, keeping the schema ID unchanged. Each prefix contains
-  `features.json`, `bodydetails.json`, and `export.step`, fetched at
-  `/v/{versionId}` with the entry configuration; no rollback details are included.
+  content) are fetched, up to 100 entries, and an automatic call budget grows by 10 calls
+  for each. The estimate made before a fetch does not count them, because the assembly
+  definition names them only during the fetch. A fetched entry carries `fetched:
+  "external/<n>"`, where `<n>` counts all entries in manifest order. The manifest adds
+  `external_format: 1` when any entry is fetched, keeping the schema ID unchanged. Each
+  prefix contains `features.json`, `bodydetails.json`, `export.step`, and `sketches.json`
+  (the solved sketches), fetched at `/v/{versionId}` with the entry configuration; no
+  rollback details are included. The sketches take one call for each linked part and
+  configuration, after the geometry of every entry. When that call is refused or the call
+  budget is used up, the entry stays fetched without `sketches.json`, the manifest lists the
+  member and the reason under `errors`, and the fetch report has a note. Bundles without the
+  file convert as before.
   Missing access, non-Part Studios, missing versions, failed STEP exports, and
   entries beyond the cap or
   the call budget remain listed without `fetched`. Derived references are captured
