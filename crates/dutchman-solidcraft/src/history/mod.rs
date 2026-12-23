@@ -170,6 +170,9 @@ pub(crate) struct History {
     /// Holes to both sides of their sketch plane: the id of the hole on the other side, with
     /// the id of the hole on the stated side ([`hole_sides`]).
     pub(crate) hole_sides: BTreeMap<u64, u64>,
+    /// The steps one source feature became that belong in a timeline folder of its name: a sheet
+    /// unfolded, cut and folded back makes sense only as a whole.
+    pub(crate) step_groups: Vec<(String, Vec<u64>)>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
     /// Ids of sketch features whose source sketch the source states visible.
@@ -2288,6 +2291,27 @@ fn other_parts<'a>(mapped: &Value, written: impl Iterator<Item = &'a Value>) -> 
         .collect()
 }
 
+/// Records the steps written from `before` on as one group, named after their first, when they
+/// unfold a sheet and fold it back.
+fn note_step_group(history: &mut History, before: usize) {
+    let steps = history.features.get(before..).unwrap_or_default();
+    let refolds = steps.last().is_some_and(|step| {
+        step.get("type").and_then(Value::as_str) == Some("sheet_unfold")
+            && step.get("refold").and_then(Value::as_bool) == Some(true)
+    });
+    let name = steps
+        .first()
+        .and_then(|step| step.get("name"))
+        .and_then(Value::as_str);
+    if let (true, Some(name)) = (refolds, name) {
+        let ids = steps
+            .iter()
+            .filter_map(|step| step.get("id").and_then(Value::as_u64))
+            .collect();
+        history.step_groups.push((name.to_owned(), ids));
+    }
+}
+
 /// An empty mapped sketch is a retained placeholder, not evidence of source geometry.
 fn empty_sketch_reason(mapped: &Value) -> Option<String> {
     if mapped.get("type").and_then(Value::as_str) != Some("sketch") {
@@ -3687,6 +3711,9 @@ fn map_into(
                 history.features.push(mapped);
                 if operation(feature).get("both_sides").is_some() {
                     hole_sides::note(&mut history, before);
+                }
+                if frozen.is_none() {
+                    note_step_group(&mut history, before);
                 }
                 if operation(feature).get("additional_sweeps").is_some() && frozen.is_none() {
                     // A frozen shape repeats nothing.
@@ -6822,7 +6849,7 @@ fn map_feature(
         Some("sheet_metal_edge_flange") => {
             let flange = sheet::edge_flange(feature, definition, ctx, preceding, report)?;
             sheet::apply_corner(definition, ctx, preceding)?;
-            Ok(Mapped::Feature(flange))
+            sheet::cut_relief(definition, ctx, preceding, flange).map(Mapped::Feature)
         }
         Some("sheet_fold") => {
             sheet::fold(feature, definition, ctx, preceding).map(Mapped::Feature)

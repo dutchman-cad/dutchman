@@ -316,7 +316,8 @@ the actual straight profile edge. Curved, open, crossing, disconnected, or colli
 and base profiles with holes or partial regions remain blocked for attachments.
 A Creo flange may also stop short of the ends of its edge when both distances were read
 (SolidCraft 0.60 and newer). One on two neighboring edges with a corner gap and relief is kept only
-when exactly one pair of edges rebuilds the original shape. Unsupported flange dimensions or selections, and hems,
+when exactly one pair of edges rebuilds the original shape; its relief may then be cut in the
+unfolded sheet, as five steps in one timeline folder. Unsupported flange dimensions or selections, and hems,
 appear as the first blocked feature's reason; the conversion keeps the geometry. Contour
 flanges map from an open chain of sketch lines and arcs with one blind normal sweep and
 material on either side; their thickness, bend radius, and supplied K-factor form a rule.

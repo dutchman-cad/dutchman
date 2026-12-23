@@ -390,18 +390,31 @@ pub(crate) fn history_design(
             json!({"active": first.get("name"), "rules": history.sheet_rules}),
         );
     }
+    // A step group stands only whole: a stopped history or an import alone may lack its steps.
+    let written = doc.get("features").and_then(Value::as_array);
+    let whole = |ids: &[u64]| {
+        ids.iter().all(|id| {
+            written.is_some_and(|steps| {
+                steps
+                    .iter()
+                    .any(|step| step.get("id").and_then(Value::as_u64) == Some(*id))
+            })
+        })
+    };
+    let step_groups = history
+        .step_groups
+        .iter()
+        .filter(|(_, ids)| live != Live::Original && whole(ids))
+        .map(|(name, ids)| (name.as_str(), ids.as_slice()));
+    let source_sketches = (!folded.is_empty()).then_some((FOLDED_NAME, folded.as_slice()));
     let mut next_id = next_id;
-    if let (false, Some(fields)) = (folded.is_empty(), doc.as_object_mut()) {
-        fields.insert(
-            "timeline_groups".to_owned(),
-            json!([{
-                "id": next_id,
-                "name": FOLDED_NAME,
-                "features": folded,
-                "parent": null,
-            }]),
-        );
+    let mut groups = Vec::new();
+    for (name, ids) in source_sketches.into_iter().chain(step_groups) {
+        groups.push(json!({"id": next_id, "name": name, "features": ids, "parent": null}));
         next_id = next_id.saturating_add(1);
+    }
+    if let (false, Some(fields)) = (groups.is_empty(), doc.as_object_mut()) {
+        fields.insert("timeline_groups".to_owned(), json!(groups));
         fields.insert("next_id".to_owned(), json!(next_id));
     }
     if let (true, Some(fields)) = (wrap_in_occurrence, doc.as_object_mut()) {
@@ -843,6 +856,7 @@ mod history_tests {
             next_groups: Default::default(),
             late_joins: Default::default(),
             hole_sides: Default::default(),
+            step_groups: Vec::new(),
             hidden: Vec::new(),
             shown: Vec::new(),
             hides_absorbed: false,
@@ -1032,6 +1046,40 @@ mod history_tests {
         assert_eq!(features[1]["id"], 2);
         assert_eq!(features.last().unwrap()["id"], 3);
         assert_eq!(doc["timeline_groups"][0]["features"], json!([3]));
+    }
+
+    #[test]
+    fn a_step_group_becomes_a_timeline_folder_only_when_all_its_steps_are_written() {
+        let model = crate::testing::cube();
+        let mut grouped = history();
+        grouped.step_groups = vec![("Flange".to_owned(), vec![1, 2])];
+        let design = |history: &History, live: Live| {
+            history_design(
+                &model,
+                history,
+                "blobs/x.step",
+                live,
+                SolidCraftVersion::V0_60_0,
+                false,
+            )
+        };
+        let doc = design(&grouped, Live::History);
+        let [group] = doc["timeline_groups"].as_array().unwrap().as_slice() else {
+            panic!("one folder: {doc}")
+        };
+        assert_eq!(group["name"], "Flange");
+        assert_eq!(group["features"], json!([1, 2]));
+        assert_eq!(
+            doc["next_id"].as_u64().unwrap(),
+            group["id"].as_u64().unwrap() + 1
+        );
+        assert!(design(&grouped, Live::Original)
+            .get("timeline_groups")
+            .is_none());
+        grouped.features.truncate(1);
+        assert!(design(&grouped, Live::History)
+            .get("timeline_groups")
+            .is_none());
     }
 
     #[test]

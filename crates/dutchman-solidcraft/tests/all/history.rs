@@ -45924,6 +45924,137 @@ fn a_flange_edge_given_by_its_stored_ends_is_found_on_the_rebuilt_tab() {
         .any(|feature| feature["type"] == "sheet_flange"));
 }
 
+/// [`stored_edge_flange`] on two edges that were not read, with a gap and a round relief at their
+/// corner, on a sheet of K-factor 0.5.
+fn corner_flange() -> Model {
+    let model = stored_edge_flange(0.0);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["sheet_metal_rules"][0]["allowance"]["value"] = stated_length(0.5);
+    let length = |value: f64| json!({"kind": "length", "value": stated_length(value)});
+    let flange = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == "Flange")
+        .unwrap();
+    let sheet = &mut flange["definition"]["operation"]["value"];
+    sheet["kind"]["value"]["edges"]["picks"] = json!({"kind": "unread"});
+    sheet["native_options"] = json!({"creo:corner_gap": length(0.5),
+        "creo:corner_relief_diameter": length(4.0)});
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    }
+}
+
+/// Measures only a corner relief cut in the flat, on one pair of edges, as the original.
+#[derive(Debug, Default)]
+struct CutCornerEvaluator(RecordedEvaluator);
+
+impl dutchman_solidcraft::SolidCraftEvaluator for CutCornerEvaluator {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut answer = self.0.evaluate(design, timeout, label)?;
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let steps = document["features"].as_array().unwrap();
+        let flange = steps
+            .iter()
+            .find(|step| step["type"] == "sheet_flange" && step["suppressed"] == false);
+        let wrong = flange.is_some_and(|flange| {
+            flange["edges"] != json!([[5.0, 0.0, 1.0], [10.0, 5.0, 1.0]])
+                || !steps.iter().any(|step| step["refold"] == true)
+        });
+        if wrong {
+            answer["bodies"][0]["volume_mm3"] = json!(900.0);
+        }
+        Ok(answer)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if label != "deviation" {
+            return self.0.run(design, commands, timeout, label);
+        }
+        Ok(vec![
+            json!({"suppressed": false}),
+            json!({"a": {"faces": 6},
+                "b": {"faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}},
+                "deviation": {"max_mm": 0.0}}),
+        ])
+    }
+}
+
+#[test]
+fn a_corner_relief_cut_in_the_flat_counts_as_the_one_feature_it_is() {
+    let _integration_test = crate::parallel_test();
+    let (_, plain) = convert(
+        &stored_edge_flange(0.0),
+        &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default())),
+    );
+    let (document, report) = convert(
+        &corner_flange(),
+        &SolidCraftWriter::new().evaluator(std::sync::Arc::new(CutCornerEvaluator::default())),
+    );
+    let count = |report: &Report| {
+        let line = history_line(report);
+        line.split(" features rebuilt").next().unwrap().to_owned()
+    };
+    assert_eq!(count(&report), count(&plain), "{report:?}");
+    let rows = &report.outcome().unwrap().features;
+    assert_eq!(rows.len(), plain.outcome().unwrap().features.len());
+    let flange = rows
+        .iter()
+        .find(|row| row.name.as_deref() == Some("Flange"))
+        .unwrap();
+    assert_eq!(flange.output.ids.len(), 5, "{report:?}");
+    // All its steps are in one timeline folder of its name.
+    let [folder] = document["timeline_groups"].as_array().unwrap().as_slice() else {
+        panic!("one folder: {document}")
+    };
+    assert_eq!(folder["name"], "Flange");
+    assert_eq!(folder["features"], json!(flange.output.ids));
+}
+
+#[test]
+fn solidcraft_folds_a_corner_relief_cut_in_the_flat_back() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let writer =
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(CutCornerEvaluator::default()));
+    let mut bytes = Vec::new();
+    writer
+        .write(&corner_flange(), &mut bytes, &mut Report::default())
+        .unwrap();
+    let answer = evaluated(&cli, &bytes);
+    let volumes: Vec<f64> = answer["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|body| body["volume_mm3"].as_f64())
+        .collect();
+    // At K 0.5 the volume is the flat's area times the thickness of 1. The bend lines are 2 in from
+    // both edges of the 10 mm square, and the walls stand 12 past bends of radius 2.
+    let bend = std::f64::consts::FRAC_PI_2 * 2.5;
+    let end = 2.0 - 0.5 * std::f64::consts::FRAC_1_SQRT_2;
+    let flat = 64.0 + 2.0 * 8.0 * bend + bend * end + 2.0 * 12.0 * (8.0 + end);
+    let relief = 3.0 * std::f64::consts::PI + 4.0 * (end / bend).atan();
+    let [volume] = volumes.as_slice() else {
+        panic!("one body: {answer}")
+    };
+    assert!((volume - (flat - relief)).abs() < 0.01, "{volume}");
+}
+
 /// A sketch of a stated sheet: its plane's origin, x axis and normal, and its open or closed
 /// curves as wire geometry.
 type StatedSketch = ([f64; 3], [f64; 3], [f64; 3], Vec<Value>);

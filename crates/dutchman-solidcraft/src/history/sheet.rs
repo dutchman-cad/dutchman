@@ -10,6 +10,9 @@ use super::sketch::{cross, dot, number, v3, Shape, P2, V3};
 use super::{name, Context};
 use crate::VersionGate;
 
+mod relief_cut;
+pub(super) use relief_cut::{cut_candidates, cut_relief, unstated_k_factor};
+
 /// The K-factor of a sheet rule whose source gives none: SolidCraft's own default.
 const DEFAULT_K_FACTOR: f64 = 0.44;
 
@@ -1086,16 +1089,20 @@ fn corner(definition: &Value) -> Result<Option<Corner>, String> {
 /// Gives the base sheet's rule the gap and relief of a mapped flange's corner: SolidCraft takes
 /// the gap from the rule only. The rule gets a name of its own, because another part may have one
 /// of the same thickness without a corner. The flange is the first step after the base sheet and
-/// the last to change the body, so nothing else is built under the rule.
+/// the last to change the body, so nothing else is built under the rule. A relief cut in the flat
+/// leaves none to the rule.
 pub(super) fn apply_corner(
     definition: &Value,
     ctx: &mut Context,
     preceding: &mut [Value],
 ) -> Result<(), String> {
     const MISSING: &str = "its base sheet's rule is not known";
-    let Some(corner) = corner(definition)? else {
+    let Some(mut corner) = corner(definition)? else {
         return Ok(());
     };
+    if relief_cut::is_cut(definition) {
+        corner.relief = CornerRelief::Tear;
+    }
     let old = preceding
         .iter()
         .find(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))

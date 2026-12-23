@@ -555,7 +555,9 @@ fn with_definition(feature: &Value, definition: Value) -> Option<Value> {
 /// kept only where one replay matches the source's final solid. That takes a flange no later
 /// step changes, and every candidate measured. One with a corner is tried on every two
 /// neighboring edges, and is kept only when the surfaces were compared too and no other matches:
-/// SolidCraft may center the corner's relief elsewhere, which changes the volume very little.
+/// SolidCraft may center the corner's relief elsewhere, which changes the volume very little. When
+/// SolidCraft's own corner relief matches nowhere, the same candidates are tried with the relief
+/// cut in the flat, where Creo cuts it.
 fn flange_edge(
     feature: &Value,
     ctx: &mut Context,
@@ -604,66 +606,42 @@ fn flange_edge(
         });
     }
     let definitions = super::sheet::edge_candidates(definition, ctx, &history.features)?;
-    let total = definitions.len();
-    let work = Budget::new(MAX_CANDIDATES, "flange edge inference");
+    let unstated_k_factor = corner
+        .then(|| super::sheet::unstated_k_factor(definition, ctx, &history.features))
+        .flatten();
+    let mut total = definitions.len();
     // Every candidate is mapped before any is measured: one that can't be written is a
     // refusal of the flange, whether or not anything can be measured.
-    let mut trials = Vec::new();
-    for definition in definitions {
-        work.charge()?;
-        let candidate =
-            with_definition(feature, definition).ok_or("its flange construction is malformed")?;
-        let mut failure = None;
-        let Some(trial) = Trial::map(&candidate, None, ctx, history, params, &mut failure) else {
-            return Err(
-                failure.unwrap_or_else(|| "its flange construction is malformed".to_owned())
-            );
-        };
-        trials.push(trial);
-    }
+    let trials = flange_trials(feature, &definitions, ctx, history, params)?;
     if !check.start_search(MEASURE_BUDGET) {
         return Err(format!(
             "{unread}; it can be found only by comparing with the original in SolidCraft, \
              while converting with that check on"
         ));
     }
-    let mut found: Vec<(Trial, Measure)> = Vec::new();
-    // The refusal of the candidate that passed the most checks, and how far it got.
-    let mut closest: Option<(u8, String)> = None;
-    for trial in trials {
-        let fit = match check.search_fit(&trial.prefix) {
-            Fit::Matches(measure)
-                if corner && measure.deviation.is_none() && !check.assumes_match() =>
-            {
-                Fit::Unknown
-            }
-            fit => fit,
-        };
-        let difference = match fit {
-            Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
-                found.push((trial, measure));
-                if check.assumes_match() {
-                    break;
+    let (mut found, mut closest) = flange_matches(trials, corner, unread, check)?;
+    let mut uncut = None;
+    if corner && found.is_empty() {
+        let cut = super::sheet::cut_candidates(&definitions);
+        match flange_trials(feature, &cut, ctx, history, params) {
+            Ok(trials) => {
+                // As many candidates again, so the comparisons get an allowance of their own.
+                if !check.start_search(MEASURE_BUDGET) {
+                    return Err(format!(
+                        "{unread}, and a candidate edge could not be compared with the original in \
+                         SolidCraft"
+                    ));
                 }
-                None
+                total = total.saturating_add(trials.len());
+                let (matching, nearer) = flange_matches(trials, corner, unread, check)?;
+                found = matching;
+                if let Some((stage, why)) = nearer {
+                    if closest.as_ref().is_none_or(|(best, _)| stage >= *best) {
+                        closest = Some((stage, why));
+                    }
+                }
             }
-            Fit::Matches(measure) => measure
-                .deviation
-                .map(|d| (crate::verify::SURFACE_STAGE, surface_difference(d))),
-            Fit::Differs(why) => Some((crate::verify::mismatch_stage(&why), why)),
-            Fit::Exhausted(why) => return Err(why),
-            // One unmeasured candidate already leaves no match shown to be the only one.
-            Fit::Unknown => {
-                return Err(format!(
-                    "{unread}, and a candidate edge could not be compared with the \
-                     original in SolidCraft"
-                ))
-            }
-        };
-        if let Some((stage, why)) = difference {
-            if closest.as_ref().is_none_or(|(best, _)| stage >= *best) {
-                closest = Some((stage, why));
-            }
+            Err(why) => uncut = Some(why),
         }
     }
     let matches = found.len();
@@ -686,9 +664,17 @@ fn flange_edge(
             format!("{unread}, and none of {total} candidate flanges matches the original");
         if corner {
             none.push_str(
-                " (SolidCraft may measure the gap between the two walls, or place the relief at \
-                 their corner, differently)",
+                " (tried with SolidCraft's own corner relief, and with the relief cut in the flat \
+                 sheet)",
             );
+            if let Some(why) = uncut {
+                none = format!(
+                    "{unread}, and none of {total} candidate flanges with SolidCraft's own corner \
+                     relief matches the original; {why}"
+                );
+            } else if let Some(why) = &unstated_k_factor {
+                none.push_str(&format!("; {why}"));
+            }
         }
         // Each candidate is one flange along one whole edge, so none can stand for these.
         if !corner && absent("width") && super::sheet::from_creo(ctx) {
@@ -706,6 +692,16 @@ fn flange_edge(
     if let Some(inferred) = ctx.inferred.as_mut() {
         inferred.selection = InferredSelection::Edges;
     }
+    // The flat decides where the cut lands on the bent part, so its K-factor is part of the result.
+    let cut = matches!(&mapped, Mapped::Feature(step) if step.get("refold").is_some());
+    if let (true, Some(why)) = (cut, unstated_k_factor) {
+        report.push_coded(
+            Severity::Info,
+            describe(feature),
+            dutchman_core::design_history::CODE_SHEET_ASSUMED,
+            why,
+        );
+    }
     report.push_coded(
         Severity::Degraded,
         describe(feature),
@@ -720,6 +716,83 @@ fn flange_edge(
         ),
     );
     Ok(mapped)
+}
+
+/// Each of `definitions` in place of the flange's own, mapped on a copy of the mapping state.
+fn flange_trials<'a>(
+    feature: &Value,
+    definitions: &[Value],
+    ctx: &Context<'a>,
+    history: &History,
+    params: &[Value],
+) -> Result<Vec<Trial<'a>>, String> {
+    const MALFORMED: &str = "its flange construction is malformed";
+    let work = Budget::new(MAX_CANDIDATES, "flange edge inference");
+    let mut trials = Vec::new();
+    for definition in definitions {
+        work.charge()?;
+        let candidate = with_definition(feature, definition.clone()).ok_or(MALFORMED)?;
+        let mut failure = None;
+        let Some(trial) = Trial::map(&candidate, None, ctx, history, params, &mut failure) else {
+            return Err(failure.unwrap_or_else(|| MALFORMED.to_owned()));
+        };
+        trials.push(trial);
+    }
+    Ok(trials)
+}
+
+/// The candidates that match the original, each with its measure.
+type Matching<'a> = Vec<(Trial<'a>, Measure)>;
+/// The refusal of the candidate that passed the most checks, after how far it got.
+type Closest = Option<(u8, String)>;
+
+/// Compares every candidate flange with the original. One that could not be compared is a refusal:
+/// it leaves no match shown to be the only one.
+fn flange_matches<'a>(
+    trials: Vec<Trial<'a>>,
+    corner: bool,
+    unread: &str,
+    check: &mut Check<'_>,
+) -> Result<(Matching<'a>, Closest), String> {
+    let mut found = Vec::new();
+    let mut closest: Closest = None;
+    for trial in trials {
+        let fit = match check.search_fit(&trial.prefix) {
+            Fit::Matches(measure)
+                if corner && measure.deviation.is_none() && !check.assumes_match() =>
+            {
+                Fit::Unknown
+            }
+            fit => fit,
+        };
+        let (stage, why) = match fit {
+            Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
+                found.push((trial, measure));
+                if check.assumes_match() {
+                    break;
+                }
+                continue;
+            }
+            Fit::Matches(measure) => {
+                let Some(deviation) = measure.deviation else {
+                    continue;
+                };
+                (crate::verify::SURFACE_STAGE, surface_difference(deviation))
+            }
+            Fit::Differs(why) => (crate::verify::mismatch_stage(&why), why),
+            Fit::Exhausted(why) => return Err(why),
+            Fit::Unknown => {
+                return Err(format!(
+                    "{unread}, and a candidate edge could not be compared with the \
+                     original in SolidCraft"
+                ))
+            }
+        };
+        if closest.as_ref().is_none_or(|(best, _)| stage >= *best) {
+            closest = Some((stage, why));
+        }
+    }
+    Ok((found, closest))
 }
 
 /// Why a candidate whose body measures match is still not the source's shape.
@@ -1953,11 +2026,30 @@ mod flange_edge_tests {
         final_state: bool,
         changes: Value,
     ) -> Result<(Value, Option<dutchman_core::Inferred>), String> {
+        run_on(source, None, check, final_state, changes)
+            .map(|(flange, inferred, _)| (flange, inferred))
+    }
+
+    /// [`run_from`], on a sheet whose K-factor the file states as `k_factor`, with the report.
+    fn run_on(
+        source: Option<&dutchman_core::Model>,
+        k_factor: Option<f64>,
+        check: &mut Check<'_>,
+        final_state: bool,
+        changes: Value,
+    ) -> Result<
+        (
+            Value,
+            Option<dutchman_core::Inferred>,
+            dutchman_core::Report,
+        ),
+        String,
+    > {
         let model = Value::Null;
         let mut ctx = Context::testing(&model);
         ctx.source = source;
         ctx.sketches.insert("s".to_owned(), sketch());
-        let rule = ctx.sheet_rule(2.0);
+        let rule = ctx.sheet_rule_of(2.0, None, k_factor);
         let curves: Vec<_> = (0..5).map(|i| json!({"construction": i == 4})).collect();
         let mut history = History {
             features: vec![
@@ -1977,7 +2069,7 @@ mod flange_edge_tests {
         for (key, value) in changes.as_object().unwrap() {
             operands[key.as_str()] = value.clone();
         }
-        let feature = json!({"id": "flange", "definition": {"kind": "operation", "value": {
+        let feature = json!({"id": "flange", "name": "Flange", "definition": {"kind": "operation", "value": {
             "kind": "sheet_metal_edge_flange", "value": operands}}});
         let mut report = dutchman_core::Report::default();
         match map(
@@ -1989,7 +2081,7 @@ mod flange_edge_tests {
             final_state,
             check,
         ) {
-            Some(Ok(Mapped::Feature(flange))) => Ok((flange, ctx.inferred)),
+            Some(Ok(Mapped::Feature(flange))) => Ok((flange, ctx.inferred, report)),
             Some(Err(why)) => Err(why),
             _ => panic!("an unread flange edge is always inferred or refused"),
         }
@@ -2247,16 +2339,36 @@ mod flange_edge_tests {
     /// Compares the surface too, and matches the candidates on the listed pairs of edges.
     struct Pairs {
         matching: Vec<Value>,
+        /// The pairs whose candidate with the relief cut in the flat matches.
+        cut: Vec<Value>,
         compared: bool,
         seen: Vec<History>,
+    }
+
+    /// The flange of a candidate, and whether its relief is cut in the flat.
+    fn tried(prefix: &History) -> (&Value, bool) {
+        let flange = prefix
+            .features
+            .iter()
+            .find(|step| step["type"] == "sheet_flange")
+            .unwrap();
+        (flange, prefix.features.last().unwrap()["refold"] == true)
     }
 
     impl Pairs {
         fn new(matching: Vec<Value>) -> Self {
             Self {
                 matching,
+                cut: Vec::new(),
                 compared: true,
                 seen: Vec::new(),
+            }
+        }
+
+        fn cut(cut: Vec<Value>) -> Self {
+            Self {
+                cut,
+                ..Self::new(Vec::new())
             }
         }
     }
@@ -2271,10 +2383,9 @@ mod flange_edge_tests {
         ) -> Fit {
             assert!(compare);
             self.seen.push(prefix.clone());
-            let max = if self
-                .matching
-                .contains(&prefix.features.last().unwrap()["edges"])
-            {
+            let (flange, cut) = tried(prefix);
+            let matching = if cut { &self.cut } else { &self.matching };
+            let max = if matching.contains(&flange["edges"]) {
                 0.001
             } else {
                 1.0
@@ -2296,15 +2407,15 @@ mod flange_edge_tests {
         assert!(why.starts_with("its two edges were not read"), "{why}");
         assert!(
             why.contains(
-                "none of 8 candidate flanges matches the original (SolidCraft may measure"
+                "none of 16 candidate flanges matches the original (tried with SolidCraft's own"
             ),
             "{why}"
         );
         assert!(why.contains("surface differs by 1.000000 mm"), "{why}");
-        let tried: Vec<_> = host
+        let tried_edges: Vec<_> = host
             .seen
             .iter()
-            .map(|prefix| prefix.features.last().unwrap()["edges"].clone())
+            .map(|prefix| tried(prefix).0["edges"].clone())
             .collect();
         let sides = |z: f64| {
             [
@@ -2320,7 +2431,11 @@ mod flange_edge_tests {
                 pairs.push(json!(pair));
             }
         }
-        assert_eq!(tried, pairs);
+        // First with SolidCraft's own relief, then with the relief cut in the flat.
+        pairs.extend(pairs.clone());
+        assert_eq!(tried_edges, pairs);
+        let cut: Vec<_> = host.seen.iter().map(|prefix| tried(prefix).1).collect();
+        assert_eq!(cut, [[false; 8], [true; 8]].concat());
     }
 
     #[test]
@@ -2340,7 +2455,10 @@ mod flange_edge_tests {
             assert!(flange.get("start_setback").is_none());
             let inferred = inferred.unwrap();
             assert_eq!((inferred.candidates, inferred.matches), (8, 1));
+            // SolidCraft's own relief matches, so none is cut in the flat.
+            assert_eq!(flange["name"], "Flange");
             for prefix in &host.seen {
+                assert_eq!(prefix.features.len(), 3);
                 let [rule] = prefix.sheet_rules.as_slice() else {
                     panic!("one sheet has one rule")
                 };
@@ -2361,8 +2479,8 @@ mod flange_edge_tests {
         let mut changes = round();
         changes["bend_position"] = Value::Null;
         let why = run(&mut host, true, changes).unwrap_err();
-        assert!(why.contains("none of 24 candidate flanges"), "{why}");
-        assert_eq!(host.seen.len(), 24);
+        assert!(why.contains("none of 48 candidate flanges"), "{why}");
+        assert_eq!(host.seen.len(), 48);
     }
 
     #[test]
@@ -2417,6 +2535,155 @@ mod flange_edge_tests {
         let why = run(&mut host, true, changes).unwrap_err();
         assert!(why.contains("also stops short"), "{why}");
         assert!(host.seen.is_empty());
+    }
+
+    fn codes(report: &dutchman_core::Report, code: &str) -> Vec<String> {
+        report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some(code))
+            .map(|loss| loss.detail.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_relief_that_only_a_cut_in_the_flat_gives_is_written_as_one_group_of_steps() {
+        let pair = json!([[10.0, 10.0, 2.0], [5.0, 20.0, 2.0]]);
+        // The walls' own ends show beside the small reliefs, not beside the large ones.
+        for (relief, curves) in [
+            (json!({"kind": "round", "diameter": 4.0}), 5),
+            (json!({"kind": "square", "width": 4.0}), 8),
+            (json!({"kind": "round", "diameter": 8.0}), 1),
+            (json!({"kind": "square", "width": 8.0}), 4),
+        ] {
+            let mut host = Pairs::cut(vec![pair.clone()]);
+            let (step, inferred, report) =
+                run_on(None, Some(0.5), &mut host, true, corner(relief)).unwrap();
+            assert_eq!(step["name"], "Flange (refold)");
+            let inferred = inferred.unwrap();
+            assert_eq!((inferred.candidates, inferred.matches), (16, 1));
+            assert_eq!(codes(&report, "history/flange-corner-inferred").len(), 1);
+            // The file states the K-factor the flat is made with.
+            assert!(codes(&report, "design-history/sheet-metal-assumed").is_empty());
+
+            let prefix = host
+                .seen
+                .iter()
+                .find(|prefix| tried(prefix).1 && tried(prefix).0["edges"] == pair)
+                .unwrap();
+            let steps = &prefix.features[2..];
+            let kinds: Vec<_> = steps
+                .iter()
+                .map(|step| {
+                    (
+                        step["type"].as_str().unwrap(),
+                        step["name"].as_str().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                kinds,
+                [
+                    ("sheet_flange", "Flange"),
+                    ("sheet_unfold", "Flange (unfold)"),
+                    ("sketch", "Flange (corner relief sketch)"),
+                    ("extrude", "Flange (corner relief)"),
+                    ("sheet_unfold", "Flange (refold)"),
+                ]
+            );
+            // The base sheet's own panel stays put, however tall the walls are.
+            assert_eq!(steps[1]["fixed"], json!([5.0, 10.0, 2.0]));
+            assert_eq!(steps[4]["refold"], true);
+            // 3 mm in from both edges the inner bend lines cross.
+            let plane = &steps[2]["plane"]["plane"];
+            assert_eq!(plane["origin"], json!([7.0, 17.0, 0.0]));
+            for (axis, along) in [("x_dir", [1.0, 0.0]), ("y_dir", [0.0, 1.0])] {
+                for (at, expected) in along.into_iter().enumerate() {
+                    assert!((plane[axis][at].as_f64().unwrap() - expected).abs() < 1e-12);
+                }
+            }
+            assert_eq!(
+                steps[2]["sketch"]["curves"].as_array().unwrap().len(),
+                curves
+            );
+            assert_eq!(steps[3]["sketch"], steps[2]["id"]);
+            assert_eq!(steps[3]["operation"], "cut");
+            assert_eq!(
+                steps[3]["extent"],
+                json!({"distance": "2 mm", "direction": "positive"})
+            );
+            // The flange itself leaves the corner without a relief.
+            assert_eq!(prefix.sheet_rules[0]["corner_relief_shape"], "tear");
+            assert_eq!(prefix.sheet_rules[0]["gap"], "0.5 mm");
+            assert_eq!(prefix.sheet_rules[0]["k_factor"], "0.5");
+        }
+    }
+
+    #[test]
+    fn a_relief_cut_in_the_flat_says_when_the_file_states_no_k_factor() {
+        let pair = json!([[10.0, 10.0, 2.0], [5.0, 20.0, 2.0]]);
+        let mut host = Pairs::cut(vec![pair.clone()]);
+        let (_, _, report) = run_on(None, None, &mut host, true, round()).unwrap();
+        let notes = codes(&report, "design-history/sheet-metal-assumed");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("no K-factor"), "{notes:?}");
+        assert!(notes[0].contains("0.44"), "{notes:?}");
+        // The refusal says it too, and SolidCraft's own relief needs no flat.
+        let why = run(&mut Pairs::new(Vec::new()), true, round()).unwrap_err();
+        assert!(why.contains("no K-factor"), "{why}");
+        let mut host = Pairs::new(vec![pair]);
+        let (_, _, report) = run_on(None, None, &mut host, true, round()).unwrap();
+        assert!(codes(&report, "design-history/sheet-metal-assumed").is_empty());
+    }
+
+    /// Refuses to fold the sheet back: such a candidate can't be measured.
+    struct NoRefold(usize);
+
+    impl Host for NoRefold {
+        fn fit(
+            &mut self,
+            prefix: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            self.0 += 1;
+            if tried(prefix).1 {
+                Fit::Unknown
+            } else {
+                Fit::Differs("synthetic mismatch".to_owned())
+            }
+        }
+    }
+
+    #[test]
+    fn a_refold_solidcraft_refuses_keeps_the_refusal() {
+        let mut host = NoRefold(0);
+        let why = run(&mut host, true, round()).unwrap_err();
+        assert!(why.contains("could not be compared"), "{why}");
+        // The first one that can't be measured ends the search.
+        assert_eq!(host.0, 9);
+    }
+
+    #[test]
+    fn two_corners_that_both_fit_with_a_cut_relief_are_refused() {
+        let pairs = vec![
+            json!([[5.0, 0.0, 2.0], [10.0, 10.0, 2.0]]),
+            json!([[10.0, 10.0, 2.0], [5.0, 20.0, 2.0]]),
+        ];
+        let why = run(&mut Pairs::cut(pairs), true, round()).unwrap_err();
+        assert!(why.contains("2 of 16 candidate flanges match"), "{why}");
+    }
+
+    #[test]
+    fn a_relief_at_a_bend_that_is_not_square_is_not_cut_in_the_flat() {
+        let mut changes = round();
+        changes["angle"] = json!(1.0);
+        let mut host = Pairs::new(Vec::new());
+        let why = run(&mut host, true, changes).unwrap_err();
+        assert!(why.contains("none of 8 candidate flanges"), "{why}");
+        assert!(why.contains("not 90 degrees"), "{why}");
+        assert_eq!(host.seen.len(), 8);
     }
 
     #[test]

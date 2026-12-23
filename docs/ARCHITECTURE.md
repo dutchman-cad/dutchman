@@ -570,7 +570,8 @@ part of the rebuilt one. A side that already has a flange, the end of an oblique
 flange, and other input bodies are refused. Fixed
 outer-face heights, full-edge widths, distances from the ends of the edge (FreeCAD walls on a pad, and
 Creo flanges), a Creo corner's gap and relief (kept only after the
-shape comparison), material-inside placement, material-outside placement, angles, and
+shape comparison, with SolidCraft's own relief or one cut in the
+unfolded sheet), material-inside placement, material-outside placement, angles, and
 bend radii map. Material outside is SolidCraft's `material_outside` (the inner faces meet at the
 edge), not its `outside` (the bend starts at the edge), and needs a 0.60 or newer target.
 A plain FreeCAD pad under a wall is replaced by a base sheet only after the wall on it is proven.

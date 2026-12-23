@@ -909,11 +909,27 @@ report the reason. So do a corner whose relief the file does not show, a relief 
 corner on a flange that also stops short of the ends of an edge, and a corner on edges the file
 does state. A gap of zero without a relief is no corner.
 
-SolidCraft 0.70 measures the gap between the inner corners of the two walls' ends and cuts those
-ends square to their edges. It centers the relief where the middle lines of the two bends cross in
-the flat pattern, which is half a bend allowance further out than where the inner bend lines cross.
-Creo centers it on that inner crossing, so a Creo corner with a relief usually does not match, and
-the part then keeps its geometry.
+SolidCraft and Creo do not put the relief of such a corner in the same place. SolidCraft centers it
+where the middle lines of the two bends cross in the flat pattern; Creo centers it where the inner
+bend lines cross, half a bend allowance further in, and ends each wall inside its bend along a
+straight line from that crossing to the wall's own end. So Dutchman tries every pair of edges twice:
+
+1. With SolidCraft's own corner relief. A corner that matches this way stays one flange step.
+2. When none matches, with the relief cut in the flat sheet, as Creo makes it. The one Creo feature
+   becomes five steps: the flange with no relief at its corner (`tear`), the unfolded sheet, a sketch
+   of the relief and both wall ends, a cut through the flat, and the sheet folded back. They carry
+   the feature's name and lie in one timeline folder of that name; in an assembly there is no folder.
+   The report counts them as one feature.
+
+The second way needs a 90 degree bend. The rule is the same for both: exactly one pair must match
+the original shape, so a relief that SolidCraft can't fold back, or one that lands elsewhere, keeps
+the geometry. The sketch of the cut has fixed sizes. The relief stays right when the height of the
+flange changes; after a change of the thickness, the bend radius, the gap or the K-factor, the
+sketch has to be changed too.
+
+The K-factor of the sheet decides where a cut in the flat lands on the bent part. Dutchman uses the
+one the file states. When the file states none, it uses SolidCraft's default, 0.44, and the report
+says so (`design-history/sheet-metal-assumed`).
 
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,

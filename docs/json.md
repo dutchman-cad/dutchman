@@ -641,6 +641,8 @@ when those were not read either. A Creo flange whose distances from the ends of 
 is tried only with those distances. Its `inferred` object uses `selection: "edges"` and `measured_against: "original_shape"`.
 `history/flange-corner-inferred` says the same of a Creo flange on two neighboring edges with a gap
 and a relief at their corner, tried on every two neighboring edges; its `inferred` object is alike.
+Where only a relief cut in the flat sheet matches, `output_ids` lists all five steps the flange became,
+the feature still counts once, and `candidates` counts the pairs tried both ways.
 
 An unresolved `sketch_selection` may retain a candidate built from selected neutral curve ids or
 its carrier sketch only after the same source body comparison confirms it. The loss

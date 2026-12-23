@@ -577,7 +577,8 @@ profile edge must be proven, with a square plate of matching thickness. Curved, 
 disconnected, or collinear base edges and base holes or partial regions remain unsupported
 by this proof. A Creo flange that stops short of the ends of its edge keeps both distances on
 SolidCraft 0.60 and newer; one along two edges with a corner gap and relief is kept only when exactly one
-pair of edges rebuilds the original shape, and stays a shape otherwise. Other dimensions
+pair of edges rebuilds the original shape, and stays a shape otherwise. Its relief may be cut in the unfolded
+sheet: flange, unfold, sketch, cut and refold are then one Creo feature, in one timeline folder. Other dimensions
 or unproven selections keep geometry and explain the blocked feature. CADIR's hem developed
 length has no exact mapping to SolidCraft's outer-face length. Contour flanges map when cadmpeg supplies an open line/arc chain, one blind normal sweep
 and material on one side. Their thickness, inside bend radius and supplied K-factor become a
