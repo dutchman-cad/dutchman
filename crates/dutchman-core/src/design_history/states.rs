@@ -3576,7 +3576,11 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     let loops = by_id(&records.loops, |mut row| {
         Some(row.pointer_mut("/boundary/coedges").map(Value::take))
     })?;
-    let coedges = by_id(&records.coedges, |row| Some(text(&row, "edge")))?;
+    // Each coedge's edge, and whether it runs that edge backward.
+    let coedges = by_id(&records.coedges, |row| {
+        let backward = row.get("sense").and_then(Value::as_str) == Some("reversed");
+        Some((text(&row, "edge"), backward))
+    })?;
     let shells = by_id(&records.shells, |row| Some(text(&row, "region")))?;
     let regions = by_id(&records.regions, |row| Some(text(&row, "body")))?;
     let bodies: BTreeSet<&str> = records.bodies.iter().map(|body| body.id.as_str()).collect();
@@ -3593,6 +3597,8 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     };
     // The faces each edge borders.
     let mut edge_faces: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    // The way each face runs along its edges.
+    let mut uses: BTreeMap<&str, Vec<(String, bool)>> = BTreeMap::new();
     for (face, row) in &faces {
         let face = face.as_str();
         let loop_ids: Vec<&Value> = match &row.loops {
@@ -3607,7 +3613,9 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         for id in loop_ids {
             let ring = loops.get(id.as_str()?)?;
             for coedge in ring.as_ref()?.as_array()? {
-                let edge = coedges.get(coedge.as_str()?)?.clone()?;
+                let (edge, backward) = coedges.get(coedge.as_str()?)?.clone();
+                let edge = edge?;
+                uses.entry(face).or_default().push((edge.clone(), backward));
                 edge_faces.entry(edge).or_default().push(face);
             }
         }
@@ -3720,11 +3728,27 @@ fn sample_input(state: &StoredState) -> Option<Value> {
             _ => continue,
         };
         kept.push(face);
-        face_geometry.push(object([
+        // A point on a round face is found from the side of an edge it lies on. A placement
+        // could mirror that side, so only unplaced bodies state it.
+        let round = matches!(
+            surface.get("kind").and_then(Value::as_str),
+            Some("cylinder" | "cone" | "sphere" | "torus")
+        ) && owner(face).and_then(|body| lookup.placement(body))
+            == Some(cadmpeg_ir::transform::Transform::identity());
+        let mut geometry = object([
             ("face", json!(face)),
             ("surface", surface),
             ("reversed", json!(reversed)),
-        ]));
+        ]);
+        if let (true, Some(uses), Some(fields)) = (round, uses.get(face), geometry.as_object_mut())
+        {
+            let uses: Vec<Value> = uses
+                .iter()
+                .map(|(edge, backward)| json!({"edge": edge, "reversed": backward}))
+                .collect();
+            fields.insert("coedges".to_owned(), Value::Array(uses));
+        }
+        face_geometry.push(geometry);
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
     // A saved free edge is an edge a pick can name, but no body that a step takes or changes.

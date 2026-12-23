@@ -1,4 +1,4 @@
-//! Planar faces moved along their normal, as SolidCraft's offset-face feature.
+//! Faces moved along their normal, as SolidCraft's offset-face feature.
 //!
 //! CADIR gives the faces as faces of the feature's own input topology, known by the geometry of
 //! the edges around them ([`super::face_profile`]). SolidCraft picks a face by a point on it, on
@@ -37,7 +37,11 @@ pub(super) fn map(
     ctx: &mut Context,
     written: &[Value],
 ) -> Result<Value, String> {
+    // A target that cannot move faces this way has one reason for all of them. A target that
+    // can says what stops these faces.
+    let supported = crate::VersionGate::TransformFace.supported(ctx.target_version);
     let refusal = match definition.pointer("/motion/kind").and_then(Value::as_str) {
+        _ if supported => None,
         Some("translate") => Some(TRANSLATE_REFUSAL),
         Some("rotate") => Some(ROTATE_REFUSAL),
         _ => None,
@@ -92,7 +96,7 @@ fn map_motion(
             let value = selection.get("value").unwrap_or(&Value::Null);
             face_profile::transform_points(feature, value, ctx)?
         }
-        Some("historical") => face_profile::planar_points(
+        Some("historical") => face_profile::offset_points(
             feature,
             selection.get("value").unwrap_or(&Value::Null),
             ctx,
@@ -184,9 +188,9 @@ fn map_motion(
                 selection.get("value").unwrap_or(&Value::Null),
                 ctx,
                 if kind == Some("rotate") {
-                    ROTATE_REFUSAL
+                    "its face rotation is not proven"
                 } else {
-                    TRANSLATE_REFUSAL
+                    "its face translation is not proven"
                 },
             )?;
         }
@@ -286,7 +290,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unresolved_face_transforms_keep_their_original_refusal() {
+    fn an_unresolved_face_transform_says_what_stops_it_where_the_target_has_the_motion() {
         let model = json!({});
         for (motion, expected) in [
             (json!({"kind": "rotate", "axis_origin": {"x":0.0,"y":0.0,"z":0.0},
@@ -295,10 +299,19 @@ mod tests {
             (json!({"kind": "translate", "direction": {"x":1.0,"y":0.0,"z":0.0}, "distance":2.0}),
                 "translating faces along a direction is not supported yet; only a move along the face normal is"),
         ] {
+            let definition =
+                json!({"motion": motion, "faces": {"kind": "native", "value": "synthetic"}});
             let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_51_2;
+            assert_eq!(
+                map(&json!({}), &definition, &mut ctx, &[]),
+                Err(expected.to_owned())
+            );
             ctx.target_version = crate::SolidCraftVersion::V0_52_0;
-            let definition = json!({"motion": motion, "faces": {"kind": "native", "value": "synthetic"}});
-            assert_eq!(map(&json!({}), &definition, &mut ctx, &[]), Err(expected.to_owned()));
+            assert_eq!(
+                map(&json!({}), &definition, &mut ctx, &[]),
+                Err(super::super::unsupported_selection("face", Some("native")))
+            );
         }
     }
 

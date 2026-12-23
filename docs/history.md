@@ -110,16 +110,22 @@ expected to have a volume.
   - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces,
     cylindrical faces, and cones and pieces of a sphere whose surface the input topology states
     and whose boundary leaves only one possible face on it, each written as a point inside the
-    face, with the heal setting kept. A torus, and a sphere inside one circle, are refused. A
+    face, with the heal setting kept. A torus, a sphere inside one circle, and other pieces of
+    these surfaces bounded by lines and circles also get a point when the input state says
+    which way the face runs along its edges (an unplaced body): the point lies a short way from
+    one edge on the face's side, closer to that edge than to any other. Without that, and on
+    free-form surfaces or edges, these faces are refused. A
     delete-face selection cadmpeg leaves native is reported as such and stops the history there;
   - body translations and axis-angle rotations on SolidCraft 0.45 or newer, including
     explicit pivots, when selected bodies have proven earlier names. A move that makes one
     copy of one body keeps the original and names the copy, so later features can use it.
     Several copies and unresolved body selections or motion retain the original final
     geometry;
-  - move face, as SolidCraft's offset face: planar faces cadmpeg resolves in the feature's own
+  - move face, as SolidCraft's offset face: faces cadmpeg resolves in the feature's own
     input topology and moves along their normal, each written as a point inside the face with
-    the signed distance. For SolidCraft 0.45 or newer, the selection also names the unique
+    the signed distance. A curved face needs its stated surface, as for delete face; whether
+    SolidCraft can offset it is decided by its replay, and the stored body of the step, where
+    the design has one, is compared with the result. For SolidCraft 0.45 or newer, the selection also names the unique
     earlier body in the part’s history. When the input state holds several bodies, the body that
     owns every selected face is the one moved. It is named by the one earlier step that made it,
     or as the only body left when every other one is named; faces of two bodies, or faces with no
@@ -132,8 +138,8 @@ expected to have a volume.
     of one planar or whole cylindrical face as Transform Face, when cadmpeg resolves the direction and distance
     or the axis, pivot, and angle. Its complete boundary must match exactly one face on the
     replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
-    refusal. Other curved faces, partial cylinders, multiple transformed faces, and native selections
-    retain their original motion refusal and stop the history there;
+    refusal. Other curved faces, partial cylinders, multiple transformed faces, and native
+    selections stop the history there, each with its own reason on 0.52 or newer;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
     tangency weight of exactly 1 maps as a circular fillet, and a chord-length fillet maps as

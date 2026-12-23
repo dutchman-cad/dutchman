@@ -6,6 +6,10 @@
 //! circles about its axis, a cone from its one circle to its tip, or the piece of a band between
 //! two straight edges. Two circles on a torus, and one on a sphere, bound two pieces each, so
 //! those faces give no point.
+//!
+//! Where the state also says which way each face runs along its edges ([`beside`]), the face
+//! lies to the left of that way, seen from outside. The point then lies a short way from one
+//! edge to that side, closer to it than to any other edge, so no edge runs between them.
 
 use super::*;
 
@@ -190,4 +194,280 @@ pub(super) fn point(face: &Boundary, surface: &Value) -> Option<V3> {
         ),
     );
     found.iter().all(|v| v.is_finite()).then_some(found)
+}
+
+/// A surface with a nearest point and an outward normal in closed form.
+struct Form {
+    origin: V3,
+    axis: V3,
+    kind: Kind,
+}
+
+enum Kind {
+    Cylinder { radius: f64 },
+    Cone { radius: f64, growth: f64 },
+    Sphere { radius: f64 },
+    Torus { major: f64, minor: f64 },
+}
+
+impl Form {
+    fn read(surface: &Value) -> Option<Self> {
+        let length = |key: &str| number(surface.get(key)).filter(|v| v.is_finite());
+        let (at, kind) = match surface.get("kind")?.as_str()? {
+            "cylinder" => {
+                let radius = length("radius").filter(|r| *r > NEAR)?;
+                ("origin", Kind::Cylinder { radius })
+            }
+            "cone" => {
+                if surface.get("ratio").is_some() && length("ratio") != Some(1.0) {
+                    return None;
+                }
+                let radius = length("radius").filter(|r| *r >= 0.0)?;
+                let growth = length("half_angle")?.tan();
+                if !growth.is_finite() {
+                    return None;
+                }
+                ("origin", Kind::Cone { radius, growth })
+            }
+            // A negative radius turns the surface's own normal inward.
+            "sphere" => {
+                let radius = length("radius").filter(|r| r.abs() > NEAR)?;
+                ("center", Kind::Sphere { radius })
+            }
+            "torus" => {
+                // The other parameter frame turns the normal in a way not read here.
+                if surface.get("parameter_frame").is_some() {
+                    return None;
+                }
+                let major = length("major_radius")?;
+                let minor = length("minor_radius")?.abs();
+                // A tube that reaches the axis crosses itself.
+                if minor <= NEAR || major - minor <= NEAR {
+                    return None;
+                }
+                ("center", Kind::Torus { major, minor })
+            }
+            _ => return None,
+        };
+        Some(Self {
+            origin: v3(surface.get(at))?,
+            axis: v3(surface.get("axis")).and_then(unit)?,
+            kind,
+        })
+    }
+
+    /// The point of the surface at `p`, the surface's own normal there, and the radius of its
+    /// tightest bend there.
+    fn foot(&self, p: V3) -> Option<(V3, V3, f64)> {
+        let from = sub(p, self.origin);
+        let height = dot(from, self.axis);
+        let level = add(self.origin, scale(self.axis, height));
+        let out = || unit(sub(from, scale(self.axis, height)));
+        Some(match self.kind {
+            Kind::Cylinder { radius } => {
+                let out = out()?;
+                (add(level, scale(out, radius)), out, radius)
+            }
+            Kind::Cone { radius, growth } => {
+                let out = out()?;
+                let wide = radius + growth * height;
+                if wide <= NEAR {
+                    return None;
+                }
+                let normal = unit(sub(out, scale(self.axis, growth)))?;
+                (add(level, scale(out, wide)), normal, wide)
+            }
+            Kind::Sphere { radius } => {
+                let out = unit(from)?;
+                let normal = scale(out, radius.signum());
+                (
+                    add(self.origin, scale(out, radius.abs())),
+                    normal,
+                    radius.abs(),
+                )
+            }
+            Kind::Torus { major, minor } => {
+                let middle = add(self.origin, scale(out()?, major));
+                let out = unit(sub(p, middle))?;
+                let bend = minor.min(major - minor);
+                (add(middle, scale(out, minor)), out, bend)
+            }
+        })
+    }
+}
+
+/// The point `part` of the way along `edge`, and the way the edge runs there.
+fn along(edge: &Edge, part: f64) -> Option<(V3, V3)> {
+    let (start, center, axis, turn) = match edge {
+        Edge::Line { start, end } => {
+            let way = sub(*end, *start);
+            return Some((add(*start, scale(way, part)), unit(way)?));
+        }
+        Edge::Arc {
+            start,
+            center,
+            axis,
+            ..
+        } => (*start, *center, *axis, edge_sweep(edge)),
+        Edge::Circle {
+            start,
+            center,
+            axis,
+            ..
+        } => (*start, *center, *axis, TAU),
+    };
+    let from = sub(start, center);
+    let angle = turn * part;
+    let spoke = add(
+        scale(from, angle.cos()),
+        scale(cross(axis, from), angle.sin()),
+    );
+    Some((add(center, spoke), unit(cross(axis, spoke))?))
+}
+
+/// How far `p` is from `edge`.
+fn gap(p: V3, edge: &Edge) -> f64 {
+    let (center, radius, axis) = match edge {
+        Edge::Line { start, end } => {
+            let way = sub(*end, *start);
+            let part =
+                (dot(sub(p, *start), way) / dot(way, way).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+            return norm(sub(p, add(*start, scale(way, part))));
+        }
+        Edge::Arc {
+            center,
+            radius,
+            axis,
+            ..
+        }
+        | Edge::Circle {
+            center,
+            radius,
+            axis,
+            ..
+        } => (*center, *radius, *axis),
+    };
+    let from = sub(p, center);
+    let off = dot(from, axis);
+    let flat = sub(from, scale(axis, off));
+    if let Edge::Arc { start, end, .. } = edge {
+        let turned = signed_angle(sub(*start, center), flat, axis).rem_euclid(TAU);
+        if turned > edge_sweep(edge) {
+            return norm(sub(p, *start)).min(norm(sub(p, *end)));
+        }
+    }
+    (norm(flat) - radius).hypot(off)
+}
+
+/// A point inside the one face `value` selects, found from the side of an edge the face lies
+/// on. `None` when the state does not say that side or the surface, or no point is clear.
+pub(super) fn beside(feature: &Value, value: &Value, ctx: &Context) -> Result<Option<V3>, String> {
+    let Some(row) = super::super::faces::historical_carrier(ctx, feature, Some(value)) else {
+        return Ok(None);
+    };
+    let (Some(form), Some(uses), Some(reversed)) = (
+        row.get("surface").and_then(Form::read),
+        row.get("coedges").and_then(Value::as_array),
+        row.get("reversed").and_then(Value::as_bool),
+    ) else {
+        return Ok(None);
+    };
+    let Some(state) = value
+        .get("state")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("feature_input_topologies", id))
+    else {
+        return Ok(None);
+    };
+    let state = ctx.whole(state);
+    let Some(id) = value.pointer("/faces/0") else {
+        return Ok(None);
+    };
+    // The same rows, in the same order, as the boundary read for this face.
+    let names: Vec<&str> = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("faces")
+                .and_then(Value::as_array)
+                .is_some_and(|faces| faces.contains(id))
+        })
+        .filter_map(|row| row.get("edge")?.as_str())
+        .collect();
+    let faces = boundaries(feature, value, ctx)?;
+    let [face] = faces.as_slice() else {
+        return Ok(None);
+    };
+    if names.len() != face.edges.len() {
+        return Ok(None);
+    }
+    // An edge off the stated surface means the surface is not the face's.
+    let on_surface = face.edges.iter().all(|edge| {
+        [0.0, 0.25, 0.5, 0.75, 1.0].iter().all(|part| {
+            along(edge, *part).is_some_and(|(p, _)| {
+                // The tip of a cone has no radius to measure from.
+                form.foot(p)
+                    .is_none_or(|(foot, _, _)| norm(sub(foot, p)) <= CLEARANCE)
+            })
+        })
+    });
+    if !on_surface {
+        return Ok(None);
+    }
+    let mut best: Option<(f64, V3)> = None;
+    for (index, (name, edge)) in names.iter().zip(&face.edges).enumerate() {
+        let mut used = uses
+            .iter()
+            .filter(|used| used.get("edge").and_then(Value::as_str) == Some(*name));
+        // A seam runs both ways and has the face on both sides.
+        let (Some(used), None) = (used.next(), used.next()) else {
+            continue;
+        };
+        let Some(backward) = used.get("reversed").and_then(Value::as_bool) else {
+            continue;
+        };
+        let turn = match edge {
+            Edge::Line { .. } => f64::INFINITY,
+            Edge::Arc { radius, .. } | Edge::Circle { radius, .. } => *radius,
+        };
+        for part in [0.5, 0.25, 0.75] {
+            let Some((p, way)) = along(edge, part) else {
+                continue;
+            };
+            let Some((_, normal, bend)) = form.foot(p) else {
+                continue;
+            };
+            let outward = scale(normal, if reversed { -1.0 } else { 1.0 });
+            let way = scale(way, if backward { -1.0 } else { 1.0 });
+            let Some(inward) = unit(cross(outward, way)) else {
+                continue;
+            };
+            let room = face
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, other)| gap(p, other))
+                .fold(f64::INFINITY, f64::min);
+            let step = (room / 2.0).min(bend / 4.0).min(turn / 4.0);
+            let Some((point, _, _)) = form.foot(add(p, scale(inward, step))) else {
+                continue;
+            };
+            let clear = face
+                .edges
+                .iter()
+                .map(|other| gap(point, other))
+                .fold(f64::INFINITY, f64::min);
+            if clear >= step / 2.0
+                && clear > CLEARANCE
+                && point.iter().all(|v| v.is_finite())
+                && best.is_none_or(|(most, _)| clear > most)
+            {
+                best = Some((clear, point));
+            }
+        }
+    }
+    Ok(best.map(|(_, point)| point))
 }

@@ -3925,3 +3925,26 @@ fn the_shapes_around_a_step_are_only_the_whole_ones_right_beside_it() {
         .shapes_around(&feature_id(2))
         .is_err());
 }
+
+#[test]
+fn a_round_face_of_an_input_state_states_the_way_it_runs_its_edges() {
+    let ir = history(|earlier, nothing| {
+        let mut before = earlier.clone();
+        bore_into(&mut before, "earlier");
+        vec![state(1, 1, &before), state(2, 2, nothing)]
+    });
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    let rows = input["face_geometry"].as_array().unwrap();
+    for row in rows {
+        let round = row["surface"]["kind"] == "cylinder";
+        assert_eq!(row.get("coedges").is_some(), round, "{row}");
+        if round {
+            let uses = row["coedges"].as_array().unwrap();
+            assert!(!uses.is_empty());
+            assert!(uses
+                .iter()
+                .all(|used| used["edge"].is_string() && used["reversed"].is_boolean()));
+        }
+    }
+    assert!(rows.iter().any(|row| row["surface"]["kind"] == "cylinder"));
+}

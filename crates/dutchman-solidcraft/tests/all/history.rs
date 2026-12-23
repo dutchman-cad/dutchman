@@ -36485,9 +36485,9 @@ fn transform_faces_require_a_replay_proof() {
         json!({"kind":"translate", "direction":{"x":0.0,"y":0.0,"z":1.0},"distance":2.0}),
     ] {
         let reason = if motion["kind"] == "rotate" {
-            "rotating faces is not supported yet"
+            "its face rotation is not proven: "
         } else {
-            "translating faces along a direction is not supported yet"
+            "its face translation is not proven: "
         };
         let (document, report) = convert(
             &face_move(motion),
@@ -36529,9 +36529,9 @@ fn translated_and_rotated_cube_faces_replay_in_052() {
         json!({"kind":"rotate", "axis_origin":{"x":0.0,"y":0.0,"z":0.0},"axis_dir":{"x":0.0,"y":0.0,"z":1.0},"angle":10.0_f64.to_radians()}),
     ] {
         let refusal = if motion["kind"] == "translate" {
-            "translating faces along a direction is not supported yet"
+            "its face translation is not proven: "
         } else {
-            "rotating faces is not supported yet"
+            "its face rotation is not proven: "
         };
         let expected = if motion["kind"] == "translate" {
             1200.0
