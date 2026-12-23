@@ -146,20 +146,18 @@ fn used_point_is_carried_by_the_primitive_it_places() {
         return;
     }
     let report = convert(&fixture("freecad_0_21_2_F14b.FCStd"));
-    let helper = report
+    // The point comes after the box, which is the Body's Tip, so it is no part of the Body's
+    // saved shape and is left out by name.
+    assert!(report
         .outcome()
         .unwrap()
         .features
         .iter()
-        .find(|f| f.kind == "datum_point")
-        .unwrap();
-    // The design layer states the attached box's resolved frame, so the point is not needed to
-    // place it. The point comes after the box in the body's history, so no later feature uses
-    // it and the helper is reported as unused.
-    assert_eq!(helper.status, FeatureStatus::NotNeeded);
-    assert!(report.losses().iter().any(|loss| loss
-        .detail
-        .contains("helper not converted: nothing uses it")));
+        .all(|f| f.kind != "datum_point"));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("design-history/rolled-back")));
 }
 
 #[test]
