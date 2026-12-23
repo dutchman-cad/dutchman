@@ -130,10 +130,10 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
     })
 }
 
-/// Whether an occurrence's grounding holds it in the component it is in, not in the design.
-/// Fusion grounds the first component of a design this way by default. A joint to the design
-/// would say something else: it would hold a nested part back when its component moves.
-fn grounded_to_parent(occurrence: &str) -> bool {
+/// Whether an occurrence's grounding holds it where it is in the component it is in, as
+/// Fusion's does. [`crate::Assembly::held`] carries that. A joint to the design would say
+/// something else: it would hold a nested part back when its component moves.
+pub(crate) fn grounded_to_parent(occurrence: &str) -> bool {
     occurrence.starts_with("f3d:")
 }
 

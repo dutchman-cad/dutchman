@@ -1,3 +1,4 @@
 ### Assemblies
 
-- Fusion components grounded to the component they are in get no extra joint to the design.
+- A chain of joints with a part the source already holds in place no longer gets a second
+  grounded part.

@@ -887,8 +887,6 @@ transform, and each component as a product definition.
   layout) is left out as before.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
-  Whether Fusion grounds a component to the one it is in isn't carried over: no joint is made
-  for it.
   A joint's rest position isn't carried over. A joint whose limits can't be read is written
   without them. The report says both.
   Each connector frame is in its own part. Offsets apply to the second connector:
