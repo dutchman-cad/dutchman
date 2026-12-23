@@ -1146,8 +1146,9 @@ pub(super) fn edge_flange(
         Some(_) => return Err("its flange height datum is not supported yet".to_owned()),
         None => return Err(format!("{UNSTATED_DATUM}; this is not supported yet")),
     };
-    if definition.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
-        return Err("a flange spanning only part of its edge is not supported yet".to_owned());
+    let setbacks = source_setbacks(definition)?;
+    if setbacks.is_some() && !crate::VersionGate::FlangeSetback.supported(ctx.target_version) {
+        return Err("a flange that stops short of its edge's ends needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned());
     }
     let height = number(definition.pointer("/height/value"))
         .filter(|v| *v > 0.0)
@@ -1193,12 +1194,19 @@ pub(super) fn edge_flange(
     if !outer_height.is_finite() {
         return Err("its flange height is not given".to_owned());
     }
+    let mut short = None;
     let picks: Vec<V3> = match (input, candidate) {
-        (Some((state, selected)), _) => prove_picks(&ctx.whole(state), selected, &base)?
-            .into_iter()
-            .map(|pick| pick.point)
-            .collect(),
+        (Some((state, selected)), _) => {
+            let proven = prove_picks(&ctx.whole(state), selected, &base)?;
+            if let Some(setbacks) = &setbacks {
+                short = Some(stops_short(&proven, &base, setbacks)?);
+            }
+            proven.into_iter().map(|pick| pick.point).collect()
+        }
         (None, index) => {
+            if setbacks.is_some() {
+                return Err("its edge was not read, so the ends its setbacks are measured from are not known".to_owned());
+            }
             let (a, b) = index
                 .filter(|&index| index < 2 * base.perimeter)
                 .and_then(|index| base.edges.get(index))
@@ -1206,6 +1214,9 @@ pub(super) fn edge_flange(
             let mut middle = *a;
             for (middle, end) in middle.iter_mut().zip(b) {
                 *middle = (*middle + end) / 2.0;
+            }
+            if base.at_or_beside(middle, &base.short) {
+                return Err(BESIDE_SHORT.to_owned());
             }
             vec![middle]
         }
@@ -1227,6 +1238,7 @@ pub(super) fn edge_flange(
             angle,
             radius,
             outside: position == "outside",
+            span: short.as_ref().map(|short: &Short| short.span),
         },
     );
     // A height from the inner faces is not the value of the source's parameter any more.
@@ -1240,14 +1252,113 @@ pub(super) fn edge_flange(
                 format!("{height} mm")
             }
         });
-    Ok(json!({
+    let mut flange = json!({
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Flange{id}")),
         "type": "sheet_flange", "suppressed": false,
         "edges": picks, "height": written_height,
         "angle": ctx.bound_parameter(feature, angle).unwrap_or_else(|| format!("{} deg", angle.to_degrees())),
         "radius": ctx.bound_parameter(feature, radius).unwrap_or_else(|| format!("{radius} mm")), "position": position,
-    }))
+    });
+    if let (Some(short), Some(fields)) = (short, flange.as_object_mut()) {
+        for (key, value) in [("start_setback", short.start), ("end_setback", short.end)] {
+            if value > 0.0 {
+                let value = format!("{} mm", super::helpers::clean(value));
+                fields.insert(key.to_owned(), json!(value));
+            }
+        }
+    }
+    Ok(flange)
+}
+
+/// The refusal of a flange near one that stops short of its edge's ends: the relief beside those
+/// ends changes the sheet there.
+const BESIDE_SHORT: &str = "its input edge is beside a flange that stops short of its edge's ends, where the sheet's outline is not proven; this is not supported yet";
+
+/// How far a flange stops short of the two ends of its edge (mm), as the source states it.
+struct Setbacks {
+    /// From the end of the edge at `first_end`.
+    first: f64,
+    /// From the other end.
+    second: f64,
+    first_end: V3,
+}
+
+/// The setbacks of the flange's width, or `None` for a flange over its whole edge.
+fn source_setbacks(definition: &Value) -> Result<Option<Setbacks>, String> {
+    let part = || "a flange spanning only part of its edge is not supported yet".to_owned();
+    match definition.pointer("/width/kind").and_then(Value::as_str) {
+        Some("full_edge") => Ok(None),
+        Some("from_ends") => {
+            let stated = |pointer| {
+                number(definition.pointer(pointer))
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .ok_or_else(part)
+            };
+            let first = stated("/width/first")?;
+            let second = stated("/width/second")?;
+            let first_end = v3(definition.pointer("/width/first_end")).ok_or_else(part)?;
+            Ok((first > 0.0 || second > 0.0).then_some(Setbacks {
+                first,
+                second,
+                first_end,
+            }))
+        }
+        _ => Err(part()),
+    }
+}
+
+/// A flange that stops short of its edge's ends, as SolidCraft states it.
+struct Short {
+    start: f64,
+    end: f64,
+    /// The end points of the stretch of the edge the flange stands on.
+    span: (V3, V3),
+}
+
+/// Puts the source's setbacks on SolidCraft's start and end. SolidCraft's start is the end met
+/// first walking along the edge with the sheet on the left, seen from the side the base sheet
+/// grows to from its sketch face, for edges of both faces.
+fn stops_short(picks: &[Pick], base: &Base, setbacks: &Setbacks) -> Result<Short, String> {
+    let [pick] = picks else {
+        return Err("a partial flange on several edges is not supported yet".to_owned());
+    };
+    if pick.face == 2 {
+        return Err(
+            "a partial flange on the end of another flange is not supported yet".to_owned(),
+        );
+    }
+    if base.at_or_beside(pick.point, &base.flanged) {
+        return Err("a partial flange beside an earlier flange is not supported yet".to_owned());
+    }
+    let walk = cross(base.growth, pick.outward);
+    let (mut start, mut end) = pick.ends;
+    if dot(difference(end, start), walk) < 0.0 {
+        std::mem::swap(&mut start, &mut end);
+    }
+    let along = difference(end, start);
+    let length = dot(along, along).sqrt();
+    let (from_start, from_end) = if near(setbacks.first_end, start) {
+        (setbacks.first, setbacks.second)
+    } else if near(setbacks.first_end, end) {
+        (setbacks.second, setbacks.first)
+    } else {
+        return Err(
+            "the end its setbacks are measured from is not an end of its input edge".to_owned(),
+        );
+    };
+    if from_start + from_end >= length - 1e-6 {
+        return Err("its setbacks leave none of its edge".to_owned());
+    }
+    let unit = scale(along, 1.0 / length);
+    Ok(Short {
+        start: from_start,
+        end: from_end,
+        span: (
+            sum(start, scale(unit, from_start)),
+            sum(end, scale(unit, -from_end)),
+        ),
+    })
 }
 
 /// An input state of only the straight edges whose end points the source stores with the
@@ -1309,6 +1420,8 @@ pub(super) struct FlangeSize {
     radius: f64,
     /// Whether its bend starts at the picked edge instead of ending flush with it.
     outside: bool,
+    /// The stretch of its edge it stands on, where it stops short of an end.
+    span: Option<(V3, V3)>,
 }
 
 /// An edge a flange can grow from: one of a face of the base sheet, or of the free end (tip) of
@@ -1444,6 +1557,9 @@ fn prove_picks(state: &Value, selected: &[Value], base: &Base) -> Result<Vec<Pic
         if ((2 * base.perimeter)..(3 * base.perimeter)).contains(&index) || taken.contains(&index) {
             return Err("its input edges repeat a pick or select a thickness edge".to_owned());
         }
+        if base.at_or_beside(point, &base.short) {
+            return Err(BESIDE_SHORT.to_owned());
+        }
         let direction = difference(b, a);
         let length = dot(direction, direction).sqrt();
         // Where earlier features trimmed the sheet (cuts, corner rounds) the input
@@ -1496,11 +1612,28 @@ struct Base {
     tips: Vec<Tip>,
     /// The sides of the base sheet an earlier edge flange grew from.
     flanged: Vec<usize>,
+    /// The sides of the base sheet with a flange that stops short of an end.
+    short: Vec<usize>,
     /// The outline of an edge flange's base that is not one plain rectangle.
     outline: Option<Outline>,
 }
 
 impl Base {
+    /// Whether the face edge through `point` is one of `sides` or shares a corner with one.
+    fn at_or_beside(&self, point: V3, sides: &[usize]) -> bool {
+        let Some((side, edge)) = self.face_edge(point) else {
+            return false;
+        };
+        sides.iter().any(|&other| {
+            other == side
+                || self.edges.get(other).is_some_and(|&(c, d)| {
+                    // The sketch-face edge of `side`, whichever face `edge` is on.
+                    let (a, b) = self.edges.get(side).copied().unwrap_or((edge.a, edge.b));
+                    [a, b].into_iter().any(|p| near(p, c) || near(p, d))
+                })
+        })
+    }
+
     /// The one edge of the base's two faces through `point`, as an edge to grow a flange from.
     fn face_edge(&self, point: V3) -> Option<(usize, Tip)> {
         let mut found = self
@@ -1639,11 +1772,13 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         modified,
         tips: Vec::new(),
         flanged: Vec::new(),
+        short: Vec::new(),
         outline,
     };
-    let (tips, flanged) = tip_edges(ctx, preceding, &base, attached);
+    let (tips, flanged, short) = tip_edges(ctx, preceding, &base, attached);
     base.tips = tips;
     base.flanged = flanged;
+    base.short = short;
     Ok(base)
 }
 
@@ -1779,9 +1914,10 @@ fn tip_edges(
     preceding: &[Value],
     base: &Base,
     attached: bool,
-) -> (Vec<Tip>, Vec<usize>) {
+) -> (Vec<Tip>, Vec<usize>, Vec<usize>) {
     let mut tips: Vec<Tip> = Vec::new();
     let mut flanged = Vec::new();
+    let mut short = Vec::new();
     let mut wall = 0;
     for flange in preceding
         .iter()
@@ -1802,7 +1938,13 @@ fn tip_edges(
                 if !attached {
                     flanged.push(side);
                 }
-                edge
+                match size.span {
+                    Some((a, b)) => {
+                        short.push(side);
+                        Tip { a, b, ..edge }
+                    }
+                    None => edge,
+                }
             } else if attached {
                 continue;
             } else {
@@ -1845,7 +1987,7 @@ fn tip_edges(
             }
         }
     }
-    (tips, flanged)
+    (tips, flanged, short)
 }
 
 /// A stored `[x, y, z]` point.
@@ -2423,6 +2565,7 @@ pub(super) fn attached_plate(
             angle: std::f64::consts::FRAC_PI_2,
             radius,
             outside: false,
+            span: None,
         },
     );
     Ok(json!({
@@ -3830,6 +3973,104 @@ mod stacked_tests {
             assert!(edge_flange(&feature, &definition, &mut ctx, &features)
                 .unwrap_err()
                 .contains("earlier features changed"));
+        }
+    }
+
+    /// A flange of one step on `edge` of the sheet, `setbacks` in from its two ends, the first
+    /// measured from `first_end`.
+    fn set_back(
+        ctx: &mut Context,
+        features: &[Value],
+        step: usize,
+        setbacks: [f64; 2],
+        first_end: V3,
+    ) -> Result<Value, String> {
+        let definition = json!({"edges": picks(step, 1),
+            "height": {"kind": "distance", "value": 20.0}, "height_datum": "outer_faces",
+            "width": {"kind": "from_ends", "first": setbacks[0], "second": setbacks[1],
+                "first_end": xyz(first_end)},
+            "angle": std::f64::consts::FRAC_PI_2, "bend_radius": 3.0, "bend_position": "inside"});
+        let feature = json!({"id": format!("step{step}")});
+        edge_flange(&feature, &definition, ctx, features)
+    }
+
+    fn stated(flange: &Value) -> [Option<&str>; 2] {
+        ["start_setback", "end_setback"].map(|key| flange.get(key).and_then(Value::as_str))
+    }
+
+    #[test]
+    fn setbacks_go_to_the_end_met_first_with_the_sheet_on_the_left() {
+        // The sheet grows along +z from y >= 0 to y <= 30: seen from +z it lies left of a walk
+        // along +x on the front side, and of a walk along -x on the back side.
+        let below = along(0.0, 0.0);
+        let back = along(30.0, 2.0);
+        for (edge, first_end, expected) in [
+            (FRONT, [0.0, 0.0, 2.0], ["5 mm", "10 mm"]),
+            (FRONT, [40.0, 0.0, 2.0], ["10 mm", "5 mm"]),
+            // The same for an edge of the other face, and for an edge listed backwards.
+            (below, [0.0, 0.0, 0.0], ["5 mm", "10 mm"]),
+            ((FRONT.1, FRONT.0), [0.0, 0.0, 2.0], ["5 mm", "10 mm"]),
+            (back, [0.0, 30.0, 2.0], ["10 mm", "5 mm"]),
+            (back, [40.0, 30.0, 2.0], ["5 mm", "10 mm"]),
+        ] {
+            let model = inputs(&[&[edge]]);
+            let mut ctx = Context::testing(&model);
+            let features = sheet(&mut ctx);
+            let flange = set_back(&mut ctx, &features, 0, [5.0, 10.0], first_end).unwrap();
+            assert_eq!(
+                stated(&flange),
+                expected.map(Some),
+                "{edge:?} {first_end:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_setback_of_zero_is_not_written() {
+        let model = inputs(&[&[FRONT]]);
+        let mut ctx = Context::testing(&model);
+        let features = sheet(&mut ctx);
+        let flange = set_back(&mut ctx, &features, 0, [0.0, 8.0], [0.0, 0.0, 2.0]).unwrap();
+        assert_eq!(stated(&flange), [None, Some("8 mm")]);
+    }
+
+    #[test]
+    fn setbacks_need_a_release_that_has_them() {
+        let model = inputs(&[&[FRONT]]);
+        let mut ctx = Context::testing(&model);
+        let features = sheet(&mut ctx);
+        ctx.target_version = crate::SolidCraftVersion::V0_58_0;
+        let why = set_back(&mut ctx, &features, 0, [5.0, 10.0], [0.0, 0.0, 2.0]).unwrap_err();
+        assert!(why.contains("SolidCraft 0.60.0"), "{why}");
+    }
+
+    #[test]
+    fn a_partial_flange_leaves_a_shorter_end_and_an_unproven_corner() {
+        // The wall stands from x = 5 to x = 30, its outer face on the front side.
+        let wall_end = ([5.0, 0.0, 20.0], [30.0, 0.0, 20.0]);
+        let whole_end = along(0.0, 20.0);
+        let right = ([40.0, 0.0, 2.0], [40.0, 30.0, 2.0]);
+        for (next, refusal) in [
+            (wall_end, None),
+            (along(30.0, 2.0), None),
+            (whole_end, Some("vertices or tangent")),
+            (right, Some("stops short")),
+        ] {
+            let model = inputs(&[&[FRONT], &[next]]);
+            let mut ctx = Context::testing(&model);
+            let mut features = sheet(&mut ctx);
+            let first = set_back(&mut ctx, &features, 0, [5.0, 10.0], [0.0, 0.0, 2.0]).unwrap();
+            features.push(first);
+            let definition = json!({"edges": picks(1, 1),
+                "height": {"kind": "distance", "value": 10.0}, "height_datum": "outer_faces",
+                "width": {"kind": "full_edge"}, "angle": std::f64::consts::FRAC_PI_2,
+                "bend_radius": 3.0, "bend_position": "inside"});
+            let feature = json!({"id": "step1"});
+            let built = edge_flange(&feature, &definition, &mut ctx, &features);
+            match refusal {
+                None => assert!(built.is_ok(), "{next:?}: {built:?}"),
+                Some(reason) => assert!(built.unwrap_err().contains(reason), "{next:?}"),
+            }
         }
     }
 }

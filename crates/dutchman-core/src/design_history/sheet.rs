@@ -14,6 +14,7 @@ const RULE_RELIEF_DROPPED: &str =
     "the bend relief of its sheet-metal rule isn't kept; a bend over a whole edge has no notch";
 const RELIEF_DROPPED: &str =
     "its bend relief isn't kept; a flange over a whole edge has no notch at its ends";
+const PARTIAL_RELIEF: &str = "the reliefs beside the ends where its flange stops short are the ones SolidCraft cuts by its sheet rule; the source's reliefs there are not read";
 const FACTOR_DROPPED: &str = "its neutral factor isn't kept, because it is not a number from 0 to 1; the flat pattern uses SolidCraft's default";
 const ATTACHED_FACTOR_DROPPED: &str =
     "its own neutral factor isn't kept; its bends unfold by the rule of the sheet it is attached to";
@@ -425,7 +426,7 @@ fn rule(
                 }
             }
         }
-        // Every construction that reads a rule bends whole edges or none, so no notch is cut.
+        // A bend over a whole edge has no notch. A partial flange takes this out again.
         if !onshape && bend.get("relief").is_some_and(super::ops::stated) {
             assumed.push(RULE_RELIEF_DROPPED);
         }
@@ -1180,6 +1181,32 @@ fn sheet_edges(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, S
     historical_edges(picks, feature, plan)
 }
 
+/// A width set back from the two ends of one edge. CADIR measures `first` from the first end
+/// point of the edge's witness and `second` from the other.
+fn from_ends(width: &Value, selection: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    let Some([pick]) = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return Err("a partial flange on several edges is not supported yet".into());
+    };
+    let first_end = pick
+        .pointer("/witness/endpoints/0")
+        .filter(|point| super::json::vector(point).is_some())
+        .ok_or("its setbacks are measured from an end that its edge pick does not state")?;
+    let setback = |key: &str| -> Result<f64, String> {
+        binder.number(
+            payload(width)
+                .get(key)
+                .ok_or("its flange setbacks are not given")?,
+        )
+    };
+    Ok(
+        json!({"kind":"from_ends","first":setback("first")?,"second":setback("second")?,"first_end":first_end}),
+    )
+}
+
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
@@ -1254,11 +1281,18 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     if let Some(angle) = data.get("angle") {
         row.insert("angle".into(), json!(binder.angle(angle)?));
     }
+    let mut partial = false;
     if let Some(width) = data.get("width") {
-        if kind(width) != Some("full") {
-            return Err("a flange spanning only part of its edge is not supported yet".into());
+        match kind(width) {
+            Some("full") => {
+                row.insert("width".into(), json!({"kind":"full_edge"}));
+            }
+            Some("from_ends") => {
+                row.insert("width".into(), from_ends(width, selection, binder)?);
+                partial = true;
+            }
+            _ => return Err("a flange spanning only part of its edge is not supported yet".into()),
         }
-        row.insert("width".into(), json!({"kind":"full_edge"}));
     } else if feature.starts_with("onshape:") {
         // cadmpeg types only an Onshape flange its source states is not partial, and states no
         // width for it.
@@ -1307,6 +1341,10 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     }
     let mut row = Value::Object(row);
     assumed.extend(rule(data, feature, &mut row, plan, binder)?);
+    if partial {
+        assumed.retain(|why| *why != RULE_RELIEF_DROPPED);
+        assumed.push(PARTIAL_RELIEF);
+    }
     let mut row = json!({"kind":"sheet_metal_edge_flange","value":row});
     assume(&mut row, &assumed);
     Ok(row)
