@@ -2166,6 +2166,9 @@ fn refuse_blend_stated(
     refuse_stated(operation, &known, named)
 }
 
+const CHAMFER_MEASURE: &str =
+    "its chamfer distances are measured in a way that is not supported yet";
+
 /// Preserve resolved blend groups; never infer historical picks from the final body.
 fn blend(
     kind: &str,
@@ -2247,7 +2250,25 @@ fn blend(
                 }
                 section.get("size").ok_or("its blend size is missing")?
             } else {
-                refuse_blend_stated(kind, set, &["edges", "size", "flip", "reference"], &[])?;
+                refuse_blend_stated(
+                    kind,
+                    set,
+                    &["edges", "size", "flip", "reference", "measure"],
+                    &[],
+                )?;
+                // Distances along the faces are SolidCraft's own. Offset faces cut the same
+                // only on square faces, which the writer must prove on the rebuilt body.
+                if let Some(measure) = set.get("measure") {
+                    match super::json::kind(measure) {
+                        Some("along_faces") => {}
+                        Some("offset_faces") => {
+                            if let Some(map) = row.as_object_mut() {
+                                map.insert("measure".to_owned(), json!("offset_faces"));
+                            }
+                        }
+                        _ => return Err(CHAMFER_MEASURE.to_owned()),
+                    }
+                }
                 if set.get("reference").is_some() {
                     return Err("its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face".into());
                 }
@@ -2323,10 +2344,20 @@ fn blend(
         .ok_or("its edge groups are missing or exceed the blend limit")?;
     let mut rows = Vec::new();
     for group in groups {
+        let mut known = vec!["edges", "radius", "spec", "tangency_weight"];
+        if kind == "chamfer" {
+            known.push("measure");
+            if group
+                .get("measure")
+                .is_some_and(|measure| measure != "offset_faces")
+            {
+                return Err(CHAMFER_MEASURE.to_owned());
+            }
+        }
         refuse_blend_stated(
             kind,
             group,
-            &["edges", "radius", "spec", "tangency_weight"],
+            &known,
             &[("setbacks", "vertex setbacks, which are not supported yet")],
         )?;
         let edges = group.get("edges").ok_or("its input edges are not given")?;
@@ -3068,6 +3099,43 @@ mod blend_tests {
                 "{refusal}"
             );
         }
+    }
+
+    #[test]
+    fn chamfer_measures_keep_the_distances_and_mark_offset_faces() {
+        let sizes = [
+            (
+                json!({"kind":"distance","value":{"kind":"literal","value":0.4}}),
+                json!({"kind":"distance","distance":0.4}),
+            ),
+            (
+                json!({"kind":"distances","value":{
+                    "first":{"kind":"literal","value":0.4},
+                    "second":{"kind":"literal","value":0.8}}}),
+                json!({"kind":"two_distances","first":0.4,"second":0.8}),
+            ),
+        ];
+        let binder = Binder::new(&Value::Null);
+        for (size, spec) in sizes {
+            for (measure, marked) in [("offset_faces", true), ("along_faces", false)] {
+                let operation = json!({"sets":[{
+                    "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+                    "size":size,"measure":{"kind":measure}}]});
+                let (row, _) = blend("chamfer", &operation, "f", &[], false, &binder).unwrap();
+                let group = &row["value"]["groups"][0];
+                assert_eq!(group["spec"], spec);
+                assert_eq!(
+                    group.get("measure"),
+                    marked.then(|| json!("offset_faces")).as_ref()
+                );
+            }
+        }
+        let other = json!({"sets":[{
+            "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+            "size":{"kind":"distance","value":{"kind":"literal","value":0.4}},
+            "measure":{"kind":"native","value":"APEX_RANGE"}}]});
+        let error = blend("chamfer", &other, "f", &[], false, &binder).unwrap_err();
+        assert_eq!(error, CHAMFER_MEASURE);
     }
 
     #[test]
