@@ -3154,7 +3154,7 @@ fn steps_on_faces_stated_by_their_planes() -> Model {
     let picked = |origin: [f64; 3], normal: [f64; 3], u_axis: [f64; 3]| {
         let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
         json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
-            "target": {"kind": "native"},
+            "target": {"kind": "native", "value": {}},
             "witness": {"curves": [], "surface": {"kind": "plane", "origin": xyz(origin),
                 "normal": xyz(normal), "u_axis": xyz(u_axis)}}}]}})
     };
