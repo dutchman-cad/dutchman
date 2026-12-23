@@ -21,7 +21,7 @@
           "title": "Colocar em pé (Y para cima → Z para cima)"
         }
       ],
-      "description": "Automático coloca um design em pé somente quando a origem indica que o eixo Y aponta para cima, e mantém os eixos do arquivo quando é o eixo Z ou nada é indicado. Como no arquivo nunca gira. Colocar em pé sempre muda de Y para cima para Z para cima."
+      "description": "Automático coloca um design em pé somente quando a origem indica que o eixo Y aponta para cima, e mantém os eixos do arquivo quando o eixo Z aponta para cima ou nada é indicado. Como no arquivo nunca gira. Colocar em pé sempre muda de Y para cima para Z para cima."
     },
     "include_hidden_bodies": {
       "title": "Incluir corpos ocultos",

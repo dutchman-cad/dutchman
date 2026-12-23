@@ -21,7 +21,7 @@
           "title": "Enderezar (eje Y a eje Z)"
         }
       ],
-      "description": "Automático endereza un diseño solo cuando su origen indica que el eje Y apunta hacia arriba, y conserva los ejes del archivo cuando es el eje Z o no se indica nada. Como en el archivo nunca gira. Enderezar siempre cambia de eje Y a eje Z hacia arriba."
+      "description": "Automático endereza un diseño solo cuando su origen indica que el eje Y apunta hacia arriba, y conserva los ejes del archivo cuando el eje Z apunta hacia arriba o no se indica nada. Como en el archivo nunca gira. Enderezar siempre cambia de eje Y a eje Z hacia arriba."
     },
     "include_hidden_bodies": {
       "title": "Incluir cuerpos ocultos",

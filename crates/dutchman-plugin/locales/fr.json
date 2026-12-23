@@ -1,5 +1,5 @@
 {
-  "description": "Ouvrez des fichiers Fusion, Inventor, SolidWorks, Solid Edge et FreeCAD, ainsi que des conceptions exportées d'Onshape avec l'application Dutchman ou CAD Lifeboat, via Fichier > Ouvrir. En cours de développement, fourni tel quel : gardez une copie de vos conceptions.",
+  "description": "Ouvrez des fichiers Fusion, Inventor, SolidWorks, Solid Edge et FreeCAD, ainsi que des conceptions exportées d'Onshape avec l'application Dutchman ou CAD Lifeboat, via Fichier > Ouvrir. En cours de développement, fourni tel quel : gardez une copie de vos conceptions.",
   "fields": {
     "editable_history": {
       "title": "Conserver l'historique modifiable",
@@ -29,7 +29,7 @@
     },
     "parts_folder": {
       "title": "Dossier des pièces",
-      "description": "Facultatif. Pour un assemblage dont les pièces ne sont pas à côté de lui, comme un dossier d'export Fusion : choisissez le dossier qui les contient. Dutchman lit ce dossier pour ce fichier seulement et n'y écrit jamais. Laissez vide pour lire le dossier qui contient le fichier."
+      "description": "Facultatif. Pour un assemblage dont les pièces ne sont pas à côté de lui, comme un dossier d'export Fusion : choisissez le dossier qui les contient. Dutchman lit ce dossier pour ce fichier seulement et n'y écrit jamais. Laissez vide pour lire le dossier qui contient le fichier."
     }
   }
 }
