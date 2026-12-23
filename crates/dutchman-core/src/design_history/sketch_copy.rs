@@ -95,6 +95,22 @@ fn references(text: &str) -> Vec<Reference<'_>> {
     out
 }
 
+/// Whether an expression of `ir` names a constraint by its position, which takes the native
+/// records to resolve.
+pub(super) fn names_positions(ir: &CadIr) -> bool {
+    ir.design.parameters.iter().any(|parameter| {
+        let ParameterDefinition::Expression(Expression::Source { tokens, .. }) =
+            &parameter.definition
+        else {
+            return false;
+        };
+        tokens.iter().any(|token| {
+            matches!(token, ExpressionToken::Text(text)
+                if references(text).iter().any(|reference| reference.index.is_some()))
+        })
+    })
+}
+
 /// The dimensions of a FreeCAD document's sketches, by where FreeCAD's paths find them.
 struct Constraints<'a> {
     /// The object whose constraint list holds each parameter, by the parameter's identity.

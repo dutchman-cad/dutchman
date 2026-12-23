@@ -12,7 +12,7 @@ use cadmpeg_ir::native::{NativeNamespace, NativeRecord};
 use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
-use super::external_geometry;
+use super::{external_geometry, sketch_copy};
 
 const DOCUMENT: &str = "fcstd";
 const SLICE: &str = "fcstdslice";
@@ -50,15 +50,19 @@ pub(crate) fn keep(slice: &mut CadIr, source: &CadIr) {
         .filter(|map| field(map, "property").is_some_and(|id| ids.contains(&id)))
         .cloned()
         .collect();
-    // The constraint lists the slice's dimensions are stored in, and whose they are.
+    // The constraint lists the slice's dimensions are stored in, and whose they are, where one
+    // of its sketches is a copy that names another's by position.
+    let copied = sketch_copy::names_positions(slice);
     let stored: BTreeSet<&str> = slice
         .design
         .parameters
         .iter()
+        .filter(|_| copied)
         .filter_map(|parameter| parameter.native_ref.as_ref())
         .map(|property| property.as_str())
         .collect();
     let lists: Vec<NativeRecord> = arena("properties")
+        .take(if stored.is_empty() { 0 } else { usize::MAX })
         .filter(|property| {
             stored.contains(property.id())
                 && field(property, "name").as_deref() == Some("Constraints")

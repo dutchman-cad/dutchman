@@ -168,7 +168,7 @@ expressions and signed-distance bindings remain editable.
 ## Sketches made with carbon copy
 
 FreeCAD stores a carbon copy as ordinary lines and constraints in the new sketch. The copy
-converts like any other sketch: on its own plane (parallel, rotated, or on a face), with
+converts like any other sketch: on its own plane (parallel or rotated), with
 construction lines kept as construction lines, and with lines added to the copy closing the
 profile. The only link FreeCAD keeps to the original sketch is an expression on each copied
 dimension, such as `Sketch.Constraints.Width` for a named one and `Sketch.Constraints[10]` for

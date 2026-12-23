@@ -134,6 +134,34 @@ fn volume(cli: &Path, design: &[u8]) -> f64 {
     bodies[0]["volume_mm3"].as_f64().unwrap()
 }
 
+/// The least x of the sketch `name`'s points, the origin aside, after SolidCraft sets `parameter`
+/// and rebuilds `design`.
+fn left_edge(cli: &Path, design: &[u8], parameter: &str, name: &str) -> f64 {
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("in.sc"), dir.path().join("out.sc"));
+    std::fs::write(&input, design).unwrap();
+    let status = std::process::Command::new(cli)
+        .arg("run")
+        .arg("--in")
+        .arg(&input)
+        .arg("--save")
+        .arg(&output)
+        .args(["--quiet", "--param", parameter])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(output).unwrap())).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    sketch(&document, name)["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|point| point["id"] != "origin")
+        .map(|point| point["pos"][0].as_f64().unwrap())
+        .fold(f64::INFINITY, f64::min)
+}
+
 fn with_parameter(design: &[u8], name: &str, expr: &str) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(Cursor::new(design)).unwrap();
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -177,6 +205,11 @@ fn solidcraft_rebuilds_the_copies_at_freecads_volume_and_follows_their_source() 
             );
         };
         close(volume(&cli, &design), expected);
+        // An unnamed dimension of the source, 8 mm from the origin to its corner, moves the
+        // copy with it.
+        let offset = driver(sketch(&document, "Boss"), "distance_x", 8.0);
+        let moved = left_edge(&cli, &design, &format!("{offset}=12 mm"), "BossCopy");
+        assert!((moved - 12.0).abs() < 1e-4, "{name}: {moved}");
         if name != "construction" {
             // The source sketch 4 mm wider: so are the copy and the 12 x 5 mm pad it makes.
             let width = driver(sketch(&document, "Boss"), "distance_x", 20.0);

@@ -190,6 +190,28 @@ fn a_copy_in_a_part_of_an_assembly_follows_its_source() {
 }
 
 #[test]
+fn a_part_with_no_copied_sketch_keeps_no_constraint_records() {
+    fn kept(model: &Model) -> bool {
+        if let Some(assembly) = &model.assembly {
+            return assembly.parts.iter().any(kept);
+        }
+        model
+            .ir
+            .native
+            .namespace("fcstdslice")
+            .is_some_and(|native| native.arenas().get("objects").is_some())
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/freecad-external-geometry/placed.FCStd");
+    let (model, _) = read(&std::fs::read(path).unwrap());
+    assert!(model.assembly.is_some());
+    assert!(!kept(&model));
+    // The assembly of copies does keep them.
+    let (model, _) = read(&fixture("placed"));
+    assert!(kept(&model));
+}
+
+#[test]
 fn the_json_view_links_copied_dimensions_too() {
     let (model, _) = read(&fixture("parallel"));
     let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
