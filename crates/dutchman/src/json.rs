@@ -1015,6 +1015,10 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                         .map(|area| area.mm2()),
                     "bodies": part.bodies,
                     "bodies_missing": part.bodies_missing,
+                    "missing_bodies": part.missing_bodies.iter().map(|body| json!({
+                        "name": body.name,
+                        "reason": body.reason.map(|reason| reason.id()),
+                    })).collect::<Vec<_>>(),
                     "checked": !part.unchecked,
                     "volume_differences": part.volumes.iter().map(|volume| json!({
                         "body": volume.body,
