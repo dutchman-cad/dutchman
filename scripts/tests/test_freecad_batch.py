@@ -1,0 +1,288 @@
+"""Tests for scripts/freecad-batch.py, with a stand-in for FreeCAD."""
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'freecad-batch.py'
+spec = importlib.util.spec_from_file_location('freecad_batch', SCRIPT)
+batch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(batch)
+
+# Runs the driver as FreeCADCmd would, with a `FreeCAD` module that is only a name.
+FAKE_FREECAD = f'''#!{sys.executable}
+import runpy, sys, types
+app = sys.modules['FreeCAD'] = types.ModuleType('FreeCAD')
+app.newDocument = lambda name: types.SimpleNamespace(Objects=[], recompute=lambda: None)
+runpy.run_path(sys.argv[-1], run_name='driver')
+'''
+
+# The parts of a generated macro that the batch looks at, over a small document of its own.
+PRELUDE = '''import json, time
+
+class Box:
+    XMin = YMin = ZMin = 0.0
+    XMax, YMax, ZMax = 1.0, 2.0, 3.0
+
+class Solid:
+    Volume = 6.0
+    CenterOfMass = [0.5, 1.0, 1.5]
+    def optimalBoundingBox(self, triangles, tolerance):
+        return Box()
+
+class Shape:
+    Solids, Faces, Area = [Solid()], [0] * 6, 22.0
+    def copy(self):
+        return self
+    def isNull(self):
+        return False
+    def isValid(self):
+        return True
+
+class Obj:
+    def __init__(self, document, name, kind='PartDesign::Feature'):
+        self.Document, self.Name, self.TypeId = document, name, kind
+        self.State, self.Shape, self.Visibility = [], Shape(), True
+    def getParentGeoFeatureGroup(self):
+        return None
+
+class Document:
+    def __init__(self):
+        self.Objects = []
+    def add(self, name, kind='PartDesign::Feature'):
+        self.Objects.append(Obj(self, name, kind))
+        return self.Objects[-1]
+    def getObject(self, name):
+        return next((o for o in self.Objects if o.Name == name), None)
+    def recompute(self):
+        pass
+
+doc = Document()
+dutchman_parts = []
+
+def rebuild(row, body, objects, names, tip):
+    obj = doc.add('Feature%d' % row['id'])
+    if row.get('break') == 'raise':
+        raise RuntimeError('Feature failed: ' + row['name'])
+    if row.get('break') == 'hang':
+        time.sleep(60)
+    if row.get('break') == 'invalid':
+        obj.State = ['Invalid']
+    objects[row['id']] = obj
+    return obj
+
+body = doc.add('Body', 'PartDesign::Body')
+original = doc.add('OriginalBody', 'PartDesign::Body')
+original.Visibility = False
+selected, fallback = body, None
+'''
+
+
+def call(row):
+    text = json.dumps(json.dumps(row))
+    return f'tip = rebuild(json.loads({text}), body, objects, names, tip)\n'
+
+
+def macro(*rows):
+    """A macro in the generated form: the steps in a `try`, and the STEP when one raises."""
+    steps = ''.join('    ' + call(row) for row in rows)
+    return (PRELUDE + 'try:\n    objects, names, tip = {}, {}, None\n' + steps
+            + 'except Exception as error:\n    fallback = str(error)\n'
+            + '    body.Visibility, original.Visibility, selected = False, True, original\n'
+            + 'dutchman_parts.append(("Part", original, selected, fallback))\n')
+
+
+def row(identity, name, kind='extrude', **more):
+    return {'id': identity, 'name': name, 'type': kind, **more}
+
+
+@unittest.skipIf(os.name == 'nt', 'the stand-in is a script with a first line naming Python')
+class BatchTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.folder = self.root / 'scripts'
+        self.folder.mkdir()
+        self.results = self.folder / batch.RESULTS
+        self.freecad = self.root / 'FreeCADCmd'
+        self.freecad.write_text(FAKE_FREECAD)
+        self.freecad.chmod(0o755)
+
+    def add(self, design, text):
+        home = self.folder / f'{design}.sc'
+        home.mkdir()
+        path = home / f'{design}.FCMacro'
+        path.write_text(text)
+        return path
+
+    def run_main(self, *more):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code = batch.main([str(self.folder), '--freecad', str(self.freecad), *more])
+        return code, output.getvalue()
+
+    def result(self, name):
+        return json.loads((self.results / f'{name}.result.json').read_text())
+
+    def test_every_step_rebuilt_gives_a_result_the_table_accepts(self):
+        path = self.add('good', macro(row(1, 'Base', 'sketch'), row(2, 'Block', sketch=1)))
+        before = path.read_bytes()
+        code, output = self.run_main()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(path.read_bytes(), before)
+        result = self.result('good')
+        self.assertEqual(result['script_sha256'], hashlib.sha256(before).hexdigest())
+        self.assertEqual([(s['id'], s['name'], s['outcome']) for s in result['steps']],
+                         [(1, 'Base', 'rebuilt'), (2, 'Block', 'rebuilt')])
+        self.assertFalse(result['finished_shape'])
+        self.assertEqual(
+            [result[key] for key in batch.MEASURES],
+            [6.0, 22.0, [[0, 0, 0], [1, 2, 3]], [0.5, 1.0, 1.5], 1, 6])
+        records = [{'id': str(i), 'name': n, 'outcome': 'written', 'reason': ''}
+                   for i, n in ((1, 'Base'), (2, 'Block'))]
+        note = batch.coverage.apply_result(
+            records, result, result, batch.coverage.script_identity(path), 'freecad', True)
+        self.assertEqual(note, '')
+        self.assertEqual([r['outcome'] for r in records], ['matched', 'matched'])
+        self.assertIn('| good | ran |', (self.results / batch.SUMMARY).read_text())
+
+    def test_the_step_stands_in_when_a_step_raises(self):
+        self.add('stops', macro(row(1, 'One'), row(2, 'Two', **{'break': 'raise'}),
+                                row(3, 'Three')))
+        self.assertEqual(self.run_main()[0], 1)
+        result = self.result('stops')
+        self.assertEqual([s['outcome'] for s in result['steps']],
+                         ['rebuilt', 'failed', 'not_run'])
+        self.assertIn('Feature failed: Two', result['steps'][1]['reason'])
+        self.assertTrue(result['finished_shape'])
+
+    def test_an_object_the_document_marks_invalid_does_not_count(self):
+        self.add('invalid', macro(row(1, 'One', **{'break': 'invalid'})))
+        self.run_main()
+        step = self.result('invalid')['steps'][0]
+        self.assertEqual(step['outcome'], 'failed')
+        self.assertIn('invalid', step['reason'])
+
+    def test_a_macro_that_raises_keeps_every_step_and_has_no_measurement(self):
+        text = PRELUDE + 'objects, names, tip = {}, {}, None\n' \
+            + call(row(1, 'One', **{'break': 'raise'})) + call(row(2, 'Two'))
+        self.add('raises', text)
+        self.run_main()
+        result = self.result('raises')
+        self.assertEqual([s['outcome'] for s in result['steps']], ['failed', 'not_run'])
+        self.assertIn('RuntimeError', result['error'])
+        self.assertIsNone(result['volume_mm3'])
+
+    def test_an_added_sketch_is_counted_with_its_step(self):
+        sketch = row(9, 'Block sketch', 'sketch')
+        self.add('box', macro(sketch, row(1, 'Block', sketch=9)))
+        self.add('badbox', macro(dict(sketch, **{'break': 'invalid'}), row(1, 'Block', sketch=9)))
+        self.run_main()
+        self.assertEqual(self.result('box')['steps'],
+                         [{'id': 1, 'name': 'Block', 'outcome': 'rebuilt', 'reason': None}])
+        step = self.result('badbox')['steps']
+        self.assertEqual([(s['id'], s['outcome']) for s in step], [(1, 'failed')])
+        self.assertTrue(step[0]['reason'].startswith('its sketch: '))
+        # A sketch the design itself holds has a lower id, whatever its name.
+        self.assertFalse(batch.added_sketch(row(1, 'Block sketch', 'sketch'),
+                                            row(2, 'Block', sketch=1)))
+
+    def test_the_time_limit_is_recorded_and_the_run_goes_on(self):
+        self.add('hangs', macro(row(1, 'One', **{'break': 'hang'})))
+        self.add('later', macro(row(1, 'One')))
+        started = time.monotonic()
+        self.results.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()):
+            rows, _ = batch.run_batch(batch.find_freecad(str(self.freecad)), self.folder,
+                                      self.results, timeout=3)
+        self.assertLess(time.monotonic() - started, 40)
+        self.assertEqual([r[:2] for r in rows], [('hangs', 'did not finish'), ('later', 'ran')])
+        step = self.result('hangs')['steps'][0]
+        self.assertEqual(step['outcome'], 'not_run')
+        self.assertTrue(step['reason'].startswith('cannot tell: '))
+
+    def test_a_second_run_skips_what_is_done_and_runs_a_changed_macro(self):
+        path = self.add('good', macro(row(1, 'One')))
+        self.run_main()
+        first = (self.results / 'good.result.json').stat().st_mtime_ns
+        code, output = self.run_main()
+        self.assertEqual(code, 0, output)
+        self.assertIn('ran (earlier run)', output)
+        self.assertEqual((self.results / 'good.result.json').stat().st_mtime_ns, first)
+        path.write_text(macro(row(1, 'Other')))
+        self.assertNotIn('earlier run', self.run_main()[1])
+        self.assertEqual(self.result('good')['steps'][0]['name'], 'Other')
+
+    def test_several_at_once_and_a_stop_file_from_an_earlier_run(self):
+        for name in 'abc':
+            self.add(name, macro(row(1, 'One')))
+        (self.folder / batch.STOP).write_text('')
+        code, output = self.run_main('--jobs', '3')
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(list(self.results.glob('*.result.json'))), 3)
+
+    def test_nothing_is_written_when_freecad_cannot_run(self):
+        self.add('good', macro(row(1, 'One')))
+        self.freecad.write_text('#!/bin/sh\nexit 3\n')
+        code, output = self.run_main()
+        self.assertEqual(code, 2, output)
+        self.assertEqual(list(self.results.glob('*.json')), [])
+
+    @unittest.skipUnless(hasattr(signal, 'SIGINT') and os.name != 'nt', 'needs SIGINT')
+    def test_an_interrupted_macro_leaves_no_result_and_runs_the_next_time(self):
+        self.add('hangs', macro(row(1, 'One', **{'break': 'hang'})))
+        run = subprocess.Popen([sys.executable, str(SCRIPT), str(self.folder), '--freecad',
+                                str(self.freecad)], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+        self.addCleanup(run.kill)
+        # The second work folder is the macro's; the first one only tries FreeCAD.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not any(
+                b'break' in path.read_bytes() for path in self.results.glob('run-*/macro.py')):
+            time.sleep(0.05)
+        run.send_signal(signal.SIGINT)
+        self.assertEqual(run.wait(timeout=30), 130)
+        self.assertEqual(list(self.results.rglob('*.json')), [])
+
+    def test_more_than_four_jobs_are_refused(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            batch.main([str(self.folder), '--jobs', '5'])
+
+
+class FindTest(unittest.TestCase):
+    def test_the_flatpak_form_shares_the_work_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'flatpak'
+            program.write_text('')
+            program.chmod(0o755)
+            found = batch.find_freecad(
+                'flatpak run --command=FreeCADCmd org.freecad.FreeCAD', {'PATH': folder})
+        if os.name == 'nt':
+            self.skipTest('no Flatpak on Windows')
+        command = batch.process_of(found, Path('/work'), Path('/work/driver.py'))
+        self.assertEqual(command[1:], [
+            'run', '--command=FreeCADCmd', '--die-with-parent', f'--filesystem={Path("/work")}',
+            'org.freecad.FreeCAD', str(Path('/work/driver.py'))])
+
+    def test_designs_with_one_stem_are_named_by_their_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            for design in ('a.sc', 'a.f3d'):
+                (root / design).mkdir()
+                (root / design / 'a.FCMacro').write_text('')
+            names = [name for name, _ in batch.find_macros(root, root / batch.RESULTS)]
+        self.assertEqual(names, ['a.f3d', 'a.sc'])
+
+
+if __name__ == '__main__':
+    unittest.main()

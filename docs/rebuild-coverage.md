@@ -88,10 +88,48 @@ The Targets table counts designs and steps. The Step kinds and Variants tables s
 "What did not come back" lists each step or design that was refused, failed, stopped, differs,
 or was not reported, with the reason.
 
+## Run the FreeCAD macros
+
+`scripts/freecad-batch.py` runs each macro in its own FreeCAD, without its window, and writes a
+result file for it. Measure once to write the macros, run them, and measure again with the
+results:
+
+```sh
+python3 scripts/freecad-batch.py coverage/scripts/freecad --out freecad-results
+python3 scripts/rebuild-coverage.py --dutchman path/to/dutchman --designs designs --out coverage \
+    --results freecad-results
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--out DIR` | Where the result files and `summary.md` go. Default: `freecad-results` inside the folder of macros. |
+| `--freecad PATH` | FreeCAD's command line program. The default is `FREECAD_CMD`, then `FreeCADCmd` on `PATH`, the macOS application, and the Flatpak. `FREECAD_CMD` and this option also take `flatpak run --command=FreeCADCmd org.freecad.FreeCAD`. |
+| `--jobs N` | FreeCAD processes at once, 1 to 4. Default: 1. |
+| `--timeout SECONDS` | Limit for each macro. Everything it started is ended at the limit. Default: 300. |
+
+A macro runs unchanged, so `script_sha256` names exactly the file that ran. FreeCAD is tried once
+first; when it cannot run a macro at all, nothing is written.
+
+A step is `rebuilt` only when two things hold. The macro's own function for it finished, and the
+finished document still holds its object in working order: FreeCAD does not mark it as failed, and
+its shape is valid (sketches need no shape).
+A macro cannot be followed when FreeCAD crashes or runs out of time. The reason then starts with
+"cannot tell", and no step counts. `finished_shape` is `true` when the document shows the
+embedded STEP instead of the rebuilt body. The measurements are read from the shapes the finished
+document shows.
+
+For a box, a cylinder, or a hole placed by position, the macro adds a sketch that the design does
+not have. It is not listed; when it fails, the step it was made for fails.
+
+To go on after a stopped run, start it again: a macro whose result file is there is skipped, and
+one that changed runs again. A result that records a crash or a time limit also counts as there,
+so delete the file to try that macro again. Ctrl-C ends the running FreeCAD processes, and a file
+named `stop` in the folder of macros ends the run before the next macro.
+
 ## Results from real runs
 
-The Fusion script and the SolidWorks macro are to write a result file. Put the files in the
-`--results` folder:
+The Fusion script and the SolidWorks macro are to write a result file. For FreeCAD macros,
+`scripts/freecad-batch.py` writes them (below). Put the files in the `--results` folder:
 
 ```json
 {
@@ -110,8 +148,10 @@ The Fusion script and the SolidWorks macro are to write a result file. Put the f
 }
 ```
 
-All of these fields are required. `notes` (a list of text), `kept_as_numbers`, and
-`dropped_constraints` (counts) are optional and are not read here.
+All of these fields are required. A run that could not measure the shape, such as one that
+crashed, gives `null` for the measurements. `notes` (a list of text), `error` (why a run did not
+finish), `kept_as_numbers`, and `dropped_constraints` (counts) are optional and are not read
+here.
 
 - `target` is `freecad`, `fusion`, or `solidworks`.
 - `design` is the design's file name without its extension, or its path relative to the designs
