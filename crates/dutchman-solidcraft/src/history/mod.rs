@@ -58,6 +58,7 @@ pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use dutchman_core::design_history::omitted::OmittedBodies;
 use dutchman_core::{FeatureOutcome, FeatureStatus, Model, Report, Severity};
 use serde_json::{json, Value};
 
@@ -308,7 +309,10 @@ fn captured_state(
     ) {
         return None;
     }
-    ctx.states()?.resolved_state(evaluation)
+    let state = ctx.states()?.resolved_state(evaluation)?;
+    // Every reader counts the bodies of the capture.
+    let omitted = OmittedBodies::of(&ctx.source?.ir);
+    (!omitted.hides(evaluation.scope.as_str(), state.records())).then_some(state)
 }
 
 /// Measure a complete single polyhedral body from the captured output, rather
@@ -663,8 +667,9 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
     }
     // A complete captured single-body checkpoint has no legacy center string.
     // Its one body supplies the identity corresponding to the one proven center.
+    let omits = OmittedBodies::of(&source.ir).hides(evaluation.scope.as_str(), &records);
     let captured_entry = match (records.bodies.as_slice(), centers.len()) {
-        ([body], 1) => Some(format!("{}:", body.id.as_str())),
+        ([body], 1) if !omits => Some(format!("{}:", body.id.as_str())),
         _ => None,
     };
     let Some(entries) = feature
@@ -4836,6 +4841,10 @@ fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         ) else {
             continue;
         };
+        // An input that leaves bodies out doesn't say the cut had only this one to change.
+        if OmittedBodies::of(ir).hides(scope.definition.as_str(), input.records()) {
+            continue;
+        }
         let (Ok(input), Ok(output)) = (
             serde_json::to_value(input.records()),
             serde_json::to_value(output.records()),
@@ -5103,6 +5112,9 @@ fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         let Ok(state) = resolver.resolve(&evaluation.id, &limits) else {
             continue;
         };
+        if OmittedBodies::of(ir).hides(evaluation.scope.as_str(), state.records()) {
+            continue;
+        }
         if let [body] = state.records().bodies.as_slice() {
             if feature
                 .get("outputs")

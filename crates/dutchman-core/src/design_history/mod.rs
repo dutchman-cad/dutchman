@@ -45,6 +45,7 @@ mod hole;
 mod imported;
 mod json;
 mod loft;
+pub mod omitted;
 mod ops;
 mod parameters;
 mod pattern;

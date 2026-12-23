@@ -121,6 +121,9 @@ An output missing from current geometry can bind to its exact producer's unique
 historical body. A component with no current bodies retains its last proved
 historical output, including its own bodies when it also holds child components.
 Ambiguous history states are left unresolved.
+Where the reader states that the stored states leave out the bodies of part of
+the history, such a state proves no body absent and none the only one. A body or
+face it does hold is still used.
 
 A mirror of one body names its single new output for later combines.
 A generated selection can resolve through its earlier producer when that

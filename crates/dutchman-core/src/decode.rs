@@ -1110,6 +1110,7 @@ fn decode_native(
         }
     })?;
     let (mut ir, decode_report, fidelity) = decoded.into_parts();
+    crate::design_history::omitted::record(&mut ir, &decode_report.losses);
     if let Some(planning) = planning {
         planning.check_features(ir.design.features.len())?;
     }
@@ -2313,6 +2314,20 @@ fn stored_state(
         .ok()
 }
 
+fn omits_bodies(
+    ir: &cadmpeg_ir::CadIr,
+    configuration: &cadmpeg_ir::design::ids::ConfigurationId,
+    state: &cadmpeg_ir::design::edit::state_view::ResolvedState,
+) -> bool {
+    let omitted = crate::design_history::omitted::OmittedBodies::of(ir);
+    ir.design.evaluations.iter().any(|evaluation| {
+        evaluation.configuration.as_ref() == Some(configuration)
+            && evaluation.content.is_some()
+            && matches!(evaluation.of, cadmpeg_ir::design::refs::Evaluated::State(_))
+            && omitted.hides(evaluation.scope.as_str(), state.records())
+    })
+}
+
 /// The configurations of the part by name, each with the document as that configuration holds
 /// it. The current geometry is the active configuration's state, so that one is the document
 /// itself; another configuration's bodies are the state the design stores for it. A name that
@@ -2342,8 +2357,9 @@ pub(crate) fn retain_configuration_geometry(
             None
         } else {
             match stored_state(ir, &configuration.id) {
-                Some(state) => Some(state),
-                None => continue,
+                // A state that leaves bodies out is not the configuration's membership.
+                Some(state) if !omits_bodies(ir, &configuration.id, &state) => Some(state),
+                _ => continue,
             }
         };
         let snapshot = base.get_or_insert_with(|| {

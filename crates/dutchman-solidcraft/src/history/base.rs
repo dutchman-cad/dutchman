@@ -427,7 +427,7 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     // Ambiguous history bodies cannot establish which result belongs here.
     if feature.get("id").and_then(Value::as_str).is_some_and(|id| {
         ctx.states()
-            .is_some_and(|states| !states.made_by(id).is_empty())
+            .is_some_and(|states| states.omits_bodies(id) || !states.made_by(id).is_empty())
     }) || feature.get("ordinal").and_then(Value::as_u64).is_none()
     {
         return Err("its unchanged result body is not available".to_owned());

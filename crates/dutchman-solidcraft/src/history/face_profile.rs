@@ -1424,6 +1424,10 @@ pub(super) fn axial_cylinder_end(
         .and_then(|s| s.records(capture.id.as_str()))
         .ok_or_else(|| format!("{why}: stored result topology is missing"))?;
     if records.bodies.len() != 1
+        || ctx.source.is_some_and(|source| {
+            dutchman_core::design_history::omitted::OmittedBodies::of(&source.ir)
+                .hides(capture.scope.as_str(), &records)
+        })
         || records.faces.len() > 10_000
         || records.surfaces.len() > 10_000
         || records.edges.len() > 10_000

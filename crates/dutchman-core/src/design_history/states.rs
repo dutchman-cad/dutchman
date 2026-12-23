@@ -26,6 +26,12 @@ use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+use super::omitted::OmittedBodies;
+
+/// Stands in an input topology's body list for the bodies its state leaves out, so that no rule
+/// reads the listed bodies as all of them. No body has this id.
+const OMITTED_BODIES: &str = "dutchman:omitted-state-bodies";
+
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateBody {
@@ -456,6 +462,7 @@ pub struct StateIndex<'a> {
     #[cfg(test)]
     resolve_calls: std::cell::Cell<usize>,
     ir: &'a CadIr,
+    omitted: OmittedBodies,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
     resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
@@ -548,6 +555,7 @@ impl<'a> StateIndex<'a> {
             #[cfg(test)]
             resolve_calls: std::cell::Cell::new(0),
             ir,
+            omitted: OmittedBodies::of(ir),
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
@@ -689,6 +697,33 @@ impl<'a> StateIndex<'a> {
         self.resolve(evaluation).map(|stored| stored.state.clone())
     }
 
+    fn hides(&self, evaluation: &Evaluation, state: &StoredState) -> bool {
+        self.omitted
+            .hides(evaluation.scope.as_str(), state.state.records())
+    }
+
+    fn omits_at(&self, scope: &DesignScope, position: &Position) -> bool {
+        self.evaluations
+            .at(scope, position)
+            .is_some_and(|evaluation| {
+                self.resolve(evaluation)
+                    .is_some_and(|state| self.hides(evaluation, &state))
+            })
+    }
+
+    fn omits_around(&self, place: &Place<'_>) -> bool {
+        self.omits_at(place.scope, &place.before) || self.omits_at(place.scope, &place.after)
+    }
+
+    /// Whether a stored state right before or after `feature` leaves bodies out, so that no
+    /// comparison of the two says what the feature made or consumed.
+    pub fn omits_bodies(&self, feature: &str) -> bool {
+        self.outputs
+            .places
+            .get(feature)
+            .is_some_and(|place| self.omits_around(place))
+    }
+
     /// Bodies made by a feature, using the shared state resolutions.
     /// The bodies a feature's tool result names without stating any geometry for them. They
     /// prove which body the feature made, and nothing about its shape.
@@ -720,7 +755,12 @@ impl<'a> StateIndex<'a> {
         if self.outputs.bodyless.contains(feature) {
             return Vec::new();
         }
-        let mut found = made_by_in(self, feature);
+        // Where the states leave bodies out, only the tool's own result says what it made.
+        let mut found = if self.omits_bodies(feature) {
+            Vec::new()
+        } else {
+            made_by_in(self, feature)
+        };
         // A producer may have both a state-transition output and a separately
         // captured tool result. Neither form of evidence replaces the other.
         let seen: BTreeSet<String> = found.iter().map(|body| body.id.clone()).collect();
@@ -901,6 +941,9 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         let place = self.outputs.places.get(feature)?;
+        if self.omits_around(place) {
+            return None;
+        }
         let (_, before, input) = bodies(self, place.scope, &place.before)?;
         let (_, after, output) = bodies(self, place.scope, &place.after)?;
         if before.is_empty() || !before.keys().eq(after.keys()) {
@@ -936,6 +979,9 @@ impl<'a> StateIndex<'a> {
                 .only(place.scope, position)
                 .and_then(|evaluation| self.resolve(evaluation))
         };
+        if self.omits_around(place) {
+            return false;
+        }
         match (unique(&place.before), unique(&place.after)) {
             (Some(before), Some(after)) => before.state == after.state,
             _ => false,
@@ -945,6 +991,9 @@ impl<'a> StateIndex<'a> {
     /// Complete retained output inventory, without substituting final geometry.
     pub fn result_bodies(&self, feature: &str) -> Option<Vec<StateBody>> {
         let place = self.outputs.places.get(feature)?;
+        if self.omits_at(place.scope, &place.after) {
+            return None;
+        }
         let (evaluation, held, records) = bodies(self, place.scope, &place.after)?;
         if held.is_empty()
             || held.len() > 10_000
@@ -968,6 +1017,9 @@ impl<'a> StateIndex<'a> {
     /// Without a readable state before it, every body after it counts as new.
     pub(super) fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {
         let place = self.outputs.places.get(feature)?;
+        if self.omits_around(place) {
+            return None;
+        }
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
         let before = bodies(self, place.scope, &place.before)
             .map(|(_, bodies, _)| bodies)
@@ -984,6 +1036,9 @@ impl<'a> StateIndex<'a> {
     /// A missing input checkpoint is safe only at the container start.
     pub(super) fn imported_outputs(&self, feature: &str) -> Option<BTreeSet<String>> {
         let place = self.outputs.places.get(feature)?;
+        if self.omits_around(place) {
+            return None;
+        }
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
         let before = match bodies(self, place.scope, &place.before) {
             Some((_, held, _)) => held,
@@ -1001,6 +1056,9 @@ impl<'a> StateIndex<'a> {
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;
+        if self.omits_around(place) {
+            return None;
+        }
         let (_, before, _) = bodies(self, place.scope, &place.before)?;
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
         Some((before.len(), after.len()))
@@ -1010,10 +1068,12 @@ impl<'a> StateIndex<'a> {
     pub(super) fn input_bodies(&self, feature: &str) -> Option<Value> {
         let place = self.outputs.places.get(feature)?;
         let (id, held, _) = bodies(self, place.scope, &place.before)?;
-        Some(
-            json!({"id":id,"input_of":feature,"bodies":held.into_keys().collect::<Vec<_>>(),
-            "faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_owners":[],"face_geometry":[],"body_writers":[]}),
-        )
+        let mut held = held.into_keys().collect::<Vec<_>>();
+        if self.omits_at(place.scope, &place.before) {
+            held.push(OMITTED_BODIES.to_owned());
+        }
+        Some(json!({"id":id,"input_of":feature,"bodies":held,
+            "faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_owners":[],"face_geometry":[],"body_writers":[]}))
     }
     pub(super) fn has_current_input(&self, feature: &str) -> bool {
         let Some(place) = self.outputs.places.get(feature) else {
@@ -1127,6 +1187,9 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         let mut topology = self.sampled_input(&state)?;
+        if self.hides(evaluation, &state) {
+            mark_omitted(&mut topology)?;
+        }
         let fields = topology.as_object_mut()?;
         fields.insert("id".into(), json!(format!("design-result:{feature}")));
         fields.insert("output_of".into(), json!(feature));
@@ -1150,7 +1213,10 @@ impl<'a> StateIndex<'a> {
         }
         let state = self.resolve(evaluation)?;
         let records = state.state.records();
-        if records.bodies.len() != 1 || records.faces.len() > SAMPLED_EDGES {
+        if records.bodies.len() != 1
+            || records.faces.len() > SAMPLED_EDGES
+            || self.hides(evaluation, &state)
+        {
             return None;
         }
         let sampled = sample_input(&state)?;
@@ -1351,7 +1417,7 @@ pub(super) fn final_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
 }
 
 fn final_outputs_at(index: &StateIndex<'_>, place: Option<&Place<'_>>) -> Vec<String> {
-    let Some(place) = place else {
+    let Some(place) = place.filter(|place| !index.omits_around(place)) else {
         return Vec::new();
     };
     let Some((_, after, records)) = bodies(index, place.scope, &place.after) else {
@@ -1413,6 +1479,9 @@ fn consumed_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     let Some(place) = index.outputs.places.get(feature) else {
         return Vec::new();
     };
+    if index.omits_around(place) {
+        return Vec::new();
+    }
     let Some((_, after, _)) = bodies(index, place.scope, &place.after) else {
         return Vec::new();
     };
@@ -1550,7 +1619,11 @@ fn input_topology_in(
                     == Evaluated::State(Position::After(Member::Feature(previous.clone())))
             }));
     let complete_face_count = state.state.records().faces.len();
+    let omits = index.hides(evaluation, &state);
     let mut state = index.sampled_input(&state)?;
+    if omits {
+        mark_omitted(&mut state)?;
+    }
     let complete =
         proven_shell_input && state.get("faces")?.as_array()?.len() == complete_face_count;
     let fields = state.as_object_mut()?;
@@ -1587,6 +1660,14 @@ fn input_topology_in(
         fields.insert("input_after".to_owned(), json!(previous.as_str()));
     }
     Some(state)
+}
+
+fn mark_omitted(topology: &mut Value) -> Option<()> {
+    topology
+        .get_mut("bodies")?
+        .as_array_mut()?
+        .push(json!(OMITTED_BODIES));
+    Some(())
 }
 
 /// A complete capture is not proof of an input body when that body's declared new-body
