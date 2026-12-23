@@ -21,6 +21,7 @@ pub(crate) fn map(
             ctx.target_version.minor()
         ));
     }
+    let targets = super::targets::listed(feature, definition, ctx)?;
     let construction = definition
         .get("construction")
         .ok_or("its helical construction is not resolved")?;
@@ -183,6 +184,9 @@ pub(crate) fn map(
     });
     if let (Some(out), Some(names)) = (out.as_object_mut(), names) {
         out.insert("body_names".to_owned(), json!(names));
+    }
+    if let (Some(out), Some(targets)) = (out.as_object_mut(), targets) {
+        out.insert("targets".to_owned(), json!(targets));
     }
     if moved {
         report.push_coded(

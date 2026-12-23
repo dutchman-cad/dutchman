@@ -1,7 +1,7 @@
 //! Coils, which the design states as a helical sweep of a section given by size, projected
 //! for the existing coil mapper.
 use super::json::{kind, payload, vector, xyz};
-use super::{parameters::Binder, Plan};
+use super::{boolean_scope, parameters::Binder, Plan};
 use serde_json::{json, Value};
 
 pub(super) fn project(
@@ -140,18 +140,23 @@ pub(super) fn project(
     {
         return Err("this coil result form is not supported yet".into());
     }
-    let result = match super::ops::extrude_op(output, feature, plan)? {
+    // A list that names some input bodies stays with the coil. Every other form, and a list that
+    // does not resolve, is read as an extrusion's is.
+    let (op, targets) = match boolean_scope::named(output, feature, plan) {
+        Ok(Some(scope)) => scope,
+        _ => (super::ops::extrude_op(output, feature, plan)?, None),
+    };
+    let result = match op {
         "new_body" => json!({"kind": "new_body"}),
         op @ ("join" | "cut" | "intersect") => json!({"kind": "boolean", "operation": op}),
         _ => return Err("its result is not stated".into()),
     };
-    Ok((
-        json!({"kind": "coil", "value": {"construction": {
+    let mut row = json!({"construction": {
             "placement": {"kind": "explicit", "origin": xyz(origin), "axis": xyz(axis),
                 "radial": xyz(radial)},
             "diameter": diameter, "extent": extent, "section": profile,
             "section_placement": section_placement, "clockwise": clockwise, "taper": taper},
-            "result": result}}),
-        Vec::new(),
-    ))
+            "result": result});
+    boolean_scope::insert(&mut row, targets);
+    Ok((json!({"kind": "coil", "value": row}), Vec::new()))
 }

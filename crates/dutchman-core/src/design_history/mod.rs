@@ -33,6 +33,7 @@
 //! declines the feature, naming the parameter.
 
 mod body;
+mod boolean_scope;
 mod carrier;
 mod coil;
 pub(crate) mod configuration;

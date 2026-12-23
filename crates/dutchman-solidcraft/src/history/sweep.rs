@@ -213,7 +213,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         extra.insert(
             "targets".into(),
             json!(
-                super::modify::body_names(feature, selection, ctx).map_err(|reason| {
+                super::targets::names(feature, selection, ctx).map_err(|reason| {
                     format!("its sweep target bodies could not be mapped: {reason}")
                 })?
             ),

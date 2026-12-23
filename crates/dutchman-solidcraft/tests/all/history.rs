@@ -38567,3 +38567,88 @@ fn object_offset_normal_planes_and_curved_refusals() {
         }
     }
 }
+
+/// Two coincident cubes, then `definition`, whose design names only the first as its target.
+fn targeted_solid(definition: Value) -> Model {
+    let base = scoped_extrude("join");
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let scoped = &mut wire["model"]["features"][3];
+    scoped["name"] = json!("Scoped solid");
+    scoped["definition"] = json!({"kind": "operation", "value": definition});
+    wire["model"]["feature_input_topologies"] = json!([{"id": "synthetic:scope-input:state#0",
+        "input_of": "synthetic:scope:feature#1",
+        "bodies": ["synthetic:cube:body#0", "synthetic:other:body#0"], "faces": [], "edges": [],
+        "vertices": [], "edge_geometry": [], "face_owners": [], "face_geometry": [],
+        "body_writers": []}]);
+    let ir = common::legacy::from_value(wire).unwrap();
+    let mut document = serde_json::to_value(ir).unwrap();
+    let feature = document["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == "Scoped solid")
+        .unwrap();
+    feature["definition"]["operation"]["value"]["output"]["boolean"]["targets"] = json!({
+        "kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+            {"target": {"kind": "native", "value": {}},
+                "resolved": [{"kind": "body", "value": "synthetic:cube:body#0"}]}]}});
+    Model {
+        ir: dutchman_core::ir_wire::from_value(document).unwrap(),
+        ..base
+    }
+}
+
+/// Both cubes fill the changed region, so a lost target list changes both volumes.
+#[test]
+fn a_primitive_or_coil_changes_only_the_body_it_names() {
+    let _integration_test = crate::parallel_test();
+    let cli = solidcraft();
+    let unit = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let sized = |height: f64, op: &str| {
+        let mut definition = block([10.0, 10.0, height], unit);
+        definition["value"]["op"] = json!(op);
+        definition
+    };
+    let mut spring = coil(turns_and_pitch(3.0, 2.0), [1.0, 0.0, 0.0], true);
+    let construction = &mut spring["value"]["construction"];
+    construction["placement"]["origin"] = json!({"x": 5.0, "y": 5.0, "z": 2.0});
+    construction["diameter"] = json!(4.0);
+    construction["section"]["diameter"] = json!(1.0);
+    spring["value"]["result"] = json!({"kind": "boolean", "operation": "cut",
+        "targets": {"kind": "bodies", "value": ["synthetic:cube:body#0"]}});
+    for (kind, field, definition, changed) in [
+        ("box", "participants", sized(5.0, "cut"), 499.0..501.0),
+        ("box", "participants", sized(15.0, "join"), 1499.0..1501.0),
+        ("coil", "targets", spring, 900.0..999.0),
+    ] {
+        let model = targeted_solid(definition);
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.60.0".parse().unwrap()));
+        let (document, report) = convert(&model, &writer);
+        let written = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["type"] == kind)
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(written[field], json!(["unit cube"]), "{report:?}");
+        let Some(cli) = &cli else { continue };
+        let volumes = volumes(cli, &written_with(&model, &writer).0);
+        assert_eq!(volumes.len(), 2, "{kind}: {volumes:?}");
+        let whole = |volume: &&f64| (**volume - 1000.0).abs() < 1e-6;
+        assert_eq!(
+            volumes.iter().filter(whole).count(),
+            1,
+            "{kind}: {volumes:?}"
+        );
+        assert!(
+            volumes.iter().any(|volume| changed.contains(volume)),
+            "{kind}: {volumes:?}"
+        );
+    }
+}

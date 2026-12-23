@@ -1381,9 +1381,17 @@ ambiguous references remain unsupported. Native region text on named sketch pick
 is retained for the profile mapper. Sketch points do not partition trimmed regions.
 
 Design-history extrusions with explicit Boolean body targets can use the complete input
-body set when a unique stored input topology proves that set. A selection of only some
-input bodies is not supported yet. Symmetric amounts still require a stated total or
+body set when a unique stored input topology proves that set. An extrusion that names only
+some input bodies is not supported yet. Symmetric amounts still require a stated total or
 per-side measure; an unstated measure is not guessed.
+
+A sweep, a helical sweep, a coil, or a solid primitive (box, cylinder, cone, sphere, or torus)
+can join, cut, or intersect only the bodies it names. Each named body must be in the
+feature's own stored input state and must have a name from an earlier feature. A list of
+every input body is written as before, without a list. A list of some bodies needs
+SolidCraft 0.60 or newer: sweeps and coils keep it as their target bodies, and primitives
+keep it as the feature's participants. A body that is unknown, already used up, or ambiguous
+stops the history with a reason; the step never changes other bodies instead.
 
 Design-history projection indexes stored evaluations once per projection and resolves states
 only when needed for input topology or body bindings. Tool evaluations whose result is not

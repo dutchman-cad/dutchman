@@ -1,6 +1,6 @@
 //! Design operands projected for the existing history mapper.
 use super::json::{kind, number, payload, text, vector, xyz};
-use super::{parameters::Binder, sketch::Sketches, Plan};
+use super::{boolean_scope, parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn project(
@@ -40,7 +40,7 @@ pub(super) fn project(
     };
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
-    let mut normalized = operation.clone();
+    let (mut normalized, scope) = scoped(operation, feature, plan)?;
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
             .pointer("/section/picks/kind")
@@ -59,6 +59,7 @@ pub(super) fn project(
         None
     };
     let mut row = normalize(&normalized, &selections)?;
+    boolean_scope::insert(&mut row, scope);
     if let Some(section) = section {
         if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
             shape.insert("section".into(), section);
@@ -119,6 +120,26 @@ pub(super) fn project(
         dependencies,
     ))
 }
+/// A target list the sweep's own reader does not take, such as a native reference with a resolved
+/// body, resolves in the sweep's input state instead. Lists that reader takes stay as they are,
+/// and so do those of a sheet, whose row has no Boolean to scope.
+fn scoped(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, Option<Value>), String> {
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    let unread = output
+        .pointer("/boolean/targets")
+        .is_some_and(|list| targets(list).is_err());
+    let stored = plan
+        .input_topologies
+        .iter()
+        .any(|state| text(state, "input_of") == Some(feature));
+    if unread && stored && output.get("body").and_then(kind) == Some("solid") {
+        if let Some((_, targets)) = boolean_scope::named(output, feature, plan)? {
+            return Ok((boolean_scope::unscoped_operation(operation), targets));
+        }
+    }
+    Ok((operation.clone(), None))
+}
+
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
     for row in rows {

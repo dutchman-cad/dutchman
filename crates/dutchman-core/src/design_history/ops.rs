@@ -256,7 +256,7 @@ fn project_operation(
         }
         Some("primitive") => {
             let value = payload(operation);
-            let (row, mut dependencies) = super::primitive::project(value, binder)?;
+            let (row, mut dependencies) = super::primitive::project(value, feature, plan, binder)?;
             // A primitive attached to a datum carries the resolved frame; the edge says the
             // datum is used.
             if let Some(placement) = value.get("placement") {

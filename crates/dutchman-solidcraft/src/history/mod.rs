@@ -50,6 +50,7 @@ mod sketch;
 mod spatial;
 pub(crate) mod spline_loft;
 mod sweep;
+mod targets;
 mod thin;
 mod thread;
 mod wire;
@@ -191,7 +192,7 @@ pub(crate) fn suppress_bodies(features: &mut [Value]) {
 }
 
 /// The keys of a feature that list bodies it works on.
-const BODY_LISTS: [&str; 3] = ["bodies", "tools", "targets"];
+const BODY_LISTS: [&str; 4] = ["bodies", "tools", "targets", "participants"];
 
 /// The keys of a feature that name one body it works on.
 const BODY_FIELDS: [&str; 3] = ["target", "body", "path_body"];
@@ -6130,6 +6131,7 @@ mod tests {
                 json!({"bodies": ["Part"]}),
                 json!({"body": "Part"}),
                 json!({"targets": ["Part", "Other"]}),
+                json!({"participants": ["Part", "Other"]}),
             ],
             ..History::default()
         };
@@ -6142,6 +6144,10 @@ mod tests {
         assert_eq!(history.features[3]["body"], "Part (Second)");
         assert_eq!(
             history.features[4]["targets"],
+            json!(["Part (Second)", "Other"])
+        );
+        assert_eq!(
+            history.features[5]["participants"],
             json!(["Part (Second)", "Other"])
         );
     }

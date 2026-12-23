@@ -1,6 +1,6 @@
 //! Design operands projected for the existing history mapper.
 use super::json::{kind, payload, text, vector, xyz};
-use super::{parameters::Binder, sketch::Sketches, Plan};
+use super::{boolean_scope, parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 /// A standalone path is not a solid coil: never invent a section to make one.
@@ -277,10 +277,33 @@ pub(super) fn project(
     } else {
         None
     };
-    let row = normalize(operation, &sketches, &earlier, binder, resolved)?;
+    let (unscoped, targets) = scoped(operation, feature, plan)?;
+    let mut row = normalize(&unscoped, &sketches, &earlier, binder, resolved)?;
+    boolean_scope::insert(&mut row, targets);
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
 }
+/// The operation without the target list its Boolean states, and that list when it names only some
+/// of the input bodies. A list form that is not read stays in place for `normalize` to refuse.
+fn scoped(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, Option<Value>), String> {
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    if output.pointer("/boolean/targets").is_none() {
+        return Ok((operation.clone(), None));
+    }
+    // The list is part of the public contract too, so it is checked before it is taken out.
+    readable(operation)?;
+    if let Some((_, targets)) = boolean_scope::named(output, feature, plan)? {
+        return Ok((boolean_scope::unscoped_operation(operation), targets));
+    }
+    let every = output.pointer("/boolean/kind").and_then(Value::as_str) == Some("apply")
+        && output.pointer("/boolean/targets").and_then(kind) == Some("all");
+    Ok(if every {
+        (boolean_scope::unscoped_operation(operation), None)
+    } else {
+        (operation.clone(), None)
+    })
+}
+
 fn normalize(
     operation: &Value,
     sketches: &BTreeMap<&str, &Value>,

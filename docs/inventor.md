@@ -351,14 +351,16 @@ topology proof; a face, face loop, or point is not inferred to be a sketch profi
 Sweep Boolean targets preserve explicit, unqualified body picks at the feature input.
 “All bodies” keeps its existing conversion behavior. Pinned, current, and native
 states, unread members, selection rules, native selection records, qualified picks,
-and picks other than explicit bodies remain refused with separate reasons. Cached
+and picks other than explicit bodies remain refused with separate reasons, except that a
+pick with a resolved body is accepted when the sweep's own stored input state holds that body. Cached
 rule results do not prove which bodies a replay should select. A target body must
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
-explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
+explicit solid targets require SolidCraft 0.60 or newer. Replay and verification
 checks continue to apply.
 
 An extrusion that joins or cuts, and a hole, can name the target body by the feature that made it. The
 stored state after that feature must hold exactly one new body, and the input of the later feature
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
-bodies as well, a Boolean on only some of them stays refused.
+bodies as well, an extrusion or a hole on only some of them stays refused. A sweep, a helical
+sweep, a coil, and a solid primitive keep the list on SolidCraft 0.60 and newer.
