@@ -37,6 +37,7 @@ impl FreeCadWriter {
             crate::readable(&finished.step)?;
         }
         let mut multi = false;
+        let mut split = Vec::new();
         let generated = if self.import_only {
             Err("geometry only was requested".to_owned())
         } else {
@@ -49,6 +50,7 @@ impl FreeCadWriter {
                     prepared(rows, parameters, bounds, &mapping.outcomes)
                 })
                 .and_then(|rows| {
+                    split = blends::split_steps(&rows);
                     multi = rows
                         .iter()
                         .filter(|row| {
@@ -139,6 +141,12 @@ impl FreeCadWriter {
                     feature.name.as_deref().unwrap_or(&feature.kind),
                     reason,
                 );
+            }
+        }
+        // A note only: the step is rebuilt as saved, so its status stays.
+        if generated.is_ok() {
+            for (step, note) in split {
+                report.push(Severity::Info, step, note);
             }
         }
         let (mode, check) = match generated {

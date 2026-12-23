@@ -147,6 +147,30 @@ pub(crate) fn unrepeated(rows: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
+/// The steps the macro builds as several features, with what the report says about each.
+pub(crate) fn split_steps(rows: &[Value]) -> Vec<(String, String)> {
+    rows.iter()
+        .filter(|row| row.get("type").and_then(Value::as_str) == Some(FILLET))
+        .filter_map(|row| {
+            let radii = row.get("edge_radii")?.as_array()?;
+            let mut different: Vec<&Value> = Vec::new();
+            for radius in radii {
+                if !different.contains(&radius) {
+                    different.push(radius);
+                }
+            }
+            let count = different.len();
+            if count < 2 {
+                return None;
+            }
+            let name = row.get("name").and_then(Value::as_str).unwrap_or("fillet");
+            let note =
+                format!("this one saved step is {count} FreeCAD fillets, one for each radius");
+            Some((name.to_owned(), note))
+        })
+        .collect()
+}
+
 /// Whether `rows` need [`MACRO`].
 pub(crate) fn used_by(rows: &[Value]) -> bool {
     rows.iter().any(|row| {
@@ -184,14 +208,80 @@ def sharp(shape, edge):
     point = edge_middle(edge)
     return normal_at(faces[0], point).getAngle(normal_at(faces[1], point)) > SMOOTH
 
-def picked_edge(shape, xyz, name):
+def edge_distance(edge, point):
+    return edge.distToShape(point)[0]
+
+def nearest_edge(shape, xyz):
     point = Part.Vertex(App.Vector(*xyz))
-    box = point.BoundBox
-    box.enlarge(1e-3)
-    found = [i for i, edge in enumerate(shape.Edges)
-             if box.intersect(edge.BoundBox) and edge.distToShape(point)[0] <= 1e-4 and sharp(shape, edge)]
+    return min((edge_distance(edge, point) for edge in shape.Edges if not edge.Degenerated), default=math.inf)
+
+def within(box, at, slack):
+    low, high = box
+    return all(l - slack <= x <= h + slack for x, l, h in zip(at, low, high))
+
+def on_round_axis(shape, at):
+    for face in shape.Faces:
+        if isinstance(face.Surface, Part.Cylinder):
+            axis, radius = App.Vector(face.Surface.Axis).normalize(), face.Surface.Radius
+            radial = at - face.Surface.Center
+            if (radial - axis * radial.dot(axis)).Length < radius * 0.35 and face.BoundBox.isInside(at):
+                return True
+    return False
+
+def picked_edge(shape, xyz, name, ref, named):
+    # The edge SolidCraft takes for a saved point: the nearest within a twentieth of the body's
+    # diagonal, a sharp one rather than a seam or a smooth join that is as near.
+    at = App.Vector(*xyz)
+    point = Part.Vertex(at)
+    bounds = shape.optimalBoundingBox(False)
+    size = bounds.DiagonalLength
+    reach, tie, tight = size * 0.05 + 1e-3, max(size * 1e-6, 1e-6), max(size * 2e-3, 1e-3)
+    where = 'edge at (%g, %g, %g)' % tuple(xyz)
+    near = []
+    for i, edge in enumerate(shape.Edges):
+        box = edge.BoundBox
+        box.enlarge(reach)
+        if not edge.Degenerated and box.isInside(at):
+            near.append((edge_distance(edge, point), i))
+    near = sorted(entry for entry in near if entry[0] <= reach)
+    if not near:
+        raise RuntimeError('%s: no %s' % (name, where))
+    crisp = [(d, i) for d, i in near if sharp(shape, shape.Edges[i])]
+    if not crisp or crisp[0][0] > near[0][0] + tie:
+        raise RuntimeError('%s: the nearest %s is a seam or a smooth join' % (name, where))
+    distance, index = crisp[0]
+    if len(crisp) > 1 and crisp[1][0] <= distance + tie:
+        raise RuntimeError('%s: more than one %s' % (name, where))
+    # What was saved with the pick counts only when the pick lies in the box saved with it.
+    trusted = None
+    if ref:
+        low, high = App.Vector(*ref['min']), App.Vector(*ref['max'])
+        if within((low, high), at, max((high - low).Length * 1e-2, 1e-3)):
+            trusted = ref
+    if trusted and distance > tight:
+        corners = (App.Vector(bounds.XMin, bounds.YMin, bounds.ZMin), App.Vector(bounds.XMax, bounds.YMax, bounds.ZMax))
+        if any(App.Vector(*trusted[key]).distanceToPoint(corner) > tight for key, corner in zip(('min', 'max'), corners)):
+            raise RuntimeError('%s: the body changed since the %s was picked' % (name, where))
+    if trusted:
+        saved = App.Vector(*trusted.get('dir', (0, 0, 0)))
+        curve = shape.Edges[index].Curve
+        if saved.Length >= 0.5 and not (isinstance(curve, Part.Line) and curve.Direction.cross(saved).Length < 1e-3):
+            raise RuntimeError('%s: the %s does not run the way the picked edge ran' % (name, where))
+    if not named and distance > tight and on_round_axis(shape, at):
+        raise RuntimeError('%s: the %s was picked where a round has since taken its place' % (name, where))
+    return index
+
+def picked_edges(shape, row):
+    refs, names = row.get('edge_refs') or [], row.get('edge_names') or []
+    return [picked_edge(shape, xyz, row['name'], refs[i] if i < len(refs) else None, i < len(names) and bool(names[i]))
+            for i, xyz in enumerate(row['edges'])]
+
+def edge_again(shape, at, name):
+    # A point taken from an edge of this body must still lie on exactly one.
+    point = Part.Vertex(at)
+    found = [i for i, edge in enumerate(shape.Edges) if sharp(shape, edge) and edge_distance(edge, point) <= 1e-4]
     if len(found) != 1:
-        raise RuntimeError('%s: %s edge at (%g, %g, %g)' % ((name, 'no' if not found else 'more than one') + tuple(xyz)))
+        raise RuntimeError(name + ': an edge cannot be told apart after an earlier part of this step')
     return found[0]
 
 def leaving(edge, vertex):
@@ -323,10 +413,9 @@ def blend(row, body, objects, names, tip):
     if not tip:
         raise RuntimeError(name + ': there is no body to blend')
     shape = tip.Shape
-    picks = row['edges']
+    taken = picked_edges(shape, row)
     picked = []
-    for xyz in picks:
-        index = picked_edge(shape, xyz, name)
+    for index in taken:
         if index not in picked:
             picked.append(index)
     chain = tangent_chain(shape, picked, name)
@@ -334,7 +423,7 @@ def blend(row, body, objects, names, tip):
         raise RuntimeError(name + ': FreeCAD carries a blend along tangent edges, and this step leaves them sharp')
     corners = meeting(shape, chain)
     if row['type'] == 'saved_fillet':
-        return fillet(row, body, objects, names, tip, picked, corners)
+        return fillet(row, body, objects, names, tip, taken, picked, corners)
     if any(len(edges) > 2 for _, edges in corners):
         raise RuntimeError(name + ': chamfers where three edges meet are not supported yet')
     distance = quantity(row['distance'])
@@ -367,24 +456,25 @@ def blend(row, body, objects, names, tip):
         if not common:
             if len(chain) != len(picked) or any(len({right[i][0] for i in edges}) > 1 for _, edges in corners):
                 raise RuntimeError(name + ': edges that meet and need opposite directions are not supported yet')
+        if len(groups) > 1:
+            App.Console.PrintMessage(name + ': one saved step became two chamfers, one for each direction\n')
         middles = {i: edge_middle(shape.Edges[i]) for i in picked}
         made = tip
         for count, (flip, edges) in enumerate(groups):
-            found = [picked_edge(made.Shape, list(middles[i]), name) for i in edges]
+            found = [edge_again(made.Shape, middles[i], name) for i in edges]
             made = dress(body, made, 'Chamfer', name if not count else '%s %d' % (name, count + 1), found, settings + [('FlipDirection', flip)])
         obj = made
     objects[row['id']] = obj
     names[name] = obj
     return obj
 
-def fillet(row, body, objects, names, tip, picked, corners):
+def fillet(row, body, objects, names, tip, taken, picked, corners):
     name = row['name']
     shape = tip.Shape
     radii = row.get('edge_radii') or []
     groups = []
     group_of = {}
-    for number, xyz in enumerate(row['edges']):
-        index = picked_edge(shape, xyz, name)
+    for number, index in enumerate(taken):
         radius = quantity(radii[number] if radii else row['radius'])
         if index in group_of:
             if groups[group_of[index]][0] != radius:
@@ -407,7 +497,7 @@ def fillet(row, body, objects, names, tip, picked, corners):
     middles = {i: edge_middle(shape.Edges[i]) for i in picked}
     obj = tip
     for count, (radius, edges) in enumerate(groups):
-        found = edges if not count else [picked_edge(obj.Shape, list(middles[i]), name) for i in edges]
+        found = edges if not count else [edge_again(obj.Shape, middles[i], name) for i in edges]
         obj = dress(body, obj, 'Fillet', name if not count else '%s %d' % (name, count + 1), found, [('Radius', radius)])
     objects[row['id']] = obj
     names[name] = obj
@@ -419,22 +509,22 @@ if 'rebuild_bodies' in globals():
     def rebuild_bodies(row, states, sketch_rows):
         if row['type'] not in ('saved_fillet', 'saved_chamfer') or len(states) < 2:
             return _rebuild_bodies_unblended(row, states, sketch_rows)
+        # Each pick goes to the body with the nearest edge, as SolidCraft chooses.
         owners = []
-        for state in states:
-            try:
-                for xyz in row['edges']:
-                    picked_edge(state['tip'].Shape, xyz, row['name'])
-                owners.append(state)
-            except RuntimeError:
-                pass
+        for xyz in row['edges']:
+            near = sorted((nearest_edge(state['tip'].Shape, xyz), i) for i, state in enumerate(states))
+            if near[1][0] <= near[0][0] + 1e-6:
+                raise RuntimeError(row['name'] + ': two bodies are equally near a picked edge')
+            if near[0][1] not in owners:
+                owners.append(near[0][1])
         if len(owners) != 1:
             raise RuntimeError(row['name'] + ': its edges are not all on one body')
-        body_apply(row, owners[0], sketch_rows)
+        body_apply(row, states[owners[0]], sketch_rows)
 
 "#;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use serde_json::json;
 
@@ -492,6 +582,15 @@ mod tests {
             }
             assert_eq!(prepared(row).unwrap()["type"], CHAMFER);
         }
+    }
+
+    #[test]
+    fn only_a_step_with_different_radii_is_noted_as_several_features() {
+        let row = |radii: Value| json!({"name": "Round", "type": FILLET, "edge_radii": radii});
+        let noted = split_steps(&[row(json!(["2 mm", "4 mm", "2 mm"]))]);
+        assert_eq!(noted.len(), 1);
+        assert!(noted[0].1.contains("2 FreeCAD fillets"), "{}", noted[0].1);
+        assert!(split_steps(&[row(json!(["2 mm", "2 mm"]))]).is_empty());
     }
 
     #[test]
