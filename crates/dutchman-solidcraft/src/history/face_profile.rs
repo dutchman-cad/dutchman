@@ -1682,6 +1682,8 @@ pub(super) fn axial_cylinder_end(
         .iter()
         .find(|s| s.get("id") == value.get("state"))
         .ok_or(why)?;
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let old = state.get("faces").and_then(Value::as_array).ok_or(why)?;
     let surfaces = rows.get("surfaces").and_then(Value::as_array).ok_or(why)?;
     let mut caps = Vec::new();
@@ -1903,6 +1905,8 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let ids = value
         .get("faces")
         .and_then(Value::as_array)

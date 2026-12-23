@@ -544,7 +544,7 @@ pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, S
                 .and_then(|reference| payload(reference).as_str())
             {
                 plane = plan
-                    .input_topologies
+                    .whole_inputs(id)
                     .iter()
                     .filter(|state| super::implicit_input_of(state, id))
                     .flat_map(|state| {

@@ -100,7 +100,9 @@ fn project_operation(
     } else {
         operation
     };
-    let normalized = super::native_picks::normalize(operation, feature, &plan.input_topologies);
+    // Every reader of this feature's input rows takes them whole.
+    let inputs = plan.whole_inputs(feature);
+    let normalized = super::native_picks::normalize(operation, feature, &inputs);
     let operation = &normalized;
     if kind(operation) == Some("native")
         && text(payload(operation), "kind") == Some("dutchman:validation-refused")
@@ -159,7 +161,7 @@ fn project_operation(
             kind,
             payload(operation),
             feature,
-            &plan.input_topologies,
+            &inputs,
             plan.unevaluated.contains(feature),
             binder,
         ),
@@ -215,7 +217,7 @@ fn project_operation(
             family,
             payload(operation),
             feature,
-            &plan.input_topologies,
+            &inputs,
             plan.unevaluated.contains(feature),
             shell_producer(feature, plan).as_ref(),
             binder,

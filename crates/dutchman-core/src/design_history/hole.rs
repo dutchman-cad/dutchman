@@ -536,6 +536,8 @@ fn into_start_face(face: &Value, feature: &str, plan: &Plan) -> Result<[f64; 3],
                 && state.get("input_of").and_then(Value::as_str) == Some(feature)
         })
         .ok_or(UNPROVEN)?;
+    let state = plan.whole(state);
+    let state: &Value = &state;
     let list = |key: &str| state.get(key).and_then(Value::as_array).ok_or(UNPROVEN);
     let (geometry, owners, solids) = (
         list("face_geometry")?,

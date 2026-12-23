@@ -75,6 +75,7 @@ mod whole_sketches;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -555,6 +556,8 @@ fn project_planned<'a>(
         .take(10_001)
         .count()
         > 10_000;
+    // The rows hold each distinct sampled entry once.
+    let mut parts = crate::state_parts::Parts::default();
     if !plan.input_topology_limit_exceeded {
         // The faces and edges a pick can only name in the state just before its feature.
         plan.input_topologies = plan
@@ -643,6 +646,7 @@ fn project_planned<'a>(
                             return None;
                         }
                     }
+                    parts.share(&mut topology);
                     Some(topology)
                 }
             })
@@ -676,7 +680,8 @@ fn project_planned<'a>(
                     else {
                         continue;
                     };
-                    if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
+                    if let Some(mut topology) = outputs_index.pinned_input_topology(id, at) {
+                        parts.share(&mut topology);
                         if !plan.input_topologies.contains(&topology) {
                             plan.input_topologies.push(topology);
                         }
@@ -710,7 +715,8 @@ fn project_planned<'a>(
             let mut pins = Vec::new();
             pinned_selections(payload(operation), &proofs, 0, &mut pins);
             for at in pins {
-                if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
+                if let Some(mut topology) = outputs_index.pinned_input_topology(id, at) {
+                    parts.share(&mut topology);
                     if !plan.input_topologies.contains(&topology) {
                         plan.input_topologies.push(topology);
                     }
@@ -726,6 +732,8 @@ fn project_planned<'a>(
             }
         }
     }
+    // The readers below take rows whole, so the plan holds the store from here on.
+    plan.parts = parts;
     // The first lookup of the input index: every state is collected by now.
     plan.collect_hole_proofs(&outputs_index);
     // Read from the states themselves: a state too large to sample has no topology row,
@@ -771,6 +779,7 @@ fn project_planned<'a>(
         plan.order.refusals.entry(id).or_insert(reason);
     }
     let mut out = Rows::default();
+    let mut parts = std::mem::take(&mut plan.parts);
     plan.result_topologies = plan
         .order
         .members
@@ -816,6 +825,7 @@ fn project_planned<'a>(
                     "members".into(),
                     json!(bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()),
                 );
+                parts.share(&mut topology);
                 return Some(topology);
             }
             if bodies.is_empty() {
@@ -825,6 +835,7 @@ fn project_planned<'a>(
                 "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
         })
         .collect();
+    plan.parts = parts;
     // Attached sketches may pick a linked plane rather than carry a second copy of its solved
     // frame. Give the sketch reader the same proven plane.
     let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
@@ -1047,6 +1058,8 @@ struct Plan<'a> {
     /// lookup, after every state is collected.
     input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
     input_topology_limit_exceeded: bool,
+    /// The entries the topology rows share.
+    parts: crate::state_parts::Parts,
     input_topologies_by_feature: BTreeMap<String, Vec<usize>>,
     /// The face carriers of states extrude picks are pinned to, by consumer and by the other
     /// feature whose end state is pinned. An absent entry is a pin to the consumer itself, or
@@ -1389,6 +1402,7 @@ impl<'a> Plan<'a> {
             after_possible_body,
             input_index: OnceCell::new(),
             input_topology_limit_exceeded: false,
+            parts: crate::state_parts::Parts::default(),
             input_topologies_by_feature: BTreeMap::new(),
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
@@ -1484,6 +1498,20 @@ impl<'a> Plan<'a> {
                 datum::state_plane(&mut linked, &projected);
                 Some((index, linked))
             })
+            .collect()
+    }
+
+    /// A topology row with every list in place.
+    fn whole<'v>(&self, row: &'v Value) -> Cow<'v, Value> {
+        self.parts.whole(row)
+    }
+
+    /// The input rows of `feature`, whole, for the readers that search a list of rows.
+    fn whole_inputs(&self, feature: &str) -> Vec<Value> {
+        self.input_topologies
+            .iter()
+            .filter(|row| text(row, "input_of") == Some(feature))
+            .map(|row| self.whole(row).into_owned())
             .collect()
     }
 
@@ -2736,7 +2764,7 @@ impl Rows {
         plan.input_topologies
             .retain(|state| text(state, "input_of").is_some_and(|id| admitted.contains(id)));
         let constraints = sketch::constraints(plan.design, &self.sketches);
-        let rows: serde_json::Map<String, Value> = [
+        let mut rows: serde_json::Map<String, Value> = [
             ("sketch_constraints", Value::from(constraints)),
             (
                 "feature_input_topologies",
@@ -2762,6 +2790,10 @@ impl Rows {
         .into_iter()
         .map(|(name, rows)| (name.to_owned(), rows))
         .collect();
+        let entries = std::mem::take(&mut plan.parts).into_entries();
+        if !entries.is_empty() {
+            rows.insert(crate::state_parts::ARENA.to_owned(), Value::from(entries));
+        }
         if self.rolled_back > 0 {
             report.push_coded(
                 Severity::Degraded,

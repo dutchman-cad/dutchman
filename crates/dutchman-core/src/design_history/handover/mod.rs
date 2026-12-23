@@ -111,6 +111,11 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
             {
                 plan.input_topologies = states;
             }
+            if let Some(Value::Array(entries)) =
+                rows.get_mut(crate::state_parts::ARENA).map(Value::take)
+            {
+                plan.parts = crate::state_parts::Parts::from_entries(entries);
+            }
             (rows, plan)
         }
         other => {
