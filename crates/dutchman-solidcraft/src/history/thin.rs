@@ -22,8 +22,6 @@ pub(super) struct Thin {
     /// The parameter expression of a nonzero start offset, when the typed start amount is
     /// bound to a parameter the history writes.
     pub start_expression: Option<String>,
-    /// The parameter expression of a blind distance, likewise.
-    pub distance_expression: Option<String>,
 }
 
 /// A typed piece this mapping does not handle, by name.
@@ -39,7 +37,6 @@ struct Typed {
     entities: Vec<Value>,
     definition: Value,
     start_expression: Option<String>,
-    distance_expression: Option<String>,
 }
 
 /// A typed dimension: its value in the design's units, and the name and negation of the
@@ -47,6 +44,8 @@ struct Typed {
 struct Dim {
     value: f64,
     bound: Option<(String, bool)>,
+    /// The id and negation of the parameter it is bound to, written or not.
+    parameter: Option<(String, bool)>,
 }
 
 fn dimension(ctx: &Context, dimension: Option<&Value>) -> Option<Dim> {
@@ -57,7 +56,11 @@ fn dimension(ctx: &Context, dimension: Option<&Value>) -> Option<Dim> {
             return payload
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite())
-                .map(|value| Dim { value, bound: None })
+                .map(|value| Dim {
+                    value,
+                    bound: None,
+                    parameter: None,
+                })
         }
         "parameter" => false,
         "negated" => true,
@@ -87,6 +90,7 @@ fn dimension(ctx: &Context, dimension: Option<&Value>) -> Option<Dim> {
     Some(Dim {
         value: if negated { -value } else { value },
         bound: name.map(|name| (name, negated)),
+        parameter: Some((id.to_owned(), negated)),
     })
 }
 
@@ -215,7 +219,6 @@ pub(super) fn map(feature: &Value, ctx: &Context) -> Result<Option<Thin>, String
         thin,
         definition: typed.definition,
         start_expression: typed.start_expression,
-        distance_expression: typed.distance_expression,
     }))
 }
 
@@ -290,12 +293,14 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
     // begins behind the profile plane, as in the model-history projection of the same span.
     let span = design.get("span").ok_or_else(|| refusal("span"))?;
     let mut start_amount: Option<Dim> = None;
-    let mut distance_expression = None;
-    let mut blind = |length: &Dim| -> Value {
-        if let Some((name, false)) = &length.bound {
-            distance_expression = Some(name.clone());
+    // A blind length names the parameter that sets it, as the model-history projection does.
+    let blind = |length: f64, parameter: Option<(String, bool)>| -> Value {
+        let mut termination = json!({"kind":"blind","length":length});
+        if let (Some((id, negated)), Some(fields)) = (parameter, termination.as_object_mut()) {
+            let kind = if negated { "negated" } else { "parameter" };
+            fields.insert("length_parameter".into(), json!({"kind":kind,"value":id}));
         }
-        json!({"termination":{"kind":"blind","length":length.value}})
+        json!({"termination":termination})
     };
     let extent = match span.get("kind").and_then(Value::as_str) {
         Some("symmetric") => {
@@ -308,13 +313,10 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
                 _ => return Err(refusal("span measure")),
             };
             // A per-side amount has no parameter holding the total.
-            let total = Dim {
-                value: total,
-                bound: amount
-                    .bound
-                    .filter(|_| span.get("measure").and_then(Value::as_str) == Some("total")),
-            };
-            json!({"kind":"symmetric","side":blind(&total)})
+            let parameter = amount
+                .parameter
+                .filter(|_| span.get("measure").and_then(Value::as_str) == Some("total"));
+            json!({"kind":"symmetric","side":blind(total, parameter)})
         }
         Some("between") => {
             match span.pointer("/start/kind").and_then(Value::as_str) {
@@ -336,15 +338,15 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
                     let length = dimension(ctx, end.get("value"))
                         .filter(|d| d.value != 0.0)
                         .ok_or_else(|| refusal("span end amount"))?;
-                    // A negative end runs against the direction.
-                    if length.value < 0.0 {
+                    // A negative end runs against the direction, by the opposite amount.
+                    let against = length.value < 0.0;
+                    if against {
                         reversed = !reversed;
                     }
-                    let magnitude = Dim {
-                        value: length.value.abs(),
-                        bound: length.bound.filter(|_| length.value > 0.0),
-                    };
-                    blind(&magnitude)
+                    let parameter = length
+                        .parameter
+                        .map(|(id, negated)| (id, negated != against));
+                    blind(length.value.abs(), parameter)
                 }
                 Some("through_all") => json!({"termination":{"kind":"through_all"}}),
                 Some("to_geometry") => json!({"termination":to_geometry_termination(end)?}),
@@ -417,7 +419,6 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
         entities,
         definition,
         start_expression,
-        distance_expression,
     })
 }
 
@@ -668,7 +669,6 @@ mod tests {
         );
         // The start amount keeps its parameter.
         assert_eq!(typed.start_expression.as_deref(), Some("-Offset"));
-        assert_eq!(typed.distance_expression, None);
     }
 
     #[test]
@@ -702,9 +702,28 @@ mod tests {
         let typed_blind = typed(&op).unwrap();
         assert_eq!(
             typed_blind.definition["extent"],
-            json!({"kind":"one_sided","side":{"termination":{"kind":"blind","length":3.0}}})
+            json!({"kind":"one_sided","side":{"termination":{"kind":"blind","length":3.0,
+                "length_parameter":{"kind":"parameter","value":"synthetic:p"}}}})
         );
-        assert_eq!(typed_blind.distance_expression.as_deref(), Some("Offset"));
+        // An end against the direction holds the opposite of the parameter.
+        op["span"]["end"]["value"]["kind"] = json!("negated");
+        let against = typed(&op).unwrap();
+        assert_eq!(
+            against.definition["direction"]["kind"],
+            "reversed_profile_normal"
+        );
+        assert_eq!(
+            against.definition["extent"],
+            typed_blind.definition["extent"]
+        );
+        // Half a total is not the total, so a per-side amount names no parameter.
+        op["span"] = json!({"kind":"symmetric","measure":"per_side",
+            "amount":{"kind":"parameter","value":"synthetic:p"}});
+        assert_eq!(
+            typed(&op).unwrap().definition["extent"],
+            json!({"kind":"symmetric","side":{"termination":{"kind":"blind","length":6.0}}})
+        );
+        op["span"] = json!({"kind":"between","start":{"kind":"at_origin"}});
         op["span"]["end"] = json!({"kind":"through_all"});
         assert_eq!(
             typed(&op).unwrap().definition["extent"]["side"]["termination"]["kind"],

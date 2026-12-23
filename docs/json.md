@@ -2996,7 +2996,12 @@ is refused with the parameter's name; Dutchman does not evaluate it or guess a v
 A binding finds its parameter in whichever design scope states it (the root or a component),
 by its id, or by the id without a member-document qualifier (`f3d:<document>@model:...` and
 `f3d:model:...`) when exactly one parameter matches. The SolidCraft history writer reads the
-bound parameter names from `source_properties.bound_parameter`, for every feature kind.
+bound parameter names from `source_properties.bound_parameter`. A blind extrusion side also
+names the parameter that sets it in its termination's optional `length_parameter`
+(`{"kind": "parameter" | "negated", "value": <parameter id>}`), so the two sides of an
+extrusion each keep their own parameter. The field is absent for a length typed as a number
+and for a symmetric extrusion measured per side. It belongs to the projected history rows,
+not to `dutchman.convert/1`, and readers that don't know it can ignore it.
 
 Datum history projection reports provenance keys retained as notes with Info code
 `design-history/native-options-kept`; the subject names the datum and the detail lists

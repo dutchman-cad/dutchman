@@ -1013,6 +1013,14 @@ pub(crate) fn quantity(
     if depth > MAX_PARAMETER_DEPTH {
         return Err("parameters that refer to each other this deeply are not supported yet in SolidWorks output".to_owned());
     }
+    // The mapper takes the size of a parameter that holds a negative number.
+    if let Some(inner) = value
+        .trim()
+        .strip_prefix("abs(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return Ok(quantity(inner, parameters, depth + 1)?.abs());
+    }
     let text = value.trim().trim_matches(|c| c == '(' || c == ')').trim();
     let (sign, name) = match text.strip_prefix('-') {
         Some(rest) => (-1.0, rest.trim()),

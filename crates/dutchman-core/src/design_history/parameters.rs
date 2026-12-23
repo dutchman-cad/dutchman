@@ -729,6 +729,24 @@ impl<'a> Binder<'a> {
         }
     }
 
+    /// The parameter `dimension` binds, by the identity of its row, as a dimension that holds
+    /// the number [`Binder::number`] gives, or its opposite when `opposite`. `None` for a
+    /// literal and for a parameter that is not found.
+    pub(super) fn parameter(&self, dimension: &Value, opposite: bool) -> Option<Value> {
+        let negated = match kind(dimension)? {
+            "parameter" => false,
+            "negated" => true,
+            _ => return None,
+        };
+        let row = find(self.design, payload(dimension).as_str()?).ok()?;
+        let kind = if negated == opposite {
+            "parameter"
+        } else {
+            "negated"
+        };
+        Some(serde_json::json!({"kind": kind, "value": text(row, "id")?}))
+    }
+
     /// The names of the parameters bound since the last call, in name order.
     pub(super) fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.used.borrow_mut())
