@@ -17,6 +17,7 @@ pub mod compare;
 mod container;
 mod document;
 pub mod drawing;
+mod empty_bodies;
 mod evaluator;
 mod linked;
 mod mesh;
@@ -50,7 +51,7 @@ pub use verdicts::{FeatureVerdict, PartVerdicts, Verdict};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use dutchman_core::design_history::states::measures::DesignStates;
+use dutchman_core::design_history::states::measures::{DesignStates, StoredStep};
 use dutchman_core::{
     Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, Report, Severity, Stage,
     Writer,
@@ -1587,7 +1588,7 @@ impl SolidCraftWriter {
             work: &work,
         };
         let steps = history::stored_states::steps(history);
-        let agreements = self.compared_states(model, history, step, &cli, &steps);
+        let (agreements, replays) = self.compared_states(model, history, step, &cli, &steps);
         walk.confirmed = steps
             .iter()
             .zip(&agreements)
@@ -1619,7 +1620,16 @@ impl SolidCraftWriter {
                 _ => None,
             })
             .collect();
-        let Some(cut) = verify::states::cut(&agreements, short, import) else {
+        let cut = verify::states::cut(&agreements, short, import);
+        // The states on both sides of a step prove more than the one after it: which step went
+        // wrong. An earlier difference still comes first.
+        let idle = idle_boolean(history, &steps, &replays)
+            .filter(|(at, _)| cut.is_none_or(|cut| *at <= cut.differs));
+        if let Some((at, reason)) = idle {
+            walk.stop = steps.get(at).map(|(_, row)| (*row, reason));
+            return walk;
+        }
+        let Some(cut) = cut else {
             return walk;
         };
         let (Some((first, row)), Some((id, _)), Some(Agreement::Differs(why))) = (
@@ -1646,7 +1656,8 @@ impl SolidCraftWriter {
 
     /// How the replay after each of `steps` compares with the state the source stores there: many
     /// to a launch where SolidCraft rolls its timeline between measurements. Where each step
-    /// takes a launch, at most [`STATE_LAUNCHES`] of them are compared ([`search`]).
+    /// takes a launch, at most [`STATE_LAUNCHES`] of them are compared ([`search`]). Also the
+    /// replay's bodies after each step that was measured.
     ///
     /// [`search`]: verify::states::search
     fn compared_states(
@@ -1656,7 +1667,7 @@ impl SolidCraftWriter {
         step: &str,
         cli: &(impl SolidCraftEvaluator + ?Sized),
         steps: &[(u64, usize)],
-    ) -> Vec<verify::states::Agreement> {
+    ) -> (Vec<verify::states::Agreement>, Vec<Option<Replay>>) {
         use verify::states::Agreement;
         let design = |last: u64| {
             let prefix = through_last(history, &[last]);
@@ -1670,6 +1681,7 @@ impl SolidCraftWriter {
             .ok()
         };
         let mut agreements = vec![Agreement::Unknown; steps.len()];
+        let mut replays: Vec<Option<Replay>> = vec![None; steps.len()];
         // Each step with a stored state: its position, its feature's id and the state.
         let stated: Vec<_> = steps
             .iter()
@@ -1679,7 +1691,7 @@ impl SolidCraftWriter {
         let mut alone = Vec::new();
         for chunk in stated.chunks(verify::checkpoints::LIMIT) {
             if self.memory_refusal().is_some() {
-                return agreements;
+                return (agreements, replays);
             }
             let ids: Vec<u64> = chunk.iter().map(|(_, id, _)| *id).collect();
             let batch = ids
@@ -1694,11 +1706,25 @@ impl SolidCraftWriter {
             for (at, id, stored) in chunk {
                 if let (Some(entry), Some(bodies)) = (agreements.get_mut(*at), batch.get(id)) {
                     *entry = verify::states::compare(stored, bodies);
+                    if let Some(entry) = replays.get_mut(*at) {
+                        *entry = Some(bodies.clone());
+                    }
                 }
             }
         }
         // One launch that runs out of time says how slow the design is: the rest would too.
         let expired = std::cell::Cell::new(false);
+        let measure = |id: u64, stored: &StoredStep| {
+            if expired.get() || self.memory_refusal().is_some() {
+                return None;
+            }
+            let design = design(id)?;
+            let started = dutchman_core::time::Instant::now();
+            let bodies = verify::states::replay(cli, self.timeout, &design);
+            expired.set(bodies.is_none() && started.elapsed() >= self.timeout);
+            let bodies = bodies?;
+            Some((verify::states::compare(stored, &bodies), bodies))
+        };
         let launched = verify::states::search(
             alone.len(),
             STATE_LAUNCHES,
@@ -1707,23 +1733,19 @@ impl SolidCraftWriter {
                 step.is_some_and(|(_, _, stored)| stored.may_be_short)
             },
             |index| {
-                let Some((_, id, stored)) = alone.get(index) else {
+                let Some((at, id, stored)) = alone.get(index) else {
                     return Agreement::Unknown;
                 };
-                if expired.get() || self.memory_refusal().is_some() {
+                let Some((agreement, bodies)) = measure(*id, stored) else {
                     return Agreement::Unknown;
+                };
+                if let Some(entry) = replays.get_mut(*at) {
+                    *entry = Some(bodies);
                 }
-                let Some(design) = design(*id) else {
-                    return Agreement::Unknown;
-                };
-                let started = dutchman_core::time::Instant::now();
-                let bodies = verify::states::replay(cli, self.timeout, &design);
-                expired.set(bodies.is_none() && started.elapsed() >= self.timeout);
-                bodies.map_or(Agreement::Unknown, |bodies| {
-                    verify::states::compare(stored, &bodies)
-                })
+                agreement
             },
         );
+        let mut left = STATE_LAUNCHES.saturating_sub(launched.len());
         for (index, agreement) in launched {
             let entry = alone
                 .get(index)
@@ -1732,7 +1754,38 @@ impl SolidCraftWriter {
                 *entry = agreement;
             }
         }
-        agreements
+        // The search skips steps. A Boolean before the first difference that changes the source
+        // may be where it began, which only the replays on both sides of it can tell.
+        let differs = agreements
+            .iter()
+            .position(|agreement| matches!(agreement, Agreement::Differs(_)));
+        for at in (1..=differs.unwrap_or(0)).rev() {
+            if boolean_change(history, steps, at).is_none() {
+                continue;
+            }
+            for side in [at.saturating_sub(1), at] {
+                let missing = replays.get(side).is_some_and(Option::is_none);
+                let Some((_, id, stored)) =
+                    alone.iter().find(|(step, ..)| missing && *step == side)
+                else {
+                    continue;
+                };
+                if left == 0 {
+                    return (agreements, replays);
+                }
+                left = left.saturating_sub(1);
+                let Some((agreement, bodies)) = measure(*id, stored) else {
+                    continue;
+                };
+                if let (Some(compared), Some(replay)) =
+                    (agreements.get_mut(side), replays.get_mut(side))
+                {
+                    *compared = agreement;
+                    *replay = Some(bodies);
+                }
+            }
+        }
+        (agreements, replays)
     }
 
     /// Walk source checkpoints in order; never keep an edit across a missing or
@@ -2234,6 +2287,7 @@ impl SolidCraftWriter {
                 solids: solid_bodies(model),
                 sheets: sheet_bodies(model),
                 single_body_regions: single_body_regions(model),
+                surfaced: 0,
             },
             progress,
             model,
@@ -2285,6 +2339,7 @@ impl SolidCraftWriter {
                 solids: solid_bodies(model),
                 sheets: sheet_bodies(model),
                 single_body_regions: single_body_regions(model),
+                surfaced: 0,
             },
             progress,
             &model.name,
@@ -2469,6 +2524,55 @@ fn through_last(history: &history::History, after: &[u64]) -> Option<history::Hi
 
 /// The most launches of SolidCraft that check one step each, where it can't check many in one.
 const STATE_LAUNCHES: usize = 16;
+
+/// The bodies of a replay rolled to one step.
+type Replay = Vec<verify::states::Replayed>;
+
+/// The first of `steps` that joins, cuts or intersects, changes nothing in the replay and changes
+/// a body in the source, and why the history has to stop there: it was given the wrong body, or
+/// lies in the wrong place. A step that changes nothing in the source either is right as it is.
+fn idle_boolean(
+    history: &history::History,
+    steps: &[(u64, usize)],
+    replays: &[Option<Replay>],
+) -> Option<(usize, String)> {
+    steps.iter().enumerate().find_map(|(at, (id, _))| {
+        let (what, before, after) = boolean_change(history, steps, at)?;
+        let replayed = |at: usize| replays.get(at)?.as_deref();
+        let (old, new) = verify::states::idle(
+            verify::states::Side {
+                stored: before,
+                replayed: replayed(at.checked_sub(1)?)?,
+            },
+            verify::states::Side {
+                stored: after,
+                replayed: replayed(at)?,
+            },
+        )?;
+        let reason = format!(
+            "{}: this {what} changes nothing in the rebuilt design, but in the source it changes \
+             a body's volume from {old:.6} mm³ to {new:.6} mm³",
+            step_name(history, *id)
+        );
+        Some((at, reason))
+    })
+}
+
+/// What kind of Boolean step `at` of `steps` is and the states the source stores before and
+/// after it, when it is one and changes a body there for certain.
+fn boolean_change<'a>(
+    history: &'a history::History,
+    steps: &[(u64, usize)],
+    at: usize,
+) -> Option<(&'static str, &'a StoredStep, &'a StoredStep)> {
+    let (_, row) = steps.get(at)?;
+    let (_, earlier) = steps.get(at.checked_sub(1)?)?;
+    let what = history.boolean_of(*row)?;
+    let before = history.stored_states.get(earlier)?;
+    let after = history.stored_states.get(row)?;
+    verify::states::changed(before, after).next()?;
+    Some((what, before, after))
+}
 
 /// What comparing a history with the source's stored states found.
 #[derive(Clone, Debug, Default)]
@@ -2848,6 +2952,7 @@ pub(crate) fn expected_bodies(model: &Model) -> verify::Expected {
         solids: solid_bodies(model).max(single_body_regions(model)),
         sheets: sheet_bodies(model),
         single_body_regions: single_body_regions(model),
+        surfaced: 0,
     }
 }
 
@@ -2878,7 +2983,8 @@ fn single_body_regions(model: &Model) -> usize {
 impl SolidCraftWriter {
     /// Opens geometry written as an import in SolidCraft, when a SolidCraft CLI is found, and
     /// reports it as Degraded when SolidCraft shows less of it than the model holds: geometry
-    /// that is wrong but opens would otherwise go unnoticed.
+    /// that is wrong but opens would otherwise go unnoticed. Returns the design rewritten,
+    /// when it held a body without any geometry ([`empty_bodies`]).
     fn check_import(
         &self,
         model: &Model,
@@ -2886,19 +2992,46 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
-    ) {
-        let opened = self.check_geometry(
+    ) -> Option<Vec<u8>> {
+        let expected = expected_bodies(model);
+        let mut notes = Report::default();
+        let mut opened = self.check_geometry(
             design,
-            expected_bodies(model),
-            report,
+            expected,
+            &mut notes,
             progress,
             &model.name,
             evaluator,
         );
+        let filled = evaluator
+            .filter(|_| opened.as_ref().is_some_and(|opened| opened.empty > 0))
+            .and_then(|cli| empty_bodies::fill(cli.as_ref(), self.opening_budget(), design));
+        match filled
+            .as_ref()
+            .and_then(|filled| Some((filled, filled.bytes.as_ref()?)))
+        {
+            // What was said of the empty bodies no longer holds: check the design again.
+            Some((filled, bytes)) => {
+                filled.report(report);
+                let expected = verify::Expected {
+                    surfaced: filled.surfaced_solids(),
+                    ..expected
+                };
+                opened =
+                    self.check_geometry(bytes, expected, report, progress, &model.name, evaluator);
+            }
+            None => {
+                report.append(notes);
+                if let Some(filled) = &filled {
+                    filled.report(report);
+                }
+            }
+        }
         match opened {
             Some(opened) => missing::opened(model, &opened, report),
             None => missing::unchecked(model, report),
         }
+        filled.and_then(|filled| filled.bytes)
     }
 
     /// Judges a part's history that SolidCraft verified. It matches the original, and the
@@ -2963,7 +3096,16 @@ impl SolidCraftWriter {
                 .and_then(|step| self.import_design(part, &step, None, &mut notes));
             match design {
                 Ok(design) => {
-                    match verify::opened(cli.as_ref(), self.timeout.min(remaining), &design) {
+                    let limit = self.timeout.min(remaining);
+                    let mut opened = verify::opened(cli.as_ref(), limit, &design);
+                    // Measure the part as it is written: without empty bodies.
+                    if opened.as_ref().is_some_and(|opened| opened.empty > 0) {
+                        let filled = empty_bodies::fill(cli.as_ref(), limit, &design);
+                        if let Some(bytes) = filled.and_then(|filled| filled.bytes) {
+                            opened = verify::opened(cli.as_ref(), limit, &bytes);
+                        }
+                    }
+                    match opened {
                         Some(opened) => missing::opened(part, &opened, report),
                         None => missing::unchecked(part, report),
                     }
@@ -3108,10 +3250,12 @@ impl SolidCraftWriter {
             } else {
                 mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
             };
-            let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+            let bytes =
+                self.check_opening_recording(bytes, report, final_evaluator.as_ref(), false)?;
             // Each part is placed any number of times, so only SolidCraft's own warnings count.
             let expected = verify::Expected {
                 sheets: placed_sheets(assembly, 0),
+                surfaced: empty_bodies::surfaced(report),
                 ..verify::Expected::default()
             };
             let opened = self.check_geometry(
@@ -3361,6 +3505,8 @@ impl SolidCraftWriter {
                     // appear in SolidCraft's numerical eval result.
                     let original =
                         self.history_design(model, history, &step, Live::Original, false)?;
+                    // The written design embeds the same original, which the final check
+                    // rewrites the same way when it holds an empty body.
                     self.check_import(model, &original, report, progress, final_evaluator.as_ref());
                     (
                         written,
@@ -3482,8 +3628,13 @@ impl SolidCraftWriter {
             (bytes, outcome)
         };
         drop(step);
+        let mut bytes = bytes;
         if outcome.mode == Mode::Import {
-            self.check_import(model, &bytes, report, progress, final_evaluator.as_ref());
+            if let Some(filled) =
+                self.check_import(model, &bytes, report, progress, final_evaluator.as_ref())
+            {
+                bytes = filled;
+            }
         } else if outcome.check == Check::Verified {
             self.check_verified(model, &bytes, report, final_evaluator.as_ref());
         } else if matches!(outcome.check, Check::Unverified(_)) {
