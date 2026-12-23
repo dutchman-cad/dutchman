@@ -2891,6 +2891,16 @@ fn validate_decoded_inner(
             return validate_decoded_inner(ir, depth, policy, input_bytes, report, recover);
         }
     }
+    if validation
+        .findings
+        .iter()
+        .any(|finding| finding.message == crate::offset_sense::FINDING)
+    {
+        if let Some(candidate) = crate::offset_sense::restate(ir) {
+            *ir = candidate;
+            return validate_decoded_inner(ir, depth, policy, input_bytes, report, recover);
+        }
+    }
     // An edge with one wrong copy is repaired before anything is given up.
     // The repaired model has already passed the full check, so it is not run again here.
     if recover
@@ -3875,6 +3885,16 @@ fn refuse_validation_features(
     refuse_steps(ir, &reasons)
 }
 
+/// The check's messages as one reason. It writes "a" before every relation's name.
+fn step_reason(messages: &[String]) -> String {
+    messages
+        .join("; ")
+        .replace("a Offset input", "an Offset input")
+        .replace("a Angle input", "an Angle input")
+        .replace("a AxisOf input", "an AxisOf input")
+        .replace("a AtParameter input", "an AtParameter input")
+}
+
 /// Replace only identified recipes. The caller revalidates the entire candidate.
 /// Keep ownership and representation failures distinct; neither may silently drop history.
 fn refuse_steps(
@@ -3899,7 +3919,7 @@ fn refuse_steps(
             json!({"kind":"native","value":{
             "kind":"dutchman:validation-refused", "native_options":{},
             "source_settings":{"dutchman:validation_reason":{
-                "kind":"text","value":{"kind":"literal","value":messages.join("; ")}}}}}),
+                "kind":"text","value":{"kind":"literal","value":step_reason(messages)}}}}}),
         );
     }
     let mut candidate = ir.clone();

@@ -2961,7 +2961,10 @@ fn map_into(
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
     let last_builder = features.iter().take(live).rposition(|feature| {
-        !is_sketch(feature) && !ctx.refused_reference(feature) && builds_geometry(feature)
+        !is_sketch(feature)
+            && !ctx.refused_reference(feature)
+            && builds_geometry(feature)
+            && base::unheld(feature, &ctx).is_none()
     });
     let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
@@ -2992,6 +2995,8 @@ fn map_into(
         })
         .collect();
     let mut unresolved_sketches = false;
+    // What the stored geometry left out held, by identity, with the step that held it.
+    let mut unheld: BTreeMap<String, String> = BTreeMap::new();
     let timeline = progress.map(|p| p.features(features.len() as u64));
     let growth: Vec<Growth> = features
         .iter()
@@ -3287,6 +3292,14 @@ fn map_into(
                     .to_owned(),
             ),
             _ => Ok(mapped),
+        });
+        let mapped = mapped.and_then(|mapped| match base::names_any(feature, &unheld) {
+            Some(id) => Err(format!(
+                "it uses what {} holds, and that step was left out because it holds no solid \
+                 or surface",
+                unheld.get(&id).map_or("an earlier step", String::as_str)
+            )),
+            None => Ok(mapped),
         });
         let mut imported_body = false;
         let mapped = mapped.or_else(|reason| {
@@ -3702,6 +3715,33 @@ fn map_into(
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
                 out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
+            }
+            // Stored geometry with no face adds no shape. It is left out, and only a later
+            // step that uses it stops.
+            Err(_) if base::unheld(feature, &ctx).is_some() => {
+                let step = describe(feature);
+                for id in base::unheld(feature, &ctx).into_iter().flatten() {
+                    unheld.insert(id, step.clone());
+                }
+                let reason = "its stored body holds no solid or surface, so SolidCraft has \
+                              nothing to import";
+                report.push_coded(
+                    Severity::Degraded,
+                    describe(feature),
+                    "history/faceless-body-left-out",
+                    format!(
+                        "stored geometry left out: {reason}; later features continue without it"
+                    ),
+                );
+                ctx.builds = builds;
+                ctx.profile_unverified = false;
+                ctx.inferred = None;
+                ctx.measured = None;
+                ctx.extra.clear();
+                history.features.truncate(before);
+                ctx.blends.truncate(blends);
+                ctx.terminal_faces.truncate(terminal_faces);
+                out.push(outcome(FeatureStatus::LeftOut, Some(reason.to_owned())));
             }
             Err(reason) => {
                 refusal::report(feature, &reason, report);
@@ -9027,6 +9067,23 @@ mod tests {
             json!(["synthetic:skin:body#0", "synthetic:zother:body#0"])
         );
         assert_eq!(sheets["body_names"], json!(["Skin", "Other"]));
+    }
+
+    #[test]
+    fn only_stored_geometry_without_a_face_is_unheld() {
+        let mut source = cube();
+        *source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let mut ctx = Context::new(&wire["model"]).with_geometry(&wire["geometry"]);
+        ctx.set_source(&source);
+        let stored = |body: &str| {
+            json!({"id": "f#1", "outputs": [body], "definition": {"kind": "operation",
+                "value": {"kind": "stored_geometry", "value": {}}}})
+        };
+        assert_eq!(base::unheld(&stored("synthetic:cube:body#0"), &ctx), None);
+        let ids = base::unheld(&stored("synthetic:none:body#0"), &ctx).unwrap();
+        assert!(ids.contains("synthetic:none:body#0"));
+        assert!(ids.contains("f#1"));
     }
 
     #[test]
