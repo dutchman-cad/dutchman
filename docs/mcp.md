@@ -456,7 +456,7 @@ Use `convert` with `dry_run: true` for a quick estimate without decoding or writ
 {"name":"convert","arguments":{"input":"/models/assembly.f3z","preset":"standard","dry_run":true}}
 ```
 
-The result contains `ok: true`, `estimate: {peak_bytes, seconds, seconds_exact, band, memory_band, time_band}`,
+The result contains `ok: true`, `estimate: {peak_bytes, seconds, seconds_exact, band, memory_band, time_band, history_memory_uncertain}`,
 `choices: {preset, history, sketches, joints}`, and `fits` (boolean, or `null` when
 memory or the estimate is unknown). `estimate` itself can be `null`. ZIP directory
 reads are bounded and no design is decoded. Memory includes fixed process overhead and independent measured read, conversion, and checking costs where calibrated. A pre-read cannot confirm archive assembly structure,
@@ -567,7 +567,7 @@ be carried through STEP. Compare the named part with the source design when revi
 `formats` lists all recognized formats, their status `words`,
 and what Dutchman converts. Inputs without geometry support or a codec in this build
 return a failure describing the reader's current capability. Creo and NX `.prt` inputs
-are distinguished by contents. CATIA, Creo, NX, Creo View, Alibre Design, Rhino, ACIS, and STEP use the geometry
+are distinguished by contents. CATIA, Creo, NX, Creo View, eDrawings, Alibre Design, Rhino, ACIS, and STEP use the geometry
 path. Each conversion report's `input` also carries `words`, `program`, and `extension`.
 Status words are `reads geometry`, `opens, no geometry yet`, `recognized, not read yet`,
 or `open it in SolidCraft directly` for IGES (`.igs`, `.iges`). IGES is recognized and
@@ -995,6 +995,7 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `estimate.band` | Overall estimate band. |
 | `estimate.memory_band` | Memory estimate band. |
 | `estimate.time_band` | Duration estimate band. |
+| `estimate.history_memory_uncertain` | Whether the kept history can need far more memory than `peak_bytes`. |
 | `choices` | Effective conversion choices. |
 | `choices.preset` | Selected preset. |
 | `choices.history` | Whether history is retained. |

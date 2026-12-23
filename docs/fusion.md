@@ -645,6 +645,12 @@ timeline is in the file, but cadmpeg could not decode it, followed by what it co
 
 ## Trimmed and unresolved profile regions
 
+Profile fragments with stated ends use those ends to trim their analytic carrier,
+including across a closed curve's seam. Dutchman checks that both ends lie on the
+carrier and preserves a stated traversal direction. Without ends, the sketch
+arrangement must still prove the fragment numbering. Coincident ends remain
+unsupported because they do not distinguish an empty span from a complete turn.
+
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
 face present only in the final shape does not prove an entry face for the hole.
@@ -887,8 +893,11 @@ transform, and each component as a product definition.
   layout) is left out as before.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
+  A joint that is suppressed in the file is written suppressed. It moves no part, and no
+  part is grounded because of it.
   A joint's rest position isn't carried over. A joint whose limits can't be read is written
-  without them. The report says both.
+  without them. The report says both. A joint whose position an expression sets is written
+  without the expression, so it can move.
   Each connector frame is in its own part. Offsets apply to the second connector:
   `C0 = C1 * T(offset) * Rz(angle) * F`, where `C0` and `C1` are the stored connector
   world frames. `F` is a half turn about x for `opposed` frame sense (also the default),
@@ -898,7 +907,9 @@ transform, and each component as a product definition.
   joint use the same relation. Slider translation offsets also apply to the second snap;
   their distance is expressed along the first snap's z, with its sign reversed for aligned
   frames. With no offsets, opposed frames meet face to face: the same origin and opposite
-  z axes; aligned frames meet with their axes pointing the same way. Fusion can store a joined
+  z axes; aligned frames meet with their axes pointing the same way. When cadmpeg states neither,
+  Dutchman takes the frames as opposed, and a note names each such joint that placed a part.
+  Fusion can store a joined
   part where it was before its joints were solved, so Dutchman places joined parts where their
   joints put them: from the design's own root, each joint places the part at its other end; a
   joint neither of whose parts is placed yet normally moves its first part to its second,
@@ -949,10 +960,15 @@ transform, and each component as a product definition.
   to the same occurrence, as a rigid group holding both does, the part's joint is left out
   instead. A part inside a design inserted into a component, which Fusion names by its key
   alone, is found inside that component. A component empty in its source becomes an empty
-  SolidCraft component, so the joints to it are kept. A joint is left out, and reported as
-  Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
-  another design, or grounds a part inside a component placed more than once (grounding it would
-  ground every copy).
+  SolidCraft component, so the joints to it are kept. A joint to a part inside a component that
+  isn't written, such as a linked design whose file is missing, holds the whole component where the
+  part is, and the report says so. This needs the design to say where the part is; otherwise the
+  joint is left out. A grounded part that isn't written, and a part named only by a key that
+  nothing in the design has, still hold the component around them without a note. A joint is left out, and reported as
+  Dropped (`joints`), when it is of another kind, joins a component to itself, to one in
+  another design or to one this design does not place, names its parts by way of the assembly
+  they are in (not supported yet), or grounds a part inside a component placed more than once
+  (grounding it would ground every copy).
 
 ### Upstream gaps
 

@@ -190,7 +190,7 @@ jobs:
             scheduled_jobs(header + '  "rogue": {}\n')
 
     def test_behavior_matches_before_release_window(self):
-        # Original job expressions captured with git show origin/main:<workflow>.
+        # Each job's expression without the release window; update it when a job's own rule changes.
         baseline = json.loads((Path(__file__).with_name('release_window_before.json')).read_text())
         discovered = set()
         for path in sorted((ROOT / '.github/workflows').glob('*.y*ml')):
