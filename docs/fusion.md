@@ -755,6 +755,17 @@ carrier and preserves a stated traversal direction. Without ends, the sketch
 arrangement must still prove the fragment numbering. Coincident ends remain
 unsupported because they do not distinguish an empty span from a complete turn.
 
+Splines take part in this too. Dutchman computes where a spline crosses the lines, circles,
+arcs, ellipses, and other splines of the sketch, and numbers the pieces of a spline along its
+parameter. Fusion can state the same crossing up to about 0.00001 mm apart for the two curves
+that meet there; when exactly one computed point lies within 0.0001 mm of a stated end, the
+piece ends at that point. A curve that ends on another one meets it there, also when it runs
+in smoothly. A spline that only touches another curve between their ends, or runs along it, has
+no decided meeting point: pieces without stated ends are then refused with "the point where
+they meet is not decided". Splines with zero or negative weights, and profiles with several
+separate loops of which one has a spline, are not supported yet. A sketch curve that can't be
+read stops a profile only when the profile uses it or has a piece without stated ends.
+
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
 face present only in the final shape does not prove an entry face for the hole.

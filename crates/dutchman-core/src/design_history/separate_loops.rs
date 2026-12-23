@@ -72,15 +72,15 @@ fn chains(uses: &[(Value, P, P)]) -> Option<Vec<Vec<(usize, bool)>>> {
 }
 
 /// One curve of a loop: the used part of its carrier, and whether the loop runs it backwards.
-struct Piece {
+struct Piece<'a> {
     row: Value,
-    curve: Curve,
+    curve: Curve<'a>,
     back: bool,
     low: P,
     high: P,
 }
-impl Piece {
-    fn new(row: &Value, curve: Curve, walked_back: bool) -> Self {
+impl<'a> Piece<'a> {
+    fn new(row: &Value, curve: Curve<'a>, walked_back: bool) -> Self {
         let (low, high) = match curve {
             Curve::Line(a, b) => ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1))),
             Curve::Round(c, r, ..)
@@ -89,6 +89,11 @@ impl Piece {
                 radii: (r, _),
                 ..
             }) => ((c.0 - r, c.1 - r), (c.0 + r, c.1 + r)),
+            // Nesting is not proved for splines: bounds without a limit are not measurable.
+            Curve::Spline(..) => (
+                (f64::NEG_INFINITY, f64::NEG_INFINITY),
+                (f64::INFINITY, f64::INFINITY),
+            ),
         };
         // The ends of a use stated as reversed are already swapped.
         let stated = row.get("reversed").and_then(Value::as_bool) == Some(true);
@@ -138,6 +143,7 @@ impl Piece {
                 let d = e.local(p);
                 d.0.hypot(d.1) < 1.
             }
+            Curve::Spline(..) => return f64::NAN,
         };
         // From outside its carrier an arc turns as its chord does. From inside, a forward
         // arc always turns forward, so a chord seen backwards is a full turn short.
@@ -169,6 +175,7 @@ impl Piece {
             Curve::Line(..) => 0.,
             Curve::Round(_, r, ..) => r * r * ((b - a) - (b - a).sin()),
             Curve::Oval(e) => e.radii.0 * e.radii.1 * ((b - a) - (b - a).sin()),
+            Curve::Spline(..) => f64::NAN,
         };
         chord + if self.back { -bulge } else { bulge }
     }
@@ -177,14 +184,16 @@ impl Piece {
 /// Two curves in coordinates where both are lines or circles, the sketch tolerance there, and
 /// the ellipse whose coordinates these are. A distance there times the minor radius never
 /// exceeds the real distance, so curves farther apart than the tolerance there really are.
-fn chart(a: Curve, b: Curve) -> Option<(Curve, Curve, f64, Option<Ellipse>)> {
+fn chart<'a>(a: Curve<'a>, b: Curve<'a>) -> Option<(Curve<'a>, Curve<'a>, f64, Option<Ellipse>)> {
     let e = match (a, b) {
         (Curve::Oval(e), Curve::Oval(f)) if e.axis == f.axis && e.radii == f.radii => e,
         (Curve::Oval(e), Curve::Line(..)) | (Curve::Line(..), Curve::Oval(e)) => e,
-        (Curve::Oval(_), _) | (_, Curve::Oval(_)) => return None,
+        (Curve::Oval(_) | Curve::Spline(..), _) | (_, Curve::Oval(_) | Curve::Spline(..)) => {
+            return None
+        }
         _ => return Some((a, b, EPS, None)),
     };
-    let local = |curve: Curve| match curve {
+    let local = |curve: Curve<'a>| match curve {
         Curve::Line(p, q) => Curve::Line(e.local(p), e.local(q)),
         Curve::Oval(f) => Curve::Round(e.local(f.center), 1., f.start, f.end, false),
         round => round,
@@ -247,8 +256,8 @@ fn distance(p: P, curve: Curve) -> f64 {
                 to(curve.at(a)).min(to(curve.at(b)))
             }
         }
-        // `chart` leaves no ellipse; a distance of zero proves nothing apart.
-        Curve::Oval(_) => 0.,
+        // `chart` leaves no ellipse or spline; a distance of zero proves nothing apart.
+        Curve::Oval(_) | Curve::Spline(..) => 0.,
     }
 }
 
@@ -266,7 +275,7 @@ fn gap(a: Curve, b: Curve) -> f64 {
                     (-d.1, d.0)
                 }
                 Curve::Round(d, ..) => sub(d, c),
-                Curve::Oval(_) => return 0.,
+                Curve::Oval(_) | Curve::Spline(..) => return 0.,
             };
             let length = normal.0.hypot(normal.1);
             if length > 0. {
@@ -526,7 +535,12 @@ pub(super) fn read(
                     let ((row, _, _), (_, curve)) = (uses.get(i)?, spans.get(i)?);
                     let (a, b) = curve.bounds();
                     // One curve closes a loop only by a full turn, not by having no length.
-                    if alone && (matches!(curve, Curve::Line(..)) || b - a <= PI) {
+                    let turned = match curve {
+                        Curve::Line(..) => false,
+                        Curve::Spline(..) => curve.closed(),
+                        _ => b - a > PI,
+                    };
+                    if alone && !turned {
                         return None;
                     }
                     Some(Piece::new(row, *curve, back))
