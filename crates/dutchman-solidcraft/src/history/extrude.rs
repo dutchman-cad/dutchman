@@ -617,11 +617,17 @@ fn map_ends(
         start_height = offset;
         // Both offsets are measured along the profile normal, regardless of travel.
         extent.insert("start_offset".to_owned(), json!(mm(offset)));
-        // A typed start amount bound to a parameter keeps the parameter.
-        if let Some(expression) = thin
+        // A start amount bound to a parameter keeps the parameter. With `base` added, the
+        // height is no longer the parameter's value.
+        let expression = thin
             .as_ref()
-            .and_then(|thin| thin.start_expression.as_ref())
-        {
+            .and_then(|thin| thin.start_expression.clone())
+            .or_else(|| {
+                (base == 0.0)
+                    .then(|| start_parameter(ctx, definition, offset))
+                    .flatten()
+            });
+        if let Some(expression) = expression {
             extent.insert("start_offset".to_owned(), json!(expression));
         }
     }
@@ -712,7 +718,9 @@ fn map_ends(
             if let Some(offset) = number(start.get("offset")) {
                 let offset = if forward { offset } else { -offset };
                 start_height += offset;
-                extent.insert("start_offset".to_owned(), json!(mm(offset)));
+                let written =
+                    start_parameter(ctx, definition, offset).unwrap_or_else(|| mm(offset));
+                extent.insert("start_offset".to_owned(), json!(written));
             }
         }
     }
@@ -2211,6 +2219,12 @@ fn normal_offset_point(origin: V3, normal: V3, amount: f64) -> Result<V3, String
     } else {
         Err("its normal object offset is too large; not supported yet".into())
     }
+}
+
+/// The expression of the parameter the start offset is bound to, for the written `offset`.
+fn start_parameter(ctx: &Context, definition: &Value, offset: f64) -> Option<String> {
+    let name = definition.pointer("/start/parameter")?.as_str()?;
+    ctx.signed_parameter(name, offset)
 }
 
 /// The start offset from the sketch plane, if any.

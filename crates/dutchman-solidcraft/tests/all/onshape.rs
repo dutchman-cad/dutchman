@@ -1126,6 +1126,27 @@ fn inch_variables_keep_expressions_units_and_drive_dimensions_and_symmetric_dept
 }
 
 #[test]
+#[allow(clippy::panic)] // A missing extrude shows the losses.
+fn a_start_offset_bound_to_a_parameter_keeps_the_parameter() {
+    let _integration_test = crate::parallel_test();
+    for (binding, expected) in [("parameter", "reach"), ("negated", "-reach")] {
+        let (mut model, mut report) = typed_parameter_plate(ParameterPlate::Inches);
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["origin"] =
+            json!({"kind":"offset","value":{"kind":binding,"value":common::parameter_id(2)}});
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let doc = write_synthetic(&model, &mut report);
+        let extrude = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "extrude")
+            .unwrap_or_else(|| panic!("{binding}: {:?}", report.losses()));
+        assert_eq!(extrude["extent"]["start_offset"], expected);
+    }
+}
+
+#[test]
 fn design_parameters_survive_a_fallback_with_no_mapped_sketch() {
     let _integration_test = crate::parallel_test();
     let (model, mut report) = typed_parameter_plate(ParameterPlate::UnresolvedSketch);

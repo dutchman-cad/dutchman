@@ -1263,6 +1263,7 @@ impl History {
             for (parent, key) in [
                 ("extent", "distance"),
                 ("extent", "distance2"),
+                ("extent", "start_offset"),
                 ("", "angle"),
                 ("", "pitch"),
                 ("", "turns"),
@@ -1880,6 +1881,38 @@ impl<'a> Context<'a> {
         } else {
             name.clone()
         })
+    }
+
+    /// The SolidCraft expression for `value` (mm), a signed length that the source binds
+    /// to the parameter named `name`: the parameter's name, negated when the parameter
+    /// holds the opposite value. `None` when the history does not write that parameter, or
+    /// its value is neither.
+    fn signed_parameter(&self, name: &str, value: f64) -> Option<String> {
+        let tolerance = 1e-6 * value.abs().max(1.0);
+        let mut found = None;
+        for row in crate::source_params::of(self.source?) {
+            if row.name != name {
+                continue;
+            }
+            let Some(crate::source_params::ParameterValue::Length(held)) = row.value.as_ref()
+            else {
+                continue;
+            };
+            let Some(written) = self.params.get(row.id.as_str()) else {
+                continue;
+            };
+            let expression = if (held.get() - value).abs() <= tolerance {
+                written.clone()
+            } else if (held.get() + value).abs() <= tolerance {
+                format!("-{written}")
+            } else {
+                continue;
+            };
+            if found.replace(expression).is_some() {
+                return None;
+            }
+        }
+        found
     }
 
     /// The SolidCraft name of the parameter the projected feature binds (its source property
@@ -7162,6 +7195,18 @@ mod tests {
         assert_eq!(equations[1]["y"], "Part_pitch");
         assert_eq!(history.features[1]["pitch"], "Part_pitch");
         assert_eq!(history.features[1]["turns"], "Part_pitch / 1 mm");
+    }
+
+    #[test]
+    fn a_start_offset_parameter_follows_assembly_renaming() {
+        let mut history = History {
+            params: vec![json!({"name":"lift", "expr":"2 mm", "unit":"mm"})],
+            features: vec![json!({"id":1, "type":"extrude", "extent":{"start_offset":"-lift"}})],
+            ..History::default()
+        };
+        let mut taken = ["lift".to_owned()].into_iter().collect();
+        history.relocate(10, 2, "Part", &mut taken);
+        assert_eq!(history.features[0]["extent"]["start_offset"], "-Part_lift");
     }
 
     #[test]

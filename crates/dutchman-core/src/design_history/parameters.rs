@@ -941,6 +941,18 @@ impl<'a> Binder<'a> {
             .collect()
     }
 
+    /// The source name of the parameter `dimension` binds; `None` for a literal. Call
+    /// after [`Self::number`], which names a dimension it cannot read.
+    pub(super) fn parameter(&self, dimension: &Value) -> Option<String> {
+        if self.design.is_null() {
+            return None;
+        }
+        bound(self.design, dimension)
+            .ok()
+            .flatten()
+            .map(|found| found.name)
+    }
+
     /// The names of the parameters bound since the last call, in name order.
     pub(super) fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.used.borrow_mut())
