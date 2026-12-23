@@ -909,7 +909,8 @@ that names the unsupported form, such as `its sweep target selection rule is not
 
 For a blocked sweep, `history.features[].reason` names the unsupported option, such as
 `sweeps with round corner transitions are not mapped yet` or
-`sweeps with linear section interpolation are not mapped yet`. Tangent-path extension and
+`sweeps with linear section interpolation are not mapped yet`. A profile that is not square to the
+start of a path with a sharp corner is named the same way. Tangent-path extension and
 post-sweep simplification also block history. These are messages within the existing schema;
 no report fields change.
 
