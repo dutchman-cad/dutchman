@@ -848,7 +848,9 @@ fn variable_fillet(smooth: bool, edit: impl Fn(&mut Value)) -> Vec<u8> {
 /// The projected history row called `name`, and whether a note still says that variable
 /// fillets are not supported.
 fn projected_row(bytes: &[u8], name: &str) -> (Value, bool) {
-    let (model, mut report) = read(bytes);
+    let mut report = Report::default();
+    let path = std::path::Path::new("synthetic.onshape-bundle");
+    let model = dutchman_core::read_onshape_codec(path, bytes, &mut report);
     let model = model.unwrap();
     let (rows, _) = dutchman_core::design_history::project(&model.ir, &mut report).unwrap();
     let row = rows["features"]
@@ -1044,8 +1046,9 @@ fn with_outlines(rings: &[&[[f64; 2]]]) -> Vec<u8> {
 
 /// The profile of the one extrude of a bundle, or nothing when the extrude is not editable.
 fn extruded_profile(bytes: &[u8]) -> Option<Value> {
-    let (model, _) = read(bytes);
     let mut report = Report::default();
+    let path = std::path::Path::new("synthetic.onshape-bundle");
+    let model = dutchman_core::read_onshape_codec(path, bytes, &mut report);
     let (projection, _) =
         dutchman_core::design_history::project(&model.unwrap().ir, &mut report).unwrap();
     projection["features"]
