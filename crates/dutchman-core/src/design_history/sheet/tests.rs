@@ -845,6 +845,99 @@ fn repeated_options_and_witnessed_native_picks_reach_the_attached_rows() {
     );
 }
 
+// The source builds a plate and its bend in one step, so only the state before the plate
+// still holds the two edges they join: y=0 and y=3, each from x=0 to x=4.
+#[test]
+fn an_attached_bend_reads_its_edges_on_its_plates_input() {
+    let point = |x: f64, y: f64| json!({"x":x,"y":y,"z":0.0});
+    let direction = json!({"x":1.0,"y":0.0,"z":0.0});
+    let edges = ["test:geometry:edge#a", "test:geometry:edge#b"];
+    let sample = |edge: &str, y: f64| {
+        json!({"edge":edge,"start":point(0.0,y),"end":point(4.0,y),"interior":point(2.0,y),
+            "tangent":direction,"curve_kind":"line"})
+    };
+    let pick = |name: u32, y: f64| {
+        json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"inventor","value":{"kind":"integers","value":[name]}},
+            "witness":{"point":point(2.0,y),"direction":direction,
+                "endpoints":[point(0.0,y),point(4.0,y)],"curves":[]}})
+    };
+    let attachment = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[pick(1, 0.0), pick(2, 3.0)]},
+        "native":["test:attachment"]});
+    let plate = sheet("attached_plate", json!({"attachment":attachment}));
+    let bend = sheet(
+        "attached_bend",
+        json!({"plate":feature_id(2),"attachment":attachment,
+            "inside_radius":{"kind":"literal","value":2.0}}),
+    );
+    // Projects the bend, feature 3, with the timeline in the given order.
+    let project_bend = |order: [u32; 3], plate: &Value, bend: &Value| {
+        let mut d = design();
+        let row = |sheet: &Value| json!({"operation":{"kind":"sheet_metal","value":sheet}});
+        d["features"][1] = json!({"id":feature_id(2),"definition":row(plate)});
+        d["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":feature_id(3),"definition":row(bend)}));
+        d["containers"][0]["value"]["members"] =
+            json!(order.map(|n| json!({"kind":"feature","value":feature_id(n)})));
+        let mut plan = Plan::new(&d).unwrap();
+        plan.input_topologies.push(
+            json!({"id":"before-plate","input_of":feature_id(2),"edges":edges,
+                "edge_geometry":[sample(edges[0], 0.0), sample(edges[1], 3.0)]}),
+        );
+        super::super::ops::project(
+            &json!({"kind":"sheet_metal","value":bend}),
+            &feature_id(3),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+
+    let (row, _) = project_bend([1, 2, 3], &plate, &bend).unwrap();
+    let attached = &row["value"]["attachment"]["value"];
+    assert_eq!(attached["state"], "before-plate");
+    assert_eq!(attached["edges"], json!(edges));
+
+    // Another selection is not the plate's, so it needs the bend's own input.
+    let mut other = bend.clone();
+    other["kind"]["value"]["attachment"]["picks"]["value"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    assert!(project_bend([1, 2, 3], &plate, &other).is_err());
+    // Nor does a bend borrow from a later feature, or from one that is not a plate.
+    assert!(project_bend([1, 3, 2], &plate, &bend).is_err());
+    let wall = sheet("wall", json!({"attachment":attachment}));
+    assert!(project_bend([1, 2, 3], &wall, &bend).is_err());
+}
+
+#[test]
+fn an_unchanged_corner_needs_none_of_the_facts_about_its_form() {
+    let fact = json!({"kind":"text","value":{"kind":"literal","value":"1"}});
+    let mut source = sheet("unchanged_corner", json!({"bend":feature_id(1)}));
+    source["native_options"] = json!({"inventor:corner_form":fact,
+        "inventor:corner_gap_mm":fact});
+    let (row, _) = run(source.clone()).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"sheet_metal_corner","value":{
+        "bend":feature_id(1),"effect":"unchanged"}})
+    );
+    source["native_options"]["inventor:unknown"] = fact.clone();
+    let why = run(source).unwrap_err();
+    assert!(
+        why.contains("inventor:unknown") && !why.contains("corner_form"),
+        "{why}"
+    );
+    // The same names on a step that builds geometry are still refused.
+    let mut fold = sheet("hem", json!({}));
+    fold["native_options"] = json!({"inventor:corner_form":fact});
+    assert!(run(fold).unwrap_err().contains("inventor:corner_form"));
+}
+
 #[test]
 fn apply_rule_validates_operands_without_building_geometry() {
     let operands = json!({"thickness":{"kind":"literal","value":2.0},

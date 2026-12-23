@@ -14,7 +14,8 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
-    let inherited = governing_sheet(sheet, feature, plan, binder)?;
+    let mut inherited = governing_sheet(sheet, feature, plan, binder)?;
+    drop_corner_facts(&mut inherited);
     let sheet = &inherited;
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !checked_construction(sheet) {
@@ -120,6 +121,44 @@ pub(super) fn checked_attachment_options(sheet: &Value) -> Result<Value, String>
         options.clear();
     }
     Ok(checked)
+}
+
+/// The feature whose input state an attachment is measured in. Inventor builds a plate and
+/// its bend in one step, so the state stored before the bend already holds it and has lost
+/// the edges they join. A bend that states exactly its earlier plate's selection reads it on
+/// the plate's input.
+pub(super) fn attachment_owner<'a>(feature: &'a str, plan: &'a Plan) -> &'a str {
+    paired_plate(feature, plan).unwrap_or(feature)
+}
+
+fn paired_plate<'a>(feature: &str, plan: &'a Plan) -> Option<&'a str> {
+    let stated = |id: &str, operation: &str| -> Option<&'a Value> {
+        let row = plan.features.get(id)?.pointer("/definition/operation")?;
+        (kind(row) == Some("sheet_metal")
+            && row.pointer("/value/kind/kind").and_then(Value::as_str) == Some(operation))
+        .then(|| row.pointer("/value/kind/value"))?
+    };
+    let bend = stated(feature, "attached_bend")?;
+    let (id, record) = plan.features.get_key_value(text(bend, "plate")?)?;
+    let attachment = stated(id, "attached_plate")?.get("attachment")?;
+    (super::suppressed(record) != Ok(Some(true))
+        && plan.positions.get(id.as_str())? < plan.positions.get(feature)?
+        && bend.get("attachment") == Some(attachment))
+    .then_some(id.as_str())
+}
+
+// An unchanged corner changes no shape and becomes no SolidCraft feature, so what the source
+// records about its form and names has nothing to set. Any other option is still refused.
+fn drop_corner_facts(sheet: &mut Value) {
+    if sheet.pointer("/kind/kind").and_then(Value::as_str) != Some("unchanged_corner") {
+        return;
+    }
+    if let Some(options) = sheet
+        .get_mut("native_options")
+        .and_then(Value::as_object_mut)
+    {
+        options.retain(|name, _| !name.starts_with("inventor:corner_"));
+    }
 }
 
 // A rule applies only within its own ordered scope. Multiple preceding applications
@@ -607,7 +646,7 @@ fn operation(
             rule(data, &mut json!({}), plan, binder)?;
             let plate =
                 text(data, "plate").ok_or("its attached bend plate reference is missing")?;
-            let attachment = attachment(data, feature, plan, binder)?;
+            let attachment = attachment(data, attachment_owner(feature, plan), plan, binder)?;
             let mut row = json!({"plate":plate,"attachment":attachment,
                 "inside_radius":binder.number(data.get("inside_radius").ok_or("its attached bend inside_radius is missing")?)?});
             if data.get("transition_form").is_some() || data.get("transition_radius").is_some() {

@@ -100,7 +100,9 @@ fn project_operation(
     } else {
         operation
     };
-    let normalized = super::native_picks::normalize(operation, feature, &plan.input_topologies);
+    // An attached bend's picks are proven where its plate's are.
+    let owner = super::sheet::attachment_owner(feature, plan);
+    let normalized = super::native_picks::normalize(operation, owner, &plan.input_topologies);
     let operation = &normalized;
     if kind(operation) == Some("native")
         && text(payload(operation), "kind") == Some("dutchman:validation-refused")
