@@ -67,7 +67,7 @@ The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon)
 
 ## What's new in v0.6.2
 
-- **SolidCraft 0.67 is supported:** The default target stays SolidCraft 0.60.
+- **SolidCraft 0.67 is supported:** Every older target stays available.
 - **SolidCraft from Flatpak is found on Linux:** Dutchman finds the newest SolidCraft Flatpak CLI, names the Flatpak app in `dutchman doctor` and the desktop app, and explains how to grant access when its sandbox can't reach a file.
 - **More of the desktop app is in German:** This includes result notes, report actions, help cards, input source headings, completion counts, and the footer.
 
@@ -157,7 +157,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 Convert v0.6.2 bundles Electronics v0.3.0 with the app and CLI packages. The bundled module reads KiCad 9 and 10 files; open older boards in KiCad 9 and save. [Electronics v0.4.0](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0) is available in **Settings > Updates** or from the [standalone releases](https://github.com/dutchman-cad/dutchman-electronics/releases). The separately updated module supports KiCad 6–10, Eagle/Fusion Electronics XML .brd, IPC-2581 revision C .xml, millimeter ODB++ folders or .zip/.tar/.tgz/.tar.gz, and Gerber fabrication sets in ZIP, tar, or gzip archives. Ordinary project ZIPs are unpacked for project conversion.
 
-Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Files written for the default target need SolidCraft 0.60 or newer to open. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+Dutchman targets SolidCraft 0.69 by default and supports targets down to 0.18.2. Files written for the default target need SolidCraft 0.69 or newer to open. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
@@ -298,4 +298,4 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD, or downl
 | A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
 | A full failure report file and the problem-report steps | Report text in the message | Yes |
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.69. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.70. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.69 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
