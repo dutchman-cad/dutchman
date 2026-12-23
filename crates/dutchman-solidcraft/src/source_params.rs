@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dutchman_core::contents::ParameterAmount;
+use dutchman_core::design_history::TakenValue;
 use dutchman_core::Model;
 
 /// An identity, as text.
@@ -45,6 +46,10 @@ pub(crate) enum ParameterValue {
 
 /// The property of a length or angle that states neither a unit nor a value.
 pub(crate) const UNIT_MISSING: &str = "unit_missing";
+
+/// The property of a spreadsheet cell that holds an area, a mass, or another quantity
+/// SolidCraft parameters do not have.
+pub(crate) const UNSUPPORTED_QUANTITY: &str = "unsupported_quantity";
 
 /// One design parameter.
 #[derive(Clone, Debug)]
@@ -153,9 +158,17 @@ fn design(model: &Model) -> Vec<DesignParameter> {
                 (ParameterAmount::Boolean(b), _) => ParameterValue::Boolean(b),
                 (ParameterAmount::Text(t), _) => ParameterValue::String(t),
             });
+            // A formula cell states no value. What reads it unchanged states it instead.
+            let value = value.or(match parameter.taken_value {
+                Some(TakenValue::Length(n)) => Some(ParameterValue::Length(Real(n))),
+                Some(TakenValue::Angle(n)) => Some(ParameterValue::Angle(Real(n))),
+                Some(TakenValue::Real(n)) => Some(ParameterValue::Real(Real(n))),
+                None => None,
+            });
             let retain_without_sketches =
                 parameter.owner.is_none() && parameter.retain_without_sketches;
             let unit_missing = parameter.unit_missing;
+            let unsupported_quantity = parameter.unsupported_quantity;
             DesignParameter {
                 id: Id(parameter.id),
                 owner: parameter.owner.map(Id),
@@ -176,6 +189,9 @@ fn design(model: &Model) -> Vec<DesignParameter> {
                     }
                     if unit_missing {
                         properties.insert(UNIT_MISSING.to_owned(), "true".to_owned());
+                    }
+                    if unsupported_quantity {
+                        properties.insert(UNSUPPORTED_QUANTITY.to_owned(), "true".to_owned());
                     }
                     properties
                 },
