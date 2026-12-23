@@ -507,7 +507,8 @@ pub(super) fn planar_face(
 }
 
 /// Reduce a target set only when all sampled profile rays first hit one planar face.
-/// The caller must also demand a matching source result after replay.
+/// With `farthest`, all rays must last hit it. The caller must also demand a matching source
+/// result after replay.
 pub(super) fn sweep_target(
     feature: &Value,
     value: &Value,
@@ -515,6 +516,7 @@ pub(super) fn sweep_target(
     origins: &[V3],
     travel: V3,
     complete_input: bool,
+    farthest: bool,
 ) -> Result<(Value, EntryFace), String> {
     const STOP: &str = "a to-shape sweep ending on multiple faces, or without a unique first target face, is not supported yet";
     let ids = value
@@ -559,7 +561,7 @@ pub(super) fn sweep_target(
                 if (t - old).abs() <= NEAR {
                     return Err(STOP.to_owned());
                 }
-                if t > old {
+                if (t > old) != farthest {
                     continue;
                 }
             }
@@ -578,7 +580,8 @@ pub(super) fn sweep_target(
     }
     let index = chosen.ok_or(STOP)?;
     if complete_input {
-        next_coverage(&candidates, index, origins, travel, distance.ok_or(STOP)?)?;
+        let distance = distance.ok_or(STOP)?;
+        next_coverage(&candidates, index, origins, travel, distance, farthest)?;
     }
     let input_faces = if complete_input {
         candidates
@@ -595,13 +598,15 @@ pub(super) fn sweep_target(
 
 /// Prove the entire enclosed profile, including its interior, reaches this one
 /// convex end first. Disjoint bounds can exclude other faces; overlapping bounds
-/// remain a refusal, even if a boolean result could hide the extra sweep.
+/// remain a refusal, even if a boolean result could hide the extra sweep. With
+/// `farthest`, the faces to exclude are the ones beyond the end instead.
 fn next_coverage(
     candidates: &[(Value, EntryFace)],
     index: usize,
     origins: &[V3],
     travel: V3,
     distance: f64,
+    farthest: bool,
 ) -> Result<(), String> {
     const STOP: &str = "through-next extrude is not supported yet without complete profile coverage by one convex planar end and no earlier input face";
     let (_, target) = candidates.get(index).ok_or(STOP)?;
@@ -694,8 +699,11 @@ fn next_coverage(
             && other_u.0 <= u.1 + NEAR
             && other_v.1 >= v.0 - NEAR
             && other_v.0 <= v.1 + NEAR
-            && other_w.1 > NEAR
-            && other_w.0 < distance - NEAR
+            && if farthest {
+                other_w.1 > distance + NEAR
+            } else {
+                other_w.1 > NEAR && other_w.0 < distance - NEAR
+            }
         {
             return Err(STOP.to_owned());
         }
@@ -2408,18 +2416,26 @@ mod tests {
             (Value::Null, rectangle(8.0, 0.0, 10.0)),
             (Value::Null, rectangle(0.0, 0.0, 10.0)),
         ];
-        assert!(next_coverage(&faces, 0, &origins, travel, 2.0).is_ok());
+        assert!(next_coverage(&faces, 0, &origins, travel, 2.0, false).is_ok());
         // Boundary samples miss this earlier interior patch.
         faces.push((Value::Null, rectangle(9.0, 3.0, 7.0)));
-        assert!(next_coverage(&faces, 0, &origins, travel, 2.0).is_err());
+        assert!(next_coverage(&faces, 0, &origins, travel, 2.0, false).is_err());
         faces.pop();
         faces.push((Value::Null, rectangle(9.0, 20.0, 22.0)));
-        assert!(next_coverage(&faces, 0, &origins, travel, 2.0).is_ok());
+        assert!(next_coverage(&faces, 0, &origins, travel, 2.0, false).is_ok());
         faces[0]
             .1
             .rings
             .push(vec![[3.0, 3.0], [7.0, 3.0], [7.0, 7.0], [3.0, 7.0]]);
-        assert!(next_coverage(&faces, 0, &origins, travel, 2.0).is_err());
+        assert!(next_coverage(&faces, 0, &origins, travel, 2.0, false).is_err());
+        // Up to the last face, only what lies beyond the end is in the way.
+        let mut faces = vec![
+            (Value::Null, rectangle(9.0, 3.0, 7.0)),
+            (Value::Null, rectangle(0.0, 0.0, 10.0)),
+        ];
+        assert!(next_coverage(&faces, 1, &origins, travel, 10.0, true).is_ok());
+        faces.push((Value::Null, rectangle(-2.0, 3.0, 7.0)));
+        assert!(next_coverage(&faces, 1, &origins, travel, 10.0, true).is_err());
     }
 
     fn point(x: f64, y: f64) -> Value {

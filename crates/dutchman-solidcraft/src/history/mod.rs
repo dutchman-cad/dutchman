@@ -19,6 +19,7 @@ mod datum;
 mod delete_face;
 mod dof;
 mod draft;
+mod drawn;
 mod edge_path;
 mod extrude;
 mod face_profile;
@@ -46,6 +47,7 @@ pub(crate) mod stored_states;
 mod sweep;
 mod thin;
 mod thread;
+mod used_bodies;
 mod wire;
 
 pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
@@ -1163,7 +1165,7 @@ impl History {
                 .unwrap_or_else(|| name.to_owned())
         };
         for feature in &mut self.features {
-            for key in ["body_names", "bodies", "tools", "targets"] {
+            for key in ["body_names", "bodies", "tools", "targets", "participants"] {
                 if let Some(names) = feature.get_mut(key).and_then(Value::as_array_mut) {
                     for name in names {
                         if let Some(old) = name.as_str() {
@@ -1294,6 +1296,8 @@ pub(crate) struct Context<'a> {
     /// Trial names that must be discarded unless the complete source body check passes.
     confirming_consumed_bodies: bool,
     default_bodies: BTreeMap<String, String>,
+    /// The body each Body of a FreeCAD design made, by the Body's id, where one uses another.
+    containers: BTreeMap<String, String>,
     /// Region of each explicitly named imported shape.
     imported_regions: BTreeMap<String, String>,
     /// Bodies proven to produce no solid/surface shape in the STEP restatement.
@@ -1389,6 +1393,7 @@ impl<'a> Context<'a> {
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,
             default_bodies: BTreeMap::new(),
+            containers: BTreeMap::new(),
             imported_regions: BTreeMap::new(),
             unwritten_bodies: BTreeSet::new(),
             planes: BTreeMap::new(),
@@ -2031,6 +2036,14 @@ fn undecoded_history(source_losses: &[dutchman_core::Loss]) -> Option<String> {
     ))
 }
 
+/// Whether a source step comes from a FreeCAD document.
+fn is_freecad(feature: &Value) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("fcstd:"))
+}
+
 /// Whether a mapped feature cuts from or intersects the bodies before it.
 fn cuts_a_body(feature: &Value) -> bool {
     matches!(
@@ -2472,6 +2485,7 @@ fn map_into(
             ),
             _ => Ok(mapped),
         });
+        let mapped = mapped.and_then(|mapped| used_bodies::confine(feature, mapped, &mut ctx));
         let mut imported_body = false;
         let mapped = mapped.or_else(|reason| {
             // Measured inference above has already had its chance. Only a source input
@@ -4856,6 +4870,9 @@ fn map_feature(
         Some("spatial_sketch") => {
             spatial::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
+        Some("extrude") if definition.get("travel").is_some() => {
+            drawn::slanted(feature, definition, ctx).map(Mapped::Feature)
+        }
         Some("extrude") => {
             let proven = feature_profile_cap(feature, ctx).inspect_err(|_| {
                 ctx.profile_mismatch = true;
@@ -4871,6 +4888,11 @@ fn map_feature(
         Some("torus") => primitive::torus(feature, definition, ctx).map(Mapped::Feature),
         Some("coil") => primitive::coil(feature, definition, ctx).map(Mapped::Feature),
         Some("helical_sweep") => helix::map(feature, definition, ctx, report, preceding).map(Mapped::Feature),
+        Some("primitive")
+            if definition.pointer("/solid/drawn").and_then(Value::as_bool) == Some(true) =>
+        {
+            drawn::primitive(feature, definition, ctx).map(Mapped::Feature)
+        }
         Some("primitive") => primitive::placed(feature, definition, ctx).map(Mapped::Feature),
         Some("block") => primitive::block(feature, definition, ctx).map(Mapped::Feature),
         Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),

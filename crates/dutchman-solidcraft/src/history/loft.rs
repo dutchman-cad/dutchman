@@ -140,6 +140,14 @@ pub(crate) fn map(
     // SolidCraft rules a loft between two sections and runs one smooth surface through
     // three or more, so a ruled loft is the same shape only through two, without rails.
     if ruled && sources.len() > 2 {
+        // Cutting each span in turn removes what the whole loft would.
+        if super::is_freecad(feature)
+            && rails.is_empty()
+            && !surface
+            && definition.get("op").and_then(Value::as_str) == Some("cut")
+        {
+            return super::drawn::ruled_cut(feature, definition, ctx, preceding);
+        }
         return Err("ruled lofts through more than two sections are not mapped yet".to_owned());
     }
     if ruled && !rails.is_empty() {
