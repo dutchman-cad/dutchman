@@ -7748,6 +7748,103 @@ pub(crate) const OPEN_CUT_TARGET: &str =
 /// cut without targets takes from each one it meets, as the source does.
 pub(crate) const ONE_SOURCE_BODY: &str = "one_source_body";
 
+/// The heights over the sketch plane that an open cut's sweep reaches, along its `normal`.
+pub(crate) const SWEPT_SPAN: &str = "swept_span";
+
+/// Whether `body`'s box lies wholly before or past the sweep, so the cut cannot meet it.
+fn beyond_the_sweep(bounds: &Value, body: &Placed) -> bool {
+    let clear = || -> Option<bool> {
+        let vector =
+            |value: &Value| -> Option<[f64; 3]> { serde_json::from_value(value.clone()).ok() };
+        let span = bounds.get(SWEPT_SPAN)?;
+        let origin = vector(bounds.get("origin")?)?;
+        let normal = vector(span.get("normal")?)?;
+        let (center, lengths) = (body.center?, body.lengths?);
+        let middle: f64 = center
+            .iter()
+            .zip(origin)
+            .zip(normal)
+            .map(|((c, o), n)| (c - o) * n)
+            .sum();
+        let half: f64 = lengths
+            .iter()
+            .zip(normal)
+            .map(|(l, n)| (l * n).abs() / 2.0)
+            .sum();
+        let margin = crate::tolerances::FACE_POSITION_MM;
+        let at = |end: &str| span.get(end).and_then(Value::as_f64);
+        Some(
+            at("low").is_some_and(|low| middle + half < low - margin)
+                || at("high").is_some_and(|high| middle - half > high + margin),
+        )
+    };
+    clear() == Some(true)
+}
+
+/// Whether `body`'s box, seen along the sweep, lies wholly outside a region of straight edges.
+/// The rectangle around the box in sketch coordinates stands for it, which can only count more
+/// bodies as met.
+fn outside_the_region(bounds: &Value, body: &Placed) -> bool {
+    let clear = || -> Option<bool> {
+        let vector = |key: &str| -> Option<[f64; 3]> {
+            serde_json::from_value(bounds.get(key)?.clone()).ok()
+        };
+        let (origin, x, y) = (vector("origin")?, vector("x")?, vector("y")?);
+        let (center, lengths) = (body.center?, body.lengths?);
+        let margin = crate::tolerances::FACE_POSITION_MM;
+        let range = |axis: [f64; 3]| -> [f64; 2] {
+            let middle: f64 = center
+                .iter()
+                .zip(origin)
+                .zip(axis)
+                .map(|((c, o), a)| (c - o) * a)
+                .sum();
+            let half: f64 = lengths
+                .iter()
+                .zip(axis)
+                .map(|(l, a)| (l * a).abs() / 2.0)
+                .sum();
+            [middle - half - margin, middle + half + margin]
+        };
+        let (u, v) = (range(x), range(y));
+        if u.iter().chain(&v).any(|value| !value.is_finite()) {
+            return None;
+        }
+        let edges = crate::history::open_region_edges(bounds)?;
+        // Whether part of the edge lies in the rectangle: clip its parameter to both ranges.
+        let crosses = |[a, b]: [[f64; 2]; 2]| {
+            let (mut first, mut last) = (0.0_f64, 1.0_f64);
+            for ((from, to), [low, high]) in a.into_iter().zip(b).zip([u, v]) {
+                let step = to - from;
+                if step == 0.0 {
+                    if from < low || from > high {
+                        return false;
+                    }
+                    continue;
+                }
+                let (near, far) = ((low - from) / step, (high - from) / step);
+                first = first.max(near.min(far));
+                last = last.min(near.max(far));
+            }
+            first <= last
+        };
+        if edges.iter().any(|&edge| crosses(edge)) {
+            return Some(false);
+        }
+        // No edge enters the rectangle, so it is all inside or all outside: ask one corner.
+        let [px, py] = [u[0], v[0]];
+        let over = edges
+            .iter()
+            .filter(|[a, b]| {
+                (a[1] > py) != (b[1] > py)
+                    && a[0] + (py - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > px
+            })
+            .count();
+        Some(over % 2 == 0)
+    };
+    clear() == Some(true)
+}
+
 /// Whether `body`'s box lies wholly beside the single straight line of an open profile, on
 /// the side that keeps its material. Any other profile proves nothing.
 fn beside_the_cut(bounds: &Value, body: &Placed) -> bool {
@@ -7842,7 +7939,13 @@ pub(crate) fn outside_contained(
         let met: Vec<usize> = bodies
             .iter()
             .enumerate()
-            .filter(|(_, body)| bounds.get("axis").is_some() || !beside_the_cut(bounds, body))
+            .filter(|(_, body)| {
+                // A revolved region has neither a sweep along the normal nor a flat outline.
+                bounds.get("axis").is_some()
+                    || !(beyond_the_sweep(bounds, body)
+                        || beside_the_cut(bounds, body)
+                        || outside_the_region(bounds, body))
+            })
             .map(|(index, _)| index)
             .collect();
         if met.len() != 1 {
@@ -8115,6 +8218,62 @@ mod outside_containment_tests {
             outside_contained(&open, None, Some(&[body, below]), None),
             Err(OPEN_CUT_TARGET.to_owned())
         );
+
+        // A body wholly before or past the sweep is not met; one that touches it is.
+        let mut swept = bounds.clone();
+        swept["open_side"] = serde_json::json!("left");
+        let at = |x: f64, y: f64, z: f64| Placed {
+            center: Some([x, y, z]),
+            ..body
+        };
+        for (low, high, z, alone) in [
+            (Some(-1.0), Some(1.0), -3.0, true),
+            (Some(-1.0), Some(1.0), 3.0, true),
+            (Some(-1.0), Some(1.0), 2.0, false),
+            (Some(-1.0), None, 3.0, false),
+            (Some(-1.0), None, -3.0, true),
+            (None, Some(1.0), 3.0, true),
+            (None, Some(1.0), -3.0, false),
+        ] {
+            swept[SWEPT_SPAN] = serde_json::json!({"normal":[0,0,1],"low":low,"high":high});
+            assert_eq!(
+                outside_contained(&swept, None, Some(&[body, at(0.0, 0.0, z)]), None).is_ok(),
+                alone,
+                "{low:?} {high:?} {z}"
+            );
+        }
+        // An L-shaped profile takes the corner it encloses with the rectangle. A body in the
+        // other quadrants is met by neither leg, and a body across a leg is met.
+        let line = |a: [f64; 2], b: [f64; 2], id: &str| {
+            serde_json::json!({"id":id,"construction":false,"geometry":{"kind":"line",
+                "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
+        };
+        let mut corner = serde_json::json!({"origin":[0,0,0],"x":[1,0,0],"y":[0,1,0],
+            "low":[-10,-10],"high":[10,10],"material":[[-9,-9],[9,9]],
+            "entities":[line([10.0, 0.0], [0.0, 0.0], "a"), line([0.0, 0.0], [0.0, 10.0], "b")]});
+        let inside = at(5.0, 5.0, 0.0);
+        let proven = |side: &str, first: Placed, second: Placed| {
+            let mut bounds = corner.clone();
+            bounds["open_side"] = serde_json::json!(side);
+            outside_contained(&bounds, None, Some(&[first, second]), None).is_ok()
+        };
+        let sides = ["left", "right"];
+        // Whichever quadrants a side removes, one body of each of these pairs is met.
+        for side in sides {
+            assert!(proven(side, inside, at(-5.0, -5.0, 0.0)), "{side}");
+            assert!(proven(side, inside, at(-5.0, 5.0, 0.0)), "{side}");
+        }
+        // Two bodies in the other quadrants: both met on one side, neither on the other.
+        for side in sides {
+            assert!(
+                !proven(side, at(-5.0, -5.0, 0.0), at(-5.0, 5.0, 0.0)),
+                "{side}"
+            );
+        }
+        // A body across a leg is met by both sides, so only the side that leaves the other
+        // body out has one target.
+        let across = sides.map(|side| proven(side, inside, at(5.0, 0.0, 0.0)));
+        assert_eq!(across.iter().filter(|alone| **alone).count(), 1);
 
         let unmeasured = Placed {
             lengths: None,

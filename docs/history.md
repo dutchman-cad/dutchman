@@ -803,8 +803,12 @@ An open profile cut of such a part that states no target takes from every one of
 copies its region meets.
 
 An open profile cut that states no target, with several bodies before it, is otherwise written
-only when the region of a single straight line meets the box of exactly one of them. If not,
-the step is refused and the report names the bodies the region may meet.
+only when its sweep can reach exactly one of them. A body is out of reach when its box lies
+wholly before or past the sweep (a blind, symmetric, or one-sided through-all sweep without
+draft), wholly beside the single straight line of the profile, or, seen along the sweep, wholly
+outside a removed region whose outline is all straight lines. A two-sided or to-object sweep and
+a curved outline give no such proof. If more than one body can be met, or none, the step is
+refused and the report names the bodies the region may meet.
 
 An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
 with both. A pattern of such an extrude that makes a new body is not supported yet.
