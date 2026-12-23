@@ -225,14 +225,14 @@ impl Index {
         }
         index.reaches(&held)?;
         index.current_extents(ir);
-        index.attribute_features(ir);
+        index.attribute_features(ir, doubts);
         Ok(index)
     }
 
     /// A stored difference proves ownership only when exactly one shape step lies between
     /// its endpoints. Shared record identities follow historical bodies to final bodies;
     /// carrier geometry shared by adjacent bodies never establishes that relationship.
-    fn attribute_features(&mut self, ir: &CadIr) {
+    fn attribute_features(&mut self, ir: &CadIr, doubts: &Doubts) {
         let Some(histories) = crate::design_history::histories(&ir.design) else {
             return;
         };
