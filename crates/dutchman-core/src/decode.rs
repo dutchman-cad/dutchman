@@ -6864,7 +6864,7 @@ mod tests {
                 format!("splitPart features are not supported yet; kept it; subject: {name}"),
             );
         }
-        super::withdraw_read_split_notes(&rows, &mut report);
+        super::withdraw_read_notes(&rows, &mut report);
         let left: Vec<&str> = report
             .losses()
             .iter()
