@@ -1634,11 +1634,17 @@ struct Restored {
 /// The two sides keep their names and ends, so whatever refers to them still means the same
 /// line. Which of the other two sides a diagonal's name belongs to is not known, so nothing may
 /// refer to a diagonal. Any other crossed outline is left as it is, and refused later.
-pub(super) fn restore_rectangles(document: &mut Value) -> Vec<String> {
+///
+/// `stored` are the states the document lists without their records, which may refer to a
+/// diagonal too. They are read one at a time, and only when a sketch would change.
+pub(super) fn restore_rectangles(
+    document: &mut Value,
+    stored: &[cadmpeg_ir::design::evaluation::Evaluation],
+) -> Vec<String> {
     let Some(model) = document.get("model") else {
         return Vec::new();
     };
-    let restored: Vec<Restored> = rows(model, "sketches")
+    let mut restored: Vec<Restored> = rows(model, "sketches")
         .filter_map(|sketch| restored_rectangle(sketch, model))
         .filter(|found| {
             !found.moved.iter().any(|(id, ..)| {
@@ -1649,6 +1655,26 @@ pub(super) fn restore_rectangles(document: &mut Value) -> Vec<String> {
             })
         })
         .collect();
+    for state in stored {
+        if restored.is_empty() {
+            break;
+        }
+        // A state that cannot be read may refer to any of them.
+        let Ok(state) = serde_json::to_value(state) else {
+            return Vec::new();
+        };
+        // Stated where the document states them.
+        let state = Value::Object(serde_json::Map::from_iter([(
+            "evaluations".to_owned(),
+            Value::Array(vec![state]),
+        )]));
+        restored.retain(|found| {
+            !found
+                .moved
+                .iter()
+                .any(|(id, ..)| refers_to(&state, id, found.diagonals))
+        });
+    }
     let Some(model) = document.get_mut("model") else {
         return Vec::new();
     };
@@ -3710,7 +3736,24 @@ mod tests {
             let mut document = json!({"model": {
                 "sketches": [{"id": "s", "name": "Base", "profiles": profiles}],
                 "sketch_entities": entities.clone(), "sketch_constraints": relations.clone()}});
-            assert_eq!(restore_rectangles(&mut document), ["Base"]);
+            // A stored state that names a diagonal keeps the sketch as it was read.
+            let state = |named: String| {
+                let state = json!({"id": "test:design:evaluation#1",
+                    "scope": "test:design:product-definition#1", "status": "current",
+                    "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": "test:design:feature#1"}}},
+                    "native_ref": named});
+                serde_json::from_str::<cadmpeg_ir::design::evaluation::Evaluation>(
+                    &state.to_string(),
+                )
+                .unwrap()
+            };
+            let before = document.clone();
+            let stored = [state("test:design:other#1".to_owned()), state(id(1))];
+            assert!(restore_rectangles(&mut document, &stored).is_empty());
+            assert_eq!(document, before);
+            // Its sides keep their lines, so a state may name those.
+            assert_eq!(restore_rectangles(&mut document, &[state(id(2))]), ["Base"]);
             let model = &document["model"];
             let ends = |row: usize| {
                 ["start", "end"].map(|end| {

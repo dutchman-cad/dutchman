@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 /// Bound combinatorial work and only reconsider one ambiguous historical pick.
 pub(crate) fn candidates(model: &Model) -> Vec<(usize, Value)> {
-    let Ok(document) = dutchman_core::ir_wire::model_to_value(&model.ir) else {
+    let Ok(document) = dutchman_core::ir_wire::model_mapping_view(&model.ir) else {
         return Vec::new();
     };
     let features = document

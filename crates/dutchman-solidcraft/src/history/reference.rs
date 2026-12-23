@@ -79,7 +79,7 @@ pub(super) fn map(
         bindings.push((id.to_owned(), name.to_owned()));
     }
     let step = crate::step::restate(&source, &mut Report::default()).map_err(|e| e.to_string())?;
-    let wire = dutchman_core::ir_wire::model_to_value(&source.ir).map_err(|e| e.to_string())?;
+    let wire = dutchman_core::ir_wire::model_mapping_view(&source.ir).map_err(|e| e.to_string())?;
     let mut source_ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
     source_ctx.set_source(&source);

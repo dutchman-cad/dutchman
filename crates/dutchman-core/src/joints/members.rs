@@ -7,6 +7,16 @@ use serde_json::Value;
 
 use super::{ReadView, MAX_PATH, MAX_ROWS, ROOT_COMPONENT};
 
+/// The native arenas of placement records, with where each states its occurrence key.
+pub(crate) const NATIVE_KEYS: [(&str, &str); 3] = [
+    ("design_component_occurrences", "/occurrence_guid"),
+    ("xref_references", "/placement_source/occurrence_guid"),
+    (
+        "design_parameter_scopes",
+        "/component_insert_construction/occurrence_key/value",
+    ),
+];
+
 /// Where the design says a member is.
 pub(super) enum Found<'a> {
     /// The occurrences from the owning definition down to the member.
@@ -32,14 +42,7 @@ impl<'a> Keys<'a> {
         occurrences: &BTreeMap<&'a str, &'a Value>,
     ) -> Self {
         let mut records = BTreeMap::new();
-        for (arena, key) in [
-            ("design_component_occurrences", "/occurrence_guid"),
-            ("xref_references", "/placement_source/occurrence_guid"),
-            (
-                "design_parameter_scopes",
-                "/component_insert_construction/occurrence_key/value",
-            ),
-        ] {
+        for (arena, key) in NATIVE_KEYS {
             records.extend(
                 view.native_rows("f3d", arena).iter().filter_map(|row| {
                     Some((row.get("id")?.as_str()?, row.pointer(key)?.as_str()?))

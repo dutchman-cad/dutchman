@@ -9,7 +9,7 @@
 //! from the design layer (`design_history::project`), and `from_value` leaves them out again.
 
 use cadmpeg_ir::CadIr;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// `ir` as a JSON document.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
@@ -47,7 +47,82 @@ pub fn model_to_value(ir: &crate::ModelIr) -> Result<Value, serde_json::Error> {
 /// # Errors
 /// Returns an error if the document cannot be serialized.
 pub fn with_rows(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::Error> {
-    let mut document = serde_json::to_value(ir)?;
+    Ok(projected(ir, serde_json::to_value(ir)?, rows))
+}
+
+/// What the history mappers, the component slicer and the hidden-body filter read of a
+/// document: [`with_rows`] with its version, geometry, model and design only. An evaluation is
+/// there for what it evaluates only, and native records are left out: as JSON both are many
+/// times their size, and their readers take them from the document itself.
+///
+/// # Errors
+/// Returns an error if the document cannot be serialized.
+pub fn mapping_view(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::Error> {
+    // Inserted one by one: `json!` would copy each part.
+    let mut document = Map::new();
+    document.insert("ir_version".to_owned(), ir.ir_version().into());
+    document.insert("geometry".to_owned(), serde_json::to_value(&ir.geometry)?);
+    document.insert("model".to_owned(), serde_json::to_value(&ir.model)?);
+    document.insert(
+        "design".to_owned(),
+        crate::design_history::history_design(ir)?,
+    );
+    // The projected arenas are built from these records.
+    let mut native = Map::new();
+    let placements = crate::joints::NATIVE_KEYS.map(|(arena, _)| arena);
+    for (format, arenas) in [
+        ("onshape", HISTORY_ARENAS.as_slice()),
+        ("f3d", placements.as_slice()),
+    ] {
+        if let Some(records) = native_arenas(ir, format, arenas)? {
+            native.insert(format.to_owned(), Value::Object(records));
+        }
+    }
+    document.insert("native".to_owned(), Value::Object(native));
+    let mut document = projected(ir, Value::Object(document), rows);
+    if let Some(fields) = document.as_object_mut() {
+        fields.remove("native");
+    }
+    Ok(document)
+}
+
+/// [`mapping_view`] for a model: it uses the history rows kept with the document, when there
+/// are.
+///
+/// # Errors
+/// Returns an error if the document cannot be serialized.
+pub fn model_mapping_view(ir: &crate::ModelIr) -> Result<Value, serde_json::Error> {
+    let rows = match std::sync::Arc::try_unwrap(ir.history()) {
+        Ok(own) => own.into_rows(),
+        Err(shared) => shared.rows().cloned(),
+    };
+    mapping_view(ir, rows)
+}
+
+/// The arenas `names` of a format's native records, in id order as the document's JSON states
+/// them, or `None` when the document has no records of that format.
+pub(crate) fn native_arenas(
+    ir: &CadIr,
+    format: &str,
+    names: &[&str],
+) -> Result<Option<Map<String, Value>>, serde_json::Error> {
+    let Some(namespace) = ir.native.namespace(format) else {
+        return Ok(None);
+    };
+    let mut out = Map::new();
+    for (name, records) in namespace.arenas() {
+        if !names.contains(&name.as_str()) {
+            continue;
+        }
+        let mut records: Vec<_> = records.iter().collect();
+        records.sort_by(|a, b| a.id().cmp(b.id()));
+        out.insert(name.as_str().to_owned(), serde_json::to_value(records)?);
+    }
+    Ok(Some(out))
+}
+
+/// `document`, the JSON of `ir`, with the arenas its readers expect beside its own.
+fn projected(ir: &CadIr, mut document: Value, rows: Option<Value>) -> Value {
     if let (Some(model), Some(Value::Object(rows))) = (
         document.get_mut("model").and_then(Value::as_object_mut),
         rows,
@@ -63,7 +138,7 @@ pub fn with_rows(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::E
     ) {
         model.insert("assembly_joints".to_owned(), Value::Array(joints));
     }
-    Ok(document)
+    document
 }
 
 /// Parameter rows use the same complete scope read as the parameter list and binder.
@@ -89,7 +164,10 @@ pub(crate) fn parameters(ir: &CadIr) -> Result<Option<Vec<Value>>, serde_json::E
     }
     // The parameter reader reads the design layer only, and none of its stored states.
     let design = crate::design_history::history_design(ir)?;
-    let view = crate::ir_read::ReadView::from_document(serde_json::json!({ "design": design }));
+    let view = crate::ir_read::ReadView::from_document(Value::Object(Map::from_iter([(
+        "design".to_owned(),
+        design,
+    )])));
     Ok(Some(parameter_rows(ir, &view)))
 }
 
@@ -434,6 +512,57 @@ mod tests {
             wire["design"]["containers"][0]["members"],
             serde_json::json!(["z", "a"])
         );
+    }
+
+    /// What the mappers read is what the whole document states, row for row. The records of a
+    /// stored state and the native records are the only difference.
+    #[test]
+    fn the_mapping_view_is_the_document_without_stored_states_and_native_records() {
+        use crate::design_history::tests as design;
+        let mut wire = to_value(&design::with_final_cube(design::block(Some(
+            design::blind(5.0),
+        ))))
+        .unwrap();
+        wire["native"]["f3d"] = serde_json::json!({
+            "xref_references": [{"id": "f3d:design:xref-reference#1"}],
+            "design_component_occurrences": [
+                {"id": "f3d:design:component-occurrence#2", "occurrence_guid": "b"},
+                {"id": "f3d:design:component-occurrence#1", "occurrence_guid": "a"},
+            ],
+            "unread": [{"id": "f3d:design:unread#1"}],
+        });
+        let plain = from_value(wire.clone()).unwrap();
+        wire["native"]["onshape"] = serde_json::json!({"features": [
+            {"id": "onshape:history:feature#1", "dutchman_history_id": "step", "ordinal": 0}
+        ]});
+        let onshape = from_value(wire).unwrap();
+        for ir in [plain, onshape] {
+            let ir = crate::ModelIr::from(ir);
+            let whole = model_to_value(&ir).unwrap();
+            let states = whole["design"]["evaluations"].as_array().unwrap();
+            assert!(states.iter().all(|state| state.get("content").is_some()));
+            let mut expected = serde_json::json!({
+                "ir_version": whole["ir_version"], "geometry": whole["geometry"],
+                "model": whole["model"], "design": whole["design"],
+            });
+            expected["design"]["evaluations"] = states
+                .iter()
+                .map(|state| serde_json::json!({"of": state["of"]}))
+                .collect();
+            let view = model_mapping_view(&ir).unwrap();
+            assert_eq!(view, expected);
+            // The scope readers see the same design.
+            let scopes = crate::ir_read::ReadView::new(&ir).unwrap();
+            assert_eq!(scopes.document()["design"], expected["design"]);
+
+            let names = ["design_component_occurrences", "xref_references", "absent"];
+            let records = native_arenas(&ir, "f3d", &names).unwrap().unwrap();
+            assert_eq!(records.len(), 2);
+            for (name, rows) in &records {
+                assert_eq!(rows, &whole["native"]["f3d"][name], "{name}");
+            }
+            assert!(native_arenas(&ir, "fcstd", &names).unwrap().is_none());
+        }
     }
 
     #[test]

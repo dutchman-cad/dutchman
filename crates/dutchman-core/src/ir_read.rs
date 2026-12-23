@@ -91,13 +91,17 @@ impl ReadView {
     }
 
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
+        // Scope readers use the typed model and design arenas only. Projecting
+        // model history here serialized geometry and resolved every feature again.
+        // No scope reader reads a stored state's records.
         Ok(Self {
-            // Scope readers use the typed model and design arenas only. Projecting
-            // model history here serialized geometry and resolved every feature again.
-            document: serde_json::json!({
-                "model": serde_json::to_value(&ir.model)?,
-                "design": serde_json::to_value(&ir.design)?,
-            }),
+            document: Value::Object(serde_json::Map::from_iter([
+                ("model".to_owned(), serde_json::to_value(&ir.model)?),
+                (
+                    "design".to_owned(),
+                    crate::design_history::history_design(ir)?,
+                ),
+            ])),
         })
     }
 

@@ -1147,7 +1147,7 @@ pub(crate) fn imported_restated(
     {
         return Ok(History::default());
     }
-    let wire = dutchman_core::ir_wire::model_to_value(&model.ir)
+    let wire = dutchman_core::ir_wire::model_mapping_view(&model.ir)
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
@@ -2936,7 +2936,7 @@ fn map_into(
     if crate::design_only_history(model) {
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
-    let mut document = dutchman_core::ir_wire::with_rows(&model.ir, projection.into_rows())
+    let mut document = dutchman_core::ir_wire::mapping_view(&model.ir, projection.into_rows())
         .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
     // The rows as projected, before this mapper reshapes them. The Onshape reader's own rows
@@ -2953,7 +2953,7 @@ fn map_into(
         blocks::expand(model);
     }
     crossing::state_nested_loops(&mut document);
-    for name in crossing::restore_rectangles(&mut document) {
+    for name in crossing::restore_rectangles(&mut document, &source_ir.design.evaluations) {
         report.push(
             Severity::Info,
             format!("sketch \"{name}\""),

@@ -346,6 +346,12 @@ for what it evaluates only: the stored states of the whole history are read type
 names, evaluations, and the faces of the final geometry by id only. It is built once for each
 projection and dropped with it.
 
+The history mapper, the component slicer and the hidden-body filter read the document as JSON,
+which is many times the size of the typed records. They get `ir_wire::mapping_view`: the version,
+the geometry, the model with its projected rows, and the design with each evaluation there for what
+it evaluates only. Native records are not in it: a reader that needs some takes those arenas by name
+from the document. A mapper that needs a stored state's records reads them typed, one at a time.
+
 A model's document is a `ModelIr` (`model_ir.rs`): the CADIR document and the rows and messages of
 its last projection. The decode keeps them there, and the component slicer, the history mapper and
 the reference sketches use them instead of projecting again. The document can be changed only
