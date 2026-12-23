@@ -628,7 +628,7 @@ fn evaluates_neutral_length_and_angle_units() {
         ("arcsec", std::f64::consts::PI / 648000.0, true),
         ("rev", std::f64::consts::TAU, true),
     ] {
-        let mut row = neutral_parameter("p", &format!("1 {unit}"), json!([]));
+        let mut row = neutral_parameter("p", &format!("1[{unit}]"), json!([]));
         if angle {
             row["kind"]["value"] = json!({"length":0,"mass":0,"angle":1,"time":0});
             row["unit"] = json!([{"symbol":"rad","power":1}]);
@@ -651,7 +651,7 @@ fn evaluates_variable_chain_and_integer_count() {
     count["kind"] = json!({"kind":"integer"});
     count.as_object_mut().unwrap().remove("unit");
     let design = json!({"parameters":[
-        neutral_parameter("a", "20 mm", json!([])),
+        neutral_parameter("a", "20[mm]", json!([])),
         neutral_parameter("b", "$0 / 2", reference("a")),
         neutral_parameter("c", "$0 / 2", reference("b")), count
     ]});
@@ -670,15 +670,15 @@ fn evaluates_variable_chain_and_integer_count() {
 fn refuses_unresolved_expressions_without_replacing_stored_values() {
     let mut source = parameter("source", 0, None);
     source.as_object_mut().unwrap().remove("value");
-    let mut driven = neutral_parameter("driven", "1 mm", json!([]));
+    let mut driven = neutral_parameter("driven", "1[mm]", json!([]));
     driven["definition"] = json!({"kind":"driven"});
     let reference = |id| json!([{"target":{"kind":"parameter","value":id}}]);
     let design = json!({"parameters":[source, driven,
         neutral_parameter("missing", "$0", reference("absent")),
         neutral_parameter("cycle", "$0", reference("cycle")),
-        neutral_parameter("domain", "1 mm / 0", json!([])),
-        neutral_parameter("overflow", "1e300 mm * 1e300", json!([])),
-        neutral_parameter("kind", "1 rad", json!([])),
+        neutral_parameter("domain", "1[mm] / 0", json!([])),
+        neutral_parameter("overflow", "1e300[mm] * 1e300", json!([])),
+        neutral_parameter("kind", "1[rad]", json!([])),
         parameter("stored", 0, None)]});
     let binder = Binder::new(&design);
     for id in [
@@ -702,8 +702,8 @@ fn refuses_unresolved_expressions_without_replacing_stored_values() {
 #[test]
 fn evaluated_reassignment_uses_the_bound_assignment_identity() {
     // The decoder binds each use to an assignment identity, rather than a spelling.
-    let old = neutral_parameter("old", "4 mm", json!([]));
-    let mut latest = neutral_parameter("latest", "12 mm", json!([]));
+    let old = neutral_parameter("old", "4[mm]", json!([]));
+    let mut latest = neutral_parameter("latest", "12[mm]", json!([]));
     latest["name"] = json!("width");
     let depth = neutral_parameter(
         "depth",
@@ -721,9 +721,9 @@ fn evaluated_reassignment_uses_the_bound_assignment_identity() {
 
 #[test]
 fn measures_and_suppressed_variables_keep_the_named_refusal() {
-    let mut measure = neutral_parameter("measure", "1 mm", json!([]));
+    let mut measure = neutral_parameter("measure", "1[mm]", json!([]));
     measure["definition"]["value"]["value"]["measures"] = json!([{}]);
-    let mut variable = neutral_parameter("variable", "2 mm", json!([]));
+    let mut variable = neutral_parameter("variable", "2[mm]", json!([]));
     variable["owner"] = json!({"kind":"feature","value":"suppressed"});
     let depth = neutral_parameter(
         "depth",
@@ -796,7 +796,7 @@ fn an_onshape_expression_beside_a_placeholder_zero_is_worked_out() {
         row["value"]["value"] = json!(0.0);
         json!({"parameters":[row]})
     };
-    for (expression, expected) in [("12 mm / 2", 6.0), ("0 mm", 0.0)] {
+    for (expression, expected) in [("12[mm] / 2", 6.0), ("0[mm]", 0.0)] {
         let design = design(expression);
         let binder = Binder::new(&design);
         for (kind, sign) in [("parameter", 1.0), ("negated", -1.0)] {
