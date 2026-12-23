@@ -1828,7 +1828,6 @@ pub(super) fn result_only() -> super::blend::Pending {
         named_edges: Vec::new(),
         carriers: Vec::new(),
         angle_chamfer: false,
-        offset_chamfer: false,
         curvature: false,
         square_faces: false,
         unequal: None,

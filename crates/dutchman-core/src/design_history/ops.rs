@@ -3311,30 +3311,6 @@ fn refuse_blend_stated(
     refuse_stated(operation, &known, named)
 }
 
-const CHAMFER_MEASURE: &str =
-    "its chamfer distances are measured in a way that is not supported yet";
-
-/// Whether a reference selection identifies no face at all: its picks are unread, or each
-/// is the source's own record, with no face target, resolved face or witness.
-fn unidentified(reference: &Value) -> bool {
-    match reference.get("picks").and_then(super::json::kind) {
-        Some("unread") => true,
-        Some("named") => reference
-            .pointer("/picks/value")
-            .and_then(Value::as_array)
-            .filter(|picks| !picks.is_empty() && picks.len() <= 10_000)
-            .is_some_and(|picks| {
-                picks.iter().all(|pick| {
-                    pick.get("target").and_then(super::json::kind) == Some("native")
-                        && ["resolved", "witness"]
-                            .iter()
-                            .all(|key| pick.get(*key).is_none_or(Value::is_null))
-                })
-            }),
-        _ => false,
-    }
-}
-
 /// Preserve resolved blend groups; never infer historical picks from the final body.
 fn blend(
     kind: &str,
@@ -3434,25 +3410,7 @@ fn blend(
                 }
                 section.get("size").ok_or("its blend size is missing")?
             } else {
-                refuse_blend_stated(
-                    kind,
-                    set,
-                    &["edges", "size", "flip", "reference", "measure"],
-                    &[],
-                )?;
-                // Distances along the faces are SolidCraft's own. Offset faces cut the same
-                // only on square faces, which the writer must prove on the rebuilt body.
-                if let Some(measure) = set.get("measure") {
-                    match super::json::kind(measure) {
-                        Some("along_faces") => {}
-                        Some("offset_faces") => {
-                            if let Some(map) = row.as_object_mut() {
-                                map.insert("measure".to_owned(), json!("offset_faces"));
-                            }
-                        }
-                        _ => return Err(CHAMFER_MEASURE.to_owned()),
-                    }
-                }
+                refuse_blend_stated(kind, set, &["edges", "size", "flip", "reference"], &[])?;
                 if let Some(reference) = set.get("reference") {
                     // The first distance lies on the reference face, or on the other face of
                     // each edge when the set flips. Keep the faces the input topology proves;
@@ -3591,15 +3549,6 @@ fn blend(
             "reference_flip",
             "flip_direction",
         ];
-        if kind == "chamfer" {
-            known.push("measure");
-            if group
-                .get("measure")
-                .is_some_and(|measure| measure != "offset_faces")
-            {
-                return Err(CHAMFER_MEASURE.to_owned());
-            }
-        }
         refuse_blend_stated(
             kind,
             group,
@@ -5230,43 +5179,6 @@ mod blend_tests {
                 "{refusal}"
             );
         }
-    }
-
-    #[test]
-    fn chamfer_measures_keep_the_distances_and_mark_offset_faces() {
-        let sizes = [
-            (
-                json!({"kind":"distance","value":{"kind":"literal","value":0.4}}),
-                json!({"kind":"distance","distance":0.4}),
-            ),
-            (
-                json!({"kind":"distances","value":{
-                    "first":{"kind":"literal","value":0.4},
-                    "second":{"kind":"literal","value":0.8}}}),
-                json!({"kind":"two_distances","first":0.4,"second":0.8}),
-            ),
-        ];
-        let binder = Binder::new(&Value::Null);
-        for (size, spec) in sizes {
-            for (measure, marked) in [("offset_faces", true), ("along_faces", false)] {
-                let operation = json!({"sets":[{
-                    "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
-                    "size":size,"measure":{"kind":measure}}]});
-                let (row, _) = blend("chamfer", &operation, "f", &[], false, &binder).unwrap();
-                let group = &row["value"]["groups"][0];
-                assert_eq!(group["spec"], spec);
-                assert_eq!(
-                    group.get("measure"),
-                    marked.then(|| json!("offset_faces")).as_ref()
-                );
-            }
-        }
-        let other = json!({"sets":[{
-            "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
-            "size":{"kind":"distance","value":{"kind":"literal","value":0.4}},
-            "measure":{"kind":"native","value":"APEX_RANGE"}}]});
-        let error = blend("chamfer", &other, "f", &[], false, &binder).unwrap_err();
-        assert_eq!(error, CHAMFER_MEASURE);
     }
 
     #[test]
