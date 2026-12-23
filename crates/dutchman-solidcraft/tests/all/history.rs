@@ -4248,7 +4248,7 @@ fn unequal_two_sided_full_turns_map_without_an_angular_start() {
 #[test]
 fn unequal_two_sided_revolves_turn_each_side_as_the_source_does() {
     let _integration_test = crate::parallel_test();
-    let cli = solidcraft();
+    let cli = scoped_bodies_cli();
     // The first angle turns by the right-hand rule about the axis, the second against it.
     // About +Z the ring section at +X turns toward +Y, the sketch normal.
     let half_diagonal = 10.0 * std::f64::consts::FRAC_1_SQRT_2;
@@ -4265,7 +4265,9 @@ fn unequal_two_sided_revolves_turn_each_side_as_the_source_does() {
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
         );
         assert!(
             history_line(&report).starts_with("2 of 2 features rebuilt"),
@@ -13880,7 +13882,9 @@ fn wall_miter(sheet: &mut Value, gap: f64) {
 #[test]
 fn a_wall_on_a_plain_pad_makes_the_pad_a_base_sheet() {
     let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
     let (document, report) = convert(&pad_wall(&[FRONT], |_| {}), &writer);
     assert!(
         history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -13924,7 +13928,9 @@ fn a_wall_on_a_plain_pad_makes_the_pad_a_base_sheet() {
 #[test]
 fn a_wall_keeps_its_height_datum_and_bend_position() {
     let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
     for (stated, written, degrees) in [
         ("at_edge", "outside", 90.0_f64),
         ("at_edge", "outside", 45.0),
@@ -13947,7 +13953,9 @@ fn a_wall_keeps_its_height_datum_and_bend_position() {
 #[test]
 fn a_wall_between_gaps_cuts_its_stated_relief() {
     let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
     for edge in [FRONT, BACK] {
         let (document, report) = convert(
             &pad_wall(&[edge], |sheet| wall_gaps(sheet, 3.0, 2.0)),
@@ -13966,7 +13974,9 @@ fn a_wall_between_gaps_cuts_its_stated_relief() {
 #[test]
 fn walls_mitered_at_a_corner_set_the_sheets_gap() {
     let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
     let (document, report) = convert(
         &pad_wall(&[FRONT, RIGHT], |sheet| wall_miter(sheet, 0.5)),
         &writer,
@@ -13987,7 +13997,9 @@ fn walls_mitered_at_a_corner_set_the_sheets_gap() {
 #[test]
 fn walls_solidcraft_cannot_hold_keep_the_pad_and_say_why() {
     let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
     let cases: Vec<(Model, &str)> = vec![
         (
             pad_wall(&[FRONT], |sheet| {
