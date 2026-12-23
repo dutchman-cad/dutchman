@@ -12,6 +12,10 @@ fn skipped(reason: &str) -> Value {
     json!({"status": "not_checked", "reason": reason})
 }
 
+/// What equal counts and equal volume cannot show about a split face.
+const SPLIT_LINE_NOTE: &str =
+    "The position of the split line on the face is not compared; no measurement shows it.";
+
 fn unavailable(reason: &str) -> Value {
     let mut checks = serde_json::Map::new();
     for check in [
@@ -335,6 +339,7 @@ pub(super) fn keep_split_faces(evidence: &mut Value, splits_faces: impl FnOnce()
             if let Some(check) = checks.get_mut(name).and_then(Value::as_object_mut) {
                 check.insert("status".to_owned(), json!("pass"));
                 check.insert("split_face_pieces".to_owned(), json!(pieces));
+                check.insert("note".to_owned(), json!(SPLIT_LINE_NOTE));
             }
         }
     }
@@ -1201,6 +1206,10 @@ mod tests {
             assert_eq!(
                 geometry["bodies"][0]["checks"][check]["split_face_pieces"],
                 1
+            );
+            assert_eq!(
+                geometry["bodies"][0]["checks"][check]["note"],
+                SPLIT_LINE_NOTE
             );
         }
         assert_eq!(geometry["bodies"][0]["checks"]["merged_faces"]["source"], 6);
