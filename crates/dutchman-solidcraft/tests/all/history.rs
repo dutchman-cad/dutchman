@@ -45629,7 +45629,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for AfterFaceEvaluator {
                 Some("model.faces") => Ok(json!({"faces": cube_face_rows()})),
                 Some("timeline.suppress") => Ok(json!({"suppressed": false})),
                 Some("inspect.compare") => Ok(json!({
-                    "a": {"faces": 6},
+                    "a": {"faces": 6, "bbox": {"min": [0,0,0], "max": [10,10,10]}},
                     "b": {"faces": 6, "bbox": {"min": [0,0,0], "max": [10,10,10]}},
                     "deviation": {"max_mm": 0.0}
                 })),
