@@ -380,6 +380,11 @@ pub(crate) fn repeats(ir: &CadIr) -> Vec<Repeat> {
         return Vec::new();
     };
     let binder = Binder::new(&design);
+    // A direction the source turns against its pick is proven from the plan, or the step is
+    // left out.
+    let Ok(plan) = super::Plan::new(&design) else {
+        return Vec::new();
+    };
     let placed = Placed::new(ir);
     let mut out = Vec::new();
     for feature in ir.design.features.iter().filter(|feature| active(feature)) {
@@ -431,8 +436,12 @@ pub(crate) fn repeats(ir: &CadIr) -> Vec<Repeat> {
         let [source] = seeds.as_slice() else {
             continue;
         };
-        let Ok(layout) = super::pattern::grid(value.get("layout").unwrap_or(&Value::Null), &binder)
-        else {
+        let Ok(layout) = super::pattern::grid(
+            value.get("layout").unwrap_or(&Value::Null),
+            feature.id.as_str(),
+            &plan,
+            &binder,
+        ) else {
             continue;
         };
         // SolidCraft numbers copies along the second direction before the first, which is the

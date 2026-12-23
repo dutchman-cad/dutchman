@@ -1700,7 +1700,7 @@ impl Builder<'_> {
                 }
             };
             self.report
-                .withdraw(&first.name, dutchman_core::design_history::CODE_COPIES);
+                .withdraw_coded(&first.name, dutchman_core::design_history::CODE_COPIES);
             let mirrored = kept.len();
             for (holder, source, copies, kept) in kept {
                 driven.extend(copies.iter().copied());

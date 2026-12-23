@@ -501,10 +501,15 @@ fn instances(instances: Option<&Value>) -> Result<Vec<Value>, String> {
 
 /// The layout of components repeated along a line, in a grid or about an axis, as [`layout`]
 /// writes it for features. Every other layout is refused.
-pub(super) fn grid(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+pub(super) fn grid(
+    layout: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
     match kind(layout) {
-        Some("linear") => linear(payload(layout), Vec::new(), binder),
-        Some("circular") => circular(payload(layout), binder),
+        Some("linear") => linear(payload(layout), Vec::new(), feature, plan, binder),
+        Some("circular") => circular(payload(layout), feature, plan, binder),
         _ => Err("its layout is not a grid or a circle".to_owned()),
     }
 }
