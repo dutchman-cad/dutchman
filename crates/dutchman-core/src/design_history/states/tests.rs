@@ -3767,3 +3767,84 @@ fn a_move_with_an_unresolved_end_point_names_it() {
         "{messages}"
     );
 }
+
+/// The final cube's records, moved along x, as a state of the same body holds them.
+fn cube_at(ir: &CadIr, x: f64) -> Value {
+    let mut records = serde_json::to_value(&ir.geometry).unwrap();
+    for point in records["points"].as_array_mut().unwrap() {
+        point["position"]["x"] = json!(point["position"]["x"].as_f64().unwrap() + x);
+    }
+    records
+}
+
+const CUBE: &str = "synthetic:cube:body#0";
+
+/// A body-making step, a sketch, and a cut, with the states `evaluations` gives.
+fn cut_after_a_sketch(evaluations: impl FnOnce(&CadIr) -> Vec<Value>) -> CadIr {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            sketch_feature(2),
+            feature(3, "Hole", extrude(2, Some(blind(2.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = Value::Array(evaluations(&ir));
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+fn settled(ir: &CadIr) -> super::SettledBody {
+    let (sketch, hole) = (feature_id(2), feature_id(3));
+    super::StateIndex::new(ir).settled_body(&feature_id(1), &[&sketch], Some(&hole), CUBE)
+}
+
+#[test]
+fn a_body_is_settled_by_the_nearest_state_before_a_step_that_changes_it() {
+    // Right after the step, or after the sketch that follows it. The body has the same faces in
+    // the final geometry, elsewhere.
+    for at in [1, 2] {
+        let ir = cut_after_a_sketch(|ir| {
+            vec![
+                state(1, at, &cube_at(ir, 3.0)),
+                state(2, 3, &cube_at(ir, 0.0)),
+            ]
+        });
+        assert!(made_by(&ir, &feature_id(1)).is_empty());
+        let super::SettledBody::Held(body) = settled(&ir) else {
+            panic!("{at}: {:?}", settled(&ir));
+        };
+        assert_eq!(body.evaluation, "test:design:evaluation#1");
+        assert_eq!(body.id, CUBE);
+    }
+    // A state after the change shows nothing of the body before it.
+    let ir = cut_after_a_sketch(|ir| vec![state(1, 3, &cube_at(ir, 3.0))]);
+    assert_eq!(settled(&ir), super::SettledBody::Missing);
+    // Neither does one that is out of date.
+    let ir = cut_after_a_sketch(|ir| {
+        let mut stale = state(1, 1, &cube_at(ir, 3.0));
+        stale["status"] = json!("stale");
+        vec![stale]
+    });
+    assert_eq!(settled(&ir), super::SettledBody::Missing);
+    // Nor a later one, when the body was not there right after the step.
+    let ir =
+        cut_after_a_sketch(|ir| vec![state(1, 1, &elsewhere(ir)), state(2, 2, &cube_at(ir, 3.0))]);
+    assert_eq!(settled(&ir), super::SettledBody::Missing);
+}
+
+#[test]
+fn a_body_two_states_of_one_place_show_differently_is_not_settled() {
+    let twice = |second: f64| {
+        cut_after_a_sketch(move |ir| {
+            vec![
+                state(1, 1, &cube_at(ir, 3.0)),
+                state(2, 1, &cube_at(ir, second)),
+            ]
+        })
+    };
+    assert_eq!(settled(&twice(4.0)), super::SettledBody::Conflicting);
+    // Two states that agree in every record are one shape.
+    assert!(matches!(settled(&twice(3.0)), super::SettledBody::Held(_)));
+}

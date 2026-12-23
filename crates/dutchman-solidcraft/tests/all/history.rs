@@ -12641,29 +12641,31 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|reason| reason.contains("stored only as the design ends")));
 }
 
-/// `based_cube_changed_later` with a stored state right after the base feature: the cube as the
-/// design ends, or with one point elsewhere.
-fn based_cube_with_a_state_after(as_final: bool) -> Model {
+/// `based_cube_changed_later` with the states `shifts` right after the base feature: each the
+/// cube as the design ends, that far along x.
+fn based_cube_with_states_after(shifts: &[f64]) -> Model {
     let model = based_cube_changed_later(false);
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     let scope = wire["design"]["scopes"][0]["definition"].clone();
-    let mut records = wire["geometry"].clone();
-    if !as_final {
-        records["points"][0]["position"] = records["points"][1]["position"].clone();
-    }
-    let body = records["bodies"][0]["id"].as_str().unwrap().to_owned();
-    let mut delta =
-        serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
-    delta["records"] = records;
-    delta["owners"][&body] = scope.clone();
     let of = json!({"kind":"state","value":{"kind":"after",
         "value":{"kind":"feature","value":"f3d:model:feature#1"}}});
+    let mut states = Vec::new();
+    for (n, shift) in shifts.iter().enumerate() {
+        let mut records = wire["geometry"].clone();
+        resize(&mut records, 1.0, *shift);
+        let body = records["bodies"][0]["id"].as_str().unwrap().to_owned();
+        let mut delta =
+            serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+        delta["records"] = records;
+        delta["owners"][&body] = scope.clone();
+        states.push(
+            json!({"id":format!("test:design:evaluation#after-base{n}"), "scope":scope, "of":of,
+            "status":"current", "content":{"base":{"kind":"empty"},"delta":delta}}),
+        );
+    }
     let evaluations = wire["design"]["evaluations"].as_array_mut().unwrap();
     evaluations.retain(|row| row["of"] != of);
-    evaluations.push(
-        json!({"id":"test:design:evaluation#after-base", "scope":scope, "of":of,
-        "status":"current", "content":{"base":{"kind":"empty"},"delta":delta}}),
-    );
+    evaluations.extend(states);
     evaluations.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
     Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
@@ -12671,12 +12673,28 @@ fn based_cube_with_a_state_after(as_final: bool) -> Model {
     }
 }
 
+/// The bounds of the solids the first feature of `model`'s history imports.
+fn first_import_bounds(model: &Model, writer: &SolidCraftWriter) -> Vec<[[f64; 3]; 2]> {
+    let (document, _) = convert(model, writer);
+    let (bytes, _) = written_with(model, writer);
+    let mut step = String::new();
+    ZipArchive::new(Cursor::new(bytes))
+        .unwrap()
+        .by_name(document["features"][0]["step_blob"].as_str().unwrap())
+        .unwrap()
+        .read_to_string(&mut step)
+        .unwrap();
+    solid_bounds(&step)
+}
+
 #[test]
-fn a_base_feature_imports_a_body_that_stands_as_final_after_it() {
+fn a_base_feature_imports_its_body_as_the_state_right_after_it_holds_it() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new().verification(Verification::Off);
-    for as_final in [true, false] {
-        let (document, report) = convert(&based_cube_with_a_state_after(as_final), &writer);
+    // The final body has the same faces as the stored one, whether or not it stands elsewhere.
+    for shift in [0.0, 30.0] {
+        let model = based_cube_with_states_after(&[shift]);
+        let (document, report) = convert(&model, &writer);
         let base = report
             .outcome()
             .unwrap()
@@ -12684,25 +12702,40 @@ fn a_base_feature_imports_a_body_that_stands_as_final_after_it() {
             .iter()
             .find(|f| f.name.as_deref() == Some("Base Feature 1"))
             .unwrap();
-        if as_final {
-            // The shell lists the body, yet it was already this shape: nothing applies twice.
-            assert_eq!(
-                base.status,
-                dutchman_core::FeatureStatus::Mapped,
-                "{}",
-                history_line(&report)
-            );
-            assert!(!base.final_body && !base.reapplied);
-            assert_eq!(document["features"][0]["type"], "import");
-        } else {
-            assert_ne!(
-                base.status,
-                dutchman_core::FeatureStatus::Mapped,
-                "{}",
-                history_line(&report)
-            );
-        }
+        assert_eq!(
+            base.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{}",
+            history_line(&report)
+        );
+        assert!(!base.final_body && !base.reapplied);
+        assert_eq!(document["features"][0]["type"], "import");
+        assert_eq!(
+            first_import_bounds(&model, &writer),
+            [[[shift, 0.0, 0.0], [shift + 10.0, 10.0, 10.0]]]
+        );
     }
+}
+
+#[test]
+fn a_base_feature_with_two_different_states_right_after_it_is_refused() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = convert(
+        &based_cube_with_states_after(&[30.0, 40.0]),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    let reason = base.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("stored only as the design ends") && reason.contains("Shell"),
+        "{reason}"
+    );
 }
 
 fn base_reader_extrude() -> Value {
@@ -43135,6 +43168,32 @@ fn a_move_without_outputs_works_on_the_base_bodies_stored_before_it() {
             .unwrap_or_else(|| panic!("{report:?}"));
         assert_eq!(motion["bodies"], names);
     }
+}
+
+/// One state after the base feature holds both bodies. The final geometry keeps the faces of the
+/// first, so only the second counts as a body of the history alone.
+#[test]
+fn a_base_with_one_changed_body_imports_every_body_from_the_stored_state() {
+    let _integration_test = crate::parallel_test();
+    let (model, mut wire) = several_stored_base_bodies(2);
+    let bodies = wire["geometry"]["bodies"].as_array().unwrap().clone();
+    for nest in wire["model"]["history_bodies"].as_array_mut().unwrap() {
+        nest.as_object_mut().unwrap().remove("produced_by");
+        nest["consumed_by"] = json!("synthetic:history:feature#move");
+    }
+    let kept = wire["model"]["history_bodies"][0].to_string();
+    wire["model"]["history_bodies"][0] =
+        serde_json::from_str(&kept.replace("synthetic:stored0:", "synthetic:output0:")).unwrap();
+    push_move(&mut wire, &[bodies[1]["id"].clone()]);
+    let (document, report) = assert_base_names_its_cubes(model, &wire, &[0, 1]);
+    assert!(!report.outcome().unwrap().features[0].final_body);
+    let motion = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "move")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert_eq!(motion["bodies"], json!(["Cube 2"]));
 }
 
 /// Two coincident independent cubes and a hole with unread targets. Only its two stored
