@@ -2618,7 +2618,8 @@ fn unstated_loops(circles: &[(f64, f64, f64)], revolve: bool) -> Model {
         ring_history(json!({"kind": "one_sided",
             "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}))
     } else {
-        cube_with_history(10.0, whole_sketch(), None)
+        // It ends where the stored cube, which has no holes, has no face to measure it by.
+        cube_with_history(4.0, whole_sketch(), None)
     };
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     let mut curves = vec![
