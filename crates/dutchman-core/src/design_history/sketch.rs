@@ -534,10 +534,21 @@ impl<'a> Sketches<'a> {
             let length = direction.iter().map(|c| c * c).sum::<f64>().sqrt();
             length > 0.0
                 && points.iter().all(|point| {
-                    let offset: [f64; 3] = std::array::from_fn(|i| point[i] - origin[i]);
-                    let along = (0..3).map(|i| offset[i] * direction[i]).sum::<f64>() / length;
-                    let away = (0..3)
-                        .map(|i| (offset[i] - along * direction[i] / length).powi(2))
+                    let offset = [
+                        point[0] - origin[0],
+                        point[1] - origin[1],
+                        point[2] - origin[2],
+                    ];
+                    let along = offset
+                        .iter()
+                        .zip(&direction)
+                        .map(|(o, d)| o * d)
+                        .sum::<f64>()
+                        / length;
+                    let away = offset
+                        .iter()
+                        .zip(&direction)
+                        .map(|(o, d)| (o - along * d / length).powi(2))
                         .sum::<f64>()
                         .sqrt();
                     away <= 1e-6
@@ -571,7 +582,13 @@ impl<'a> Sketches<'a> {
             }
             _ => return None,
         };
-        let model = |(x, y): (f64, f64)| std::array::from_fn(|i| origin[i] + x * u[i] + y * v[i]);
+        let model = |(x, y): (f64, f64)| {
+            [
+                origin[0] + x * u[0] + y * v[0],
+                origin[1] + x * u[1] + y * v[1],
+                origin[2] + x * u[2] + y * v[2],
+            ]
+        };
         Some([model(a), model(b)])
     }
 

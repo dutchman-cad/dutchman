@@ -851,7 +851,7 @@ fn labeled_sheet_profiles_keep_their_target_and_qualifiers_still_refuse() {
     );
     for field in ["context", "domain", "resolved", "resolution", "other"] {
         assert_eq!(
-            profile(&annotated(whole.clone(), Some(field))).unwrap_err(),
+            wall(annotated(whole.clone(), Some(field))).unwrap_err(),
             "its sheet profile is not one whole sketch",
             "{field}"
         );

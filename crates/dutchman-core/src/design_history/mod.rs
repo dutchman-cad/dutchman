@@ -1227,7 +1227,7 @@ impl<'a> Plan<'a> {
                 .unwrap_or_default();
             let label = sketches.name(sketch).unwrap_or(&name).to_owned();
             report_without_geometry(sketches, sketch, &label, report);
-            let plane_refusal = json::rows(&self.design, "sketches")
+            let plane_refusal = json::rows(self.design, "sketches")
                 .find(|row| text(row, "id") == Some(sketch))
                 .and_then(|row| row.get("plane"))
                 .and_then(|plane| unresolved_body_free_reference(plane, &self.features));
@@ -1264,7 +1264,7 @@ impl<'a> Plan<'a> {
             let unresolved = |value: &Value| unresolved_body_free_reference(value, &self.features);
             unresolved(operation).or_else(|| {
                 let sketch = sketch_of(feature)?;
-                let plane = json::rows(&self.design, "sketches")
+                let plane = json::rows(self.design, "sketches")
                     .find(|row| text(row, "id") == Some(sketch))?
                     .get("plane")?;
                 unresolved(plane)
