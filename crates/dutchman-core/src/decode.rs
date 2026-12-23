@@ -1055,6 +1055,7 @@ fn decode_native(
 
     if format == Format::FreeCadDocument {
         crate::freecad_losses::record(&ir, report);
+        crate::freecad_addons::restore(&mut ir, report);
     }
 
     // A design of decoded mesh bodies alone is read: writers that keep meshes (SolidCraft)

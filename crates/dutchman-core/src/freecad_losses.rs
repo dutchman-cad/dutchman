@@ -4,6 +4,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 pub(crate) fn record(ir: &CadIr, report: &mut Report) {
+    crate::freecad_addons::record(ir, report);
     let Some(native) = ir.native.namespace("fcstd") else {
         return;
     };
@@ -52,7 +53,6 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
             match property_name.as_str() {
                 Some("ExternalGeometry" | "CarbonCopy") => emit("freecad/sketch-reference", "associative sketch reference (external geometry or carbon copy)"),
                 Some("ExpressionEngine") => emit("freecad/expression-binding", "source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert"),
-                Some("AssemblyType" | "SolverId" | "AttachedBy" | "Assembly3Version") => emit("freecad/assembly-workbench", "Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert"),
                 _ => {}
             }
         }
