@@ -651,7 +651,7 @@ pub enum OutputMatch {
 /// How a rebuilt step compares with the solid the source file stores right after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShapeCheck {
-    /// The same volume, area, and box.
+    /// The same box, volume, center of mass, and face count, within tolerance.
     Equal,
     /// They differ, so the history stops before this step.
     Differs,

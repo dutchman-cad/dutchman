@@ -93,6 +93,13 @@ pub(crate) fn all_compared(features: &[FeatureOutcome], history: &history::Histo
         })
 }
 
+/// The source rows up to the last one compared equal: each kept one stays in the history.
+pub(crate) fn held_rows(mapping: &history::Mapping) -> history::Confirmed {
+    equal_rows(mapping)
+        .last()
+        .map_or_else(Default::default, |last| (0..=last).collect())
+}
+
 /// What the report says of each of `steps` that has a stored state. `differs` is the step the
 /// history stops for.
 pub(crate) fn checks(

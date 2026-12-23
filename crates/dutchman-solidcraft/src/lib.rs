@@ -1253,12 +1253,13 @@ impl SolidCraftWriter {
         let mut compared = Compared::default();
         let check =
             self.partial_prefix(model, mapping, step, why, report, progress, &mut compared)?;
+        // A walk says how its steps compared however the check ends.
+        step_check::mark(mapping, &compared.checks);
         let Check::Partial(message) = check else {
             return Ok(check);
         };
         // SolidWorks steps were compared before this, over the whole history.
         compared.confirmed.extend(step_check::equal_rows(mapping));
-        step_check::mark(mapping, &compared.checks);
         let unchecked = history::mark_unchecked(mapping, &compared.confirmed);
         let message = compared.unsure.iter().fold(message, |message, why| {
             format!(
@@ -1302,7 +1303,9 @@ impl SolidCraftWriter {
         // The source's own states are compared with the replay once: cutting the history
         // afterwards changes none of the steps before the cut.
         let mut walked: Option<StateWalk> = None;
-        let mut seen = step_check::Checks::new();
+        // No heuristic below gives up a step compared equal before this (SolidWorks; none for
+        // Fusion), nor a step before one: only a difference proven at a step does.
+        let held = step_check::held_rows(mapping);
         // Whether a confirmed last step was given up for the whole replay: once is enough to
         // tell whether that step was the reason.
         let mut stepped_back = false;
@@ -1323,7 +1326,7 @@ impl SolidCraftWriter {
                     .ok()
                     .map(|history| self.walk_states(model, history, step, None))
                     .unwrap_or_default();
-                seen = checks;
+                compared.checks = checks;
                 let stop = walk.stop.clone();
                 walked = Some(walk);
                 if let Some((source, reason)) = stop {
@@ -1352,13 +1355,14 @@ impl SolidCraftWriter {
                                     evaluator: cli.as_ref(),
                                     work: &calls,
                                 };
-                                self.checkpoint_stop(
+                                self.checkpoint_stop_past(
                                     model,
                                     history,
                                     step,
                                     &counted,
                                     self.timeout,
                                     report,
+                                    &held,
                                 )
                             })
                         });
@@ -1374,10 +1378,10 @@ impl SolidCraftWriter {
                     } else if Self::stop_before_last(mapping, walked.as_ref(), &why) {
                         stepped_back = true;
                     } else {
-                        Self::stop_geometry_difference(mapping, why);
+                        Self::stop_geometry_difference(mapping, why, &held);
                     }
                 }
-            } else if !identified && !unconfirmed_stop(mapping, &Default::default()) {
+            } else if !identified && !unconfirmed_stop(mapping, &held) {
                 if let Ok(history) = &mut mapping.result {
                     history.stop = Some(why);
                 }
@@ -1434,7 +1438,7 @@ impl SolidCraftWriter {
                 verify::Outcome::Matches => {
                     if walked.is_none() {
                         let (walk, checks) = self.walk_states(model, history, step, None);
-                        seen = checks;
+                        compared.checks = checks;
                         let stop = walk.stop.clone();
                         walked = Some(walk);
                         if let Some((source, reason)) = stop {
@@ -1478,8 +1482,9 @@ impl SolidCraftWriter {
                     }
                     // A Fusion design states the bodies step by step, so each step stands on
                     // its own: a later one that agrees says nothing about a region before it.
-                    let rows = walked.as_ref().map(|walk| walk.confirmed.clone());
-                    if !confirmed && unconfirmed_stop(mapping, &rows.unwrap_or_default()) {
+                    let mut rows = held.clone();
+                    rows.extend(walked.iter().flat_map(|walk| &walk.confirmed).copied());
+                    if !confirmed && unconfirmed_stop(mapping, &rows) {
                         continue;
                     }
                     let Ok(history) = &mapping.result else { break };
@@ -1488,7 +1493,9 @@ impl SolidCraftWriter {
                         let stop = if step_check::all_compared(&mapping.features, history) {
                             Some(None)
                         } else {
-                            self.checkpoint_stop(model, history, step, &counted, budget, report)
+                            self.checkpoint_stop_past(
+                                model, history, step, &counted, budget, report, &held,
+                            )
                         };
                         if let Some(why) = calls.refusal() {
                             mapping.result = Err(why.clone());
@@ -1526,6 +1533,7 @@ impl SolidCraftWriter {
                             continue;
                         }
                     }
+                    let end = measured && conflict.is_none();
                     if let Some(why) = differs.or(conflict) {
                         report.push_coded(
                             Severity::Degraded,
@@ -1541,8 +1549,10 @@ impl SolidCraftWriter {
                             stepped_back = true;
                             continue;
                         }
-                        Self::stop_geometry_difference(mapping, why);
-                        continue;
+                        if Self::stop_geometry_difference(mapping, why, &held) {
+                            continue;
+                        }
+                        // Every kept step is held: they stay, short of the final shape.
                     }
                     let rest = mapping
                         .features
@@ -1554,8 +1564,9 @@ impl SolidCraftWriter {
                         history.rest_from = rest;
                     }
                     if let Ok(history) = &mapping.result {
-                        *compared = Compared::of(history, walked.as_ref(), measured);
-                        compared.checks = seen;
+                        let checks = std::mem::take(&mut compared.checks);
+                        *compared = Compared::of(history, walked.as_ref(), end);
+                        compared.checks = checks;
                     }
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
@@ -1565,7 +1576,10 @@ impl SolidCraftWriter {
                     )))
                 }
                 verify::Outcome::Differs(why) => {
-                    if !self.stop_replay(mapping, &why, report) {
+                    if !self.stop_replay(mapping, &why, report)
+                        && (held.is_empty()
+                            || !Self::stop_geometry_difference(mapping, why.clone(), &held))
+                    {
                         mapping.result = Err(format!("cannot replay retained history: {why}"));
                         break;
                     }
@@ -1779,6 +1793,7 @@ impl SolidCraftWriter {
     /// on stored base imports leave those source bodies explicitly unchecked.
     /// Outer None means no usable checkpoints; inner None means every edit passed.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     fn checkpoint_stop(
         &self,
         model: &Model,
@@ -1788,8 +1803,35 @@ impl SolidCraftWriter {
         budget: Duration,
         report: &mut Report,
     ) -> Option<Option<(usize, String)>> {
+        let held = Default::default();
+        self.checkpoint_stop_past(model, history, step, cli, budget, report, &held)
+    }
+
+    /// [`Self::checkpoint_stop`], passing over the source rows in `held`.
+    #[allow(clippy::too_many_arguments)]
+    fn checkpoint_stop_past(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        budget: Duration,
+        report: &mut Report,
+        held: &history::Confirmed,
+    ) -> Option<Option<(usize, String)>> {
         if history.stored_bodies.is_empty() {
             return None;
+        }
+        let is_held = |feature: &Value| {
+            feature.get("type").and_then(Value::as_str) == Some("sketch")
+                || feature
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| history.sources.get(&id))
+                    .is_some_and(|row| held.contains(row))
+        };
+        if !held.is_empty() && history.features.iter().all(is_held) {
+            return Some(None);
         }
         let work = work::Budget::calls(budget, "checkpoint localization");
         let counted = evaluator::Counted {
@@ -1804,6 +1846,9 @@ impl SolidCraftWriter {
             }
             let id = feature.get("id")?.as_u64()?;
             let source = *history.sources.get(&id)?;
+            if held.contains(&source) {
+                continue;
+            }
             // A helper emitted ahead of the last feature of its source row is not a
             // checkpoint: the source states the bodies only after the whole feature.
             let helper = history
@@ -2064,11 +2109,21 @@ impl SolidCraftWriter {
     /// A final-body difference does not identify the operation that introduced it.
     /// Keep source imports before the first unconfirmed body edit, and independent
     /// sketches; a replayable but unproven edited body must not survive in the file.
-    fn stop_geometry_difference(mapping: &mut history::Mapping, reason: String) {
+    /// The rows in `held` stay; false when that leaves nothing to cut, and the history then only
+    /// records that it stops short of the final shape.
+    fn stop_geometry_difference(
+        mapping: &mut history::Mapping,
+        reason: String,
+        held: &history::Confirmed,
+    ) -> bool {
         // The removal boundary is conservative, not evidence that this step caused
         // the final difference. Keep that distinction in every copied feature reason.
         let reason = format!("{reason}; difference in the whole history; no step identified");
         let source = mapping.result.as_ref().ok().and_then(|history| {
+            let row = |feature: &Value| {
+                let row = history.sources.get(&feature.get("id")?.as_u64()?)?;
+                (!held.contains(row)).then_some(*row)
+            };
             history
                 .features
                 .iter()
@@ -2079,24 +2134,30 @@ impl SolidCraftWriter {
                     ) {
                         return None;
                     }
-                    history.sources.get(&feature.get("id")?.as_u64()?).copied()
+                    row(feature)
                 })
                 .or_else(|| {
                     history.features.iter().find_map(|feature| {
                         if feature.get("type").and_then(Value::as_str) == Some("sketch") {
                             return None;
                         }
-                        history.sources.get(&feature.get("id")?.as_u64()?).copied()
+                        row(feature)
                     })
                 })
         });
         if let Some(source) = source {
             history::shorten(mapping, source, reason);
-        } else {
+        } else if held.is_empty() {
             // Even a stored body must be discarded if it is itself the differing
             // result. The final import is the only confirmed geometry in this case.
             mapping.result = Err(reason);
+        } else {
+            if let Ok(history) = &mut mapping.result {
+                history.stop.get_or_insert(reason);
+            }
+            return false;
         }
+        true
     }
 
     fn stop_replay(&self, mapping: &mut history::Mapping, why: &str, report: &mut Report) -> bool {
