@@ -208,24 +208,7 @@ pub(super) fn project(
                     .get("transformation")
                     .ok_or("its body transform is absent")?,
             )?;
-            let mut selection = json!({"kind":"bodies","value":bodies});
-            // A sole captured input can carry a local identity distinct from its
-            // producer's result. Keep that state binding for the body mapper.
-            if let Some(state) = plan.input_topologies.iter().find(|state| {
-                text(state, "input_of") == Some(feature)
-                    && state
-                        .get("bodies")
-                        .and_then(Value::as_array)
-                        .is_some_and(|held| {
-                            held.len() == 1
-                                && bodies.len() == 1
-                                && held.first().and_then(Value::as_str)
-                                    == bodies.first().map(String::as_str)
-                        })
-            }) {
-                selection =
-                    json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
-            }
+            let selection = bound(bodies, feature, plan);
             let mut row =
                 json!({"bodies":selection,"copies":copies as u64,"translation":xyz(translation)});
             if let (Some(rotation), Some(fields)) = (rotation, row.as_object_mut()) {
@@ -233,6 +216,7 @@ pub(super) fn project(
             }
             json!({"kind":"move_body","value":row})
         }
+        "extract" => extracted(value, feature, plan)?,
         "move_faces" => {
             super::ops::refuse_stated(
                 value,
@@ -293,6 +277,66 @@ pub(super) fn project(
     dependencies.dedup();
     Ok((row, dependencies))
 }
+/// The selection of `bodies` by a step that moves or copies them.
+fn bound(bodies: Vec<String>, feature: &str, plan: &Plan) -> Value {
+    // A sole captured input can carry a local identity distinct from its
+    // producer's result. Keep that state binding for the body mapper.
+    if let Some(state) = plan.input_topologies.iter().find(|state| {
+        text(state, "input_of") == Some(feature)
+            && state
+                .get("bodies")
+                .and_then(Value::as_array)
+                .is_some_and(|held| {
+                    held.len() == 1
+                        && bodies.len() == 1
+                        && held.first().and_then(Value::as_str)
+                            == bodies.first().map(String::as_str)
+                })
+    }) {
+        return json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
+    }
+    json!({"kind":"bodies","value":bodies})
+}
+
+/// A copy of one body, which is a copying move that moves nothing.
+fn extracted(value: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    const UNRESOLVED: &str = "what it copies is not resolved in the source";
+    super::ops::refuse_stated(value, &["source", "reversed"], &[])?;
+    if value.get("reversed").and_then(Value::as_bool) == Some(true) {
+        return Err("a copy with reversed faces is not supported yet".into());
+    }
+    let source = value.get("source").ok_or("what it copies is not given")?;
+    let picks = source
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| !picks.is_empty())
+        .ok_or(UNRESOLVED)?;
+    for pick in picks {
+        if pick.get("resolved").is_none() {
+            return Err(UNRESOLVED.into());
+        }
+        match selection_kind(pick).and_then(Value::as_str) {
+            Some("body") => {}
+            Some("face") => {
+                return Err("copying faces into a new surface body is not supported yet".into())
+            }
+            Some("edge" | "curve" | "sketch_entity") => {
+                return Err("copying edges or curves into a wire body is not supported yet".into())
+            }
+            _ => return Err("copying anything but a body is not supported yet".into()),
+        }
+    }
+    if source.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+        return Err("what it copies is not selected at its input".into());
+    }
+    let bodies = moved_bodies(Some(source))?;
+    if bodies.len() != 1 {
+        return Err("copying several bodies in one step is not supported yet".into());
+    }
+    Ok(json!({"kind":"move_body","value":{
+        "bodies":bound(bodies, feature, plan),"copies":1,"translation":xyz([0.0; 3])}}))
+}
+
 pub(super) fn historical(
     selection: Option<&Value>,
     feature: &str,

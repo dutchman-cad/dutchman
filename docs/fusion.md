@@ -319,6 +319,10 @@ are blockers too. Bodies
 available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
 
+A Paste of one whole body becomes a copying move that moves nothing, on SolidCraft 0.45 or newer,
+when cadmpeg resolves the body it copies. A Paste whose source is not resolved, one that copies
+faces, edges, or several bodies, and one that reverses the copy are blockers.
+
 A face extrusion on an imported base needs a matching source result as well as a
 proved input face. Matching a boundary and its outward side cannot establish that
 the historical base and the final body use the same frame. The writer checks a

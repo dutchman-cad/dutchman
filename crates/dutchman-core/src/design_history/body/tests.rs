@@ -515,3 +515,64 @@ fn a_moved_body_binds_by_its_resolved_identity() {
         .unwrap_err()
         .contains("native body reference"));
 }
+
+/// A copy of what `picks` name, at its input.
+fn copy_of(picks: &Value) -> Value {
+    json!({"source":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
+        "native_options":{},"source_settings":{}})
+}
+
+/// A pick the source resolves to the topology `kind` names.
+fn resolved_pick(kind: &str, id: &str) -> Value {
+    json!({"target":{"kind":"native","value":{}},"resolved":[{"kind":kind,"value":id}]})
+}
+
+fn empty_plan() -> Plan {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}], "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    Plan::new(&design).unwrap()
+}
+
+#[test]
+fn a_copy_of_one_body_is_a_copying_move_that_moves_nothing() {
+    let value = copy_of(&json!([resolved_pick("body", "test:model:body#1")]));
+    let row = extracted(&value, "consumer", &empty_plan()).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"move_body","value":{
+            "bodies":{"kind":"bodies","value":["test:model:body#1"]},
+            "copies":1,"translation":{"x":0.0,"y":0.0,"z":0.0}}})
+    );
+}
+
+#[test]
+fn a_copy_that_is_not_one_resolved_body_is_refused_by_name() {
+    let body = resolved_pick("body", "test:model:body#1");
+    let mut reversed = copy_of(&json!([body]));
+    reversed["reversed"] = json!(true);
+    let mut current = copy_of(&json!([body]));
+    current["source"]["at"] = json!({"kind":"current"});
+    for (value, reason) in [
+        (
+            copy_of(&json!([{"target":{"kind":"native","value":{}}}])),
+            "not resolved",
+        ),
+        (copy_of(&json!([])), "not resolved"),
+        (
+            copy_of(&json!([resolved_pick("face", "test:brep:face#1")])),
+            "faces into a new surface body",
+        ),
+        (
+            copy_of(&json!([resolved_pick("edge", "test:brep:edge#1")])),
+            "wire body",
+        ),
+        (
+            copy_of(&json!([body, resolved_pick("body", "test:model:body#2")])),
+            "several bodies",
+        ),
+        (reversed, "reversed faces"),
+        (current, "at its input"),
+    ] {
+        let why = extracted(&value, "consumer", &empty_plan()).unwrap_err();
+        assert!(why.contains(reason), "{why}");
+    }
+}
