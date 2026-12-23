@@ -809,6 +809,10 @@ pub enum VersionGate {
     /// gate starts at the default target, which is inside the support window; older targets
     /// retain the original geometry.
     FlangeSetBack,
+    /// An edge flange on two neighboring edges with a gap and a round or square relief at their
+    /// corner, set in its sheet rule. New work, so it starts at the default target, inside the
+    /// support window; older targets keep the original geometry.
+    FlangeCorner,
     /// Body splits with unread options, kept when one replayed reading matches the recorded
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
@@ -881,6 +885,7 @@ impl VersionGate {
             Self::CornerJoin
             | Self::MeasuredSplit
             | Self::FlangeSetBack
+            | Self::FlangeCorner
             | Self::SheetFold
             | Self::HoleBothSides
             | Self::MirroredPartCopy

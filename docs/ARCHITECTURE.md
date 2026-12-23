@@ -552,7 +552,8 @@ An assembly is checked for warnings and bodies inside out, with sheets exempt as
 Sheet-metal edge flanges select only from their own input topology. Midpoints, tangents, and
 end vertices must match unique perimeter edges of an unchanged rectangular base sheet,
 reconstructed from the mapped sketch and thickness; other input bodies are refused. Fixed
-outer-face heights, full-edge widths, Creo's distances from the ends of the edge, material-inside placement, material-outside placement, angles, and
+outer-face heights, full-edge widths, Creo's distances from the ends of the edge, a Creo corner's gap and relief (kept only after the
+shape comparison), material-inside placement, material-outside placement, angles, and
 bend radii map. Material outside is SolidCraft's `material_outside` (the inner faces meet at the
 edge), not its `outside` (the bend starts at the edge), and needs a 0.60 or newer target.
 Hems are refused because their developed lengths cannot be passed as SolidCraft outer-face lengths,

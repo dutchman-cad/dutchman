@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 
+use super::corner_join::{with_relief, CornerRelief};
 use super::profile::profile;
 use super::sketch::{cross, dot, number, v3, Shape, P2, V3};
 use super::{name, Context};
@@ -1043,6 +1044,81 @@ pub(super) const UNREAD_EDGE: &str = "its edge was not read from the file";
 /// writes it.
 const BASE_EDGE: &str = "rebuilt_base_edge";
 
+/// Two neighboring edges of one face of the rebuilt base sheet, tried for a flange with a corner.
+/// Only [`edge_candidates`] writes it.
+const BASE_CORNER: &str = "rebuilt_base_corner";
+/// What the refusals of a flange with a corner start with.
+pub(super) const UNREAD_CORNER: &str = "its two edges were not read from the file";
+
+/// The corner between the walls of one flange on two neighboring edges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Corner {
+    /// Between the two walls, in mm. SolidCraft measures it between the inner corners of their ends.
+    gap: f64,
+    relief: CornerRelief,
+    /// Across the relief, in mm: SolidCraft's `corner_relief` is a diameter or a width too.
+    size: f64,
+}
+
+/// The corner `definition` states.
+fn corner(definition: &Value) -> Result<Option<Corner>, String> {
+    let Some(corner) = definition.get("corner").filter(|corner| !corner.is_null()) else {
+        return Ok(None);
+    };
+    let length =
+        |path: &str| number(corner.pointer(path)).filter(|value| value.is_finite() && *value > 0.0);
+    let gap = length("/gap").ok_or("the gap at its flange's corner is not given")?;
+    let (relief, size) = match corner.pointer("/relief/kind").and_then(Value::as_str) {
+        Some("round") => (CornerRelief::Round, length("/relief/diameter")),
+        Some("square") => (CornerRelief::Rectangular, length("/relief/width")),
+        _ => return Err("which relief its flange's corner has is not given".to_owned()),
+    };
+    let size = size.ok_or("the size of the relief at its flange's corner is not given")?;
+    Ok(Some(Corner { gap, relief, size }))
+}
+
+/// Gives the base sheet's rule the gap and relief of a mapped flange's corner: SolidCraft takes
+/// the gap from the rule only. The rule gets a name of its own, because another part may have one
+/// of the same thickness without a corner. The flange is the first step after the base sheet and
+/// the last to change the body, so nothing else is built under the rule.
+pub(super) fn apply_corner(
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &mut [Value],
+) -> Result<(), String> {
+    const MISSING: &str = "its base sheet's rule is not known";
+    let Some(corner) = corner(definition)? else {
+        return Ok(());
+    };
+    let old = preceding
+        .iter()
+        .find(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))
+        .and_then(|base| base.get("rule"))
+        .and_then(Value::as_str)
+        .ok_or(MISSING)?
+        .to_owned();
+    let rule = ctx
+        .sheet_rules
+        .iter_mut()
+        .find(|known| known.name == old)
+        .ok_or(MISSING)?;
+    rule.corner = Some(corner);
+    rule.name = format!(
+        "{old} corner {} {} {}",
+        corner.gap,
+        corner.relief.schema_name(),
+        corner.size
+    );
+    for feature in preceding {
+        if feature.get("rule").and_then(Value::as_str) == Some(old.as_str()) {
+            if let Some(fields) = feature.as_object_mut() {
+                fields.insert("rule".to_owned(), json!(rule.name));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The width kind of a flange that stops short of its edge's ends, by known distances.
 const SET_BACK: &str = "set_back";
 
@@ -1125,7 +1201,8 @@ impl SetBacks {
 /// Every way a flange with an unread edge could stand on the base sheet: along each edge
 /// of its two faces, with each bend position when that is unstated too. Nothing here chooses
 /// among them; the inference measures each. Known set-backs leave out the edges they can't be
-/// on, and are never tried the other way round or as the whole edge.
+/// on, and are never tried the other way round or as the whole edge. A flange with a corner is
+/// tried on each two neighboring edges of one face instead, never on one edge.
 pub(super) fn edge_candidates(
     definition: &Value,
     ctx: &Context,
@@ -1144,6 +1221,10 @@ pub(super) fn edge_candidates(
     let set_backs = set_backs(definition)?;
     let mut unfit = None;
     let mut candidates = Vec::new();
+    let corner = corner(definition)?.is_some();
+    if corner && set_backs.is_some() {
+        return Err(CORNER_SET_BACKS.to_owned());
+    }
     for index in 0..2 * base.perimeter {
         if let Some(set_backs) = &set_backs {
             if let Err(why) = base.set_backs_on(index, set_backs)? {
@@ -1159,7 +1240,13 @@ pub(super) fn edge_candidates(
             let fields = candidate
                 .as_object_mut()
                 .ok_or("its flange construction is malformed")?;
-            fields.insert("edges".into(), json!({"kind": BASE_EDGE, "value": index}));
+            let edges = if corner {
+                let next = base.next_edge(index).ok_or(MISSING_EDGE)?;
+                json!({"kind": BASE_CORNER, "value": [index, next]})
+            } else {
+                json!({"kind": BASE_EDGE, "value": index})
+            };
+            fields.insert("edges".into(), edges);
             fields.insert("bend_position".into(), position.clone());
             // An unstated width is tried as the whole edge; a narrower one won't match.
             fields
@@ -1195,6 +1282,16 @@ pub(super) fn edge_flange(
     let stored = (selection.get("kind").and_then(Value::as_str) == Some("stored_edges"))
         .then(|| stored_state(selection))
         .transpose()?;
+    let corner = corner(definition)?;
+    // Only the inference finds the two edges of a corner: without its comparison nothing shows
+    // that SolidCraft places the gap and the relief where the source has them.
+    if corner.is_some() {
+        match selection.get("kind").and_then(Value::as_str) {
+            Some(BASE_CORNER) => {}
+            Some(UNSTATED_EDGE) => return Err(UNREAD_CORNER.to_owned()),
+            _ => return Err("a flange with a gap and a relief at the corner between two edges read from the file is not supported yet".to_owned()),
+        }
+    }
     let (input, candidate) = match (&stored, selection.get("kind").and_then(Value::as_str)) {
         (Some(state), _) => (
             Some((
@@ -1209,13 +1306,10 @@ pub(super) fn edge_flange(
         ),
         // Only the inference picks an edge for such a flange.
         (None, Some(UNSTATED_EDGE)) => return Err(UNREAD_EDGE.to_owned()),
-        (None, Some(BASE_EDGE)) => (
-            None,
-            selection
-                .get("value")
-                .and_then(Value::as_u64)
-                .and_then(|index| usize::try_from(index).ok()),
-        ),
+        (None, Some(BASE_EDGE)) => (None, selection.get("value").and_then(edge_index)),
+        (None, Some(BASE_CORNER)) if corner.is_some() => {
+            (None, selection.pointer("/value/0").and_then(edge_index))
+        }
         _ => (Some(selected_edges(feature, selection, ctx)?), None),
     };
     if definition.get("height").is_none_or(Value::is_null) {
@@ -1243,6 +1337,14 @@ pub(super) fn edge_flange(
     }
     if set_backs.is_some() && !VersionGate::FlangeSetBack.supported(ctx.target_version) {
         return Err("a flange along part of its edge needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned());
+    }
+    if corner.is_some() {
+        if set_backs.is_some() {
+            return Err(CORNER_SET_BACKS.to_owned());
+        }
+        if !VersionGate::FlangeCorner.supported(ctx.target_version) {
+            return Err("a flange with a gap and a relief at the corner between two edges needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned());
+        }
     }
     let height = number(definition.pointer("/height/value"))
         .filter(|v| *v > 0.0)
@@ -1313,15 +1415,16 @@ pub(super) fn edge_flange(
                         .map_err(|why| why.reason())?,
                 );
             }
-            let (a, b) = index
-                .filter(|&index| index < 2 * base.perimeter)
-                .and_then(|index| base.edges.get(index))
-                .ok_or("its candidate edge is not on the base sheet")?;
-            let mut middle = *a;
-            for (middle, end) in middle.iter_mut().zip(b) {
-                *middle = (*middle + end) / 2.0;
+            let index = index.ok_or(MISSING_EDGE)?;
+            let mut picks = vec![base.middle(index).ok_or(MISSING_EDGE)?];
+            if corner.is_some() {
+                let next = base.next_edge(index).filter(|next| {
+                    selection.pointer("/value/1").and_then(edge_index) == Some(*next)
+                });
+                let next = next.and_then(|next| base.middle(next));
+                picks.push(next.ok_or(MISSING_EDGE)?);
             }
-            vec![middle]
+            picks
         }
     };
     if stored.is_some() {
@@ -1581,23 +1684,49 @@ struct Base {
     tips: Vec<Tip>,
 }
 
+const MISSING_EDGE: &str = "its candidate edge is not on the base sheet";
+const CORNER_SET_BACKS: &str = "a flange with a corner between two edges that also stops short of the ends of an edge is not supported yet";
+
+fn edge_index(value: &Value) -> Option<usize> {
+    value.as_u64().and_then(|index| usize::try_from(index).ok())
+}
+
 impl Base {
+    /// The middle of edge `index` of the sheet's two faces.
+    fn middle(&self, index: usize) -> Option<V3> {
+        let (a, b) = self
+            .edges
+            .get(index)
+            .filter(|_| index < 2 * self.perimeter)?;
+        let mut middle = *a;
+        for (middle, end) in middle.iter_mut().zip(b) {
+            *middle = (*middle + end) / 2.0;
+        }
+        Some(middle)
+    }
+
+    /// The edge after `index` round the same face: the two share a corner.
+    fn next_edge(&self, index: usize) -> Option<usize> {
+        let place = index.checked_rem(self.perimeter)?;
+        let next = place.checked_add(1)?.checked_rem(self.perimeter)?;
+        index.checked_sub(place)?.checked_add(next)
+    }
+
     /// [`SetBacks::on_edge`] for the edge `index` of the sheet's two faces.
     fn set_backs_on(
         &self,
         index: usize,
         set_backs: &SetBacks,
     ) -> Result<Result<(f64, f64), Unfit>, String> {
-        const MISSING: &str = "its candidate edge is not on the base sheet";
         let ends = self
             .edges
             .get(index)
             .filter(|_| index < 2 * self.perimeter)
-            .ok_or(MISSING)?;
+            .ok_or(MISSING_EDGE)?;
         let outward = self
             .outward
             .get(index % self.perimeter.max(1))
-            .ok_or(MISSING)?;
+            .ok_or(MISSING_EDGE)?;
         Ok(set_backs.on_edge(*ends, *outward, self.growth))
     }
 }
@@ -2297,21 +2426,35 @@ pub(super) struct SheetRule {
     /// Set only for a corner whose stored relief form is proved to be a tear. An untouched
     /// Inventor corner stores the style default, which is not a decoded tear, so it stays a notch.
     pub(super) tear_corner: bool,
+    /// The corner of the one flange built under this rule, in place of `gap` and the corner
+    /// relief above.
+    pub(super) corner: Option<Corner>,
     pub(super) name: String,
 }
 
 impl SheetRule {
     /// The SolidCraft rule.
     pub(super) fn value(&self) -> Value {
-        rule(
+        let rule = rule(
             &self.name,
             self.thickness,
             self.radius,
             self.k_factor,
             self.relief_width,
-            self.gap,
+            self.corner.map_or(self.gap, |corner| Some(corner.gap)),
             self.tear_corner,
-        )
+        );
+        let Some(corner) = self.corner else {
+            return rule;
+        };
+        let mut rule = with_relief(rule, corner.relief);
+        if let Some(fields) = rule.as_object_mut() {
+            fields.insert(
+                "corner_relief".to_owned(),
+                json!(format!("{} mm", corner.size)),
+            );
+        }
+        rule
     }
 }
 
@@ -2448,6 +2591,35 @@ mod tests {
         for b in [[0.0, 100.0, 0.0], [100.0, 1.0, 0.0], [0.0; 3]] {
             assert!(matches!(on(10.0, 30.0, b), Err(Unfit::Across)));
         }
+    }
+
+    #[test]
+    fn a_corner_on_edges_that_were_read_or_for_an_older_target_is_refused() {
+        let model = json!({});
+        let flange = |edges: Value, target: crate::SolidCraftVersion| {
+            let mut ctx = Context::new(&model);
+            ctx.target_version = target;
+            let definition = json!({"edges": edges, "height": {"kind": "distance", "value": 20.0},
+                "height_datum": "outer_faces", "width": {"kind": "full_edge"},
+                "angle": 1.0, "bend_radius": 2.0, "bend_position": "inside",
+                "corner": {"gap": 1.0, "relief": {"kind": "square", "width": 4.0}}});
+            edge_flange(&json!({}), &definition, &mut ctx, &[]).unwrap_err()
+        };
+        let newest = crate::SolidCraftVersion::default();
+        let end = |x: f64| json!({"x": x, "y": 0.0, "z": 0.0});
+        let stored =
+            json!({"kind": "stored_edges", "value": [{"start": end(0.0), "end": end(9.0)}]});
+        for edges in [stored, json!({"kind": "historical", "value": {}})] {
+            let why = flange(edges, newest);
+            assert!(why.contains("two edges read from the file"), "{why}");
+        }
+        assert_eq!(
+            flange(json!({"kind": UNSTATED_EDGE}), newest),
+            UNREAD_CORNER
+        );
+        let pair = json!({"kind": BASE_CORNER, "value": [0, 1]});
+        let why = flange(pair, crate::SolidCraftVersion::V0_52_0);
+        assert!(why.contains("needs SolidCraft 0.60.0"), "{why}");
     }
 
     fn definition(change: Value) -> Value {
