@@ -1822,6 +1822,7 @@ dependencies = [
  "cadmpeg-codec-onshape",
  "cadmpeg-core",
  "cadmpeg-ir",
+ "cadmpeg-measure",
  "cadmpeg-registry",
  "dutchman-launcher",
  "flate2",
