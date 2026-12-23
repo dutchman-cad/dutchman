@@ -816,6 +816,7 @@ fn wall_inherits_only_one_preceding_rule_in_its_scope() {
     let mut operands = json!({});
     rule(
         &resolved["kind"]["value"],
+        &feature_id(2),
         &mut operands,
         &plan,
         &Binder::new(&d),
