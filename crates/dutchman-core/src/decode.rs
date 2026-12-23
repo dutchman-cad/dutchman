@@ -4108,13 +4108,8 @@ fn refused_rows(
                 .map(|(index, _)| *index)
                 .collect()
         };
-        let meant = if code == Some("onshape/history.hole-default-assumed") {
-            of("hole")
-        } else {
-            of("native")
-        };
-        let settled = code == Some("onshape/history.hole-default-assumed") || open <= meant.len();
-        if settled && !meant.is_empty() {
+        let meant = of("native");
+        if open <= meant.len() && !meant.is_empty() {
             named = meant;
         }
     }
@@ -4136,7 +4131,7 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
                 continue;
             }
             let refusal = match loss.code.as_deref() {
-                Some("onshape/history.not-supported" | "onshape/history.hole-default-assumed") => Some(loss.detail.clone()),
+                Some("onshape/history.not-supported") => Some(loss.detail.clone()),
                 // The reader kept the first record of the two. A repeat with the same content
                 // leaves no doubt about the step.
                 Some("onshape/record.malformed")
@@ -4160,16 +4155,6 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
                     continue;
                 };
                 if crate::design_history::restates_note(&loss.detail, row) {
-                    continue;
-                }
-                // A through bore may retain an unresolved thread-depth control.
-                // Its absent bottom angle does not affect the material cut.
-                if loss.code.as_deref() == Some("onshape/history.hole-default-assumed")
-                    && row
-                        .pointer("/definition/operation/value/extent/kind")
-                        .and_then(serde_json::Value::as_str)
-                        == Some("through_all")
-                {
                     continue;
                 }
                 if let Some(settings) = row
@@ -4839,10 +4824,9 @@ mod tests {
             row("onshape:design:feature#F", "Rib", "extrude"),
         ];
         let refused = "onshape/history.not-supported";
-        let assumed = "onshape/history.hole-default-assumed";
         for (subject, code, expected) in [
             ("Fillet", refused, vec![1]),
-            ("Bore", assumed, vec![3]),
+            ("Bore", refused, vec![2, 3]),
             ("C", refused, vec![2]),
             ("Rib", refused, vec![4, 5]),
             ("Absent", refused, vec![]),

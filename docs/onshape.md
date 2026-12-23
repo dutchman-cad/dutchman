@@ -1013,9 +1013,9 @@ producer as a history dependency.
 History projection preserves codec refusals for contradictory topology producers
 and for a feature id that two records state with different content. A hole with a setting that was not read and can change its
 shape remains a native feature, and so does one whose unread setting the reader cannot
-name. A blind hole with a value the reader assumed
-(`onshape/history.hole-default-assumed`) remains native too, so assumed drill points and
-thread controls are not replayed as stated settings. A resolved revolve axis gains a producer dependency only when one input
+name. A hole with a value the reader assumed, such as its drill point angle or a thread control,
+is written with that value. The report names the assumption
+(`onshape/history.hole-default-assumed`). A resolved revolve axis gains a producer dependency only when one input
 line and a recorded creation transition prove it.
 
 ### Incomplete bundles

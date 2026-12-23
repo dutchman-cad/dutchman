@@ -125,8 +125,9 @@ face/cap sketch attachments without a stored complete frame, up-to-next extents 
 exact stored-target coverage, ambiguous directed region boundaries
 and missing required hole facts retain `onshape/history.not-supported` with a specific
 reason. `onshape/history.hole-default-assumed` means the hole's record leaves out a value, such
-as its drill point angle or threaded depth, and Onshape's default was read instead; the hole stays
-native in the projected history unless it goes through the whole part. `onshape/record.malformed`
+as its drill point angle or threaded depth, and Onshape's default was read instead; the hole
+stays editable with that value, and like every step it is kept only where its rebuilt shape fits the
+stored one. `onshape/record.malformed`
 means a stored record is unreadable, contradicts another record, or repeats an earlier feature; the
 loss names the record. When two records give one feature id different content, that feature stays
 native in the projected history. A repeat with the same content changes nothing. When the reader
