@@ -1006,6 +1006,9 @@ fn prepare_history(
     };
 
     part_report.append(std::mem::take(&mut mapping.notes));
+    if mapping.result.is_err() {
+        history::projection::discarded(&mapping.references, &mut part_report);
+    }
     crate::report_sketches(&mapping.features, &mut part_report);
     if let Ok(history) = &mapping.result {
         if history.stop.is_some() {

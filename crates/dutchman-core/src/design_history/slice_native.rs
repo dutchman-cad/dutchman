@@ -36,7 +36,9 @@ pub(crate) fn keep(slice: &mut CadIr, source: &CadIr) {
     let arena = |name: &str| native.arenas().get(name).into_iter().flatten();
     // The names of the edges and corners of each result a sketch projects from.
     let objects = projected_objects(slice);
+    // Nothing projected leaves the properties unread: there is one of these calls per component.
     let shapes: Vec<NativeRecord> = arena("properties")
+        .take(if objects.is_empty() { 0 } else { usize::MAX })
         .filter(|property| {
             field(property, "name").as_deref() == Some("Shape")
                 && field(property, "owner").is_some_and(|owner| objects.contains(&owner))

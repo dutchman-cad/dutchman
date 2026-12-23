@@ -2133,6 +2133,7 @@ impl SolidCraftWriter {
                 .and_then(|id| history.sources.get(&id))
                 .copied();
             let mut repaired = false;
+            let mut unlinked = 0;
             let mut dropped = 0usize;
             // The refused feature is dropped below; a written replay keeps its command.
             // A sketch is not a command, so only the features built from one are kept.
@@ -2150,7 +2151,32 @@ impl SolidCraftWriter {
                 .and_then(Value::as_str)
                 == Some("sketch")
             {
-                // Retry the solved geometry without constraints before giving up its sketch.
+                // Retry the solved geometry without links or constraints before giving up its
+                // sketch.
+                if let Some(feature) = history.features.get_mut(at) {
+                    unlinked = history::projection::unlink(feature, |_| true);
+                    if unlinked > 0 {
+                        repaired = true;
+                        let name = feature
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Unnamed");
+                        report.push_coded(
+                            Severity::Degraded,
+                            format!("sketch \"{name}\""),
+                            history::projection::HELD,
+                            format!(
+                                "{} held where saved: SolidCraft could not rebuild the sketch \
+                                 linked to the model: {why}",
+                                count(
+                                    unlinked,
+                                    "projected reference is",
+                                    "projected references are"
+                                )
+                            ),
+                        );
+                    }
+                }
                 for key in ["constraints", "wire_constraints"] {
                     if let Some(constraints) = history
                         .features
@@ -2191,7 +2217,11 @@ impl SolidCraftWriter {
                     if let Some(feature) =
                         source.and_then(|source| mapping.features.get_mut(source))
                     {
-                        feature.reason = Some(format!("{} not carried after replay failed: {why}; its solved geometry is retained", count(dropped, "constraint", "constraints")));
+                        feature.reason = Some(format!(
+                            "{} not carried after replay failed: {why}; its solved geometry is \
+                             retained",
+                            lost_by_repair(dropped, unlinked)
+                        ));
                     }
                 } else {
                     let removed = history.features.remove(at);
@@ -2218,7 +2248,7 @@ impl SolidCraftWriter {
                 let detail = if repaired {
                     format!(
                         "a sketch's {} not carried after replay failed: {why}",
-                        count(dropped, "constraint", "constraints")
+                        lost_by_repair(dropped, unlinked)
                     )
                 } else {
                     format!("a sketch was left out: {why}")
@@ -2453,6 +2483,16 @@ impl history::infer::Host for Measuring<'_, '_> {
     ) -> Option<usize> {
         self.writer
             .sketch_regions(self.model, prefix, self.step, sketch, budget)
+    }
+}
+
+/// What a sketch gave up to replay, for the reason it gives.
+fn lost_by_repair(constraints: usize, links: usize) -> String {
+    let constraint = count(constraints, "constraint", "constraints");
+    match (constraints, links) {
+        (0, _) => "live links to projected geometry".to_owned(),
+        (_, 0) => constraint,
+        _ => format!("{constraint} and live links to projected geometry"),
     }
 }
 
@@ -3347,6 +3387,7 @@ impl SolidCraftWriter {
                 (Err(_), Some(why)) => {
                     report.append(history_report);
                     report.push(Severity::Info, HISTORY, format!("not written: {why}"));
+                    history::projection::discarded(&mapping.references, report);
                     let outcome = Outcome {
                         mode: Mode::Import,
                         check: Check::Flattened(why),
@@ -3360,6 +3401,7 @@ impl SolidCraftWriter {
                 (Err(reason), None) => {
                     report.append(history_report);
                     report.push(Severity::Info, HISTORY, format!("flattened: {reason}"));
+                    history::projection::discarded(&mapping.references, report);
                     let outcome = if mapping.features.is_empty() {
                         Outcome {
                             mode: Mode::Import,
@@ -3492,6 +3534,7 @@ impl SolidCraftWriter {
                             report.append(helper_notes);
                             let reason = format!("replay differs ({why})");
                             report.push(Severity::Info, HISTORY, format!("flattened: {reason}"));
+                            history::projection::discarded(&mapping.references, report);
                             (
                                 self.import_design(
                                     model,
