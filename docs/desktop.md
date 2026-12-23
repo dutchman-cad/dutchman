@@ -744,7 +744,7 @@ record of what Dutchman installed, and only for a module whose program hasn't ch
 program is checked again right before each time it is started. A file Dutchman reads itself never
 gets this card. When no installed module reads the type, the app says what it always said: the file
 isn't a supported design. That is also so for a module installed before the record kept what it
-reads, until you update or reinstall it.
+reads, until you install it again.
 
 1. Choose the file (when several are waiting) and the module (when several read it).
 2. Press **Convert with NAME**. The design goes to the output folder. A design that is already

@@ -1253,11 +1253,11 @@ pub fn install(world: &dyn World, plan: &Plan, folder: &Path) -> Result<Installe
         .prefix(DOWNLOAD_PREFIX)
         .tempdir_in(folder)
         .map_err(|error| format!("The download could not be prepared: {error}"))?;
-    let download = stage.path().join("download");
-    let mut file = std::fs::File::create(&download)
+    let mut file = tempfile::NamedTempFile::new_in(stage.path())
         .map_err(|error| format!("The download could not be prepared: {error}"))?;
     let got = world.get(&plan.asset.url, plan.asset.size, &mut file);
-    drop(file);
+    // Closed here, so that it can be opened again on Windows.
+    let download = file.into_temp_path();
     got.map_err(|why| format!("The download failed: {why}."))?;
 
     // Checked before anything is unpacked or run.

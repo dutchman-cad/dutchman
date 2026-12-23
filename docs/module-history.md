@@ -389,7 +389,7 @@ its rule's. Build with the step's value, and use the rule for what the step leav
 | `relief` | The cut beside a bend, or `null`: its `shape` (`obround` is a slot with round ends), `width`, `width_in_thicknesses` (the width as a multiple of the thickness), and `depth`. |
 | `source_options` | The names of settings of the rule that we don't read. |
 
-Bends of a sheet along a line, seams and broken corners, unfolds, refolds, and flat patterns are still `unread`. The
+These stay `unread`: bends of a sheet along a line, seams, corners that change the shape, unfolds, refolds, and flat patterns. The
 design layer has no readable unfold or refold yet. So are hems whose form the file names only in its own words, and
 contour flanges that are attached to an edge, thickened to both sides, or bent with other radii at some corners.
 
@@ -767,10 +767,7 @@ These stay in the list as `unread`:
 - scales of bodies, and the face steps named under [Steps on faces](#steps-on-faces)
 - the patterns named under [Pattern and mirror](#pattern-and-mirror)
 
-An assembly's joints say `not_described`. [What a
-module gets for an assembly](module-assembly.md) is on its own page.
-A thread on a hole says `not_described`. [What a module gets for an assembly](module-assembly.md),
-with its joints, is on its own page.
+[What a module gets for an assembly](module-assembly.md), with its joints, is on its own page.
 
 ## Questions for module authors
 
