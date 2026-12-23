@@ -5,7 +5,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::super::sketch::{dot, number, unit, v3, V3};
+use super::super::sketch::{along, dot, minus, number, unit, v3, V3};
 use super::ALONG_NORMAL;
 
 /// The smallest absolute cosine between a limiting plane's normal and the sketch normal. SolidCraft
@@ -97,8 +97,7 @@ pub(super) fn extent(
     let from = planes.next();
     // The height above the sketch, along its normal, of `plane` over the sketch point `point`.
     let height = |plane: &Limit, point: &V3| {
-        let offset: V3 = std::array::from_fn(|i| plane.origin[i] - point[i]);
-        dot(offset, plane.normal) / dot(base.normal, plane.normal)
+        dot(minus(plane.origin, *point), plane.normal) / dot(base.normal, plane.normal)
     };
     let travel = if base.forward { 1.0 } else { -1.0 };
     let (mut ahead, mut behind) = (false, false);
@@ -148,8 +147,7 @@ fn limit(plane: Option<&Value>) -> Result<Limit, String> {
         .and_then(unit)
         .ok_or("its terminating plane normal is malformed")?;
     let stated = v3(plane.get("u_axis")).ok_or("its terminating plane axes are malformed")?;
-    let along = dot(stated, normal);
-    let x = unit(std::array::from_fn(|i| stated[i] - along * normal[i]))
+    let x = unit(along(stated, -dot(stated, normal), normal))
         .ok_or("its terminating plane axes are malformed")?;
     Ok(Limit { origin, normal, x })
 }
