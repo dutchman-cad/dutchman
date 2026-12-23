@@ -957,6 +957,12 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                     "bodies": part.bodies,
                     "bodies_missing": part.bodies_missing,
                     "checked": !part.unchecked,
+                    "volume_differences": part.volumes.iter().map(|volume| json!({
+                        "body": volume.body,
+                        "written_mm3": volume.written,
+                        "source_mm3": volume.source,
+                        "source": volume.from.id(),
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -2168,6 +2174,12 @@ mod tests {
             bodies_missing: 1,
             bodies: 3,
             unchecked: true,
+            volumes: vec![dutchman_core::VolumeDifference {
+                body: Some("Lid".into()),
+                written: 900.0,
+                source: 1000.0,
+                from: dutchman_core::ShapeSource::DisplayMesh,
+            }],
         });
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});

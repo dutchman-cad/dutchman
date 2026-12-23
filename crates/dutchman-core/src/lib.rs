@@ -62,6 +62,7 @@ mod refusal;
 pub mod safe_output;
 pub mod source;
 mod source_errors;
+mod source_shape;
 mod source_version;
 #[cfg(test)]
 mod test_products;
@@ -211,8 +212,9 @@ pub use report::{
     AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
     Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry, Mode,
     Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
-    HISTORY_CUT,
+    VolumeDifference, HISTORY_CUT,
 };
+pub use source_shape::{ShapeSource, SourceShape, SourceSolid};
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
 /// type recognition in the core, so writers need only handle the neutral helper role.

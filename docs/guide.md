@@ -2159,6 +2159,16 @@ opens as an open surface, or when SolidCraft can't measure a volume for it.
 With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
 we couldn't read. Faces that SolidCraft merges are not missing.
 
+A solid can also have every face and still be wrong, for example when a face is trimmed on the
+wrong side. So for a single part, we compare the volume SolidCraft measures with the source
+file's own: a volume stated for checking, or a closed display mesh of the same shape. When they
+clearly disagree, the report names the solid with both volumes, the design is still written, and
+the exit code is 3. Compare that solid with your source before using it.
+
+Many files have nothing reliable to compare with: no such volume, or a mesh that is open, too
+coarse, or perhaps older than the model. The JSON report and `--verbose` then say that the shape
+was not compared, and the exit code doesn't change. `--no-verify` skips the comparison.
+
 A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
 code. The result line then starts with "incomplete" and names the part.
 

@@ -2731,6 +2731,33 @@ pub(crate) struct Opened {
     pub volume: f64,
     /// SolidCraft says that it left out or couldn't import some of the geometry.
     pub omitted: bool,
+    /// The bodies with a finite, positive volume, one by one.
+    pub solids: Vec<Solid>,
+}
+
+/// One solid as SolidCraft opens it, in millimeters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Solid {
+    pub volume: f64,
+    /// How far the volume can be off, as SolidCraft measures it from a mesh.
+    pub slack: f64,
+    /// The sides of its box in ascending order, when SolidCraft gives the box.
+    pub sides: Option<[f64; 3]>,
+}
+
+impl Solid {
+    fn of(body: &Measured) -> Self {
+        Self {
+            volume: body.volume,
+            // Only this side of the comparison is SolidCraft's mesh.
+            slack: mesh_slack(body, body) * 0.5,
+            sides: body.bounds.map(|([ax, ay, az], [bx, by, bz])| {
+                let mut sides = [bx - ax, by - ay, bz - az];
+                sides.sort_by(f64::total_cmp);
+                sides
+            }),
+        }
+    }
 }
 
 impl Opened {
@@ -2749,6 +2776,7 @@ impl Opened {
             if body.volume.is_finite() && body.volume > NO_VOLUME {
                 opened.with_volume = opened.with_volume.saturating_add(1);
                 opened.volume += body.volume;
+                opened.solids.push(Solid::of(body));
             } else if body.closed == Some(true) {
                 opened.closed_without_volume = opened.closed_without_volume.saturating_add(1);
             }
@@ -5920,6 +5948,11 @@ mod cli_tests {
                 faces: Some(15),
                 volume: 1000.0,
                 omitted: true,
+                solids: vec![super::Solid {
+                    volume: 1000.0,
+                    slack: 0.0,
+                    sides: None,
+                }],
             }
         );
         // An older SolidCraft that doesn't count faces leaves the count open.

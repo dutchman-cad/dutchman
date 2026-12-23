@@ -486,6 +486,7 @@ pub(crate) fn read(
 /// Release saved display meshes after decode validation, before any conversion-side
 /// serialization. SolidWorks conversion uses exact bodies and history instead.
 pub(crate) fn release_solidworks_display(model: &mut Model, report: &mut Report) {
+    crate::source_shape::keep_released(model, report);
     // Preserve the names used to redact anonymous loss reports, without expanding
     // vertex/triangle arrays into a JSON value just to visit their metadata.
     for mesh in &model.ir.model.tessellations {

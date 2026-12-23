@@ -713,7 +713,8 @@ be closed. Missing regions still fail. If replay also splits the regions, the us
 per-piece checks apply. Single-region bodies and designs with multiple source bodies
 keep their existing one-to-one comparisons.
 
-Geometry-only output has no independent source measurements; evaluation errors, unmeshable faces, solids
+Geometry-only output has no history to replay. Its volume is compared with the source's where the
+file has a reliable reference (see [Volume compared with the source](#volume-compared-with-the-source)); evaluation errors, unmeshable faces, solids
 without volume, solids opened as open shells, and bodies inside out still produce `Degraded` losses with subject `geometry` and stage `solidcraft`.
 Sheets remain exempt from volume and closed-shell checks. The GUI, CLI, web app, and MCP
 present these same losses; `verification.status` continues to describe history, and the
@@ -1087,7 +1088,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
 | `losses[].summary` | string | Plain display summary. | For every loss. |
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
-| `missing_geometry` | object | Faces or bodies of the source that the written design lacks; see [Missing geometry](#missing-geometry). | When the result lacks source geometry. |
+| `missing_geometry` | object | Faces or bodies of the source that the written design lacks, and solids with another volume than in the source; see [Missing geometry](#missing-geometry). | When the result lacks source geometry or a volume differs. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
 | `missing_geometry.parts[]` | object | One part with missing geometry. | For each affected part. |
@@ -1102,6 +1103,12 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces. | For each affected part. |
 | `missing_geometry.parts[].solids` | unsigned integer | Source solid count. | For each affected part. |
 | `missing_geometry.parts[].solids_without_volume` | unsigned integer | Closed source solids without a measurable volume in the result. | For each affected part. |
+| `missing_geometry.parts[].volume_differences` | array of objects | Solids whose volume differs from the source's; empty when none does. | For each affected part. |
+| `missing_geometry.parts[].volume_differences[]` | object | One solid with another volume. | For each solid whose volume differs. |
+| `missing_geometry.parts[].volume_differences[].body` | string or null | The solid's name in the source. | For each solid whose volume differs. |
+| `missing_geometry.parts[].volume_differences[].source` | string | Where the source's volume comes from: `stated_volume` or `display_mesh`. | For each solid whose volume differs. |
+| `missing_geometry.parts[].volume_differences[].source_mm3` | number | Its volume by the source, in mm³. | For each solid whose volume differs. |
+| `missing_geometry.parts[].volume_differences[].written_mm3` | number | Its volume in the written design, in mm³. | For each solid whose volume differs. |
 | `missing_linked_components` | object | References absent from input. | When missing links are recorded. |
 | `missing_linked_components.count` | unsigned integer | Missing component count. | When missing links are recorded. |
 | `missing_linked_components.design_count` | unsigned integer | Distinct missing designs. | When missing links are recorded. |
@@ -3184,7 +3191,7 @@ cannot raise. No fields or reason codes change.
 ### Missing geometry
 
 `missing_geometry` is present when the written design lacks faces or bodies that the source
-has. `ok` is then `false`, `verification.status` is `partial`, the `reason` code is
+has, or has a solid whose volume clearly differs from the source's. `ok` is then `false`, `verification.status` is `partial`, the `reason` code is
 `missing_geometry` (unless parts are also unplaced), and the exit code is 3.
 
 | Field | Meaning |
@@ -3196,6 +3203,7 @@ has. `ok` is then `false`, `verification.status` is `partial`, the `reason` code
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |
 | `parts[].bodies`, `parts[].bodies_missing` | Bodies in the source, and how many the result lacks. |
+| `parts[].volume_differences` | Solids with every face whose volume isn't the source's: `body`, `written_mm3`, `source_mm3`, and `source` (`stated_volume` or `display_mesh`). |
 | `parts[].checked` | `false` when SolidCraft didn't open the result, so only what we read is known. |
 
 The opened result decides. Faces that SolidCraft merges or splits are not missing when every
@@ -3206,6 +3214,30 @@ found does not make the result partial.
 Faces and edges that we couldn't read always give a loss with their count, with the code
 `geometry/faces-not-read` or `geometry/edges-not-read`, even when the opened result is
 complete.
+
+### Volume compared with the source
+
+When SolidCraft opens a part, we compare the volume of each solid with what the source file says
+of it. This adds no evaluation, and nothing is compared with `--no-verify` or without
+SolidCraft. Two references count:
+
+- A volume that the file states for checking a transfer (a validation property), for exactly
+  the solids we read.
+- The file's display mesh, when it is closed, has one mesh for each face, meets every corner we
+  read, and belongs to the active configuration.
+
+A saved mass property is not a reference: the file doesn't say whether it is older than the last
+edit. For a mesh, the allowed difference grows with what its facets cut off curved faces, so a
+small error on a coarsely meshed curved part can go unnoticed. The parts of an assembly are not
+compared.
+
+These codes use subject `geometry` and stage `solidcraft`:
+
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `geometry/volume-differs` | Degraded | A solid's volume clearly differs from the source's. The detail has both volumes, and `missing_geometry` lists the solid. |
+| `geometry/shape-not-compared` | Info | The file has no reliable reference; the detail says why. The exit code doesn't change. |
+| `geometry/mesh-size-differs` | Info | The display mesh has another size than the converted solid, so the mesh may be older than the model and the volume was not compared. The exit code doesn't change. |
 
 ### FreeCAD relationship losses
 

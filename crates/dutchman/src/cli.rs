@@ -3568,6 +3568,34 @@ mod partial_body_exit_tests {
     }
 
     #[test]
+    fn a_wrong_volume_returns_exit_code_three() {
+        let mut report = dutchman_core::Report::default();
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            name: "Cover".to_owned(),
+            faces: 27,
+            solids: 1,
+            bodies: 1,
+            volumes: vec![dutchman_core::VolumeDifference {
+                body: None,
+                written: 895.0,
+                source: 1000.0,
+                from: dutchman_core::ShapeSource::DisplayMesh,
+            }],
+            ..dutchman_core::MissingGeometry::default()
+        });
+        report.set_outcome(dutchman_core::Outcome {
+            mode: dutchman_core::Mode::Import,
+            check: dutchman_core::Check::Verified,
+            features: vec![],
+        });
+        assert_partial(
+            &report,
+            "\"Cover\" has a volume of 895.000 mm³, but the source file's display mesh gives \
+             1000.000 mm³, so its shape may be wrong.",
+        );
+    }
+
+    #[test]
     fn missing_faces_return_exit_code_three_and_a_complete_result_zero() {
         let part = dutchman_core::MissingGeometry {
             name: "Cover".to_owned(),

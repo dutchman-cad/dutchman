@@ -36,6 +36,7 @@ mod onshape_rows;
 mod placements;
 mod repeats;
 mod replay;
+mod shape;
 mod source_params;
 mod step;
 mod tolerances;
@@ -2865,7 +2866,7 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
-    ) {
+    ) -> Option<verify::Opened> {
         let opened = self.check_geometry(
             design,
             expected_bodies(model),
@@ -2874,10 +2875,11 @@ impl SolidCraftWriter {
             &model.name,
             evaluator,
         );
-        match opened {
-            Some(opened) => missing::opened(model, &opened, report),
+        match &opened {
+            Some(opened) => missing::opened(model, opened, report),
             None => missing::unchecked(model, report),
         }
+        opened
     }
 
     /// Judges a part's history that SolidCraft verified. It matches the original, and the
@@ -2896,6 +2898,7 @@ impl SolidCraftWriter {
             evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
         {
             missing::opened(model, &opened, report);
+            shape::compare(model, &opened, report);
         }
     }
 
@@ -3101,6 +3104,9 @@ impl SolidCraftWriter {
                 &model.name,
                 final_evaluator.as_ref(),
             );
+            if opened.is_some() {
+                shape::not_compared(report, "the parts of an assembly are not compared yet");
+            }
             self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
             let bytes = self.with_thumbnail(bytes, report);
             if let Some(p) = progress {
@@ -3340,7 +3346,15 @@ impl SolidCraftWriter {
                     // appear in SolidCraft's numerical eval result.
                     let original =
                         self.history_design(model, history, &step, Live::Original, false)?;
-                    self.check_import(model, &original, report, progress, final_evaluator.as_ref());
+                    if let Some(opened) = self.check_import(
+                        model,
+                        &original,
+                        report,
+                        progress,
+                        final_evaluator.as_ref(),
+                    ) {
+                        shape::compare(model, &opened, report);
+                    }
                     (
                         written,
                         Outcome {
@@ -3462,7 +3476,11 @@ impl SolidCraftWriter {
         };
         drop(step);
         if outcome.mode == Mode::Import {
-            self.check_import(model, &bytes, report, progress, final_evaluator.as_ref());
+            if let Some(opened) =
+                self.check_import(model, &bytes, report, progress, final_evaluator.as_ref())
+            {
+                shape::compare(model, &opened, report);
+            }
         } else if outcome.check == Check::Verified {
             self.check_verified(model, &bytes, report, final_evaluator.as_ref());
         } else if matches!(outcome.check, Check::Unverified(_)) {
