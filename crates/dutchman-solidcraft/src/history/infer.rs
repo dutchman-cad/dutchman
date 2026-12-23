@@ -94,6 +94,13 @@ pub(crate) trait Host {
         false
     }
 
+    /// Whether the caller compares the copies SolidCraft makes for source feature `feature` with
+    /// the original, so that a pattern whose compute option isn't known can be written until
+    /// that comparison refutes it.
+    fn copies(&self, _feature: &str) -> Copies {
+        Copies::Unchecked
+    }
+
     /// Begin a search over several candidates for one feature. Until the next search begins
     /// its candidates share one allowance of counted work and one evaluation of the original.
     /// `false` when this host can't measure anything.
@@ -160,6 +167,46 @@ impl Host for Unmeasured {
         _: bool,
     ) -> Fit {
         Fit::Unknown
+    }
+}
+
+/// Whether the copies of a pattern are compared with the original.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Copies {
+    /// Nothing compares them: verification is off, or there is no SolidCraft.
+    #[default]
+    Unchecked,
+    /// They were compared, and nothing bore them out.
+    Refuted,
+    /// The pattern is written, and the caller compares it.
+    Compared,
+}
+
+/// As [`Unmeasured`], for a plan of what converting would do: where conversion can compare the
+/// copies of a pattern, which `.0` says, the plan shows the pattern.
+pub(crate) struct Planned<'a>(pub(crate) &'a dyn Fn() -> bool);
+
+impl Host for Planned<'_> {
+    fn copies(&self, _: &str) -> Copies {
+        if (self.0)() {
+            Copies::Compared
+        } else {
+            Copies::Unchecked
+        }
+    }
+
+    fn start_search(&mut self, budget: Duration) -> bool {
+        Unmeasured.start_search(budget)
+    }
+
+    fn fit(
+        &mut self,
+        prefix: &History,
+        stored: Option<&[crate::verify::StoredBody]>,
+        final_state: bool,
+        compare: bool,
+    ) -> Fit {
+        Unmeasured.fit(prefix, stored, final_state, compare)
     }
 }
 

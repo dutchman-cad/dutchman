@@ -641,6 +641,7 @@ impl SolidCraftWriter {
                 self.sketches,
                 report.losses(),
                 self.plan_deadline,
+                &|| self.compares_copies(),
             )
         };
         self.plan_blends(&mut mapping);
@@ -1227,6 +1228,7 @@ impl SolidCraftWriter {
             stored: &stored,
             search: None,
             rejected: None,
+            refuted_copies: None,
             choices: Default::default(),
             clock: Default::default(),
         };
@@ -1763,6 +1765,43 @@ impl SolidCraftWriter {
             .ok()
             .map(|history| self.state_walk(model, history, step));
         stop_unproven_holes(mapping, walk.as_ref())
+    }
+
+    /// Whether a conversion can compare a pattern's copies with the original: verification is
+    /// on, and there is a SolidCraft to ask.
+    pub(crate) fn compares_copies(&self) -> bool {
+        self.selected_evaluator(&self.verification).is_ok()
+    }
+
+    /// The source features of the patterns written with an unknown compute option whose copies
+    /// nothing bears out: neither the finished solids nor the state stored after the pattern.
+    fn unproven_copies(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        checked: Option<&verify::Outcome>,
+        stored: &DesignStates<'_>,
+        step: &str,
+    ) -> Vec<String> {
+        let Ok(history) = &mapping.result else {
+            return Vec::new();
+        };
+        if history.copies_unknown.is_empty()
+            || history.stop.is_none()
+                && matches!(checked, Some(verify::Outcome::Matches))
+                && self.final_shape_proves_holes(model, history, step)
+        {
+            return Vec::new();
+        }
+        if self.selected_evaluator(&self.verification).is_ok() {
+            history::stored_states::measure(mapping, stored, model);
+        }
+        match &mapping.result {
+            Ok(history) => {
+                history.unproven_copies(&self.state_walk(model, history, step).holes_proven)
+            }
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Whether the finished history gives the source's solids face for face, so no hole of a
@@ -3301,44 +3340,70 @@ impl SolidCraftWriter {
             stored,
             search: None,
             rejected: None,
+            refuted_copies: Some(Default::default()),
             choices: Default::default(),
             clock: Default::default(),
         };
-        let Some((mut built, mut rejected)) =
-            self.build_history_once(&mut host, None, losses, part, evaluator)?
-        else {
-            return Err(Error::Encode("the history was not built".to_owned()));
-        };
-        for _ in 0..MAX_MEASURED_SKETCHES {
-            let Some(step) = rejected.take() else { break };
-            if history::infer::Host::sketch_time(&mut host).is_zero() {
-                break;
-            }
-            let row = step.row;
-            let Some((again, next)) =
-                self.build_history_once(&mut host, Some(step), losses, part, evaluator)?
+        loop {
+            let Some((mut built, mut rejected, mut refutable)) =
+                self.build_history_once(&mut host, None, losses, part, evaluator)?
             else {
-                break;
+                return Err(Error::Encode("the history was not built".to_owned()));
             };
-            // The profiles matched at their own step. Unless that keeps the step in the whole
-            // history too, the first result and its refusal stand.
-            let keeps = again.mapping.result.is_ok()
-                && again
+            for _ in 0..MAX_MEASURED_SKETCHES {
+                let Some(step) = rejected.take() else { break };
+                if history::infer::Host::sketch_time(&mut host).is_zero() {
+                    break;
+                }
+                let row = step.row;
+                let Some((again, next, more)) =
+                    self.build_history_once(&mut host, Some(step), losses, part, evaluator)?
+                else {
+                    break;
+                };
+                // The profiles matched at their own step. Unless that keeps the step in the
+                // whole history too, the first result and its refusal stand.
+                let keeps = again.mapping.result.is_ok()
+                    && again
+                        .mapping
+                        .features
+                        .get(row)
+                        .is_some_and(|feature| feature.status == FeatureStatus::Mapped);
+                if !keeps {
+                    break;
+                }
+                (built, rejected, refutable) = (again, next, more);
+            }
+            // Patterns are judged only now, after every retry of an earlier step: a stored
+            // result imported in their place must not cover for a step that is wrong.
+            let Some(first) = refutable.iter().map(|(row, _)| *row).min() else {
+                return Ok(built);
+            };
+            let Some(refuted) = host.refuted_copies.as_mut() else {
+                return Ok(built);
+            };
+            let known = refuted.len();
+            refuted.extend(refutable.into_iter().map(|(_, feature)| feature));
+            // Each round refutes patterns that the next one no longer writes.
+            if refuted.len() == known {
+                return Ok(built);
+            }
+            // Profiles of later steps were measured with the refuted copies in place.
+            host.choices.retain(|feature, _| {
+                built
                     .mapping
                     .features
-                    .get(row)
-                    .is_some_and(|feature| feature.status == FeatureStatus::Mapped);
-            if !keeps {
-                break;
-            }
-            (built, rejected) = (again, next);
+                    .iter()
+                    .take(first)
+                    .any(|row| row.source_id.as_deref() == Some(feature.as_str()))
+            });
         }
-        Ok(built)
     }
 
     /// One pass of [`Self::build_history`], with the step whose whole sketch was rejected in it,
-    /// if one was. With `retry`, that step's profiles are measured first; `None` when that finds
-    /// no single answer, before anything is proved or checked again.
+    /// if one was, and the patterns it speaks against ([`refutable_patterns`]). With `retry`,
+    /// that step's profiles are measured first; `None` when that finds no single answer, before
+    /// anything is proved or checked again.
     fn build_history_once(
         &self,
         host: &mut Measuring<'_, '_>,
@@ -3346,7 +3411,7 @@ impl SolidCraftWriter {
         losses: &[dutchman_core::Loss],
         part: bool,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
-    ) -> Result<Option<(BuiltHistory, Option<RejectedStep>)>, Error> {
+    ) -> Result<Option<Pass>, Error> {
         let (model, step, stored, progress) = (host.model, host.step, host.stored, host.progress);
         let mut checks = Report::default();
         let wanted = retry.as_ref().map(|step| step.feature.clone());
@@ -3411,6 +3476,9 @@ impl SolidCraftWriter {
                 checked = outcome;
             }
         }
+        let unproven = self.unproven_copies(model, &mut mapping, checked.as_ref(), stored, step);
+        // Taken before the checks below cut the history.
+        let written = body_rows(&mapping);
         if self.stop_unverified_holes(model, &mut mapping, checked.as_ref(), stored, step) {
             checked = None;
         }
@@ -3444,6 +3512,7 @@ impl SolidCraftWriter {
                 history::infer::Host::stored(host, feature).is_some()
             })
         });
+        let refutable = refutable_patterns(&mapping, &written, unproven);
         Ok(Some((
             BuiltHistory {
                 mapping,
@@ -3453,6 +3522,7 @@ impl SolidCraftWriter {
                 partial,
             },
             rejected,
+            refutable,
         )))
     }
 
@@ -3565,6 +3635,62 @@ impl SolidCraftWriter {
 /// sketch, at most: each one builds and checks the whole history again.
 const MAX_MEASURED_SKETCHES: usize = 16;
 
+/// What one pass of building a history gives: the history, the whole-sketch step to measure
+/// next, and the patterns to import instead, each with its source row.
+type Pass = (BuiltHistory, Option<RejectedStep>, Vec<(usize, String)>);
+
+/// The rows of the steps that are written and build bodies.
+fn body_rows(mapping: &history::Mapping) -> Vec<usize> {
+    mapping
+        .features
+        .iter()
+        .enumerate()
+        .filter(|(_, feature)| {
+            feature.status == FeatureStatus::Mapped
+                && !matches!(feature.kind.as_str(), "sketch" | "spatial_sketch")
+        })
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// Which of the `unproven` patterns the checks speak against, with their rows. `written` are the
+/// rows written before the checks cut the history, and `mapping` what is left. A pattern that
+/// is still there must not stay one, and where the history was cut at it, its stored result may
+/// stand in. Where an earlier step was cut, the difference may be that step's: the history then
+/// stands as the checks left it.
+fn refutable_patterns(
+    mapping: &history::Mapping,
+    written: &[usize],
+    unproven: Vec<String>,
+) -> Vec<(usize, String)> {
+    if mapping.result.is_err() {
+        return Vec::new();
+    }
+    let cut = written.iter().copied().find(|row| {
+        mapping
+            .features
+            .get(*row)
+            .is_some_and(|feature| feature.status != FeatureStatus::Mapped)
+    });
+    unproven
+        .into_iter()
+        .filter_map(|feature| {
+            let row = written.iter().copied().find(|row| {
+                mapping
+                    .features
+                    .get(*row)
+                    .and_then(|outcome| outcome.source_id.as_deref())
+                    == Some(feature.as_str())
+            })?;
+            let kept = mapping
+                .features
+                .get(row)
+                .is_some_and(|outcome| outcome.status == FeatureStatus::Mapped);
+            (kept || cut == Some(row)).then_some((row, feature))
+        })
+        .collect()
+}
+
 /// A history as mapped, proved and checked, for a design or a part of an assembly.
 pub(crate) struct BuiltHistory {
     pub(crate) mapping: history::Mapping,
@@ -3605,19 +3731,9 @@ impl WholeSketches {
         if history.unconfirmed.is_empty() {
             return None;
         }
-        let mapped = mapping
-            .features
-            .iter()
-            .enumerate()
-            .filter(|(_, feature)| {
-                feature.status == FeatureStatus::Mapped
-                    && !matches!(feature.kind.as_str(), "sketch" | "spatial_sketch")
-            })
-            .map(|(row, _)| row)
-            .collect();
         Some(Self {
             history: history.clone(),
-            mapped,
+            mapped: body_rows(mapping),
         })
     }
 
@@ -3670,6 +3786,9 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) search: Option<(SolidCraftWriter, std::sync::Arc<evaluator::Budgeted>)>,
     /// The step to measure in this pass, because the check rejected its whole sketch.
     rejected: Option<RejectedStep>,
+    /// The patterns whose copies the comparison with the original did not bear out, by source
+    /// feature id. `None` where this pass compares no copies.
+    refuted_copies: Option<std::collections::BTreeSet<String>>,
     /// The profiles measured so far, by source feature id.
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
@@ -3677,6 +3796,20 @@ pub(crate) struct Measuring<'a, 'p> {
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
+    fn copies(&self, feature: &str) -> history::infer::Copies {
+        use history::infer::Copies;
+        match &self.refuted_copies {
+            Some(refuted) if self.writer.compares_copies() => {
+                if refuted.contains(feature) {
+                    Copies::Refuted
+                } else {
+                    Copies::Compared
+                }
+            }
+            _ => Copies::Unchecked,
+        }
+    }
+
     fn retry(&mut self, feature: &str) -> Option<history::infer::whole_sketch::Retry> {
         use history::infer::whole_sketch::Retry;
         if let Some(choice) = self.choices.get(feature) {

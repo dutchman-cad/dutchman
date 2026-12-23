@@ -1717,6 +1717,25 @@ the timeline, and later history continues on the retained bodies. This requires 
 only its original slot keeps the native pattern because it makes no adjusted copies.
 Patterns using identical compute keep their existing output.
 
+When the file's compute option of a feature pattern is not read, as for circular, mirror,
+and path patterns, the pattern is not assumed to be a copy. It stays an editable pattern
+only when every seed has a fixed extent, where both options give the same result: an
+extrusion of a sketch or a revolution over fixed distances or angles, a hole of fixed
+depth, a primitive, or a sweep or loft that picks no model faces or edges. A seed that ends
+at the next face, at an object, or through all, starts from a face, or picks edges or faces
+(a fillet, chamfer, or shell) is written as SolidCraft's pattern only if the copies are then
+borne out: the finished solids match the original's face for face, or the replay matches the
+state stored right after the pattern in bodies, volume, and face count. Otherwise the pattern
+retains its stored result as above, or the history stops with "Fusion's compute option for
+this pattern isn't known, and nothing stored proves its copies". Where verification is off,
+there is no SolidCraft, or the target is older than 0.69, a stop says instead "Fusion's
+compute option for this pattern isn't known, and this conversion can't prove its copies or
+import their stored result (that takes verification and SolidCraft 0.69 or newer)". A
+pattern is judged only after earlier sketch profiles have been measured, and where an earlier
+step is the one that differs, the history is cut there and the pattern's stored result is not
+imported. The two bodies are compared as wholes; faces that would show from the geometry
+alone that both options agree are not examined.
+
 Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft
 0.69 and newer when every section has one material region and the same hole count.
 Inner loops correspond in boundary order. Different hole counts stop the history with

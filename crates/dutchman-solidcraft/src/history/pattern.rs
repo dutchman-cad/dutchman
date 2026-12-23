@@ -11,8 +11,10 @@
 
 use std::f64::consts::TAU;
 
+use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
+use super::infer::Copies;
 use super::sketch::{cross, dot, number, unit, v3, Shape, V3};
 use super::{name, Context};
 
@@ -38,6 +40,119 @@ pub(super) fn adjust_is_identity(definition: &Value) -> bool {
                 .filter(|v| !v.is_null())
                 .is_none_or(|second| second.get("count").and_then(Value::as_u64) == Some(1))
     })
+}
+
+/// The report code and reason for a pattern that is not written as SolidCraft's pattern,
+/// because its copies are not proven to be what the design builds.
+pub(super) fn copies_unproven(definition: &Value) -> Option<(&'static str, String)> {
+    let (code, base) = match definition.get("compute").and_then(Value::as_str)? {
+        "adjust" => (
+            "history/adjust-pattern-imported",
+            "Adjust re-evaluates each instance and identical copies are not proven",
+        ),
+        "unstated" => (
+            "history/pattern-compute-unknown-imported",
+            "Fusion's compute option for this pattern isn't known and its copies are not proven",
+        ),
+        _ => return None,
+    };
+    let reason = definition.get("compute_reason").and_then(Value::as_str);
+    Some((
+        code,
+        reason.map_or_else(|| base.to_owned(), |reason| format!("{base} ({reason})")),
+    ))
+}
+
+/// Why the history stops at a pattern whose compute option isn't known, where its copies were
+/// compared or could have been. Always this sentence, so that stops can be counted by it.
+pub(super) const COPIES_UNKNOWN: &str =
+    "Fusion's compute option for this pattern isn't known, and nothing stored proves its copies";
+
+/// The same stop where nothing could prove the copies or stand in for them: no verification, no
+/// SolidCraft, or a target older than 0.69.
+pub(super) const COPIES_UNCHECKED: &str =
+    "Fusion's compute option for this pattern isn't known, and this conversion can't prove its \
+     copies or import their stored result (that takes verification and SolidCraft 0.69 or newer)";
+
+/// A pattern whose compute option isn't known: SolidCraft's pattern where the caller compares
+/// its copies with the original, else the stored result, else a stop. A step that can't be
+/// written as a pattern either stops with that reason.
+pub(super) fn unstated(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &mut Vec<Value>,
+    report: &mut Report,
+) -> Result<Value, String> {
+    let (code, unknown) = copies_unproven(definition).ok_or(COPIES_UNKNOWN)?;
+    let mut unmapped = None;
+    if ctx.copies == Copies::Compared {
+        match attempt(feature, definition, ctx, preceding) {
+            Ok(mapped) => {
+                ctx.copies_unknown = feature.get("id").and_then(Value::as_str).map(str::to_owned);
+                report.push(
+                    Severity::Info,
+                    super::describe(feature),
+                    "Fusion's compute option for this pattern isn't known; it stays an editable \
+                     pattern only where its copies match what the original stores",
+                );
+                return Ok(mapped);
+            }
+            Err(why) => unmapped = Some(why),
+        }
+    }
+    match super::base::adjusted_pattern(feature, ctx) {
+        Ok(mapped) => {
+            report.push_coded(
+                Severity::Degraded,
+                super::describe(feature),
+                code,
+                format!("Stored result imported because {unknown}; later features continue on the retained bodies"),
+            );
+            Ok(mapped)
+        }
+        Err(why) => {
+            report.push_coded(
+                Severity::Info,
+                super::describe(feature),
+                "history/pattern-compute-unknown-stopped",
+                format!("{unknown}; {why}"),
+            );
+            // Where the pattern was not tried above, find out whether it could be written.
+            if ctx.copies != Copies::Compared {
+                let (before, extra) = (preceding.len(), ctx.extra.len());
+                let flags = (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required);
+                unmapped = map(feature, definition, ctx, preceding).err();
+                preceding.truncate(before);
+                ctx.extra.truncate(extra);
+                (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required) = flags;
+            }
+            let stop = if ctx.copies == Copies::Unchecked
+                || ctx.target_version < crate::SolidCraftVersion::V0_69_0
+            {
+                COPIES_UNCHECKED
+            } else {
+                COPIES_UNKNOWN
+            };
+            Err(unmapped.unwrap_or_else(|| stop.to_owned()))
+        }
+    }
+}
+
+/// [`map`], leaving nothing behind in `preceding` or the extra features when it refuses.
+fn attempt(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let (before, extra) = (preceding.len(), ctx.extra.len());
+    let mapped = map(feature, definition, ctx, preceding);
+    if mapped.is_err() {
+        preceding.truncate(before);
+        ctx.extra.truncate(extra);
+    }
+    mapped
 }
 
 /// Maps a pattern feature whose operation is `definition`.
@@ -953,6 +1068,81 @@ fn composite_layout(pattern: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_compute_option_keeps_the_pattern_only_for_a_caller_that_compares_it() {
+        let model = json!({});
+        let feature = json!({"id": "f3d:design:feature#2", "name": "Bolt circle"});
+        let definition = json!({"compute": "unstated",
+            "seeds": [{"kind": "feature", "value": "seed"}],
+            "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "count": 4, "spacing": 7.0}});
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names.insert("seed".into(), "Hole".into());
+        ctx.copies = Copies::Compared;
+        let mapped = unstated(
+            &feature,
+            &definition,
+            &mut ctx,
+            &mut Vec::new(),
+            &mut Report::default(),
+        );
+        assert!(mapped.is_ok(), "{mapped:?}");
+        assert_eq!(ctx.copies_unknown.as_deref(), Some("f3d:design:feature#2"));
+        // Nothing compares it, and no state is stored to import: the one sentence for that.
+        ctx.copies = Copies::Unchecked;
+        ctx.copies_unknown = None;
+        let refused = unstated(
+            &feature,
+            &definition,
+            &mut ctx,
+            &mut Vec::new(),
+            &mut Report::default(),
+        );
+        assert_eq!(refused.unwrap_err(), COPIES_UNCHECKED);
+        assert!(ctx.copies_unknown.is_none());
+    }
+
+    #[test]
+    fn a_stop_says_whether_the_copies_could_have_been_compared() {
+        let model = json!({});
+        let stop = |copies: Copies, definition: &Value| {
+            let mut ctx = Context::testing(&model);
+            ctx.copies = copies;
+            ctx.feature_names.insert("seed".into(), "Seed".into());
+            unstated(
+                &json!({"id": "pattern", "name": "Grid"}),
+                definition,
+                &mut ctx,
+                &mut Vec::new(),
+                &mut Report::default(),
+            )
+            .unwrap_err()
+        };
+        let grid = json!({"compute":"unstated", "seeds":[{"kind":"feature","value":"seed"}],
+            "pattern":{"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"count":2,
+                "spacing":7.0}});
+        assert_eq!(stop(Copies::Refuted, &grid), COPIES_UNKNOWN);
+        assert_eq!(stop(Copies::Unchecked, &grid), COPIES_UNCHECKED);
+        // A pattern that can't be written at all says why.
+        let mut unwritten = grid.clone();
+        unwritten["seeds"] = json!([{"kind":"occurrences"}]);
+        for copies in [Copies::Compared, Copies::Refuted, Copies::Unchecked] {
+            let why = stop(copies, &unwritten);
+            assert!(why.starts_with("patterns of occurrences"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_with_an_unknown_compute_option_says_so() {
+        let reason = "seed Pocket ends at the next face";
+        let (code, detail) =
+            copies_unproven(&json!({"compute": "unstated", "compute_reason": reason})).unwrap();
+        assert_eq!(code, "history/pattern-compute-unknown-imported");
+        assert!(detail.contains("compute option isn't known"), "{detail}");
+        assert!(detail.contains(reason), "{detail}");
+        assert!(copies_unproven(&json!({})).is_none());
+    }
 
     #[test]
     fn adjust_pattern_keeps_native_output_only_without_copies() {

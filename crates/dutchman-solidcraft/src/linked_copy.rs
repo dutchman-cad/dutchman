@@ -67,6 +67,7 @@ impl SolidCraftWriter {
                 stored,
                 search: None,
                 rejected: None,
+                refuted_copies: Some(Default::default()),
                 choices: Default::default(),
                 clock: Default::default(),
             },
@@ -102,6 +103,16 @@ impl SolidCraftWriter {
                     "its body is in a linked file, and SolidCraft could not check the part rebuilt on it: {why}"
                 )));
             }
+        }
+        let matches = verify::Outcome::Matches;
+        if !self
+            .unproven_copies(model, &mut mapping, Some(&matches), stored, step)
+            .is_empty()
+        {
+            return Ok(Trial::Refused(
+                "its body is in a linked file, and the part rebuilt on it does not prove the copies of a pattern whose compute option isn't known"
+                    .to_owned(),
+            ));
         }
         let mirrored = model
             .linked_copies

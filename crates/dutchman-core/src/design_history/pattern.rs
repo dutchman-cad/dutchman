@@ -76,6 +76,14 @@ pub(super) fn project(
             fields.insert("compute".into(), json!("adjust"));
         }
     }
+    let unstated =
+        super::pattern_compute::unstated_dependence(operation, feature, &value["seeds"], plan);
+    if let Some(reason) = unstated {
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("compute".into(), json!("unstated"));
+            fields.insert("compute_reason".into(), json!(reason));
+        }
+    }
     Ok((json!({"kind": "pattern", "value": value}), dependencies))
 }
 

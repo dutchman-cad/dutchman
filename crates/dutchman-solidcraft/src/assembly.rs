@@ -743,6 +743,7 @@ fn plan_parts(
             writer.sketches,
             &own_losses(&part.name, report.losses()),
             writer.plan_deadline,
+            &|| writer.compares_copies(),
         );
         writer.plan_blends(&mut mapping);
         mapping.withdraw_notes(&mut part_report);
