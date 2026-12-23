@@ -3240,7 +3240,8 @@ bodies or a sheet, when one of them doesn't say whether it is active, or when an
 builds a body. After a join, cut, or hole that may have left separate pieces, the saved bodies
 must show that one piece is left, and a cut or intersection stays unread. The target also
 stays unread there when several steps start a body and one of them states no solid, since a
-surface could then make up the count of saved bodies. A
+surface could then make up the count of saved bodies. When the source saves a sheet body, one
+such step is enough to keep it unread. A
 saved body that is not proven to be a solid or a sheet counts as a possible solid, and after a
 possible split it keeps the target unread. A later hole also keeps it unread when a join, cut,
 or intersection could have split the body. Where only holes could have split it, Dutchman

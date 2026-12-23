@@ -1323,6 +1323,11 @@ pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
     if before.count != 1 {
         return false;
     }
+    // After a possible split a saved sheet may come from a step that states no result form
+    // and is counted as a body, so the saved solids no longer show how many pieces there are.
+    if before.may_split && plan.saves_sheet && !every_result_states_solid(plan) {
+        return false;
+    }
     // The saved bodies only contradict or confirm the timeline. They never say how many
     // bodies an earlier step met.
     let all = stated_bodies(plan, None);
@@ -7765,7 +7770,9 @@ mod timeline_body_tests {
     /// A plan of `earlier` steps and `own` after them, with `saved` solids in the source.
     fn consumer(earlier: Vec<Value>, own: &Value, saved: usize) -> Plan {
         let mut design = plan(earlier);
-        design.features.insert("hole".to_owned(), own.clone());
+        design
+            .features
+            .insert("hole".to_owned(), Box::leak(Box::new(own.clone())));
         design.final_body_count = Some(saved);
         design
     }
@@ -7841,7 +7848,9 @@ mod timeline_body_tests {
             let at = design.positions.len();
             design.positions.insert("later".to_owned(), at);
             design.owners.insert("later".to_owned(), None);
-            design.features.insert("later".to_owned(), later);
+            design
+                .features
+                .insert("later".to_owned(), Box::leak(Box::new(later)));
             design.final_body_count = Some(2);
             assert_eq!(sole_body_without_state("hole", &design), proven);
         }
@@ -7887,7 +7896,9 @@ mod timeline_body_tests {
             let at = design.positions.len();
             design.positions.insert("later".to_owned(), at);
             design.owners.insert("later".to_owned(), None);
-            design.features.insert("later".to_owned(), later);
+            design
+                .features
+                .insert("later".to_owned(), Box::leak(Box::new(later)));
             design.final_body_count = Some(2);
             assert!(!sole_body_without_state("hole", &design));
         }
@@ -7902,6 +7913,21 @@ mod timeline_body_tests {
         split.final_body_count = Some(1);
         split.saved_general_count = 1;
         assert!(!sole_body_without_state("hole", &split));
+        // A saved sheet can come from a step that states no result form.
+        let mut formless = block();
+        formless["definition"]["operation"]["value"]["output"]
+            .as_object_mut()
+            .unwrap()
+            .remove("body");
+        let mut open = plan(vec![formless, cut.clone()]);
+        open.final_body_count = Some(1);
+        assert!(sole_body_without_state("hole", &open));
+        open.saves_sheet = true;
+        assert!(!sole_body_without_state("hole", &open));
+        let mut stated = plan(vec![block(), cut.clone()]);
+        stated.final_body_count = Some(1);
+        stated.saves_sheet = true;
+        assert!(sole_body_without_state("hole", &stated));
         let mut part = plan(vec![block()]);
         part.split_out = true;
         assert!(!sole_body_without_state("hole", &part));
