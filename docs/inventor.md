@@ -31,6 +31,7 @@ need earlier mapped body names; feature-local body selections remain unsupported
 | Combine of bodies (cut, join, or intersect), with its target and tool bodies as native references. | Not mapped yet: reported as "its bodies are not resolved" until Dutchman can name the bodies earlier features made. |
 | Move, Move Body, and Rotate of whole bodies (`move_body`). | Not mapped yet, and reported. |
 | Split of a solid by a work plane or a surface (`split_body`). | A split of one body by a placed work plane maps to a SolidCraft split. The piece that keeps the body's name in the source keeps it, and the other piece gets its own; when the names don't tell the pieces apart, the piece on the side the plane's normal points to keeps it. When the source's two result bodies can be told apart by side, later features select the right piece; when they cannot, a later feature selecting one is refused. A split by a surface is reported as not supported yet. |
+| Split of faces by a work plane, which keeps every piece on the body (`split_face`). | Mapped as a SolidCraft Split Face when the split is the last step that touches the part. Inventor names the split face only by an index, so Dutchman reads it from the saved shape: exactly one flat face has to be divided along the work plane, each piece on its own side. Any other such split is left out with its reason; it changes no shape, so the history continues. A split of faces by a sketch is not supported yet. |
 | Work planes in the browser, including the origin planes. | Read as datum planes; sketches on them keep their placement. |
 | Stored bodies: a base feature, derived part, or composite the codec emits as stored geometry (`stored_geometry`) with the bodies it outputs, solids, and sheets. | Written as a SolidCraft Import of exactly those bodies at its place in the timeline; later features that map keep their history. One with no output bodies is reported, not guessed. Where the codec cannot name the bodies it keeps the feature native, which stays unmapped. |
 | Features the codec keeps in native form (`native`). | Not mapped; a part whose every feature is native has no history Dutchman can write, and is reported `flattened` with that reason. |
@@ -92,6 +93,8 @@ open relief is proved by its bend attachment, on single-edge and perimeter flang
 history continues past it. The corner relief is written as a notch; it is written as a tear only
 for a corner whose stored relief form is proved to be a tear, since the style default Inventor
 stores for an untouched corner is not a decoded tear.
+What Inventor records about an unchanged corner's form and names sets nothing, since no
+feature is written for it; any other option on the corner stops history with its name.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
@@ -291,7 +294,7 @@ for a square, for example.
 This applies to a solid loft with two sections and no rails, from a regular polygon to a circle
 centered on it in a parallel plane. Other polygons, such as a rectangle that is not a square,
 and circles off the center keep the circle without a note: which circle points Inventor matches
-their corners to is not established. Targets older than SolidCraft 0.60 keep the circle.
+their corners to is not established. Targets older than SolidCraft 0.69 keep the circle.
 
 The second try runs only when the whole history is rebuilt. A design with a later step that is
 not supported keeps the circle. A design's lofts of this kind are changed together.
@@ -358,14 +361,24 @@ meaning, unread picks, selection rules, contexts, and ambiguous sketch picks rem
 not supported yet, with separate reasons. Face sections still require their input
 topology proof; a face, face loop, or point is not inferred to be a sketch profile.
 
+A sweep path that the file stores as straight edges, with no link to the sketch they were drawn
+in, becomes fixed lines in a new 3D sketch in front of the sweep. The edges must run end to end in
+their stored order; otherwise the original geometry stays and the reason names what is missing.
+Editing the original path sketch does not move such a sweep: edit the new one. See
+[history](history.md).
+
 Sweep Boolean targets preserve explicit, unqualified body picks at the feature input.
-“All bodies” keeps its existing conversion behavior. Pinned, current, and native
-states, unread members, selection rules, native selection records, qualified picks,
+“All bodies” keeps its existing conversion behavior. When the file doesn't state the target
+body of a sweep that joins, cuts, or intersects, Dutchman uses the one body in the sweep's
+stored input state, or the only body the earlier steps leave when no such state is stored.
+With several bodies the sweep stays refused and the reason gives their number. A sweep that
+makes a new body needs no target. Pinned, current, and native
+states, selection rules, native selection records, qualified picks,
 and picks other than explicit bodies remain refused with separate reasons, except that a
 pick with a resolved body is accepted when the sweep's own stored input state holds that body. Cached
 rule results do not prove which bodies a replay should select. A target body must
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
-explicit solid targets require SolidCraft 0.60 or newer. Replay and verification
+explicit solid targets require SolidCraft 0.69 or newer. Replay and verification
 checks continue to apply.
 
 Shell projection keeps resolved uniform wall thickness and its stated side. Face
@@ -399,13 +412,14 @@ stored state after that feature must hold exactly one new body, and the input of
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
 bodies as well, an extrusion or a hole on only some of them stays refused. A sweep, a helical
-sweep, a coil, and a solid primitive keep the list on SolidCraft 0.60 and newer. A Boolean or hole
+sweep, a coil, and a solid primitive keep the list on SolidCraft 0.69 and newer. A Boolean or hole
 features whose bodies cannot be told apart still maps when the names account for every input body
 (docs/history.md).
 
 A first solid sweep, loft, or revolve recorded as a join with unread input targets
 creates a new body only when the shared extrusion timeline proof rules out every
-earlier possible body producer and every stored input body. Earlier shape,
+earlier possible body producer and every stored input body. Sketches, 3D sketches, and
+datums make no body. Earlier shape,
 unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
 their existing handling. Section and path support and replay verification still apply.
 
@@ -415,12 +429,16 @@ later changes to that taper parameter do not carry over. Non-zero taper, unread
 angles and growth taper remain unsupported.
 
 Flat spirals that state pitch and turns map to an editable equation-curve sweep on
-SolidCraft 0.60 and newer. Pitch and turns retain their feature parameter bindings. The
+SolidCraft 0.69 and newer. Pitch and turns retain their feature parameter bindings. The
 section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
 Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
-axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
-0.01 mm. The point count is fixed when the file is written, so a large later increase of
-turns or pitch loosens the curve. The sweep keeps its section normal to the path rather than
+axis, and one that needs more than 40 splines to stay within 0.01 mm. A SolidCraft spline takes
+at most 500 points, so a long spiral becomes a chain of splines in one sketch, driven by the same
+pitch and turns. SolidCraft's equation splines take no end tangents, so the joints of a chain are
+only nearly tangent: enough points are written to keep the step in the walls there within
+0.01 mm, and the sweep is used only when SolidCraft's replay matches the original. The point
+count is fixed when the file is written, so a large later increase of turns or pitch loosens the
+curve. The sweep keeps its section normal to the path rather than
 radial. Geometry verification uses the existing tolerances; without source geometry, the
 estimated wall thickness error must fit the existing length tolerance.
 
@@ -449,7 +467,8 @@ body operation follows is not compared.
 
 A split by an earlier coincident work plane can retain all pieces or one stated
 side. The known Inventor side Boolean must agree with the typed kept choice;
-other options stay unsupported. An unread body target requires a one-body timeline
+other options stay unsupported, and the reason names a kept form that is not taken:
+a side that is not a fixed value, picked pieces, or regions of one body. An unread body target requires a one-body timeline
 proof; a resolved producer target must identify an earlier body. One-side retention
 requires SolidCraft 0.40 or newer. Replay and geometry verification remain enabled.
 

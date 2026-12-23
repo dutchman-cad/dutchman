@@ -271,6 +271,8 @@ pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 
 /// A sweep or loft whose source states no body form was written as a solid.
 pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
+/// A sweep follows stored edges that name no sketch curve, written as fixed lines.
+pub const CODE_STORED_PATH: &str = "design-history/path-edges-fixed";
 /// A step's target body is taken together with the copies a pattern made of it.
 pub const CODE_TARGET_COPIES: &str = "design-history/target-with-copies";
 /// A sketch entity defined by a form that states no solved curve has no row.
@@ -926,6 +928,8 @@ struct Plan<'a> {
     /// The flat faces of the one new solid each loft made, for lofts with a section whose
     /// source names its sketch and not the region.
     made_flats: BTreeMap<String, Vec<states::FlatFace>>,
+    /// By split by sketch curves: which stored piece keeps the body, or why that is not known.
+    split_keeps: BTreeMap<String, Result<states::SplitKeep, String>>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, &'a Value>,
@@ -1320,6 +1324,7 @@ impl<'a> Plan<'a> {
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
+            split_keeps: BTreeMap::new(),
             positions,
             order,
             features,
@@ -2293,6 +2298,11 @@ fn sketch_operation(sketch: &str) -> Value {
     json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}})
 }
 
+/// Whether the operation is a sketch, a 3D sketch or a datum, which never makes or changes a body.
+fn builds_no_body(operation: &Value) -> bool {
+    matches!(kind(operation), Some("sketch" | "spatial_sketch" | "datum"))
+}
+
 /// The features with an earlier step of their component that can have made a body.
 fn after_possible_body(
     members: &[String],
@@ -2310,9 +2320,7 @@ fn after_possible_body(
         let operation = features
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"));
-        if !constructions.contains(id)
-            && !matches!(operation.and_then(kind), Some("sketch" | "datum"))
-        {
+        if !constructions.contains(id) && !operation.is_some_and(builds_no_body) {
             producing.insert(owner);
         }
     }
@@ -2699,6 +2707,7 @@ impl Rows {
                             .collect()
                     });
                 let unstated_body = definition.pointer("/value/unstated_body").is_some();
+                let stored_path = definition.pointer("/value/path/value/stored").is_some();
                 let assumptions: Vec<String> = definition
                     .pointer("/value/assumptions")
                     .and_then(Value::as_array)
@@ -2780,6 +2789,14 @@ impl Rows {
                             &header.name,
                             CODE_BODY_FORM,
                             "the source does not state whether this makes a solid or a surface; it was written as a solid because every saved body is one; only a comparison of the rebuilt geometry with the original confirms the result",
+                        );
+                    }
+                    if stored_path {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            CODE_STORED_PATH,
+                            "the source states the sweep's path as stored straight edges and names no sketch curve for them; they were written as fixed lines in a 3D sketch of their own, so a change to the original path sketch does not move the sweep; only a comparison of the rebuilt geometry with the original confirms the result",
                         );
                     }
                     if let Some(shape) = unread_bend_relief {

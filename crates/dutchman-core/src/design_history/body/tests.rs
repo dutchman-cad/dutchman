@@ -152,27 +152,98 @@ fn a_stored_transform_result_only_confirms_the_steps() {
     assert!(motion(&value).unwrap_err().contains("disagree"));
 }
 
-#[test]
-fn a_body_split_by_sketch_curves_names_its_tool() {
-    let line = |id: &str| {
-        json!({"target":{"kind":"sketch_entity","value":id},
+/// A Fusion body split by two curves of one sketch: every piece kept, the curves projected
+/// along the sketch normal, and the record each pick was read from beside it.
+fn split_by_curves(extend: &str) -> Value {
+    let line = |n: u32| {
+        json!({"target":{"kind":"sketch_entity","value":format!("test:design:sketch-entity#1{n}")},
         "native":{"codec":"f3d","value":{"kind":"integers","value":[4]}}})
     };
-    let why = normalize(
-        &json!({"kind":"split","value":{"native_options":{},"source_settings":{},
-        "mode":{"kind":"by_tools",
-            "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
-                "target":{"kind":"native","value":{}},
-                "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
-                "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
-            "tools":{"kind":"geometry","extend":{"kind":"off"},
-                "tools":{"at":{"kind":"input"},"picks":{"kind":"named",
-                    "value":[line("test:sketch:line#1"), line("test:sketch:line#2")]}}},
-            "method":{"kind":"project","value":{"kind":"sketch_normal"}},
-            "kept":{"kind":"all","value":{"form":"bodies"}}}}}),
-    )
-    .unwrap_err();
-    assert!(why.contains("by sketch curves"), "{why}");
+    json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+    "mode":{"kind":"by_tools",
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+        "tools":{"kind":"geometry","extend":{"kind":extend},
+            "tools":{"at":{"kind":"input"},"picks":{"kind":"named","value":[line(0), line(1)]}}},
+        "method":{"kind":"project","value":{"kind":"sketch_normal"}},
+        "kept":{"kind":"all","value":{"form":"bodies"}}}}})
+}
+
+#[test]
+fn a_body_split_by_sketch_curves_names_its_tool() {
+    for (extend, stated) in [("off", false), ("extended", true)] {
+        let row = normalize(&split_by_curves(extend)).unwrap();
+        assert_eq!(row["kind"], "split_body");
+        assert_eq!(row["value"]["tool"]["kind"], "path");
+        assert_eq!(row["value"]["pieces"], "all");
+        assert_eq!(row["value"]["extend"], stated);
+    }
+    let mut trim = split_by_curves("off");
+    trim["value"]["mode"]
+        .as_object_mut()
+        .unwrap()
+        .remove("kept");
+    assert!(normalize(&trim).unwrap_err().contains("keeps every piece"));
+    let mut along = split_by_curves("off");
+    along["value"]["mode"]["method"] = json!({"kind":"project","value":{"kind":"along"}});
+    assert!(normalize(&along).unwrap_err().contains("split method"));
+}
+
+#[test]
+fn a_body_split_by_sketch_curves_takes_its_curves_and_stored_pieces() {
+    use crate::design_history::tests::{sketch_id, square_sketch};
+    let (sketch, entities) = square_sketch(1, 1);
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}],
+        "sketches":[sketch],"sketch_entities":entities});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"split","bodies":["test:model:body#1"]})];
+    plan.sketch_features.insert(sketch_id(1), "drawn".into());
+    plan.positions.insert("drawn".into(), 0);
+    plan.positions.insert("split".into(), 1);
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let operation = split_by_curves("off");
+
+    // Without the stored pieces nothing says which one keeps the body.
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("one stored body"));
+    plan.split_keeps
+        .insert("split".into(), Err("its stored states are gone".into()));
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("its stored states are gone"));
+    plan.split_keeps.insert(
+        "split".into(),
+        Ok(crate::design_history::states::SplitKeep {
+            body: "test:model:body#1".into(),
+            piece: "test:model:body#2".into(),
+            at: [1.0, 2.0, 3.0],
+        }),
+    );
+    let (row, dependencies) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(dependencies, ["drawn"]);
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"path","value":{"kind":"sketch_curves","value":{"sketch":sketch_id(1),
+            "curves":["test:design:sketch-entity#10","test:design:sketch-entity#11"]}}})
+    );
+    assert_eq!(
+        row["value"]["keep"],
+        json!({"body":"test:model:body#1","piece":"test:model:body#2","at":[1.0,2.0,3.0]})
+    );
+}
+
+#[test]
+fn a_curve_split_names_the_one_body_it_cuts() {
+    let operation = split_by_curves("off");
+    assert_eq!(curve_split_target(&operation), Some("test:model:body#1"));
+    let by_plane = fusion_split("body", "bodies", datum_target(), true);
+    assert_eq!(curve_split_target(&by_plane), None);
 }
 
 #[test]
@@ -1357,6 +1428,102 @@ fn inventor_all_accepts_both_controls_and_keeps_the_plane() {
     }
 }
 
+/// An Inventor split of faces: the faces are not read, and every piece stays a face.
+fn inventor_face_split() -> Value {
+    let mut op = inventor_split(json!({"kind":"all","value":{"form":"faces"}}), false);
+    op["value"]["mode"]["targets"] = json!({"at":{"kind":"input"},"picks":{"kind":"unread"},
+        "native":["inventor:faces#1"]});
+    op
+}
+
+#[test]
+fn an_inventor_split_of_faces_cuts_by_its_whole_plane_and_keeps_every_piece() {
+    let op = inventor_face_split();
+    let typed: cadmpeg_ir::design::ops::body::Split =
+        serde_json::from_value(payload(&op).clone()).unwrap();
+    assert_eq!(&serde_json::to_value(&typed).unwrap(), payload(&op));
+    let row = normalize(&op).unwrap();
+    assert_eq!(row["kind"], "split_face");
+    assert_eq!(row["value"]["pieces"], "all");
+    assert_eq!(
+        row["value"]["method"],
+        json!({"kind":"surface_intersection","extend":true})
+    );
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"plane","value":{"plane":"test:design:feature#1"}})
+    );
+    // A sketch as the tool is refused by name.
+    let mut sketch = inventor_face_split();
+    sketch["value"]["mode"]["tools"] = json!({"kind":"geometry","tools":{"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity",
+            "value":"test:design:sketch-entity#1"}}]}}});
+    assert!(normalize(&sketch)
+        .unwrap_err()
+        .contains("a tool other than a work plane"));
+}
+
+#[test]
+fn an_inventor_split_names_the_kept_form_it_cannot_take() {
+    for (kept, reason) in [
+        (json!({"kind":"all","value":{"form":"regions"}}), "regions"),
+        (json!({"kind":"pieces","value":{}}), "picked pieces"),
+        (
+            json!({"kind":"side","value":{"side":{"kind":"parameter","value":"p"}}}),
+            "not a fixed value",
+        ),
+        (
+            json!({"kind":"all","value":{"form":"faces"}}),
+            "its target is not a face",
+        ),
+    ] {
+        let mut op = inventor_split(kept, false);
+        if reason == "its target is not a face" {
+            op["value"]["mode"]["targets"]["picks"]["value"][0]["target"] =
+                json!({"kind":"body","value":"test:model:body#1"});
+        }
+        let why = normalize(&op).unwrap_err();
+        assert!(why.contains(reason), "{why}");
+        assert!(why.contains("not supported yet"), "{why}");
+    }
+}
+
+#[test]
+fn unread_split_faces_are_read_from_the_result_only_after_the_last_body_step() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let datum = "test:design:feature#1";
+    for (id, position) in [(datum, 0), ("split", 1), ("later", 2)] {
+        plan.positions.insert(id.into(), position);
+    }
+    let step = |kind: &str, suppressed: bool| {
+        json!({"suppressed":{"kind":"literal","value":suppressed},
+            "definition":{"operation":{"kind":kind,"value":{}}}})
+    };
+    let (plane, sketch) = (step("datum", false), step("sketch", false));
+    let (fillet, off) = (step("fillet", false), step("fillet", true));
+    let unstated = json!({"definition":{"operation":{"kind":"fillet","value":{}}}});
+    plan.features.insert(datum.into(), &plane);
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    for (later, last) in [
+        (&sketch, true),
+        (&off, true),
+        (&fillet, false),
+        (&unstated, false),
+    ] {
+        plan.features.insert("later".into(), later);
+        let (row, dependencies) =
+            project(&inventor_face_split(), "split", &plan, &sketches, &binder).unwrap();
+        assert_eq!(row["kind"], "split_face");
+        assert_eq!(
+            row["value"]["targets"],
+            json!({"kind":"unread","value":{"last":last}})
+        );
+        assert_eq!(dependencies, vec![datum.to_owned()]);
+    }
+}
+
 #[test]
 fn inventor_side_requires_a_complementary_control() {
     for side in [false, true] {
@@ -1415,11 +1582,117 @@ fn split_producer_target_requires_one_earlier_stored_body() {
         vec![body]
     );
     plan.positions.insert(producer.into(), 2);
-    assert!(producer_bodies(&selection, "split", &plan).is_none());
+    assert!(producer_bodies(&selection, "split", &plan).is_err());
     plan.positions.insert(producer.into(), 0);
     plan.result_topologies[0]["members"] =
         json!([{"kind":"body","id":"a"},{"kind":"body","id":"b"}]);
-    assert!(producer_bodies(&selection, "split", &plan).is_none());
+    assert!(producer_bodies(&selection, "split", &plan).is_err());
+}
+
+#[test]
+fn an_inventor_split_takes_a_feature_named_body_with_its_source_record() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let (producer, plane) = ("test:design:feature#block", "test:design:feature#1");
+    let body = "test:model:body#1";
+    for (position, id) in [producer, plane, "split"].into_iter().enumerate() {
+        plan.positions.insert(id.into(), position);
+    }
+    let datum = json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{}}}});
+    plan.features.insert(plane.into(), &datum);
+    let result = |bodies: &[&str]| -> Value {
+        let members: Vec<Value> = bodies
+            .iter()
+            .map(|id| json!({"kind":"body","id":id}))
+            .collect();
+        json!({"output_of":producer,"members":members})
+    };
+    let held = |bodies: &[&str]| vec![json!({"id":"input","input_of":"split","bodies":bodies})];
+    let record = "synthetic:feature-property#7";
+    let pick = json!({"target":{"kind":"feature_result","value":producer},
+        "native":{"codec":"inventor","value":{"kind":"text","value":record}}});
+    let split = |kept: Value, flag: bool, pick: &Value, list: bool| {
+        let mut op = inventor_split(kept, flag);
+        let targets = &mut op["value"]["mode"]["targets"];
+        targets["picks"]["value"] = json!([pick]);
+        if list {
+            targets["native"] = json!([record]);
+        }
+        op
+    };
+    let all = || json!({"kind":"all","value":{"form":"bodies"}});
+    let side = json!({"kind":"side","value":{"side":{"kind":"literal","value":true}}});
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+
+    // A split that keeps both pieces lists its bodies once more; one that keeps a side does not.
+    plan.result_topologies = vec![result(&[body])];
+    plan.input_topologies = held(&[body]);
+    let (row, _) = project(
+        &split(all(), false, &pick, true),
+        "split",
+        &plan,
+        &sketches,
+        &binder,
+    )
+    .unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind":"historical","value":{"state":"input","bodies":[body]}})
+    );
+    let (row, _) = project(
+        &split(side, false, &pick, false),
+        "split",
+        &plan,
+        &sketches,
+        &binder,
+    )
+    .unwrap();
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind":"bodies","value":[body]})
+    );
+
+    // Without the proof the split stays refused, and the reason names what is missing.
+    let refused = |plan: &Plan, pick: &Value| {
+        project(
+            &split(all(), false, pick, true),
+            "split",
+            plan,
+            &sketches,
+            &binder,
+        )
+        .unwrap_err()
+    };
+    plan.input_topologies = held(&["test:model:body#2"]);
+    let why = refused(&plan, &pick);
+    assert!(why.contains("not in the stored state"), "{why}");
+    plan.input_topologies = held(&[body]);
+    plan.result_topologies = vec![result(&[body, "test:model:body#2"])];
+    let why = refused(&plan, &pick);
+    assert!(why.contains("made 2 bodies"), "{why}");
+    plan.result_topologies = vec![result(&[])];
+    let why = refused(&plan, &pick);
+    assert!(why.contains("made no new body"), "{why}");
+    plan.result_topologies = Vec::new();
+    let why = refused(&plan, &pick);
+    assert!(why.contains("without a stored result"), "{why}");
+    plan.result_topologies = vec![result(&[body]), result(&[body])];
+    let why = refused(&plan, &pick);
+    assert!(why.contains("several stored results"), "{why}");
+    plan.result_topologies = vec![result(&[body])];
+    let mut other = pick.clone();
+    other["resolved"] = json!([{"kind":"body","value":"test:model:body#2"}]);
+    let why = refused(&plan, &other);
+    assert!(why.contains("differs from the one"), "{why}");
+    let mut placed = pick.clone();
+    placed["context"] = json!({"kind":"synthetic"});
+    let why = refused(&plan, &placed);
+    assert!(why.contains("\"context\""), "{why}");
+    plan.positions.insert(producer.into(), 5);
+    let why = refused(&plan, &pick);
+    assert!(why.contains("does not come earlier"), "{why}");
 }
 
 #[test]

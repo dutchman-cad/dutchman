@@ -6698,3 +6698,82 @@ fn a_sweep_or_loft_note_names_a_recorded_recipe() {
         );
     }
 }
+
+/// The sweep of sketch 2 along a line of a 3D sketch, as the step after the two sketches, and
+/// the report.
+fn first_sweep_along_a_3d_sketch(boolean: Value) -> (Value, Report) {
+    let (spatial, line) = (
+        "test:design:spatial-sketch#1",
+        "test:design:spatial-sketch-entity#1",
+    );
+    let mut sweep = sweep_without_body_form(boolean);
+    sweep["value"]["output"]["body"] = json!({"kind": "solid"});
+    sweep["value"]["path"] = json!({"at": {"kind": "input"}, "picks": {"kind": "named",
+        "value": [{"target": {"kind": "spatial_sketch_entity", "value": line}}]}});
+    let ir = design_only(
+        vec![
+            feature(
+                1,
+                "Path",
+                json!({"kind": "spatial_sketch", "value": spatial}),
+            ),
+            feature(
+                2,
+                "Section",
+                json!({"kind": "sketch", "value": sketch_id(2)}),
+            ),
+            feature(3, "Consumer", native("test:placeholder")),
+        ],
+        vec![square_sketch(2, 2)],
+        None,
+    );
+    // The sweep names a curve of the 3D sketch, so both are stated together.
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let consumer = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == feature_id(3))
+        .unwrap();
+    consumer["definition"]["operation"] = sweep;
+    wire["design"]["spatial_sketches"] = json!([{"id": spatial, "owner": feature_id(1),
+        "solve": {"status": "current"}, "native_options": {}, "source_settings": {}}]);
+    wire["design"]["spatial_sketch_entities"] = json!([{"id": line, "sketch": spatial,
+        "roles": [], "native_options": {}, "source_settings": {},
+        "definition": {"kind": "free", "value": {"kind": "bounded", "value": {
+            "carrier": {"kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": 1.0}},
+            "range": [0.0, 10.0]}}}}]);
+    let mut ir = crate::ir_wire::from_value(wire).unwrap();
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let row = rows(&ir)
+        .into_iter()
+        .find(|row| row["name"] == "Consumer")
+        .unwrap();
+    (operation(&row).clone(), report)
+}
+
+#[test]
+fn a_3d_sketch_before_a_sweep_is_no_earlier_body() {
+    // The join has nothing to join, so it makes the first body, as a stated new body does.
+    for boolean in [unread_join(), new_body()] {
+        let (row, report) = first_sweep_along_a_3d_sketch(boolean);
+        assert_eq!(row["kind"], "sweep", "{report:?}");
+        assert_eq!(row["value"]["shape"]["op"], "new_body");
+        assert!(row["value"].get("targets").is_none());
+    }
+    // A cut or an intersection needs a body, and there is none.
+    for op in ["cut", "intersect"] {
+        let mut boolean = unread_join();
+        boolean["op"]["kind"] = json!(op);
+        let (row, report) = first_sweep_along_a_3d_sketch(boolean);
+        assert_eq!(row["kind"], "native", "{op}");
+        assert!(
+            report.losses().iter().any(|loss| loss
+                .detail
+                .contains("its sweep target members are not read yet")),
+            "{report:?}"
+        );
+    }
+}

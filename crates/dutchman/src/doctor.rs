@@ -552,7 +552,7 @@ mod tests {
         assert!(report["files"][0]["solidcraft_notice"]
             .as_str()
             .unwrap()
-            .contains("older than 0.60"));
+            .contains("older than 0.69"));
     }
 
     #[test]

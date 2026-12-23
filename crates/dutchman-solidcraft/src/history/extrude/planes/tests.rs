@@ -30,7 +30,7 @@ fn mapped(extent_row: &Value, base: &Base) -> Result<Option<Map<String, Value>>,
     extent(
         Some(extent_row),
         base,
-        crate::SolidCraftVersion::V0_60_0,
+        crate::SolidCraftVersion::V0_69_0,
         square,
     )
 }

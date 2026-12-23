@@ -307,7 +307,7 @@ pub(crate) fn map(
         }) {
             return Err("loft holes across several material regions are not supported yet".into());
         }
-        let minimum = crate::SolidCraftVersion::V0_60_0;
+        let minimum = crate::SolidCraftVersion::V0_69_0;
         if ctx.target_version < minimum {
             return Err(format!("loft sections with holes need SolidCraft {minimum} or newer (target SolidCraft {})", ctx.target_version));
         }

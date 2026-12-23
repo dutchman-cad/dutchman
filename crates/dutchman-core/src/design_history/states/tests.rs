@@ -6,7 +6,7 @@ use cadmpeg_ir::CadIr;
 
 use serde_json::{json, Value};
 
-use super::{consumed_by, input_topology, made_by, topology};
+use super::{consumed_by, input_topology, made_by, topology, StateIndex};
 
 use crate::design_history::tests::{
     blind, construction, cut, datum, design_only, extrude, feature, feature_id, new_body,
@@ -3281,4 +3281,102 @@ fn a_window_ends_at_the_next_state_that_resolves() {
         let unknown = at == 0 || (3..=6).contains(&at);
         assert_eq!(window.bodies.is_empty(), !unknown, "{at}");
     }
+}
+
+/// The cube as `elsewhere` states it, beside a copy of it moved `shift` cube widths along x.
+fn two_cubes(one: &Value, shift: f64) -> Value {
+    let text = serde_json::to_string(one).unwrap();
+    let mut other: Value =
+        serde_json::from_str(&text.replace("synthetic:earlier:", "synthetic:other:")).unwrap();
+    let xs: Vec<f64> = one["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| point["position"]["x"].as_f64().unwrap())
+        .collect();
+    let width =
+        xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min);
+    for point in other["points"].as_array_mut().unwrap() {
+        let x = point["position"]["x"].as_f64().unwrap();
+        point["position"]["x"] = json!(x + shift * width);
+    }
+    let mut both = one.clone();
+    for (arena, rows) in both.as_object_mut().unwrap() {
+        if let (Some(rows), Some(more)) = (rows.as_array_mut(), other[arena].as_array()) {
+            rows.extend(more.iter().cloned());
+        }
+    }
+    both
+}
+
+#[test]
+fn a_split_keeps_the_body_on_the_vertices_the_other_piece_does_not_share() {
+    // The pieces share the face at the larger x of the first, so its point is at the smaller.
+    let ir =
+        history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &two_cubes(earlier, 1.0))]);
+    let keep = StateIndex::new(&ir)
+        .split_keep(&feature_id(2), "synthetic:earlier:body#0")
+        .unwrap();
+    assert_eq!(keep.body, "synthetic:earlier:body#0");
+    assert_eq!(keep.piece, "synthetic:other:body#0");
+    let smallest = ir
+        .geometry
+        .points
+        .iter()
+        .map(|point| point.position().get().x)
+        .fold(f64::MAX, f64::min);
+    assert_eq!(keep.at[0], smallest);
+
+    // No body was added, the pieces share every vertex, or the body is another one.
+    let refused = |after: fn(&Value) -> Value, body: &str| {
+        let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &after(earlier))]);
+        StateIndex::new(&ir)
+            .split_keep(&feature_id(2), body)
+            .unwrap_err()
+    };
+    let body = "synthetic:earlier:body#0";
+    assert!(refused(Value::clone, body).contains("exactly one body"));
+    assert!(refused(|one| two_cubes(one, 0.0), body).contains("no stored vertex"));
+    assert!(refused(|one| two_cubes(one, 1.0), "synthetic:gone").contains("keep the body"));
+    let ir = history(|_, _| Vec::new());
+    assert!(StateIndex::new(&ir)
+        .split_keep(&feature_id(2), body)
+        .unwrap_err()
+        .contains("state is missing"));
+}
+
+/// The pass over the states answers for the split, and composes each state once.
+#[test]
+fn the_pass_reads_which_piece_of_a_curve_split_keeps_the_body() {
+    let body = "synthetic:earlier:body#0";
+    let ir =
+        history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &two_cubes(earlier, 1.0))]);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let named =
+        |target: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[target]}});
+    wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"split","value":{
+        "native_options":{},"source_settings":{},"mode":{"kind":"by_tools",
+            "targets":named(json!({"target":{"kind":"body","value":body}})),
+            "tools":{"kind":"geometry","extend":{"kind":"off"},"tools":named(
+                json!({"target":{"kind":"sketch_entity","value":"test:design:sketch-entity#20"}}))},
+            "method":{"kind":"project","value":{"kind":"sketch_normal"}},
+            "kept":{"kind":"all","value":{"form":"bodies"}}}}});
+    let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+    work();
+    crate::design_history::state_pass::read(
+        &mut plan,
+        &StateIndex::new(&ir),
+        &std::collections::BTreeSet::new(),
+    );
+    let composed = work().composed;
+    assert_eq!(composed.len(), 2);
+    assert!(composed.values().all(|n| *n == 1), "{composed:?}");
+    assert_eq!(plan.split_keeps.len(), 1);
+    let read = plan.split_keeps[&feature_id(2)].as_ref().unwrap();
+    let alone = StateIndex::new(&ir)
+        .split_keep(&feature_id(2), body)
+        .unwrap();
+    assert_eq!(read.body, body);
+    assert_eq!(read.piece, "synthetic:other:body#0");
+    assert_eq!(read.at, alone.at);
 }

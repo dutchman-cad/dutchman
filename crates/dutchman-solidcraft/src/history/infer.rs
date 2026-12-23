@@ -486,9 +486,9 @@ fn shell_direction(
     check: &mut Check<'_>,
 ) -> Result<Mapped, String> {
     const UNRESOLVED: &str = "its shell direction is not resolved";
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
         return Err(format!(
-            "{UNRESOLVED}: finding it in the stored body needs SolidCraft 0.60 or newer"
+            "{UNRESOLVED}: finding it in the stored body needs SolidCraft 0.69 or newer"
         ));
     }
     let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
@@ -1343,7 +1343,7 @@ fn body_scope(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
     // A checkpoint can expose a newly added body while the name table also
     // identifies modified existing bodies. Neither is the complete target set
     // alone; only a complete source comparison can admit their union.
-    if ctx.target_version >= crate::SolidCraftVersion::V0_60_0 {
+    if ctx.target_version >= crate::SolidCraftVersion::V0_69_0 {
         if let Some(named) = feature
             .get("id")
             .and_then(Value::as_str)

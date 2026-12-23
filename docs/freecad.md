@@ -212,14 +212,14 @@ Constant-radius AdditiveHelix and SubtractiveHelix features keep their sketch pr
 axis, pitch/height/turn law, handedness, reversed direction, and join/cut operation as
 sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose a target with
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
-The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.60). The rolling 14-day window is currently
-0.58–0.69. Targets before 0.25 patch 1 block the helix with
+The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.69). The rolling 14-day window is currently
+0.61–0.70. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
 Spreadsheet parameters follow the usual expression/value fallback. Conical helices are not
 supported yet: SolidCraft's sketch-profile coil has no cone angle or radial growth. Flat
-spirals map to sweeps on SolidCraft 0.60 or newer; see [history.md](history.md). Replay verification still applies, including fallback when a profile or
+spirals map to sweeps on SolidCraft 0.69 or newer; see [history.md](history.md). Replay verification still applies, including fallback when a profile or
 Boolean operation cannot rebuild.
 
 ## Periodic sketch B-splines

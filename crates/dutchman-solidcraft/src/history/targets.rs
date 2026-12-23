@@ -18,8 +18,8 @@ pub(super) fn listed(
     let Some(selection) = definition.get("targets") else {
         return Ok(None);
     };
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("its named target bodies need SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".to_owned());
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("its named target bodies need SolidCraft 0.69 or newer; choose a newer target to keep this feature editable".to_owned());
     }
     names(feature, selection, ctx)
         .map(Some)
@@ -74,7 +74,7 @@ mod tests {
 
     fn context(model: &Value) -> Context<'_> {
         let mut ctx = Context::testing(model);
-        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         ctx.builds = true;
         ctx.named_bodies
             .extend([("a".into(), "Body A".into()), ("b".into(), "Body B".into())]);
@@ -200,7 +200,7 @@ mod tests {
             scoped["targets"] = list("input", &["held:1"]);
             let reason = map(&consumer(), &scoped, &mut ctx).unwrap_err();
             assert!(
-                reason.contains("need SolidCraft 0.60 or newer"),
+                reason.contains("need SolidCraft 0.69 or newer"),
                 "{kind}: {reason}"
             );
         }

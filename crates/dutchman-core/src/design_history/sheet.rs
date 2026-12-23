@@ -34,7 +34,8 @@ pub(super) fn project(
     {
         return Err("Inventor corner seams aren't supported yet".into());
     }
-    let inherited = governing_sheet(sheet, feature, plan, binder)?;
+    let mut inherited = governing_sheet(sheet, feature, plan, binder)?;
+    drop_corner_facts(&mut inherited);
     let sheet = &inherited;
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !checked_construction(sheet) {
@@ -151,6 +152,20 @@ pub(super) fn checked_attachment_options(sheet: &Value) -> Result<Value, String>
         options.clear();
     }
     Ok(checked)
+}
+
+// An unchanged corner changes no shape and becomes no SolidCraft feature, so what the source
+// records about its form and names has nothing to set. Any other option is still refused.
+fn drop_corner_facts(sheet: &mut Value) {
+    if sheet.pointer("/kind/kind").and_then(Value::as_str) != Some("unchanged_corner") {
+        return;
+    }
+    if let Some(options) = sheet
+        .get_mut("native_options")
+        .and_then(Value::as_object_mut)
+    {
+        options.retain(|name, _| !name.starts_with("inventor:corner_"));
+    }
 }
 
 // A rule applies only within its own ordered scope. Multiple preceding applications
@@ -1760,7 +1775,7 @@ fn sheet_thicknesses(feature: &str, plan: &Plan, binder: &Binder<'_>) -> Vec<f64
                 let rule = data.get("rule")?;
                 match rule.as_str() {
                     None => rule.get("thickness"),
-                    Some(id) => super::json::rows(&plan.design, "sheet_metal_rules")
+                    Some(id) => super::json::rows(plan.design, "sheet_metal_rules")
                         .find(|row| text(row, "id") == Some(id))?
                         .get("thickness"),
                 }

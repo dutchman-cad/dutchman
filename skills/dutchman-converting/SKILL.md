@@ -605,9 +605,9 @@ A bend without its mapped attached plate remains blocked.
 - `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on `convert`,
   `convert-all`, or `watch`) chooses the target release. It must be x.y.z and at least
   0.18.2. The default is the found CLI's version capped at the default, else the default
-  (currently 0.60), even with CLI `--no-verify` or MCP `verify: false`.
+  (currently 0.69), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.58–0.69); older targets get simplified features with a named reason.
+  0.61–0.70); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -809,7 +809,8 @@ available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
+thickness and inward or outward direction, and one earlier named body, or for open faces on
+several bodies an input state that says which body holds each face. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling.
 
@@ -919,9 +920,14 @@ too: their plane extends through the target body. With "Extend Splitting Tool"
 off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
 the faces reach across the body. With the setting on, a Split Body by flat
 faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
-it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
-as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
-body or a sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
+it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a
+whole sketch as the tool stops the Split with a named reason, and the final shape is kept. A
+Split Body by sketch curves that keeps every piece is written as a split by those curves, swept
+along the sketch normal, when they form one open chain of lines and arcs and the stored states
+show which piece keeps the body. With "Extend Splitting Tool" off, SolidCraft refuses the split
+unless the curves as drawn cut the body through. It needs SolidCraft 0.69 or newer. A split by
+a surface body or a whole sketch, a trim, or a split whose kept pieces the source doesn't state
+is not supported
 yet. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original
 geometry.
@@ -969,8 +975,9 @@ targets block the feature with `needs SolidCraft 0.25 patch 1 or newer` and the 
 preserving the original geometry. Feature parameter
 bindings drive dimensions when available; otherwise their resolved values are kept.
 Conical helices remain blocked because SolidCraft's coil has no cone-angle or
-radial-growth option. Flat spirals map to equation-curve sweeps for targets 0.60 or newer;
-one that needs more than a spline's 500 points stays blocked. Check replay verification as for other mapped history.
+radial-growth option. Flat spirals map to equation-curve sweeps for targets 0.69 or newer;
+a long one becomes a chain of up to 40 splines of 500 points, kept only when the replay
+matches, and a longer one stays blocked. Check replay verification as for other mapped history.
 
 When cadmpeg's model fails its checks, Dutchman retries after removing history, sketches,
 parameters and associated design records, including parameter links on joints. A successful

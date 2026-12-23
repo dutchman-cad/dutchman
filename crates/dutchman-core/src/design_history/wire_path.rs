@@ -6,6 +6,10 @@
 //!
 //! An arc's witness states its circle and its two ends. The arc runs counter-clockwise about
 //! the circle's axis from the first end to the second.
+//!
+//! An Inventor sweep can also hold its path as a group of stored straight edges. Each states its
+//! ends and midpoint in model space and has a native name, and none states the sketch curve it was
+//! drawn as. Those edges become fixed lines, see [`stored`].
 
 use serde_json::{json, Value};
 
@@ -18,6 +22,8 @@ const MAX_EDGES: usize = 256;
 const JOIN: f64 = 1e-3;
 
 const UNSTATED: &str = "its path edge has no stated line or circular arc geometry";
+
+const NOT_STRAIGHT: &str = "its path has a stored edge that is not proven to be a straight line";
 
 /// The named picks of `selection`.
 fn picks(selection: &Value) -> Option<&Vec<Value>> {
@@ -50,15 +56,83 @@ pub(super) fn edges(selection: &Value) -> Result<Value, String> {
     if picks.len() > MAX_EDGES {
         return Err("its path names more edges than are projected".to_owned());
     }
+    let (geometry, ends) = geometry(picks, &["target", "witness"])?;
+    one_chain(&ends)?;
+    Ok(json!({"kind":"wire_edges","value":{"edges":geometry}}))
+}
+
+/// The path of a group of stored straight edges, or `None` when `selection` is not one: a group
+/// that names its native record, with native names from Inventor on all of its picks. The reader
+/// lists such edges from the path's first end, each from its start to its end.
+///
+/// The row says `stored`, because the edges do not follow the sketch they were drawn in, and the
+/// file does not state how the section passes a corner between them.
+pub(super) fn stored(selection: &Value) -> Option<Result<Value, String>> {
+    let grouped = selection
+        .get("native")
+        .and_then(Value::as_array)
+        .is_some_and(|records| !records.is_empty());
+    let picks = picks(selection).filter(|picks| grouped && !picks.is_empty())?;
+    let named = picks.iter().all(|pick| {
+        pick.pointer("/native/codec").and_then(Value::as_str) == Some("inventor")
+            && pick.get("resolved").is_none()
+            && pick
+                .get("target")
+                .is_some_and(|t| kind(t) == Some("native") && payload(t).get("within").is_none())
+    });
+    named.then(|| stored_edges(picks))
+}
+
+fn stored_edges(picks: &[Value]) -> Result<Value, String> {
+    if picks.len() > MAX_EDGES {
+        return Err("its path names more edges than are projected".to_owned());
+    }
+    let (geometry, ends) = geometry(picks, &["target", "witness", "native"])?;
+    // A full circle has no ends.
+    if ends.len() != picks.len() {
+        return Err(NOT_STRAIGHT.to_owned());
+    }
+    for (pick, ends) in picks.iter().zip(&ends) {
+        straight(pick, ends)?;
+    }
+    one_chain(&ends)?;
+    let in_order = ends
+        .iter()
+        .zip(ends.iter().skip(1))
+        .all(|([_, end], [start, _])| length(sub(*end, *start)) <= JOIN);
+    if !in_order {
+        return Err("its path edges do not run end to end in their stored order".to_owned());
+    }
+    Ok(json!({"kind":"wire_edges","value":{"edges":geometry,"stored":true}}))
+}
+
+/// That a stored edge without a curve is a line: its midpoint is halfway between its ends.
+fn straight(pick: &Value, [a, b]: &[Point; 2]) -> Result<(), String> {
+    let curved = pick
+        .pointer("/witness/curves")
+        .and_then(Value::as_array)
+        .is_some_and(|curves| !curves.is_empty());
+    let middle = finite(pick.pointer("/witness/point")).ok_or(NOT_STRAIGHT)?;
+    // Twice the distance from the middle of the two ends.
+    let off = sub(sub(middle, *a), sub(*b, middle));
+    if curved || length(off) > 2.0 * JOIN {
+        return Err(NOT_STRAIGHT.to_owned());
+    }
+    Ok(())
+}
+
+/// The geometry of each pick, and the ends of each one that is not a full circle. A pick may
+/// have only the fields `known`.
+fn geometry(picks: &[Value], known: &[&str]) -> Result<(Vec<Value>, Vec<[Point; 2]>), String> {
     let mut geometry = Vec::with_capacity(picks.len());
     let mut ends = Vec::with_capacity(picks.len());
     for pick in picks {
         // A record the reader could not read has a native name and no geometry.
         let witness = pick.get("witness").ok_or(UNSTATED)?;
-        if pick.as_object().is_none_or(|pick| {
-            pick.keys()
-                .any(|key| !matches!(key.as_str(), "target" | "witness"))
-        }) {
+        if pick
+            .as_object()
+            .is_none_or(|pick| pick.keys().any(|key| !known.contains(&key.as_str())))
+        {
             return Err("its path edge qualifiers are not supported yet".to_owned());
         }
         let (edge, edge_ends) = edge(witness)?;
@@ -69,8 +143,7 @@ pub(super) fn edges(selection: &Value) -> Result<Value, String> {
         }
         geometry.push(edge);
     }
-    one_chain(&ends)?;
-    Ok(json!({"kind":"wire_edges","value":{"edges":geometry}}))
+    Ok((geometry, ends))
 }
 
 type Point = [f64; 3];

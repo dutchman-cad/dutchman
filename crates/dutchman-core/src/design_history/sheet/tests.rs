@@ -997,6 +997,30 @@ fn repeated_options_and_witnessed_native_picks_reach_the_attached_rows() {
 }
 
 #[test]
+fn an_unchanged_corner_needs_none_of_the_facts_about_its_form() {
+    let fact = json!({"kind":"text","value":{"kind":"literal","value":"1"}});
+    let mut source = sheet("unchanged_corner", json!({"bend":feature_id(1)}));
+    source["native_options"] = json!({"inventor:corner_form":fact,
+        "inventor:corner_gap_mm":fact});
+    let (row, _) = run(source.clone()).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"sheet_metal_corner","value":{
+        "bend":feature_id(1),"effect":"unchanged"}})
+    );
+    source["native_options"]["inventor:unknown"] = fact.clone();
+    let why = run(source).unwrap_err();
+    assert!(
+        why.contains("inventor:unknown") && !why.contains("corner_form"),
+        "{why}"
+    );
+    // The same names on a step that builds geometry are still refused.
+    let mut fold = sheet("hem", json!({}));
+    fold["native_options"] = json!({"inventor:corner_form":fact});
+    assert!(run(fold).unwrap_err().contains("inventor:corner_form"));
+}
+
+#[test]
 fn apply_rule_validates_operands_without_building_geometry() {
     let operands = json!({"thickness":{"kind":"literal","value":2.0},
         "bend_radius":{"kind":"literal","value":3.0},

@@ -58,7 +58,7 @@ pub(super) fn project(
     let unstated_body = settle_unstated_body(&mut normalized, plan);
     if let Some(output) = normalized.get_mut("output") {
         let first = super::ops::first_body_output(output, feature, plan);
-        *output = super::ops::settle_sole_body(&first, feature, plan);
+        *output = super::ops::settle_input_body(&first, feature, plan);
     }
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
@@ -82,6 +82,12 @@ pub(super) fn project(
     } else {
         None
     };
+    let several = normalized
+        .get("output")
+        .and_then(|output| super::ops::several_possible_targets(output, feature, plan));
+    if let Some(count) = several {
+        return Err(format!("its sweep target body isn't stated in the file, and {count} bodies exist before it; choosing between them is not supported yet"));
+    }
     let mut row = normalize(&normalized, &selections)?;
     boolean_scope::insert(&mut row, scope);
     if let Some(section) = section {
@@ -356,9 +362,13 @@ impl Selections<'_> {
     }
 
     fn read(&self, selection: &Value, what: &str) -> Result<Value, String> {
-        if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-            || selection.get("native").is_some()
-        {
+        let at_input = selection.pointer("/at/kind").and_then(Value::as_str) == Some("input");
+        if at_input && what == "path" {
+            if let Some(path) = super::wire_path::stored(selection) {
+                return path;
+            }
+        }
+        if !at_input || selection.get("native").is_some() {
             return Err(format!("its {what} has no resolved input selection"));
         }
         let picks = selection

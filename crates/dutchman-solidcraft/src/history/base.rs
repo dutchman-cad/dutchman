@@ -1206,11 +1206,20 @@ pub(super) fn import_consumed(
     require_history_version(ctx)?;
     // A body an earlier feature (a Base Feature) made and this split consumes was imported when
     // that feature mapped: the split works on that body, which is not imported a second time.
+    // The same holds for a body an earlier feature rebuilt and only its own result names.
+    let rebuilt = || {
+        let mut made = ctx
+            .generated_bodies
+            .iter()
+            .filter(|((_, local), _)| *local == nest.id);
+        made.next().filter(|_| made.next().is_none())
+    };
     let made = ctx
         .named_bodies
         .iter()
         .find(|(known, _)| *known == nest.id)
-        .map(|(_, body)| body.clone());
+        .map(|(_, body)| body.clone())
+        .or_else(|| rebuilt().map(|(_, body)| body.clone()));
     if let Some(body) = made {
         if !target.is_empty() {
             ctx.named_bodies.push((target.to_owned(), body.clone()));
@@ -1408,8 +1417,8 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
 
 /// Replace an exactly resolved input inventory with the retained Adjust result.
 pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("Adjust pattern result imports need SolidCraft 0.60 or newer; keep the original geometry for this target".into());
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("Adjust pattern result imports need SolidCraft 0.69 or newer; keep the original geometry for this target".into());
     }
     require_history_version(ctx)?;
     let feature_id = feature
@@ -1612,6 +1621,9 @@ mod tests {
         assert!(result.is_err());
         assert!(ctx.extra.is_empty());
         assert!(ctx.named_bodies.is_empty());
+        ctx.target_version = "0.68.0".parse().unwrap();
+        let older = adjusted_pattern(&json!({"id":"grid","name":"Grid"}), &mut ctx).unwrap_err();
+        assert!(older.contains("need SolidCraft 0.69 or newer"), "{older}");
     }
 
     #[test]

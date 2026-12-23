@@ -448,8 +448,8 @@ fn spiral(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("spiral sweeps need SolidCraft 0.60 or newer; choose a newer target".into());
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("spiral sweeps need SolidCraft 0.69 or newer; choose a newer target".into());
     }
     let c = definition
         .get("construction")
@@ -519,7 +519,7 @@ fn spiral(
     if c.get("law").and_then(Value::as_str) != Some("pitch_turns_angle") {
         return Err("its spiral parameter law is not supported yet".into());
     }
-    let (points, indexes) = spiral_points(radius, pitch, turns, left)?;
+    let (points, splines) = spiral_points(radius, pitch, turns, width, left)?;
     let operation = operation(definition.get("op"))?;
     let p = dimension(feature, ctx, "Pitch", pitch, "length", " mm");
     let t = dimension(feature, ctx, "Turns", turns, "real", "");
@@ -534,18 +534,41 @@ fn spiral(
         );
     }
     let sign = if left { "-" } else { "" };
-    let equation = json!({"degrees":{"curve":"s1","start":"0","end":format!("2 * pi * ({t})"),"tolerance":0.01,
-        "x":format!("({radius} mm + ({p}) * t / (2 * pi)) * cos(t rad)"),
-        "y":format!("{sign}({radius} mm + ({p}) * t / (2 * pi)) * sin(t rad)")}});
+    let count = splines.len();
+    // Neighboring splines state the angle at their shared point with the same formula, so the
+    // chain stays joined when the pitch or turns change.
+    let angle = |part: usize| match part {
+        0 => "0".to_owned(),
+        _ if part == count => format!("2 * pi * ({t})"),
+        _ => format!("2 * pi * ({t}) * {part} / {count}"),
+    };
+    let ids: Vec<String> = (1..=count).map(|part| format!("s{part}")).collect();
+    let equations: Vec<Value> = ids
+        .iter()
+        .enumerate()
+        .map(|(part, curve)| {
+            json!({"degrees":{"curve":curve,"start":angle(part),"end":angle(part + 1),"tolerance":CURVE_TOLERANCE,
+                "x":format!("({radius} mm + ({p}) * t / (2 * pi)) * cos(t rad)"),
+                "y":format!("{sign}({radius} mm + ({p}) * t / (2 * pi)) * sin(t rad)")}})
+        })
+        .collect();
+    let curves: Vec<Value> = ids
+        .iter()
+        .zip(splines)
+        .map(|(curve, pts)| json!({"id":curve,"type":"spline","degree":3,"construction":false,"pts":pts}))
+        .collect();
     let id = ctx.id();
     let origin = add(center, radial, -radius);
     ctx.extra.push(json!({"id":id,"name":"Spiral path","type":"sketch","suppressed":false,
         "plane":{"type":"custom","plane":{"origin":origin,"x_dir":radial,"y_dir":cross(axis, radial)}},
-        "sketch":{"points":points,"curves":[{"id":"s1","type":"spline","degree":3,"construction":false,"pts":indexes}],
-            "equations":[equation],"constraints":[],"counters":{"p":points.len()-1,"s":1}}}));
+        "sketch":{"points":points,"curves":curves,
+            "equations":equations,"constraints":[],"counters":{"p":points.len()-1,"s":count}}}));
     let names = body_names(feature, ctx, operation);
     let out_id = ctx.id();
     ctx.builds = true;
+    // Equation splines take no end tangents, so a chain's joints are only nearly tangent: a
+    // matching replay must prove the sweep.
+    ctx.topological_replay_required |= count > 1;
     let mut out = super::sweep::plain(
         out_id,
         name(feature).unwrap_or("Spiral"),
@@ -555,7 +578,7 @@ fn spiral(
     );
     if let Some(fields) = out.as_object_mut() {
         fields.insert("path_sketch".to_owned(), json!(id));
-        fields.insert("path".to_owned(), json!(["s1"]));
+        fields.insert("path".to_owned(), json!(ids));
         fields.insert("whole_curves".to_owned(), json!(true));
         if let Some(names) = names {
             fields.insert("body_names".to_owned(), json!(names));
@@ -658,32 +681,63 @@ fn section_bounds(
 /// The most fit points a SolidCraft spline takes.
 const SPLINE_POINTS: usize = 500;
 
+/// The most splines a long spiral is split into.
+const SPIRAL_SPLINES: usize = 40;
+
+/// How far a spiral's splines may stray from the curve (mm).
+const CURVE_TOLERANCE: f64 = 0.01;
+
+/// The sketch's points, and the indexes of the points each spline runs through.
+type SpiralPoints = (Vec<Value>, Vec<Vec<usize>>);
+
 /// Fit points of the spiral at evenly spaced angles. With `M = r_max + 2b` bounding the second
 /// derivative and step `h`, the natural cubic stays within `M h² / 8` of the curve, so that
 /// sets the fewest points at the curve tolerance. Short spirals take points at `M h²` instead,
 /// which leaves room for later edits of the pitch and turns, up to the spline's limit.
+///
+/// A spiral that needs more points than one spline takes becomes a chain of splines of equal
+/// angle that share their end points. A natural cubic has no curvature at its ends, where the
+/// spiral has. Solving its equations next to an end gives the first inner point `3 - √3` times
+/// the curvature it should have. The spline then strays `0.049 M h²` there, within the
+/// `M h² / 8` above, and its end tangent turns by `h √3 / 6` times the spiral's turning rate
+/// per angle, `(r² + 2b²) / (r² + b²)`. The two splines at a joint turn opposite ways, so a
+/// section `width` across has walls that step by twice that angle times half its width. The
+/// chain takes enough points to keep the step within the curve tolerance too.
 fn spiral_points(
     radius: f64,
     pitch: f64,
     turns: f64,
+    width: f64,
     left: bool,
-) -> Result<(Vec<Value>, Vec<usize>), String> {
+) -> Result<SpiralPoints, String> {
     let end = std::f64::consts::TAU * turns;
     let b = pitch / std::f64::consts::TAU;
     let m = radius + pitch * turns + 2.0 * b;
     let most = (SPLINE_POINTS - 1) as f64;
-    let needed = (end * (m / (8.0 * 0.01)).sqrt()).ceil().max(3.0);
-    if !needed.is_finite() || needed > most {
-        return Err("the spiral needs more points than the 500 a SolidCraft spline takes to stay within the curve tolerance".into());
+    let mut needed = (end * (m / (8.0 * CURVE_TOLERANCE)).sqrt()).ceil().max(3.0);
+    if needed > most {
+        let turning = 1.0 + b * b / (radius * radius + b * b);
+        let step = end * turning * width * 3.0_f64.sqrt() / 6.0;
+        needed = needed.max((step / CURVE_TOLERANCE).ceil());
     }
-    let n = (end * (m / 0.01).sqrt()).ceil().clamp(needed, most) as usize;
+    if !needed.is_finite() || needed > most * SPIRAL_SPLINES as f64 {
+        return Err(format!("the spiral needs more than {SPIRAL_SPLINES} splines of {SPLINE_POINTS} points, the most a SolidCraft spline takes, to stay within the curve tolerance"));
+    }
+    let count = (needed / most).ceil();
+    let room = (end * (m / CURVE_TOLERANCE).sqrt()).ceil();
+    let each = (room.clamp(needed, most * count) / count).ceil() as usize;
+    let count = count as usize;
+    let n = each * count;
     let mut points = vec![json!({"id":"origin","fixed":true,"pos":[0.0,0.0]})];
     points.extend((0..=n).map(|i| {
         let t = end * i as f64 / n as f64;
         let r = radius + b*t;
         json!({"id":format!("p{}",i+1),"fixed":true,"pos":[r*t.cos(),if left {-r*t.sin()} else {r*t.sin()}]})
     }));
-    Ok((points, (1..=n + 1).collect()))
+    let splines = (0..count)
+        .map(|part| (part * each + 1..=(part + 1) * each + 1).collect())
+        .collect();
+    Ok((points, splines))
 }
 
 #[cfg(test)]
@@ -693,8 +747,10 @@ mod spiral_tests {
     #[test]
     fn spiral_samples_bound_interpolation_and_mirror_fractional_turns() {
         for turns in [1.0, 2.75] {
-            let (right, ids) = spiral_points(24.0, 3.0, turns, false).unwrap();
-            let (left, _) = spiral_points(24.0, 3.0, turns, true).unwrap();
+            let (right, ids) = spiral_points(24.0, 3.0, turns, 1.0, false).unwrap();
+            let (left, _) = spiral_points(24.0, 3.0, turns, 1.0, true).unwrap();
+            assert_eq!(ids.len(), 1);
+            let ids = &ids[0];
             let h = std::f64::consts::TAU * turns / (ids.len() - 1) as f64;
             let m = 24.0 + 3.0 * turns + 6.0 / std::f64::consts::TAU;
             assert!(m * h * h / 8.0 <= 0.01);
@@ -710,12 +766,87 @@ mod spiral_tests {
                 );
             }
         }
-        assert_eq!(spiral_points(24.0, 3.0, 1.0, false).unwrap().1.len(), 334);
-        assert_eq!(spiral_points(24.0, 3.0, 2.75, false).unwrap().1.len(), 500);
-        for turns in [5.0, 1e20] {
-            assert!(spiral_points(24.0, 3.0, turns, false)
-                .unwrap_err()
-                .contains("500"));
+        let lengths = |turns| {
+            let (_, ids) = spiral_points(24.0, 3.0, turns, 1.0, false).unwrap();
+            ids.iter().map(Vec::len).collect::<Vec<_>>()
+        };
+        assert_eq!(lengths(1.0), [334]);
+        assert_eq!(lengths(2.75), [500]);
+        assert_eq!(lengths(5.0), [500, 500]);
+        assert!(spiral_points(24.0, 3.0, 1e20, 1.0, false)
+            .unwrap_err()
+            .contains("more than 40 splines of 500 points"));
+    }
+
+    /// The second derivatives, per squared step, of the natural cubic through evenly spaced
+    /// values.
+    fn natural(y: &[f64]) -> Vec<f64> {
+        let last = y.len() - 1;
+        let (mut c, mut d) = (vec![0.0; last + 1], vec![0.0; last + 1]);
+        for i in 1..last {
+            let pivot: f64 = 4.0 - c[i - 1];
+            c[i] = 1.0 / pivot;
+            d[i] = (6.0 * (y[i - 1] - 2.0 * y[i] + y[i + 1]) - d[i - 1]) / pivot;
+        }
+        for i in (1..last).rev() {
+            d[i] -= c[i] * d[i + 1];
+        }
+        d
+    }
+
+    #[test]
+    fn a_long_spiral_is_a_chain_within_the_tolerance_at_its_joints() {
+        for (radius, pitch, turns, width) in [
+            (24.0, 3.0, 5.0, 0.5),
+            (24.0, 3.0, 5.0, 2.5),
+            (2.0, 3.0, 12.0, 2.0),
+        ] {
+            let (points, splines) = spiral_points(radius, pitch, turns, width, false).unwrap();
+            assert!(splines.len() > 1);
+            assert_eq!(splines.concat().len(), points.len() - 1 + splines.len() - 1);
+            let step = std::f64::consts::TAU * turns / (points.len() - 2) as f64;
+            let mut before: Option<(usize, [f64; 2])> = None;
+            for spline in &splines {
+                assert!(spline.len() <= SPLINE_POINTS);
+                let axis = |k: usize| -> Vec<f64> {
+                    spline
+                        .iter()
+                        .map(|i| points[*i]["pos"][k].as_f64().unwrap())
+                        .collect()
+                };
+                let (x, y) = (axis(0), axis(1));
+                let (mx, my) = (natural(&x), natural(&y));
+                let last = spline.len() - 1;
+                for i in 0..last {
+                    for u in [0.2, 0.38, 0.5, 0.62, 0.8] {
+                        let v = 1.0 - u;
+                        let at = |y: &[f64], m: &[f64]| {
+                            v * y[i]
+                                + u * y[i + 1]
+                                + ((v * v * v - v) * m[i] + (u * u * u - u) * m[i + 1]) / 6.0
+                        };
+                        let t = step * ((spline[0] - 1 + i) as f64 + u);
+                        let r = radius + pitch * t / std::f64::consts::TAU;
+                        let off = (at(&x, &mx) - r * t.cos()).hypot(at(&y, &my) - r * t.sin());
+                        assert!(off <= CURVE_TOLERANCE, "{off} at {t}");
+                    }
+                }
+                let start = [x[1] - x[0] - mx[1] / 6.0, y[1] - y[0] - my[1] / 6.0];
+                if let Some((shared, [a, b])) = before {
+                    assert_eq!(shared, spline[0]);
+                    let turn = (a * start[1] - b * start[0])
+                        .atan2(a * start[0] + b * start[1])
+                        .abs();
+                    assert!(turn * width / 2.0 <= CURVE_TOLERANCE, "{turn}");
+                }
+                before = Some((
+                    spline[last],
+                    [
+                        x[last] - x[last - 1] + mx[last - 1] / 6.0,
+                        y[last] - y[last - 1] + my[last - 1] / 6.0,
+                    ],
+                ));
+            }
         }
     }
 
@@ -730,7 +861,7 @@ mod spiral_tests {
     }
     fn context(model: &Value) -> Context<'_> {
         let mut ctx = Context::testing(model);
-        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         ctx.next_id = 2;
         let (_, mapped) = synthesized(
             1,
@@ -767,6 +898,37 @@ mod spiral_tests {
             equation["x"],
             "(24 mm + (pitch) * t / (2 * pi)) * cos(t rad)"
         );
+    }
+    #[test]
+    fn a_long_spiral_keeps_its_parameters_along_the_chain() {
+        let model = model();
+        for (turns, count) in [(2.75, 1), (5.0, 2)] {
+            let mut ctx = context(&model);
+            let mut d = definition();
+            d["construction"]["turns"] = json!(turns);
+            let out = mapped(&d, &mut ctx).unwrap();
+            let sketch = &ctx.extra.last().unwrap()["sketch"];
+            let equations = sketch["equations"].as_array().unwrap();
+            assert_eq!(equations.len(), count);
+            assert_eq!(sketch["counters"]["s"], json!(count));
+            // Only a matching replay keeps a chain.
+            assert_eq!(ctx.topological_replay_required, count > 1);
+            if count == 1 {
+                assert_eq!(out["path"], json!(["s1"]));
+                continue;
+            }
+            assert_eq!(out["path"], json!(["s1", "s2"]));
+            let [first, second] = [0_usize, 1].map(|i| &equations[i]["degrees"]);
+            assert_eq!(first["start"], "0");
+            assert_eq!(first["end"], "2 * pi * (turns) * 1 / 2");
+            assert_eq!(second["start"], first["end"]);
+            assert_eq!(second["end"], "2 * pi * (turns)");
+            assert_eq!(second["curve"], "s2");
+            assert_eq!(second["x"], first["x"]);
+            assert_eq!(second["x"], "(24 mm + (pitch) * t / (2 * pi)) * cos(t rad)");
+            let ends = |i: usize| sketch["curves"][i]["pts"].as_array().unwrap().clone();
+            assert_eq!(ends(0).last(), ends(1).first());
+        }
     }
     #[test]
     fn unbound_spiral_dimensions_are_reported() {
@@ -830,8 +992,8 @@ mod spiral_tests {
         ctx.target_version = crate::SolidCraftVersion::V0_46_0;
         assert!(mapped(&definition(), &mut ctx)
             .unwrap_err()
-            .contains("0.60"));
-        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+            .contains("0.69"));
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         let mut d = definition();
         d["construction"]["cone_angle"] = json!(0.1);
         assert!(mapped(&d, &mut ctx).unwrap_err().contains("taper"));
