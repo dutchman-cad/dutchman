@@ -5022,6 +5022,7 @@ mod open_cut_tests {
                 ))
             },
             |_, _, _| Ok(super::super::infer::Fit::Unknown),
+            |_, _| Err(String::new()),
         );
         assert_eq!(
             checked,

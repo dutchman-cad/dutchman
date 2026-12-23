@@ -69,6 +69,7 @@ fn name_step(step: Option<&str>, reason: String) -> String {
         Some("pattern") => "pattern",
         Some("shell") => "shell",
         Some("draft") => "draft",
+        Some("emboss") => "emboss",
         Some("offset") => "offset",
         Some("sheet_metal") => "sheet metal step",
         Some("stored") => "stored body",
@@ -139,7 +140,14 @@ fn project_operation(
             super::helix::curve(payload(operation))
         }
         Some("curve") => Err(curve_refusal(payload(operation))),
-        Some("emboss") => Err("Wrap/emboss is not supported yet: the SolidCraft writer has no matching surface-wrap command".into()),
+        Some("emboss") => super::emboss::project(
+            payload(operation),
+            feature,
+            plan,
+            sketches,
+            binder,
+            &inputs,
+        ),
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),
         Some("loft") => super::loft::project(payload(operation), feature, plan, sketches, binder),
         Some("helical_sweep") => {

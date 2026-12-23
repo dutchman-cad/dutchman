@@ -24,6 +24,8 @@ mod delete_face;
 mod dof;
 mod draft;
 mod edge_path;
+mod emboss;
+pub(crate) use emboss::{naming_script, picked_name};
 mod extrude;
 mod face_profile;
 pub(crate) mod faces;
@@ -1578,6 +1580,14 @@ impl History {
             }
             for key in BODY_FIELDS {
                 if let Some(value) = feature.get_mut(key) {
+                    if let Some(old) = value.as_str() {
+                        *value = Value::String(rename(old));
+                    }
+                }
+            }
+            // An emboss also names the body of the face it is on.
+            if feature.get("type").and_then(Value::as_str) == Some("emboss") {
+                if let Some(value) = feature.pointer_mut("/face/body") {
                     if let Some(old) = value.as_str() {
                         *value = Value::String(rename(old));
                     }
@@ -4384,6 +4394,25 @@ fn replay_for(
         pending.face.as_ref().is_some_and(|f| !f.inferred_body) || pending.needs_faces()
     });
     let optional = !needed && blends.iter().any(blend::Pending::may_use_faces);
+    // A replay cannot reach past an emboss SolidCraft has not named yet.
+    let unnamed = history.features.iter().position(emboss::unnamed);
+    let reached: Vec<u64> = steps
+        .iter()
+        .copied()
+        .filter(|id| {
+            unnamed.is_none_or(|unnamed| {
+                history
+                    .features
+                    .iter()
+                    .take(unnamed)
+                    .any(|f| f.get("id").and_then(Value::as_u64) == Some(*id))
+            })
+        })
+        .collect();
+    if reached.is_empty() && !steps.is_empty() {
+        return Ok(Vec::new());
+    }
+    let steps = reached.as_slice();
     let replayed = replay(history, steps, needed || optional);
     if optional && replayed.is_err() {
         return replay(history, steps, false);
@@ -4476,10 +4505,63 @@ fn other_end_matching(
     None
 }
 
+/// Names the face of every emboss before position `before`, as SolidCraft picks it on its
+/// replay of the history up to the emboss. The first one it cannot name is blocked and recorded
+/// in `first`, and nothing from there on is named. `true` when any was named.
+fn name_embosses(
+    history: &mut History,
+    outcomes: &mut [FeatureOutcome],
+    before: usize,
+    name_face: &mut impl FnMut(&History, u64) -> Result<String, String>,
+    first: &mut Option<(usize, String)>,
+) -> bool {
+    let mut named = false;
+    loop {
+        let Some((at, feature)) = history
+            .features
+            .iter()
+            .enumerate()
+            .take(before)
+            .find(|(_, feature)| emboss::unnamed(feature))
+        else {
+            return named;
+        };
+        let id = feature.get("id").and_then(Value::as_u64).unwrap_or(0);
+        let subject = name(feature).unwrap_or("Emboss").to_owned();
+        let source = history.sources.get(&id).copied().unwrap_or(0);
+        if first.as_ref().is_some_and(|(stop, _)| source >= *stop) {
+            return named;
+        }
+        match name_face(history, id) {
+            Ok(face) => {
+                let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut)
+                else {
+                    return named;
+                };
+                fields.insert("face_names".to_owned(), json!([face]));
+                named = true;
+            }
+            Err(why) => {
+                let reason = format!(
+                    "SolidCraft builds an emboss only on a face it has named on its replay, and it named none: {why}"
+                );
+                if let Some(outcome) = outcomes.get_mut(source) {
+                    outcome.status = FeatureStatus::Blocked;
+                    outcome.reason = Some(reason.clone());
+                }
+                first.get_or_insert((source, format!("{subject}: {reason}")));
+                return named;
+            }
+        }
+    }
+}
+
 /// Proves the input edges of every blend of a history that maps, on the bodies `replay`
 /// gives for the history before each blend (`replay(history, after)` with the ids of the
 /// features each blend follows), and names its body. A blend that cannot be proven blocks
 /// the history with the reason; without a replay (`replay` returning `Err`) none can be.
+///
+/// Each emboss on a picked face takes SolidCraft's name for it from `name_face(history, id)`.
 ///
 /// Then proves each cut to the next face that was written as through all ([`next_end`]). The
 /// sides of a hole that drills both ways are settled first, since later proofs replay it.
@@ -4489,6 +4571,7 @@ pub(crate) fn prove_blends(
     measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
     mut result: impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
     checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
+    mut name_face: impl FnMut(&History, u64) -> Result<String, String>,
 ) {
     // Strip private source geometry before any render or replay. It is kept only for the
     // proofs, paired with the exact emitted result checkpoint.
@@ -4501,6 +4584,7 @@ pub(crate) fn prove_blends(
         measure,
         &mut result,
         checkpoint,
+        &mut name_face,
     );
     // An earlier step may have had no edges to replay with until its proof.
     stop = stop
@@ -4550,8 +4634,9 @@ fn prove_inputs(
     measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
     result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
     checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
+    name_face: &mut impl FnMut(&History, u64) -> Result<String, String>,
 ) {
-    prove_blend_inputs(mapping, &mut replay, measure, result, checkpoint);
+    prove_blend_inputs(mapping, &mut replay, measure, result, checkpoint, name_face);
     let Ok(history) = &mapping.result else {
         return;
     };
@@ -4599,11 +4684,27 @@ fn prove_blend_inputs(
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
     result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
     mut checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
+    name_face: &mut impl FnMut(&History, u64) -> Result<String, String>,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
     };
+    let mut first = None;
+    let before = history
+        .blends
+        .first()
+        .map_or(usize::MAX, |pending| pending.feature);
+    name_embosses(
+        history,
+        &mut mapping.features,
+        before,
+        name_face,
+        &mut first,
+    );
     if history.blends.is_empty() {
+        if let Some((source, reason)) = first {
+            shorten(mapping, source, reason);
+        }
         return;
     }
     let after: Vec<Option<u64>> = history
@@ -4626,13 +4727,24 @@ fn prove_blend_inputs(
     };
     let blends = std::mem::take(&mut history.blends);
     let mut step = 0usize;
-    let mut first: Option<(usize, String)> = None;
     let mut inserted = 0usize;
     let mut unproven = Vec::new();
     // Face extrudes on an imported base before the last feature that builds, with no source
     // result after them: each is judged with the last one's check.
     let mut deferred: Vec<(usize, String)> = Vec::new();
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
+        if name_embosses(
+            history,
+            &mut mapping.features,
+            pending.feature.saturating_add(inserted),
+            name_face,
+            &mut first,
+        ) {
+            let remaining: Vec<u64> = after.iter().skip(index).flatten().copied().collect();
+            let later = blends.get(index..).unwrap_or_default();
+            replayed = replay_for(&mut replay, history, &remaining, later);
+            step = 0;
+        }
         // Other proven caps of the imported base, checked against the source result.
         let mut caps: Vec<face_profile::Cap> = Vec::new();
         let marked = |key: &str| {
@@ -5309,6 +5421,13 @@ fn prove_blend_inputs(
             unjudged.as_deref().unwrap_or(BASE_FACE_UNPROVEN),
         );
     }
+    name_embosses(
+        history,
+        &mut mapping.features,
+        usize::MAX,
+        name_face,
+        &mut first,
+    );
     if first.is_some() {
         history.blends = unproven;
     }
@@ -6797,6 +6916,7 @@ fn map_feature(
         Some("block") => primitive::block(feature, definition, ctx).map(Mapped::Feature),
         Some("shell") => shell::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("emboss") => emboss::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
         Some("split_face") => modify::split_face(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),
@@ -7561,6 +7681,7 @@ mod tests {
                     verdict()
                 },
                 |_, _, _| Ok(infer::Fit::Unknown),
+                |_, _| Err(String::new()),
             );
             let row = &mapping.features[0];
             let noted = mapping
@@ -7689,6 +7810,7 @@ mod tests {
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: None,
         };
         let matches = infer::Fit::Matches(infer::Measure {
             against: dutchman_core::InferredAgainst::OriginalShape,
@@ -7722,6 +7844,7 @@ mod tests {
                         named_edges: Vec::new(),
                         carriers: Vec::new(),
                         angle_chamfer: false,
+                        offset_chamfer: false,
                         curvature: false,
                         square_faces: false,
                         unequal: None,
@@ -7749,6 +7872,7 @@ mod tests {
                     assert_eq!((id, last, outside), (2, true, false));
                     Ok(fit.take().unwrap())
                 },
+                |_, _| Err(String::new()),
             );
             let outcome = &mapping.features[1];
             if kept {
@@ -10006,6 +10130,7 @@ mod tests {
             |_, _| panic!("complete picks need no comparison"),
             |_, _, _, _| Ok(infer::Fit::Unknown),
             |_, _, _| Ok(infer::Fit::Unknown),
+            |_, _| Err(String::new()),
         );
         assert_eq!(statuses(&mapping), [true; 3], "{:?}", mapping.features);
         assert_eq!(replays, 2);
@@ -10026,6 +10151,7 @@ mod tests {
             |_, _| infer::Fit::Unknown,
             |_, _, _, _| Ok(infer::Fit::Unknown),
             |_, _, _| Ok(infer::Fit::Unknown),
+            |_, _| Err(String::new()),
         );
         assert_eq!(statuses(&mapping), [true, true, false]);
         let reason = mapping.features[2].reason.as_deref().unwrap();
@@ -10075,6 +10201,7 @@ mod tests {
                 },
                 |_, _, _, _| Ok(infer::Fit::Unknown),
                 |_, _, _| Ok(infer::Fit::Unknown),
+                |_, _| Err(String::new()),
             );
             let kept = refusal.is_none();
             assert_eq!(statuses(&mapping), [true, true, kept], "{fit:?}");
@@ -10106,6 +10233,7 @@ mod tests {
             |_, _| panic!("a stopped history is not compared"),
             |_, _, _, _| Ok(infer::Fit::Unknown),
             |_, _, _| Ok(infer::Fit::Unknown),
+            |_, _| Err(String::new()),
         );
         assert_eq!(statuses(&mapping), [true, false, false]);
         let reason = mapping.features[1].reason.as_deref().unwrap();
@@ -10390,6 +10518,7 @@ mod end_face_chain_tests {
             matching,
             |_, _, _, _| Ok(infer::Fit::Unknown),
             no_checkpoint,
+            |_, _| Err(String::new()),
         );
         assert!(
             mapping
@@ -10438,6 +10567,7 @@ mod end_face_chain_tests {
                 },
                 |_, _, _, _| Ok(infer::Fit::Unknown),
                 no_checkpoint,
+                |_, _| Err(String::new()),
             );
             // The recorded face is measured first, then the other end.
             assert_eq!(tried.len(), 2, "{tried:?}");
@@ -10466,6 +10596,7 @@ mod end_face_chain_tests {
             },
             |_, _, _, _| Ok(infer::Fit::Unknown),
             no_checkpoint,
+            |_, _| Err(String::new()),
         );
         for (row, status) in [(2, FeatureStatus::Blocked), (4, FeatureStatus::Blocked)] {
             let outcome = &mapping.features[row];
@@ -10496,6 +10627,7 @@ mod end_face_chain_tests {
             matching,
             |_, _, _, _| Ok(infer::Fit::Unknown),
             no_checkpoint,
+            |_, _| Err(String::new()),
         );
         let outcome = &mapping.features[2];
         assert_eq!(outcome.status, FeatureStatus::Blocked);

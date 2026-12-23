@@ -86,7 +86,8 @@ occurrence whose placement no stored path proves stays unplaced and is reported.
 When a joint supplies a missing holder pose from a placed descendant, the descendant keeps
 its world position while the holder is placed. Holders with stored poses keep those poses.
 The reader also retains Combine operations, partial Sweeps, path patterns, face-group edits,
-spheres, Emboss, and mesh conversions in neutral history. Features that still need an operand
+spheres, Emboss, and mesh conversions in neutral history. Emboss and engrave map onto one flat
+or cylindrical face (see [history.md](history.md#emboss-and-engrave)). Features that still need an operand
 or form Dutchman does not map stay blocked, with the final shape preserved.
 Fusion sheet-metal bends drawn on sketch lines, contour flanges, unfold and refold, mixed and
 partial chamfers, mesh removals, combinations and plane cuts, surface untrim settings, and

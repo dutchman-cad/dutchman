@@ -44,6 +44,7 @@ pub(crate) mod configuration;
 mod construction;
 pub(crate) mod datum;
 mod dress_up;
+mod emboss;
 mod end_body;
 mod extent;
 pub mod handover;
@@ -1565,6 +1566,7 @@ impl<'a> Plan<'a> {
                             | "chamfer"
                             | "shell"
                             | "draft"
+                            | "emboss"
                             | "offset"
                             | "sheet_metal"
                             | "move_faces"
