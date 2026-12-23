@@ -19,6 +19,10 @@ use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
 
+// Under this module so that the SolidCraft replay job runs it too.
+#[path = "thin_ring.rs"]
+mod thin_ring;
+
 const SKETCH: &str = "f3d:model:sketch#1";
 
 fn entity(key: u32, geometry: Value) -> Value {
