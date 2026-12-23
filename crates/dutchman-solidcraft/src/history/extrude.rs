@@ -77,6 +77,26 @@ pub(super) fn boolean_targets(
     definition: &Value,
     ctx: &Context,
 ) -> Result<Option<Vec<String>>, String> {
+    scoped_targets(feature, definition, None, ctx)
+}
+
+/// [`boolean_targets`] for a caller that knows every feature written before this one. A target
+/// no earlier step names by itself is then also found as the only body left without a name.
+pub(super) fn boolean_targets_after(
+    feature: &Value,
+    definition: &Value,
+    written: &[Value],
+    ctx: &Context,
+) -> Result<Option<Vec<String>>, String> {
+    scoped_targets(feature, definition, Some(written), ctx)
+}
+
+fn scoped_targets(
+    feature: &Value,
+    definition: &Value,
+    written: Option<&[Value]>,
+    ctx: &Context,
+) -> Result<Option<Vec<String>>, String> {
     let Some(selection) = definition.get("targets") else {
         return Ok(None);
     };
@@ -90,8 +110,47 @@ pub(super) fn boolean_targets(
         return Ok(Some(names));
     }
     super::modify::body_names(feature, selection, ctx)
+        .or_else(|why| {
+            written
+                .and_then(|written| leftover_names(feature, selection, written, ctx))
+                .ok_or(why)
+        })
         .map(Some)
         .map_err(|why| format!("{REASON}: {why}"))
+}
+
+/// The names of the selected bodies of the feature's own input state, one of which only the
+/// names of all the other held bodies give. `None` when a body stays without a proven name.
+fn leftover_names(
+    feature: &Value,
+    selection: &Value,
+    written: &[Value],
+    ctx: &Context,
+) -> Option<Vec<String>> {
+    if selection.get("kind")?.as_str()? != "historical" {
+        return None;
+    }
+    let state = ctx.row(
+        "feature_input_topologies",
+        selection.pointer("/value/state")?.as_str()?,
+    )?;
+    if state.get("input_of")? != feature.get("id")? {
+        return None;
+    }
+    let held = state.get("bodies")?.as_array()?;
+    let selected = selection
+        .pointer("/value/bodies")?
+        .as_array()
+        .filter(|ids| !ids.is_empty() && ids.len() <= 256)?;
+    let mut names: Vec<String> = Vec::with_capacity(selected.len());
+    for body in selected {
+        let name = super::modify::held_body_name(feature, state, held, body, written, ctx)?;
+        if names.contains(&name) {
+            return None;
+        }
+        names.push(name);
+    }
+    Some(names)
 }
 
 /// The names of an input selection whose every body an earlier feature named by the id the
@@ -213,7 +272,7 @@ fn map_ends(
 ) -> Result<Value, String> {
     // The projected selection. It applies, errors included, only where the typed record's
     // targets do not.
-    let scoped_targets = boolean_targets(feature, definition, ctx);
+    let scoped_targets = boolean_targets_after(feature, definition, preceding, ctx);
     let every_input_body =
         definition.get("every_input_body").and_then(Value::as_bool) == Some(true);
     let surface = definition.get("solid").and_then(Value::as_bool) == Some(false);
@@ -3192,6 +3251,64 @@ mod tests {
         ctx.generated_bodies
             .push((("other".into(), made[1].into()), "Body 2".into()));
         assert!(boolean_targets(&consumer, &targets(&made[1..]), &ctx).is_err());
+    }
+
+    #[test]
+    fn a_target_no_step_names_is_the_only_body_left_without_a_name() {
+        // The first step's result lists a second body, so it alone names neither.
+        let made = |step: &str, body: &str| {
+            json!({"id": format!("r:{step}"), "output_of": step,
+                "members": [{"kind": "body", "id": body}]})
+        };
+        let mut model = json!({"features": [
+                {"id": "f:one", "ordinal": 1, "outputs": ["end-one"]},
+                {"id": "f:two", "ordinal": 2, "outputs": ["end-two"]},
+                {"id": "f:cut", "ordinal": 3, "outputs": []}],
+            "bodies": [{"id": "end-one"}, {"id": "end-two"}],
+            "feature_input_topologies": [
+                {"id": "s", "input_of": "f:cut", "bodies": ["one", "two"]}],
+            "feature_result_topologies": [made("f:one", "one"), made("f:two", "two")]});
+        model["feature_result_topologies"][0]["members"] =
+            json!([{"kind": "body", "id": "one"}, {"kind": "body", "id": "spare"}]);
+        let names = |bodies: &[&str], written: Option<&[Value]>, more: bool| {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            for step in ["f:one", "f:two"] {
+                ctx.feature_names.insert(step.into(), step.into());
+            }
+            ctx.named_bodies.extend([
+                ("end-one".into(), "Body 1".into()),
+                ("end-two".into(), "Body 2".into()),
+            ]);
+            if more {
+                ctx.named_bodies.push(("end-three".into(), "Body 3".into()));
+            }
+            let definition = json!({"targets": {"kind": "historical",
+                "value": {"state": "s", "bodies": bodies}}});
+            let feature = json!({"id": "f:cut", "ordinal": 3});
+            match written {
+                Some(written) => boolean_targets_after(&feature, &definition, written, &ctx),
+                None => boolean_targets(&feature, &definition, &ctx),
+            }
+        };
+        let one = Some(vec!["Body 1".to_owned()]);
+        assert_eq!(names(&["one"], Some(&[]), false), Ok(one));
+        assert_eq!(
+            names(&["one", "two"], Some(&[]), false),
+            Ok(Some(vec!["Body 1".to_owned(), "Body 2".to_owned()]))
+        );
+        // Without the steps written before it, a name left over may be that of a body that is
+        // gone. Two names left, or a body picked twice or not held, settle nothing either.
+        for refused in [
+            names(&["one"], None, false),
+            names(&["one"], Some(&[]), true),
+            names(&["one", "one"], Some(&[]), false),
+            names(&["other"], Some(&[]), false),
+        ] {
+            assert!(refused
+                .unwrap_err()
+                .starts_with("a Boolean targeting only some input bodies is not supported yet"));
+        }
     }
 
     #[test]
