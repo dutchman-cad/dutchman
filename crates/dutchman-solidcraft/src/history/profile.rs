@@ -224,6 +224,9 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
             {
                 return Ok((sketch.to_owned(), selection));
             }
+            if let Some(selection) = overlapped(indices, ctx, sketch, mapped)? {
+                return Ok((sketch.to_owned(), selection));
+            }
             // The one loop of a one-loop sketch whose other curves bound no profile: they
             // are written as construction, so the loop's curves are all the sketch has and
             // every profile is exactly the pick. A sketch without such curves keeps its
@@ -1475,6 +1478,22 @@ fn regions(
             return Ok(json!({"type": "all"}));
         }
     }
+    let whole_outers: Option<Vec<Value>> = regions
+        .iter()
+        .map(|region| {
+            (region.get("kind").and_then(Value::as_str) == Some("loops")
+                && region
+                    .get("holes")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty))
+            .then(|| region.get("outer").cloned())?
+        })
+        .collect();
+    if let Some(indices) = whole_outers {
+        if let Some(selection) = overlapped(&indices, ctx, sketch, mapped)? {
+            return Ok(selection);
+        }
+    }
     let expanded = expand_enclosing_loops(regions, ctx, sketch);
     let regions = expanded.as_deref().unwrap_or(regions);
     let mut whole = Vec::with_capacity(regions.len());
@@ -1576,6 +1595,62 @@ fn regions(
         }
         sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
     }
+}
+
+/// Selected whole loops whose areas partly overlap cover their union. Neither the loops
+/// themselves nor one point for each states it (the shared area is a region of its own), so
+/// every region of every loop is taken once; SolidCraft makes those that share edges one
+/// body. `None` when no two selected straight-sided loops overlap.
+fn overlapped(
+    indices: &[Value],
+    ctx: &Context,
+    sketch: &str,
+    mapped: &Mapped,
+) -> Result<Option<Value>, String> {
+    let entities = sketch_entities(ctx, sketch);
+    let rings: Vec<Option<Vec<P2>>> = indices
+        .iter()
+        .map(|index| {
+            let members = source_members(ctx, sketch, index).ok()?;
+            let straight = members.iter().all(|member| {
+                entities.iter().any(|entity| {
+                    entity.get("id") == member.get("entity")
+                        && entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("line")
+                })
+            });
+            straight.then(|| super::crossing::loop_ring(members, &entities))?
+        })
+        .collect();
+    let overlap = rings.iter().enumerate().any(|(i, a)| {
+        rings
+            .iter()
+            .skip(i + 1)
+            .any(|b| matches!((a, b), (Some(a), Some(b)) if super::crossing::areas_overlap(a, b)))
+    });
+    if !overlap {
+        return Ok(None);
+    }
+    let mut taken = BTreeSet::new();
+    let mut atoms = Vec::new();
+    for (index, ring) in indices.iter().zip(&rings) {
+        let regions = match ring {
+            Some(_) => split_loop(ctx, sketch, index, mapped).ok(),
+            None => source_loop(ctx, sketch, index, mapped)
+                .ok()
+                .filter(|ring| !needs_split(ctx, sketch, index, ring))
+                .map(|ring| vec![ring]),
+        }
+        .ok_or(
+            "its selected profile loops overlap each other, and the area they cover together \
+             cannot be picked yet",
+        )?;
+        for region in regions {
+            if taken.insert(region.iter().cloned().collect::<BTreeSet<String>>()) {
+                atoms.push(region);
+            }
+        }
+    }
+    curves(atoms).map(Some)
 }
 
 /// A selection of whole-loop regions where a hole-less region encloses another loop the

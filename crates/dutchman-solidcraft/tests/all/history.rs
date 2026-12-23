@@ -34861,6 +34861,85 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
     }
 }
 
+/// Two 6 by 4 rectangles taken whole by one new-body extrusion, the second shifted by
+/// `shift` from the first, as whole loops or as loop regions.
+fn two_rectangle_history(shift: [f64; 2], regions: bool) -> Model {
+    let profile = if regions {
+        json!({"kind":"sketch_regions","value":{"sketch":SKETCH,"regions":[
+            {"kind":"loops","outer":0,"holes":[]},{"kind":"loops","outer":1,"holes":[]}]}})
+    } else {
+        json!({"kind":"sketch_profiles","value":{"sketch":SKETCH,"profiles":[0,1]}})
+    };
+    let mut wire = cube_wire_with_history(10.0, profile, None);
+    let mut entities = Vec::new();
+    let mut loops = Vec::new();
+    for (first, [x, y]) in [(1, [0.0, 0.0]), (5, shift)] {
+        let corners = [[x, y], [x + 6.0, y], [x + 6.0, y + 4.0], [x, y + 4.0]];
+        let mut members = Vec::new();
+        for side in 0..4 {
+            let key = first + side as u32;
+            entities.push(line(key, corners[side], corners[(side + 1) % 4]));
+            members.push(json!({
+                "entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false
+            }));
+        }
+        loops.push(members);
+    }
+    wire["model"]["sketch_entities"] = json!(entities);
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["sketches"][0]["profiles"] = json!(loops);
+    wire["model"]["features"][1]["outputs"] = json!([]);
+    cube_model(&wire)
+}
+
+#[test]
+fn overlapping_whole_loops_take_every_region_of_their_union() {
+    let _integration_test = crate::parallel_test();
+    for regions in [false, true] {
+        let (document, report) = convert(
+            &two_rectangle_history([4.0, 2.0], regions),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{report:?}"
+        );
+        let profiles = &document["features"][1]["profiles"];
+        assert_eq!(profiles["type"], "curves", "{profiles}");
+        // Each rectangle without the other, and the area both cover.
+        assert_eq!(profiles["loops"].as_array().unwrap().len(), 3, "{profiles}");
+    }
+}
+
+#[test]
+fn overlapping_loops_along_one_line_are_refused_by_name() {
+    let _integration_test = crate::parallel_test();
+    for regions in [false, true] {
+        let (_, report) = convert(
+            &two_rectangle_history([4.0, 0.0], regions),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let line = history_line(&report);
+        assert!(
+            line.contains("its selected profile loops overlap each other"),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn solidcraft_replays_overlapping_loops_as_one_body() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    for regions in [false, true] {
+        let model = two_rectangle_history([4.0, 2.0], regions);
+        let volume = volumes(&cli, &written(&model).0);
+        assert_eq!(volume.len(), 1, "{volume:?}");
+        // Twice the 24 mm² of one, less the 4 mm² they share, 10 mm long.
+        assert!((volume[0] - 440.0).abs() < 1e-6, "{volume:?}");
+    }
+}
+
 /// Synthetic SolidWorks mapper regressions: a 30 by 20 by 10 block, with
 /// either a centered outside cut or a hole starting three millimeters above it.
 fn solidworks_outside_datum_model(outside: bool) -> Model {

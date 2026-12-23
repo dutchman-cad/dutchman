@@ -1369,6 +1369,38 @@ pub(super) fn inside(p: P2, polygon: &[P2]) -> bool {
         == 1
 }
 
+/// Whether two straight-sided closed outlines share some area while neither holds the other:
+/// one of them, cut where the other meets it, runs both inside and outside it. Outlines that
+/// only touch, and one within another, do not.
+pub(super) fn areas_overlap(a: &[P2], b: &[P2]) -> bool {
+    let straddles = |a: &[P2], b: &[P2]| {
+        let tolerance = tolerance(b);
+        let (mut within, mut outside) = (false, false);
+        for (p, q) in edges(a) {
+            let mut cuts = vec![0.0, 1.0];
+            cuts.extend(
+                edges(b).filter_map(|(r, s)| Some(intersection(p, q, r, s).ok().flatten()?.0)),
+            );
+            cuts.sort_by(f64::total_cmp);
+            for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
+                if to - from <= EPS {
+                    continue;
+                }
+                let middle = along(p, q, (from + to) / 2.0);
+                if !on_boundary(middle, b, tolerance) {
+                    if inside(middle, b) {
+                        within = true;
+                    } else {
+                        outside = true;
+                    }
+                }
+            }
+        }
+        within && outside
+    };
+    straddles(a, b) || straddles(b, a)
+}
+
 /// A line arrangement is deliberately bounded: intersections and directed edges grow
 /// quadratically. Larger arrangements keep the existing refusal.
 pub(super) const MAX_LINES: usize = 128;
