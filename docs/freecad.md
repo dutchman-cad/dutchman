@@ -184,16 +184,20 @@ FreeCAD's `log` is the natural logarithm, so it is written as `ln`, and its cons
 ambiguous references, and cycles use the saved scalar value when available, with a specific
 reason. FreeCAD binds a sign tighter than a power and takes powers from the left, so its
 `-2^2` is written as `(-2)^2`, and `2^3^2` as `(2^3)^2`. A formula that sets a whole number,
-such as a pattern's count, is rounded as FreeCAD rounds it. The saved value is also used when
+such as a pattern's count, is written with `round()`, as FreeCAD rounds it, unless it is a
+number or names another whole-number property. A plain or whole number set from a length or an
+angle, such as `Sheet.Width / 7`, keeps its number. The saved value is also used when
 SolidCraft would read the formula as another one: `mod`, and a power after a unit
 (`4 mm ^ 2`). Every other formula is evaluated as SolidCraft does and compared with the saved value; if they
-differ, the saved value is kept, and the report gives both. A formula with neither a
+differ, the saved value is kept, and the report gives both. A formula cell that the file
+states no value for has nothing to compare with: it is written, and the report names it. A formula with neither a
 supported expression nor a scalar value is dropped with that reason.
 
 A document with several bodies outside an `App::Part` has no one order for its parameters yet:
 its variables, spreadsheet, and expressions are left out, sizes keep their saved values, and
 the report says so. Put each body in its own `App::Part` to keep them. The parts then share one
-parameter for each cell, so a changed cell changes every part that uses it.
+parameter for each cell, and for each dimension that one part reads from another, so a changed
+value changes every part that uses it.
 
 These sizes are written as the parameter that sets them, so a changed cell changes the model
 as it does in FreeCAD:
