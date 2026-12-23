@@ -3,10 +3,11 @@
 //! A solid or surface sweep of one sketch profile along planar sketch curves maps with
 //! rotation-minimizing, fixed or fixed-binormal orientation, optional twist and end scale,
 //! or one guide rail. A circular section stated by its diameter is drawn in a helper sketch
-//! at an end of its open path. A whole-sketch path or rail maps when it has one curve. A solid
-//! sweep's path may join the curves of several planar sketches into one open chain. Taper, explicit
-//! corner transitions, several sections, partial paths, tangent extension, simplification
-//! and other orientation or profile interpolation laws are not mapped.
+//! at an end of its open path, or in the middle of a line of its closed path. A whole-sketch path
+//! or rail maps when it has one curve. A solid sweep's path may join the curves of several planar
+//! sketches into one open chain. Taper, explicit corner transitions, several sections, partial
+//! paths, tangent extension, simplification and other orientation or profile interpolation laws
+//! are not mapped.
 
 use serde_json::{json, Map, Value};
 

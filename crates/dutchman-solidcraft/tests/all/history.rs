@@ -1166,9 +1166,8 @@ fn a_circular_section_is_drawn_square_to_the_start_of_its_path() {
 }
 
 #[test]
-fn a_circular_section_needs_one_open_path_of_sketch_curves() {
+fn a_circular_section_needs_one_path_with_a_stated_direction() {
     let _integration_test = crate::parallel_test();
-    let ring = [BENT[0], BENT[1], BENT[2], BENT[0]];
     let circle = spatial_sweep_history(|entities, definition| {
         *entities = vec![spatial_entity(
             1,
@@ -1187,8 +1186,7 @@ fn a_circular_section_needs_one_open_path_of_sketch_curves() {
         definition["shape"] = round_section(3.0);
     });
     for (model, reason) in [
-        (round_polyline(&ring), "along a closed path"),
-        (circle, "along a closed path"),
+        (circle, "along a closed path without a straight line"),
         (spline, "no line or arc at either end"),
         (apart, "not one open chain of curves"),
     ] {
@@ -1208,6 +1206,50 @@ fn a_circular_section_needs_one_open_path_of_sketch_curves() {
             history_line(&report)
         );
     }
+}
+
+/// A closed path of three square and slanted corners.
+const RING: [[f64; 3]; 4] = [BENT[0], BENT[1], BENT[2], BENT[0]];
+
+#[test]
+fn a_circular_section_of_a_closed_path_is_drawn_in_the_middle_of_a_line() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let convert_for = |version: &str| {
+        convert(
+            &round_polyline(&RING),
+            &writer
+                .clone()
+                .target_version(Some(version.parse().unwrap())),
+        )
+    };
+    let (document, report) = convert_for("0.69.0");
+    let features = document["features"].as_array().unwrap();
+    let sweep = features.iter().find(|f| f["type"] == "sweep").unwrap();
+    assert_eq!(sweep["path"].as_array().unwrap().len(), 3);
+    let section = features
+        .iter()
+        .find(|f| f["id"] == sweep["sketch"])
+        .unwrap();
+    let plane = &section["plane"]["plane"];
+    assert_eq!(plane["origin"], json!([12.5, 0.0, 0.0]));
+    for axis in ["x_dir", "y_dir"] {
+        assert!(plane[axis][0].as_f64().unwrap().abs() < 1e-12);
+    }
+    assert!(
+        history_line(&report).contains("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+
+    let (document, report) = convert_for("0.68.0");
+    let features = document["features"].as_array().unwrap();
+    assert!(features.iter().all(|f| f["type"] != "sweep"));
+    assert!(
+        history_line(&report).contains("along a closed path needs SolidCraft 0.69 or newer"),
+        "{}",
+        history_line(&report)
+    );
 }
 
 #[test]
@@ -1233,6 +1275,9 @@ fn solidcraft_sweeps_a_circular_section_along_its_path() {
             arc * area,
         ));
         cases.push((round_polyline(&BENT), 75.0 * area));
+    }
+    if dutchman_solidcraft::VersionGate::ClosedPathSection.supported(version) {
+        cases.push((round_polyline(&RING), (60.0 + 25.0_f64.hypot(35.0)) * area));
     }
     for (model, expected) in cases {
         let volume = volumes(&cli, &written(&model).0);
