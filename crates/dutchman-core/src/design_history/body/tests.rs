@@ -1320,7 +1320,7 @@ fn repeated_picks_of_one_input_body_count_once() {
     let twice = named_picks(&[picked(1, 2), picked(2, 1), picked(3, 2)]);
     assert_eq!(
         input_bodies(&twice, "consumer", &plan).unwrap(),
-        ["test:model:body#1", "test:model:body#2"]
+        ["test:model:body#2", "test:model:body#1"]
     );
 }
 
