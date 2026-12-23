@@ -105,8 +105,8 @@ fn write(args: &[String]) -> Result<Value, String> {
             complete = false;
         }
         let mut entry = json!({"id": id, "outcome": outcome});
-        if !reason.is_empty() {
-            entry["reason"] = json!(reason);
+        if let (false, Some(entry)) = (reason.is_empty(), entry.as_object_mut()) {
+            entry.insert("reason".into(), json!(reason));
         }
         steps.push(entry);
     }

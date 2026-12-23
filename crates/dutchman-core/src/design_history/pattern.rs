@@ -1796,10 +1796,12 @@ mod native_reason_tests {
             "after": [], "resolved_in": {}}})
     }
 
-    fn plan_with_faces() -> Plan {
-        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
-        let mut plan = Plan::new(&design).unwrap();
+    fn plan_with_faces() -> Plan<'static> {
+        let design = Box::leak(Box::new(
+            json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}),
+        ));
+        let mut plan = Plan::new(design).unwrap();
         plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
             "bodies":["test:model:body#1"], "faces":["flat", "round"], "edges":[],
             "face_geometry":[

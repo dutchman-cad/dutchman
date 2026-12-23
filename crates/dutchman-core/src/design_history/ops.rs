@@ -3478,7 +3478,8 @@ fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result
 /// Whether a stored edge is a straight line between two different faces that are both planes.
 fn between_flat_faces(sample: &Value, topology: &Value) -> bool {
     let plane = |face: &Value| {
-        let mut rows = rows(topology, "face_geometry").filter(|row| row.get("face") == Some(face));
+        let mut rows = super::json::rows(topology, "face_geometry")
+            .filter(|row| row.get("face") == Some(face));
         let surface = rows.next().and_then(|row| row.get("surface"));
         rows.next().is_none() && surface.and_then(kind) == Some("plane")
     };
