@@ -2691,6 +2691,9 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Res
         .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
     if let Some(rows) = features.as_array_mut() {
         for loss in report.losses() {
+            if crate::design_history::replay_only_diagnostic(&loss.detail) {
+                continue;
+            }
             let refusal = match loss.code.as_deref() {
                 Some("onshape/history.not-supported" | "onshape/history.hole-default-assumed") => Some(loss.detail.clone()),
                 Some("onshape/record.malformed") if loss.detail.starts_with("a feature repeats an earlier feature") =>

@@ -2361,6 +2361,42 @@ pub(super) fn resolve_blend_edge<'a>(
     }
 }
 
+/// The one input edge a whole-edge pick's stored geometry matches: its ends, its midpoint,
+/// and its direction. For a consumer that needs the edge and not the step that made it.
+pub(super) fn witnessed_edge<'a>(
+    pick: &Value,
+    state: &Value,
+    members: &'a [Value],
+) -> Result<&'a str, String> {
+    if ["context", "domain"]
+        .iter()
+        .any(|key| pick.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return Err("its edge pick is not a whole edge, which is not supported yet".into());
+    }
+    let witness = pick
+        .get("witness")
+        .filter(|v| !v.is_null())
+        .ok_or("its edge pick states no geometry to find it in the model before it")?;
+    let samples = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .ok_or("its input topology has no edge geometry")?;
+    let mut matches = members.iter().filter_map(Value::as_str).filter(|id| {
+        samples.iter().any(|sample| {
+            sample.get("edge").and_then(Value::as_str) == Some(*id)
+                && blend_witness_matches(witness, sample)
+        })
+    });
+    let first = matches
+        .next()
+        .ok_or("its edge pick matches no edge of the model before it")?;
+    if matches.next().is_some() {
+        return Err("its edge pick matches more than one edge of the model before it".into());
+    }
+    Ok(first)
+}
+
 fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
     let close = |a: &Value, b: &Value| {
         ["x", "y", "z"].iter().all(|axis| {

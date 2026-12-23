@@ -175,6 +175,13 @@ pub(crate) fn literal_bool(dimension: &Value) -> Option<bool> {
 /// The stable report subject of this projection.
 const SUBJECT: &str = "design history";
 
+/// Whether an Onshape reader diagnostic says only that the reader didn't replay a step's
+/// stored geometry. Sheet-metal controls are read all the same, and rebuilt geometry is
+/// checked here, so it refuses no step.
+pub(crate) fn replay_only_diagnostic(detail: &str) -> bool {
+    detail.starts_with("sheet-metal stored geometry replay is unresolved")
+}
+
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
 /// Final body identities that could not be attached to timeline producers.
@@ -337,7 +344,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         if !matches!(
             loss.code.as_deref(),
             Some("onshape/history.evaluation-boundary-partial" | "onshape/history.not-supported")
-        ) {
+        ) || replay_only_diagnostic(&loss.detail)
+        {
             continue;
         }
         let Some((_, subject)) = loss.detail.rsplit_once("; subject: ") else {
@@ -1672,6 +1680,10 @@ impl Rows {
                     .pointer("/value/unread_source_settings_count")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                let unread_bend_relief = definition
+                    .pointer("/value/unread_bend_relief")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
@@ -1704,6 +1716,14 @@ impl Rows {
                             .map(|options| options.keys().cloned().collect::<Vec<_>>().join(", "))
                             .unwrap_or_else(|| "sheet-metal rule options".to_owned());
                         report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; rebuilt geometry must match the original"));
+                    }
+                    if let Some(shape) = unread_bend_relief {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            "design-history/native-options-unread",
+                            format!("sheet-metal bend relief shape was not read: {shape}; rebuilt geometry must match the original"),
+                        );
                     }
                     if unread_source_settings_count > 0 {
                         report.push_coded(

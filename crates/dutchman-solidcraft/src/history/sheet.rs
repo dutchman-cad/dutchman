@@ -431,8 +431,17 @@ pub(super) fn edge_flange(
     if definition.pointer("/height/kind").and_then(Value::as_str) != Some("distance") {
         return Err("a flange height ending at an object is not supported yet".to_owned());
     }
-    if definition.get("height_datum").and_then(Value::as_str) != Some("outer_faces") {
-        return Err("a flange height measured from inner faces is not supported yet".to_owned());
+    match definition.get("height_datum").and_then(Value::as_str) {
+        Some("outer_faces") => {}
+        Some(_) => {
+            return Err("a flange height measured from inner faces is not supported yet".to_owned())
+        }
+        None => {
+            return Err(
+                "the source doesn't state where its flange height is measured from; this is not supported yet"
+                    .to_owned(),
+            )
+        }
     }
     if definition.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
         return Err("a flange spanning only part of its edge is not supported yet".to_owned());
@@ -445,6 +454,11 @@ pub(super) fn edge_flange(
     let height = number(definition.pointer("/height/value"))
         .filter(|v| *v > 0.0)
         .ok_or("its flange height is not given")?;
+    if number(definition.get("angle")).is_some_and(|v| v < 0.0) {
+        return Err(
+            "a flange turned away from the side of its picked edge is not supported yet".to_owned(),
+        );
+    }
     let angle = number(definition.get("angle"))
         .filter(|v| *v > 0.0 && *v < std::f64::consts::PI)
         .ok_or("a flange angle outside zero to 180 degrees is not supported yet")?;
