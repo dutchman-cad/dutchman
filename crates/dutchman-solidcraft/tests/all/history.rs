@@ -46975,3 +46975,214 @@ fn combine_keeps_a_named_reason_for_opaque_native_operands() {
         );
     }
 }
+
+const RING: &str = "f3d:model:sketch#4";
+
+/// The three steps of [`gated_history`] that need SolidCraft 0.69.
+const GATED: [&str; 3] = ["Ring", "Slant", "Bore"];
+
+/// The example cube, then the three gated steps with `first` of [`GATED`] ahead of the others,
+/// then a plain join. The ring turns a different angle to each side of its sketch, the second
+/// extrude ends at a slanted plane, and the bore is drilled to both sides of its sketch. The ring
+/// and both extrudes stay inside the cube.
+fn gated_history(first: usize) -> Model {
+    let base = holed_cube(2.0, |hole| hole["both_sides"] = json!(true));
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let m = &mut wire["model"];
+    for sketch in m["sketches"].as_array_mut().unwrap() {
+        if sketch["id"] == HOLES {
+            sketch["placement"]["frame"]["origin"]["z"] = json!(5.0);
+        }
+    }
+    m["sketches"].as_array_mut().unwrap().push(
+        json!({"id": RING, "name": "Ring section", "placement": {"kind": "resolved", "frame": {
+            "origin": {"x": 0.0, "y": 5.0, "z": 0.0},
+            "normal": {"x": 0.0, "y": 1.0, "z": 0.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
+        }}, "profiles": [[
+            {"entity": "f3d:model:sketch-entity#21", "reversed": false},
+            {"entity": "f3d:model:sketch-entity#22", "reversed": false},
+            {"entity": "f3d:model:sketch-entity#23", "reversed": false},
+            {"entity": "f3d:model:sketch-entity#24", "reversed": false},
+        ]]}),
+    );
+    // On this plane sketch v runs along -Z.
+    for mut row in [
+        line(21, [6.0, -3.0], [8.0, -3.0]),
+        line(22, [8.0, -3.0], [8.0, -7.0]),
+        line(23, [8.0, -7.0], [6.0, -7.0]),
+        line(24, [6.0, -7.0], [6.0, -3.0]),
+    ] {
+        row["sketch"] = json!(RING);
+        m["sketch_entities"].as_array_mut().unwrap().push(row);
+    }
+    let rows = m["features"].as_array().unwrap().clone();
+    let [base_sketch, block, hole_sketch, hole] = rows.as_slice() else {
+        panic!("{rows:?}")
+    };
+    let step = |id: u32, name: &str, operation: Value| {
+        json!({"id": format!("f3d:model:feature#{id}"), "name": name, "suppressed": false,
+            "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [],
+            "definition": {"kind": "operation", "value": operation}})
+    };
+    let ring_sketch = step(
+        5,
+        "Ring sketch",
+        json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": RING}}}),
+    );
+    let ring = step(
+        6,
+        "Ring",
+        json!({"kind": "revolve", "value": {"construction": {"kind": "resolved", "value": {
+            "profile": {"kind": "sketch", "value": RING},
+            "axis": {"origin": {"x": 5.0, "y": 5.0, "z": 0.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": 1.0}},
+            "extent": {"kind": "two_sided",
+                "first": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2},
+                "second": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_4}}}},
+            "op": "join"}}),
+    );
+    let join = |id: u32, name: &str, extent: Value| {
+        let mut operation = block["definition"]["value"].clone();
+        operation["value"]["op"] = json!("join");
+        operation["value"]["extent"] = extent;
+        step(id, name, operation)
+    };
+    let slant = join(
+        7,
+        "Slant",
+        json!({"kind": "one_sided", "side": {"termination": {"kind": "to_plane",
+            "native": "synthetic tilted plane", "plane": {
+                "origin": {"x": 5.0, "y": 5.0, "z": 5.0},
+                "normal": {"x": 0.0, "y": 0.2, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}}),
+    );
+    let boss = join(
+        8,
+        "Boss",
+        json!({"kind": "one_sided",
+            "side": {"termination": {"kind": "blind", "length": 5.0}}}),
+    );
+    let mut bore = hole.clone();
+    bore["name"] = json!("Bore");
+    bore["dependencies"] = json!(["f3d:model:feature#3", "f3d:model:feature#2"]);
+    let mut gated = vec![ring, slant, bore];
+    gated.rotate_left(first);
+    let mut features = vec![
+        base_sketch.clone(),
+        ring_sketch,
+        hole_sketch.clone(),
+        block.clone(),
+    ];
+    features.extend(gated);
+    features.push(boss);
+    for (ordinal, feature) in features.iter_mut().enumerate() {
+        feature["ordinal"] = json!(ordinal);
+    }
+    m["features"] = json!(features);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..base
+    }
+}
+
+fn step_outcome(report: &Report, name: &str) -> (dutchman_core::FeatureStatus, String) {
+    let step = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some(name))
+        .unwrap();
+    (step.status, step.reason.clone().unwrap_or_default())
+}
+
+/// What an older target keeps of [`gated_history`]: the block is a step, the first gated step
+/// names the release it needs, the later ones follow it, and only kinds that predate every
+/// supported release are written.
+fn assert_stops_at_the_first_gated_step(document: &Value, report: &Report, first: usize) {
+    use dutchman_core::FeatureStatus::{Blocked, Mapped};
+    assert_eq!(step_outcome(report, "Block").0, Mapped, "{report:?}");
+    let (status, reason) = step_outcome(report, GATED[first]);
+    assert_eq!(status, Blocked, "{report:?}");
+    assert!(reason.contains("0.69"), "{reason}");
+    for name in GATED
+        .into_iter()
+        .filter(|name| *name != GATED[first])
+        .chain(["Boss"])
+    {
+        let (status, reason) = step_outcome(report, name);
+        assert_eq!(status, Blocked, "{report:?}");
+        assert!(
+            reason.contains("after the first blocking feature"),
+            "{reason}"
+        );
+    }
+    let features = document["features"].as_array().unwrap();
+    assert!(features
+        .iter()
+        .any(|f| f["name"] == "Block" && f["type"] == "extrude"));
+    for feature in features {
+        let kind = feature["type"].as_str().unwrap();
+        assert!(
+            ["sketch", "extrude", "remove", "import"].contains(&kind),
+            "{feature}"
+        );
+        assert!(feature.get("to").is_none(), "{feature}");
+    }
+}
+
+#[test]
+fn older_targets_stop_at_the_first_step_that_needs_069() {
+    let _integration_test = crate::parallel_test();
+    let writer = |version: &str| {
+        SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(version.parse().unwrap()))
+    };
+    for first in 0..GATED.len() {
+        let model = gated_history(first);
+        let (_, report) = convert(&model, &writer("0.69.2"));
+        for name in GATED.into_iter().chain(["Block", "Boss"]) {
+            assert_eq!(
+                step_outcome(&report, name).0,
+                dutchman_core::FeatureStatus::Mapped,
+                "{report:?}"
+            );
+        }
+        for version in ["0.60.0", "0.67.1"] {
+            let (document, report) = convert(&model, &writer(version));
+            assert_stops_at_the_first_gated_step(&document, &report, first);
+        }
+    }
+}
+
+/// The same design written for the SolidCraft the environment names, then opened in it. The lane
+/// gate runs this once with 0.60.0 and once with 0.67.1.
+#[test]
+fn older_targets_open_with_the_volume_of_the_newest() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let verification = Verification::With(cli.clone());
+    let version = dutchman_solidcraft::SolidCraftVersion::detected(&verification);
+    let writer = SolidCraftWriter::new()
+        .verification(verification)
+        .target_version(Some(version));
+    for first in 0..GATED.len() {
+        let (bytes, report) = written_with(&gated_history(first), &writer);
+        if version < dutchman_solidcraft::SolidCraftVersion::V0_69_0 {
+            let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+            let document: Value =
+                serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+            assert_stops_at_the_first_gated_step(&document, &report, first);
+        }
+        // The source body is the 10 mm cube on every release. `evaluated` also refuses a
+        // timeline entry this SolidCraft cannot build.
+        let volume = volumes(&cli, &bytes);
+        assert_eq!(volume.len(), 1, "{volume:?}");
+        assert!(
+            (volume[0] - 1000.0).abs() / 1000.0 < dutchman_solidcraft::VOLUME_TOLERANCE,
+            "{volume:?}"
+        );
+    }
+}
