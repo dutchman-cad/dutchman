@@ -32,6 +32,7 @@ mod helpers;
 mod hole;
 mod hole_sides;
 pub(crate) mod infer;
+mod late_join;
 mod loft;
 mod modify;
 mod move_body;
@@ -160,6 +161,9 @@ pub(crate) struct History {
     /// The cuts of each such step over several sketches, by the id of its last cut, which is
     /// the one in `next_ends`. They are proven as one step.
     pub(crate) next_groups: BTreeMap<u64, Vec<u64>>,
+    /// Open profile joins with no stored body of their own, by feature id, with the source
+    /// feature as the report names it. A later comparison proves them ([`late_join`]).
+    pub(crate) late_joins: BTreeMap<u64, String>,
     /// Holes to both sides of their sketch plane: the id of the hole on the other side, with
     /// the id of the hole on the stated side ([`hole_sides`]).
     pub(crate) hole_sides: BTreeMap<u64, u64>,
@@ -4158,12 +4162,13 @@ pub(crate) fn prove_blends(
         .or_else(|| hole_sides::unsettled(mapping));
     hole_sides::stop_at(mapping, stop);
     next_end::prove(mapping, &mut result);
+    late_join::prove(mapping, &mut result);
 }
 
 /// What the result of one step is compared for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ResultCheck {
-    /// The shape after a reduced to-shape sweep.
+    /// The shape after a reduced to-shape sweep, or after a step that follows an open join.
     Shape,
     /// That an outside cut leaves nothing beyond its region.
     Outside,
@@ -4714,7 +4719,20 @@ fn prove_blend_inputs(
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(extrude::BASE_FACE_LENGTH);
         }
-        if admitted {
+        // A join in mid-history can have no stored body of its own: a later one proves it.
+        let waits =
+            admitted && outside && shape_result == Some(false) && late_join::waits(history, at);
+        if waits {
+            if let Some(id) = history
+                .features
+                .get(at)
+                .and_then(|f| f.get("id"))
+                .and_then(Value::as_u64)
+            {
+                history.late_joins.insert(id, pending.subject.clone());
+            }
+        }
+        if admitted && !waits {
             if let Some(final_state) = shape_result.or(hole_result) {
                 let id = history
                     .features

@@ -257,7 +257,7 @@ fn refusal(fit: &Result<Fit, String>, others: bool) -> Option<String> {
 
 /// Whether the source stores the bodies after this step with their volumes. Centers alone
 /// cannot show a small cut through a second wall.
-fn stored_volumes(history: &History, id: u64) -> bool {
+pub(super) fn stored_volumes(history: &History, id: u64) -> bool {
     history
         .stored_bodies
         .get(&id)

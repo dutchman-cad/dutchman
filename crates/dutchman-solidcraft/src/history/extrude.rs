@@ -3958,18 +3958,19 @@ pub(crate) fn rebuild_outside(
     let entities: Vec<Value> =
         serde_json::from_value(bounds.get("entities").cloned().ok_or(refused)?)
             .map_err(|_| refused.to_owned())?;
-    let margin = bounds
-        .get("margin")
-        .and_then(Value::as_f64)
-        .ok_or(refused)?;
     let sketch = cut.get("sketch").and_then(Value::as_u64).ok_or(refused)?;
     if bodies.is_empty() || bodies.len() > 10_000 {
         return Err(refused.to_owned());
     }
+    // A revolved region is sized around its axis and records no rectangle margin.
     if super::revolve::open::is_region(cut) {
         let copy = super::revolve::open::rebuilt(sketch, frame, &entities, bounds, bodies)?;
         return replace_region(history, at, sketch, copy);
     }
+    let margin = bounds
+        .get("margin")
+        .and_then(Value::as_f64)
+        .ok_or(refused)?;
     let mut points = Vec::new();
     if bounds.get("open_side").is_some() {
         let (origin, x, y) = frame;
@@ -4171,6 +4172,44 @@ mod measured_outside_tests {
         let before = history.features.clone();
         assert!(rebuild_outside(&mut history, 1, &[oversized]).is_err());
         assert_eq!(history.features, before);
+    }
+
+    /// A revolved region records its extent around the axis and no rectangle margin.
+    #[test]
+    fn rebuild_grows_a_revolved_region_to_the_measured_body() {
+        let entities = json!([{"id":"profile", "geometry":{"kind":"line",
+            "start":{"u":-2.0,"v":2.0}, "end":{"u":2.0,"v":2.0}}}]);
+        let bounds = json!({
+            "origin":[0.0, 0.0, 0.0], "x":[1.0, 0.0, 0.0], "y":[0.0, 1.0, 0.0],
+            "entities":entities, "open_side":"left",
+            "axis":{"origin":[0.0, 0.0, 0.0], "direction":[1.0, 0.0, 0.0],
+                "low":-3.0, "high":3.0, "radius":3.0},
+        });
+        let mut history = super::super::History {
+            features: vec![
+                json!({"id":1, "name":"Open revolve region 1", "sketch":{}}),
+                json!({"id":2, "sketch":1, OUTSIDE_BOUNDS:bounds}),
+            ],
+            ..Default::default()
+        };
+        let body = crate::verify::Placed {
+            center: Some([0.0; 3]),
+            lengths: Some([8.0; 3]),
+            size: None,
+            volume: None,
+            faces: None,
+        };
+        let holds = |history: &super::super::History| {
+            super::super::revolve::open::contains(
+                &history.features[1][OUTSIDE_BOUNDS]["axis"],
+                &[body],
+            )
+        };
+        assert_eq!(holds(&history), Some(false));
+        rebuild_outside(&mut history, 1, &[body]).unwrap();
+        assert_eq!(holds(&history), Some(true));
+        assert_eq!(history.features[0]["name"], "Open revolve region 1");
+        assert_ne!(history.features[0]["sketch"], json!({}));
     }
 }
 

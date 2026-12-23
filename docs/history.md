@@ -1442,7 +1442,8 @@ its loops, and takes all areas together, also where they overlap or touch; the r
 Each open cut gets its own helper region, which must hold the body as it is just before that cut
 and is rebuilt when it is too small. If one region fails, the whole feature is refused. The
 stored result of the feature, when the file has one, is compared after the last sweep only.
-Without one, the cuts must leave a body, and open joins are refused.
+Without one, the cuts must leave a body. Open joins then wait for a later comparison when the
+last sweep is a join, and are refused otherwise.
 
 ### Holes and open profiles
 
@@ -1521,16 +1522,18 @@ open ends run on along their own direction until they are inside the material, a
 edge is straight or on a line parallel to the chord of the profile. The whole closing edge must
 be in the material or on its surface, holes excluded. The closed region must lie on the stated
 side, except between two parallel lines. When another step can have removed material, the
-report says so. A join always needs the comparison with the stored result of the step or the
-final body, because the region it adds can also fill a hole or a gap that the profile spans. An
-open profile that makes a new body retains the original geometry.
+report says so. A join always needs a comparison with the source, because the region it adds
+can also fill a hole or a gap that the profile spans. When the file stores no result for the
+step, the step is kept for a later comparison: with the bodies stored after the first later
+step that has them, or else with the final body. Joins that share a comparison stay or go
+together. An open profile that makes a new body retains the original geometry.
 
 A solid revolve of an open profile with a stated material side cuts or joins the same way,
 in the half plane of the axis that holds the profile. The axis bounds the region: an
 extension stops there, a profile that ends on the axis closes along it, and a profile that
 reaches both sides of the axis is refused. A cut closes against a helper rectangle that holds
 the body measured around the axis (its largest radius and axial range), and the replay proves
-that size or rebuilds the region. Extensions that cross each other are refused. A join closes
+that size. A region that is too small is rebuilt around the axis from the measured body. Extensions that cross each other are refused. A join closes
 inside one earlier rebuilt body of revolution about the same axis: a full revolve, or an
 extrusion along the axis of circles centered on it. Full and partial turns keep their angle.
 A revolve of selected open curves is not supported.
