@@ -4997,7 +4997,7 @@ fn an_unresolved_outside_history_sketch_stays_refused_without_exposing_its_id() 
     assert!(report
         .losses()
         .iter()
-        .any(|l| l.code.as_deref() == Some(CODE_FEATURE)));
+        .any(|l| l.detail.contains("not supported yet")));
     assert!(report
         .losses()
         .iter()
