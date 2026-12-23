@@ -246,6 +246,18 @@ impl<'a> OutputIndex<'a> {
     }
 }
 
+/// The bodies that appear between two stored states with several features between them, so that
+/// no stored state shows which of those features made which body.
+pub(super) struct BodyWindow {
+    /// The bodies the later state holds and the earlier one does not. Without a readable
+    /// earlier state, every body of the later one.
+    pub(super) bodies: Vec<String>,
+    /// The features between the two states that can change a body, in timeline order.
+    pub(super) changers: Vec<String>,
+    /// The feature at whose end, or after whose end, the later state stands.
+    pub(super) stored_after: String,
+}
+
 /// Borrowed evaluation lookups. Keep source order within buckets, including duplicate ids:
 /// the former scans selected the first matching record.
 struct Evaluations<'a> {
@@ -739,6 +751,75 @@ impl<'a> StateIndex<'a> {
                 .filter(|id| !before.contains_key(id))
                 .collect(),
         )
+    }
+
+    /// The [`BodyWindow`] of each feature of `named` that a readable stored state follows, in one
+    /// pass over the timelines. Only states around a named feature are resolved.
+    pub(super) fn body_windows(&self, named: &BTreeSet<&str>) -> BTreeMap<String, Rc<BodyWindow>> {
+        let mut windows = BTreeMap::new();
+        if named.is_empty() {
+            return windows;
+        }
+        let mut order: Vec<_> = self
+            .outputs
+            .places
+            .iter()
+            .filter_map(|(id, place)| {
+                let rank = self.outputs.positions.get(&place.after)?;
+                Some((*rank, id.as_str(), place))
+            })
+            .collect();
+        order.sort_unstable_by_key(|(rank, ..)| *rank);
+        let mut scope: Option<&DesignScope> = None;
+        let mut start: Option<&Position> = None;
+        let mut members: Vec<&str> = Vec::new();
+        let mut previous = "";
+        for (_, id, place) in order {
+            if !scope.is_some_and(|scope| std::ptr::eq(scope, place.scope)) {
+                scope = Some(place.scope);
+                start = None;
+                members.clear();
+            }
+            for (position, closer, ended) in
+                [(&place.before, previous, false), (&place.after, id, true)]
+            {
+                if ended {
+                    members.push(id);
+                }
+                if self.evaluations.at(place.scope, position).is_none() {
+                    continue;
+                }
+                if members.iter().any(|id| named.contains(id)) {
+                    // An unreadable state separates nothing.
+                    let Some((_, after, _)) = bodies(self, place.scope, position) else {
+                        continue;
+                    };
+                    let before = start
+                        .and_then(|start| bodies(self, place.scope, start))
+                        .map(|(_, bodies, _)| bodies)
+                        .unwrap_or_default();
+                    let window = Rc::new(BodyWindow {
+                        bodies: after
+                            .into_keys()
+                            .filter(|body| !before.contains_key(body))
+                            .collect(),
+                        changers: members
+                            .iter()
+                            .filter(|id| !self.outputs.bodyless.contains(*id))
+                            .map(|id| (*id).to_owned())
+                            .collect(),
+                        stored_after: closer.to_owned(),
+                    });
+                    for producer in members.iter().filter(|id| named.contains(*id)) {
+                        windows.insert((*producer).to_owned(), Rc::clone(&window));
+                    }
+                }
+                members.clear();
+                start = Some(position);
+            }
+            previous = id;
+        }
+        windows
     }
 
     /// Counts of the stored model bodies immediately before and after a feature.

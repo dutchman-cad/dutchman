@@ -24647,6 +24647,74 @@ fn projected(model: Model) -> (Value, Report) {
     (document, report)
 }
 
+/// Two extrusions that each make a body, then one that `op` combines with both by naming the
+/// two features. The source stores a state only after the second and the third.
+fn design_boolean_of_two_named_producers(op: &str) -> Model {
+    let span = |length| design_span(json!({"kind": "at_origin"}), design_amount(length));
+    let new_body = || json!({"kind": "new_body"});
+    let pick = |n: u32| {
+        json!({"target": {"kind": "feature_result", "value": format!("se:design:feature#{n}")},
+            "native": {"codec": "inventor", "value": {"kind": "text", "value": "synthetic"}}})
+    };
+    let boolean = json!({"kind": "apply", "op": {"kind": op}, "targets": {
+        "kind": "selected", "at": {"kind": "input"},
+        "picks": {"kind": "named", "value": [pick(1), pick(2)]}}});
+    let mut model = design_cube(
+        vec![
+            design_feature(1, "First", design_extrude(1, span(10.0), new_body())),
+            design_feature(2, "Second", design_extrude(2, span(10.0), new_body())),
+            design_feature(3, "Both", design_extrude(3, span(2.0), boolean)),
+        ],
+        &[(1, 1), (2, 2), (3, 3)],
+        None,
+    );
+    let geometry = serde_json::to_string(&model.ir.geometry).unwrap();
+    let mut records: Value =
+        serde_json::from_str(&geometry.replace("synthetic:cube:", "synthetic:first:")).unwrap();
+    let second: Value =
+        serde_json::from_str(&geometry.replace("synthetic:cube:", "synthetic:second:")).unwrap();
+    for (arena, rows) in second.as_object().unwrap() {
+        records[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(rows.as_array().unwrap().clone());
+    }
+    let state = |n: u32, after: u32| {
+        json!({"id": format!("se:design:evaluation#{n}"),
+            "scope": "se:design:product-definition#1", "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after", "value": {
+                "kind": "feature", "value": format!("se:design:feature#{after}")}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+    };
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 2), state(2, 3)]);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_boolean_naming_the_features_of_every_body_is_written_without_targets() {
+    let _integration_test = crate::parallel_test();
+    for op in ["join", "cut"] {
+        let (document, report) = projected(design_boolean_of_two_named_producers(op));
+        let extrudes: Vec<&Value> = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "extrude")
+            .collect();
+        assert_eq!(extrudes.len(), 3, "{op}: {report:?}");
+        assert_eq!(extrudes[2]["operation"], op);
+        assert_eq!(extrudes[2].get("targets"), None);
+        assert!(
+            history_line(&report).starts_with("6 of 6 features rebuilt"),
+            "{op}: {}",
+            history_line(&report)
+        );
+    }
+}
+
 fn design_block(span: Value) -> Model {
     design_cube(
         vec![design_feature(

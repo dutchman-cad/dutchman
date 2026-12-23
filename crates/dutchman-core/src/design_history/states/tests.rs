@@ -1033,3 +1033,128 @@ fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
     let own = refusal(&itself, Value::clone);
     assert!(own.contains("does not come earlier"), "{own}");
 }
+
+/// Two extrusions that each make a body, then one that `op` combines with both by naming the
+/// two features. States are stored only after the second and the third.
+fn both_named(op: &str) -> CadIr {
+    let targets = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":feature_id(1)},
+            "native":{"codec":"inventor","value":{"kind":"text","value":"synthetic"}}},
+        {"target":{"kind":"feature_result","value":feature_id(2)},
+            "native":{"codec":"inventor","value":{"kind":"text","value":"synthetic"}}}]}});
+    let ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Second", extrude(2, Some(blind(5.0)), new_body())),
+            feature(
+                3,
+                "Both",
+                extrude(
+                    3,
+                    Some(blind(2.0)),
+                    json!({"kind":"apply","op":{"kind":op},"targets":targets}),
+                ),
+            ),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    let records = both(&elsewhere(&ir));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 2, &records), state(2, 3, &records)]);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+#[test]
+fn a_boolean_that_names_the_features_of_every_input_body_is_projected() {
+    for op in ["join", "cut"] {
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project(&both_named(op), &mut report).unwrap();
+        let combined = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row.pointer("/definition/value/value/op") == Some(&json!(op)));
+        assert!(combined.is_some(), "{rows}{report:?}");
+    }
+}
+
+/// The refusal of the Boolean in `both_named` after `change` edits the wire form.
+fn refused_when(change: impl FnOnce(&mut Value)) -> String {
+    let mut wire = crate::ir_wire::to_value(&both_named("cut")).unwrap();
+    change(&mut wire);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let written = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row.pointer("/definition/value/value/op") == Some(&json!("cut")));
+    assert!(!written, "{rows}");
+    format!("{rows}{report:?}")
+}
+
+fn wire_feature(wire: &mut Value, n: u32) -> &mut Value {
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == json!(feature_id(n)))
+        .unwrap()
+}
+
+#[test]
+fn a_named_feature_that_may_have_made_no_body_stops_the_match() {
+    // The second feature joins the first one's body; the other body has no named maker.
+    let joined = refused_when(|wire| {
+        wire_feature(wire, 2)["definition"]["operation"]["value"]["output"]["boolean"] =
+            json!({"kind":"apply","op":{"kind":"join"},"targets":{"kind":"all"}});
+    });
+    assert!(joined.contains("does not state a new body"), "{joined}");
+    let suppressed = refused_when(|wire| {
+        wire_feature(wire, 2)["suppressed"] = json!({"kind":"literal","value":true});
+    });
+    assert!(
+        suppressed.contains("does not state a new body"),
+        "{suppressed}"
+    );
+}
+
+#[test]
+fn a_body_window_lists_what_appeared_between_two_stored_states() {
+    let ir = both_named("cut");
+    let index = super::StateIndex::new(&ir);
+    let (first, second) = (feature_id(1), feature_id(2));
+    let windows = index.body_windows(&[first.as_str(), second.as_str()].into());
+    assert_eq!(windows.len(), 2);
+    for window in windows.values() {
+        assert_eq!(window.bodies.len(), 2);
+        assert_eq!(window.changers, [first.clone(), second.clone()]);
+        assert_eq!(window.stored_after, second);
+    }
+
+    // A stored state between the two features separates them.
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let one = elsewhere(&ir);
+    let two = both(&one);
+    wire["design"]["evaluations"] = json!([state(1, 1, &one), state(2, 2, &two)]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let index = super::StateIndex::new(&ir);
+    let windows = index.body_windows(&[first.as_str(), second.as_str()].into());
+    assert_eq!(windows[&first].bodies, ["synthetic:earlier:body#0"]);
+    assert_eq!(windows[&first].changers, [first.clone()]);
+    assert_eq!(windows[&second].bodies, ["synthetic:twin:body#0"]);
+    assert_eq!(windows[&second].changers, [second.clone()]);
+
+    // Nothing is resolved when no feature is named.
+    let index = super::StateIndex::new(&ir);
+    assert!(index
+        .body_windows(&std::collections::BTreeSet::new())
+        .is_empty());
+    assert_eq!(index.resolve_calls.get(), 0);
+}

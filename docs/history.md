@@ -266,6 +266,22 @@ an open shell is still reported. Sheets remain exempt from volume and closed-she
 
 ## Feature by feature
 
+An extrusion that joins, cuts or intersects, and a hole, can name each target body by the feature
+that made it. When the source's stored states show which one body each of those features made, that
+body is the target. When they cannot (for example, no state is stored between two extrusions that
+each make a body), the feature still maps if all of this holds:
+
+- every name is a different earlier feature that states a new body and is not suppressed;
+- between the stored states around those features, no other feature can add or remove a body
+  (sketches, datums, fillets, chamfers, threads and suppressed features cannot);
+- those states show exactly one new body for each named feature;
+- together these bodies are every body the feature has to work on.
+
+It is then written without a target list. Otherwise the history stops at the feature and the report
+says why. An operation that needs one particular body is not mapped from such a match, because
+which body belongs to which feature stays unknown. A selection that names its bodies may also state
+the one source record that groups them; several records, or a record without names, are refused.
+
 Sketch entity distances carry line lengths, point pairs, point-to-line distances, and
 spacing between parallel lines (a parallel relation plus a point-to-line dimension).
 Point-on-curve coincidences carry across alongside point coincidences. Resolved construction

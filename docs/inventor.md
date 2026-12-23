@@ -340,4 +340,6 @@ An extrusion that joins or cuts, and a hole, can name the target body by the fea
 stored state after that feature must hold exactly one new body, and the input of the later feature
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
-bodies as well, a Boolean on only some of them stays refused.
+bodies as well, a Boolean on only some of them stays refused. A Boolean or hole that names several
+features whose bodies cannot be told apart still maps when the names account for every input body
+(docs/history.md).
