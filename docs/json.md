@@ -3114,6 +3114,12 @@ after are exactly equal and it has no consumers. Its detail is "the feature was
 left out because it makes no solid geometry; its complete stored states before
 and after are equal". The subject is the feature name.
 
+The `design-history/helix-curve-not-kept` informational note identifies a helix
+curve that has no row of its own. The curve changes no body, so the history
+continues. A helical sweep states the helix itself. Its detail is "the helix curve
+is not kept as a curve of its own: SolidCraft holds a helix as part of a coil or
+on a cylindrical or conical face". The subject is the feature name.
+
 Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys
 on the feature and its rule without listing their values. The rebuilt geometry

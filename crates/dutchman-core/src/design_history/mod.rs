@@ -619,6 +619,29 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             );
             continue;
         }
+        // A helix curve makes and changes no body, so it cannot stop the history. A sweep
+        // along it states the helix itself, and any other user of the curve refuses its path.
+        let helix_curve = plan.features.get(id).filter(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("curve")
+                && feature
+                    .pointer("/definition/operation/value/definition/kind")
+                    .and_then(Value::as_str)
+                    == Some("helix")
+                && unsupported_envelope(feature).is_none()
+                && !plan.order.refusals.contains_key(id)
+        });
+        if let Some(feature) = helix_curve {
+            report.push_coded(
+                Severity::Info,
+                text(feature, "name").unwrap_or(id),
+                "design-history/helix-curve-not-kept",
+                "the helix curve is not kept as a curve of its own: SolidCraft holds a helix as part of a coil or on a cylindrical or conical face",
+            );
+            continue;
+        }
         plan.feature(id, &sketches, &binder, &mut out, report);
     }
     // Sketches outside the timeline remain reference geometry. Their owning

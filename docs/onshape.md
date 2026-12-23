@@ -267,6 +267,21 @@ Lengths from REST geometry are converted from meters to millimeters; angles use
 radians. The source axes, origin, and scale are preserved. Unsupported constructions
 stop body-building history rather than guessing a selection.
 
+A helix curve changes no body, so it does not stop the history. It gets no row of its
+own: SolidCraft holds a helix only as part of a coil or on a cylindrical or conical
+face. A sweep along the helix becomes one editable coil, whether the helix states pitch
+and turns, height and turns, or height and pitch, and for either hand. The helix start
+comes from a stated point, or from a radius with a start angle. It must lie in the
+profile's plane, and the profile must be at that start: on the same side of the axis,
+within half a pitch along it, and nearer to the start than to the end. Otherwise the
+sweep keeps a named refusal, as do a start that is only a circle or states no angle, a
+conical helix and a missing hand.
+
+A helix on a cylindrical face takes its height from the face. The reader assumes where
+its zero angle lies, so the profile has to be at that start here too. The reader does not
+state a helix from a circle, or a start angle other than zero, yet; the history stops
+there with the reader's reason.
+
 ## Derived Part Studios
 
 A Derived feature can bring the whole of another Part Studio into the root studio.
