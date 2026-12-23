@@ -3157,14 +3157,21 @@ pub(crate) fn cuts(
                     Some((index, body, edge, edges.as_slice()))
                 })
                 .ok_or(INPUT)?;
-            let [a, b] = match &input.circle {
+            let pairs = match &input.circle {
                 Some((circle, _)) => {
                     let circle = CutCircle::from(circle);
                     let faces = faces.get(index).map_or(&[][..], Vec::as_slice);
-                    circle_sides(circle, input.point, edge, faces).ok_or(RING_SIDES)?
+                    vec![circle_sides(circle, input.point, edge, faces).ok_or(RING_SIDES)?]
                 }
                 _ => sides(edge, edges).ok_or(SIDES)?,
             };
+            let [[a, b], others @ ..] = pairs.as_slice() else {
+                return Err(SIDES.to_owned());
+            };
+            let (a, b, told_apart) = (*a, *b, others.is_empty());
+            if unequal.fillet && !told_apart {
+                return Err(SIDES.to_owned());
+            }
             if unequal.fillet && dot(a, b).abs() > ANGLE {
                 return Err(TWO_OFFSET_SQUARE.to_owned());
             }
@@ -3186,8 +3193,9 @@ pub(crate) fn cuts(
                 }
                 return Ok(cut);
             }
-            let both: Vec<Cut> = [(a, b), (b, a)]
-                .into_iter()
+            let both: Vec<Cut> = pairs
+                .iter()
+                .flat_map(|&[a, b]| [(a, b), (b, a)])
                 .filter(|(first, second)| unequal.follows_reference(input, *first, *second))
                 .filter_map(|(first, second)| unequal.cut(input, body, first, second))
                 .collect();
@@ -3197,6 +3205,10 @@ pub(crate) fn cuts(
                 .cloned()
                 .collect();
             let after = !orders.is_empty();
+            // Which way a face runs from an inside corner is only proven by the chamfer's own faces.
+            if !after && !told_apart {
+                return Err(SIDES.to_owned());
+            }
             if !after {
                 orders = both.into_iter().filter(|cut| cut.shown(unequal)).collect();
             }
@@ -3484,8 +3496,10 @@ fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFa
 }
 
 /// The directions, square to a straight `edge`, in which its two faces run away from it: those
-/// of the other edges at each of its ends. Both ends must give the same two.
-fn sides(edge: &ReplayedEdge, edges: &[ReplayedEdge]) -> Option<[V3; 2]> {
+/// of the other edges at each of its ends. Both ends mostly give the same two. At an inside
+/// corner of a face, its next edge runs back past the edge instead, opposite to the other end:
+/// then both ways are given, and the source has to show which one is right.
+fn sides(edge: &ReplayedEdge, edges: &[ReplayedEdge]) -> Option<Vec<[V3; 2]>> {
     let along = unit(sub(edge.end, edge.start))?;
     let at = |vertex: V3| -> Option<[V3; 2]> {
         let mut directions: Vec<V3> = Vec::new();
@@ -3512,7 +3526,14 @@ fn sides(edge: &ReplayedEdge, edges: &[ReplayedEdge]) -> Option<[V3; 2]> {
     let [a, b] = at(edge.start)?;
     let [c, d] = at(edge.end)?;
     let agree = |x: V3, y: V3| dot(x, y) >= 1.0 - ANGLE;
-    ((agree(a, c) && agree(b, d)) || (agree(a, d) && agree(b, c))).then_some([a, b])
+    if (agree(a, c) && agree(b, d)) || (agree(a, d) && agree(b, c)) {
+        return Some(vec![[a, b]]);
+    }
+    let opposite = |x: V3, y: V3| dot(x, y) <= ANGLE - 1.0;
+    [(a, b, c, d), (a, b, d, c), (b, a, c, d), (b, a, d, c)]
+        .into_iter()
+        .find(|&(shared, one, same, other)| agree(shared, same) && opposite(one, other))
+        .map(|(shared, one, _, other)| vec![[shared, one], [shared, other]])
 }
 
 impl Unequal {
@@ -7692,6 +7713,40 @@ mod tests {
         let both = vec![top_first(0.0), front_first(0.0)];
         let error = cuts(both, vec![top_first(0.0)]).unwrap_err();
         assert!(error.contains("right after the chamfer has a chamfer face both ways"));
+    }
+
+    #[test]
+    fn an_unequal_chamfer_from_an_inside_corner_takes_the_side_its_own_faces_show() {
+        // The top face goes on past the edge's start, so its next edge there runs the other way.
+        let mut inside = cube("A", 0.0);
+        inside.1.retain(|edge| {
+            !(super::near(edge.start, [0.0, 0.0, 10.0]) && super::near(edge.end, [0.0, 10.0, 10.0]))
+        });
+        inside.1.push(line([0.0, 0.0, 10.0], [0.0, -10.0, 10.0]));
+        let input = top_front(0.0);
+        let bodies = vec![inside];
+        let cuts = |step: Vec<super::SourceFace>, last: Vec<super::SourceFace>| {
+            let mut unequal = unequal(super::Second::Distance(3.0), last);
+            unequal.step_faces = step;
+            super::cuts(&unequal, std::slice::from_ref(&input), &bodies, &[])
+        };
+        let found = cuts(vec![top_first(0.0)], vec![]).unwrap();
+        assert!(
+            super::near(found[0].points[0], [5.0, 1.0, 10.0]),
+            "{found:?}"
+        );
+        // The same chamfer on the other side of the edge.
+        let across = || face([-1.0, 10.0], [0.0, 7.0], 0.0);
+        let found = cuts(vec![across()], vec![]).unwrap();
+        assert!(
+            super::near(found[0].points[0], [5.0, -1.0, 10.0]),
+            "{found:?}"
+        );
+        let error = cuts(vec![top_first(0.0), across()], vec![]).unwrap_err();
+        assert!(error.contains("both ways round"));
+        // The final body alone does not say which way the face runs.
+        let error = cuts(vec![], vec![top_first(0.0)]).unwrap_err();
+        assert!(error.contains("cannot be told apart"));
     }
 
     #[test]
