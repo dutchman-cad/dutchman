@@ -9,6 +9,8 @@
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod freecad_variables;
+
 use crate::common;
 
 use std::io::{Cursor, Read};
@@ -21634,7 +21636,7 @@ fn a_spreadsheet_left_out_of_loose_bodies_is_reported() {
     let losses = report.losses();
     let note = losses
         .iter()
-        .find(|loss| loss.subject == "spreadsheet and expressions");
+        .find(|loss| loss.subject == "variables and expressions");
     let note = note.unwrap_or_else(|| panic!("{losses:?}"));
     assert_eq!(note.severity, Severity::Dropped);
     assert!(

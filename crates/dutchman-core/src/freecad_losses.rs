@@ -69,6 +69,8 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
             }
             match property_name.as_str() {
                 Some("ExternalGeometry" | "CarbonCopy") => emit("freecad/sketch-reference", "associative sketch reference (external geometry or carbon copy)"),
+                // A variable set's expressions convert with it, or the writer names them.
+                Some("ExpressionEngine") if kind.as_str() == Some("App::VarSet") => {}
                 Some("ExpressionEngine") => {
                     let paths = property
                         .field("values")

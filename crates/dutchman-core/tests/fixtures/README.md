@@ -146,6 +146,23 @@ and checks the dimension's 30 mm value and the template's title field before sav
 Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
 --command=FreeCADCmd org.freecad.FreeCAD techdraw.py`.
 
+### FreeCAD variable sets
+
+`freecad-variable-sets.FCStd`, `freecad-variable-sets-width-50.FCStd`,
+`freecad-variable-sets-two-bodies.FCStd`, and `freecad-variable-sets-loose-bodies.FCStd` were made by running FreeCAD 26.3.0 as an external program on `freecad-variable-sets.py`, which uses only FreeCAD's
+public Python scripting API. They contain only authored synthetic objects: a 40 × 20 × 10 mm
+plate whose sketch and pad take their sizes from two variable sets, one of them inside an
+`App::Part`, and from a property added to the sketch. The second file is the same plate after
+`Plate.Width` changes from 40 to 50 mm. The script checks the volumes FreeCAD gives, 8000 and
+11,250 mm³, before saving. The third has two 20 × 10 × 10 mm blocks in two bodies that share one
+set, each inside an `App::Part`; the script checks 2000 mm³ each, and 3600 mm³ each with the set
+at 24 and 15 mm. The fourth is the same without the `App::Part`s. All are
+dedicated to the public domain under CC0-1.0.
+
+Regenerate with `flatpak run --no-documents-portal --env=QT_QPA_PLATFORM=offscreen
+--env=DUTCHMAN_FIXTURE_OUT=/path/to/output --filesystem=/path/to/output
+--command=FreeCADCmd org.freecad.FreeCAD freecad-variable-sets.py`.
+
 ### Neutral TechDraw content fixtures
 
 `techdraw.FCStd`, `techdraw-pages.FCStd`,

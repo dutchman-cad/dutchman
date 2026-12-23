@@ -620,6 +620,10 @@ that a FreeCAD formula sets are written as their parameter; other sizes keep the
 [FreeCAD expressions](freecad.md#spreadsheet-parameters-and-expressions). Verification checks
 the initial geometry; check geometry again after changing a parameter.
 
+The properties of FreeCAD variable sets become parameters with their names, units, and
+comments, and drive the sketches and features that use them. See
+[Variable sets](freecad.md#variable-sets-and-added-properties).
+
 When a typed thin extrusion disagrees with its model-history projection, its refusal
 names the field (for example, profile/curves, direction, span/extent, boolean, or
 options). The final geometry is kept when that disagreement prevents editable history.

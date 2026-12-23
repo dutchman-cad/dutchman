@@ -37,6 +37,8 @@ pub struct Parameter {
     /// The value of a cell that states none, as the parameters of the same quantity that take
     /// it unchanged (`=Sizes.Width`) resolved it.
     pub taken_value: Option<TakenValue>,
+    /// The source's comment on the parameter.
+    pub comment: Option<String>,
     pub entry: ParameterEntry,
 }
 
@@ -293,6 +295,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             unit_missing,
             unsupported_quantity,
             taken_value,
+            comment: text(row, "comment").map(str::to_owned),
             id: text(row, "id").ok_or("a parameter has no id")?.into(),
             owner: owner.map(|(_, id)| id.to_owned()),
             cell: cell.map(str::to_owned),

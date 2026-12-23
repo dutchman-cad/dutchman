@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::source_params::{DesignParameter, ParameterValue, UNIT_MISSING, UNSUPPORTED_QUANTITY};
+use crate::source_params::{
+    DesignParameter, ParameterValue, COMMENT, UNIT_MISSING, UNSUPPORTED_QUANTITY,
+};
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
@@ -40,11 +42,11 @@ pub(crate) fn map(
     if parameters.is_empty() && freecad_links(model) {
         report.push(
             Severity::Dropped,
-            "spreadsheet and expressions",
-            "were left out, so sizes keep their saved values; this document's parameters \
-             cannot be read in one order, which is not supported yet. Several bodies outside \
-             an App::Part may be the cause: put each body in its own App::Part in FreeCAD, \
-             then convert again",
+            "variables and expressions",
+            "variable sets, spreadsheets, and expressions were left out, so sizes keep their \
+             saved values; this document's parameters cannot be read in one order, which is not \
+             supported yet. Several bodies outside an App::Part may be the cause: put each body \
+             in its own App::Part in FreeCAD, then convert again",
         );
     }
     let owners: BTreeMap<&str, &str> = parameters
@@ -127,6 +129,11 @@ pub(crate) fn map(
             }
             if parameter.properties.contains_key(UNIT_MISSING) {
                 return Err("it states neither a unit nor a value".to_owned());
+            }
+            if matches!(parameter.value, Some(ParameterValue::Boolean(_)))
+                && !cells.contains_key(parameter.id.as_str())
+            {
+                return Err("a SolidCraft parameter cannot hold a yes or no value".to_owned());
             }
             bindings.bind(parameter)
         })
@@ -216,24 +223,72 @@ pub(crate) fn map(
             continue;
         }
         written.insert(parameter.id.as_str().to_owned(), name.clone());
-        out.push(json!({"name": name, "expr": expr,
+        let mut row = json!({"name": name, "expr": expr,
             "unit": unit,
             "model": parameter.owner.is_some() && !cells.contains_key(parameter.id.as_str())
                 || inventor_model_parameter(parameter),
-        }));
+        });
+        if let (Some(comment), Some(fields)) =
+            (parameter.properties.get(COMMENT), row.as_object_mut())
+        {
+            fields.insert("comment".to_owned(), json!(comment));
+        }
+        out.push(row);
     }
     (out, written)
 }
 
-/// Whether a FreeCAD document links sizes: it has spreadsheet cells or expressions, and states
-/// parameters for them to set.
+/// How the identities of a FreeCAD document start.
+const FREECAD: &str = "fcstd:";
+
+/// Whether `model` is from a FreeCAD document that states variables, which every body of the
+/// document reads: spreadsheet cells, and the properties of a variable set or added to an
+/// object. cadmpeg gives every other FreeCAD parameter an owner.
+fn freecad_variables(model: &dutchman_core::Model) -> bool {
+    let design = &model.ir.design;
+    design.parameters.iter().any(|parameter| {
+        parameter.id.as_str().starts_with(FREECAD)
+            && (parameter.owner.is_none()
+                || design.spreadsheets.iter().any(|sheet| {
+                    sheet
+                        .cells()
+                        .iter()
+                        .any(|cell| cell.parameter.as_str() == parameter.id.as_str())
+                }))
+    })
+}
+
+/// The parameters the parts of an assembly made from `model`'s document share, as the source
+/// identity of each written name (`written` is what [`map`] wrote). A FreeCAD document with
+/// variables states them once for all its bodies, so changing one has to change every body;
+/// any other source keeps a copy for each part. An identity includes the file's name: two
+/// linked files can each have a set with the same name.
+pub(crate) fn shared(
+    model: &dutchman_core::Model,
+    written: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let Some(file) = model.source_file.as_deref() else {
+        return BTreeMap::new();
+    };
+    if !freecad_variables(model) {
+        return BTreeMap::new();
+    }
+    written
+        .iter()
+        .filter(|(id, _)| id.starts_with(FREECAD))
+        .map(|(id, name)| (name.clone(), format!("{file}\n{id}")))
+        .collect()
+}
+
+/// Whether a FreeCAD document links sizes: it has variables, spreadsheet cells, or
+/// expressions, and states parameters for them to set.
 fn freecad_links(model: &dutchman_core::Model) -> bool {
     let design = &model.ir.design;
     design
         .parameters
         .iter()
-        .any(|parameter| parameter.id.as_str().starts_with("fcstd:"))
-        && (!design.spreadsheets.is_empty() || dutchman_core::freecad_has_expressions(&model.ir))
+        .any(|parameter| parameter.id.as_str().starts_with(FREECAD))
+        && (freecad_variables(model) || dutchman_core::freecad_has_expressions(&model.ir))
 }
 
 /// Collect whole names rather than substrings (for example, `width2` is not `width`).
