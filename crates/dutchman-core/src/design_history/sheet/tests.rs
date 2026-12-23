@@ -148,6 +148,19 @@ fn flange_uses_only_its_own_input_edges() {
     assert_eq!(row["value"]["thickness"], 1.5);
     assert_eq!(row["value"]["bend_radius"], 1.0);
     assert_eq!(row["value"]["edges"]["value"]["state"], "before");
+    assert_eq!(row["value"]["bend_position"], "material_outside");
+    let mut inside = value.clone();
+    inside["kind"]["value"]["position"] = json!("material_inside");
+    let inside = project(
+        &inside,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap()
+    .0;
+    assert_eq!(inside["value"]["bend_position"], "inside");
     // A radius of 0 the flange states itself is no reason to use its rule's.
     let mut sharp = value.clone();
     sharp["kind"]["value"]["bend"] = json!({"radius_side":"inside"});

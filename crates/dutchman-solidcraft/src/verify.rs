@@ -806,6 +806,11 @@ pub enum VersionGate {
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
     MeasuredSplit,
+    /// Edge flanges whose inner faces meet at the picked edge (`position: material_outside`).
+    /// SolidCraft has the value since design format 37, which is before 0.28 (format 45); the gate
+    /// starts at the default target, which is inside the support window. Older targets keep the
+    /// original geometry.
+    FlangeMaterialOutside,
 }
 
 impl VersionGate {
@@ -845,6 +850,7 @@ impl VersionGate {
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
             Self::MeasuredSplit => SolidCraftVersion::V0_60_0,
+            Self::FlangeMaterialOutside => SolidCraftVersion::V0_60_0,
         }
     }
 

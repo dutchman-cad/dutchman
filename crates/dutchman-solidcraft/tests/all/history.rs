@@ -13440,10 +13440,12 @@ fn input_edge_flange(back: bool, position: &str, angle: f64, radius: f64) -> Mod
 fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
     let _integration_test = crate::parallel_test();
     for back in [false, true] {
-        for position in ["inside", "outside"] {
+        for position in ["inside", "material_outside"] {
             let (document, report) = convert(
                 &input_edge_flange(back, position, std::f64::consts::FRAC_PI_2, 2.0),
-                &SolidCraftWriter::new().verification(Verification::Off),
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
             );
             assert!(
                 history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -13469,10 +13471,35 @@ fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
     }
 }
 
+#[test]
+fn a_flange_outside_its_edge_keeps_the_geometry_for_an_older_solidcraft() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_58_3));
+    let flange = |position| {
+        let model = input_edge_flange(false, position, std::f64::consts::FRAC_PI_2, 2.0);
+        convert(&model, &writer)
+    };
+    let (document, report) = flange("material_outside");
+    assert!(
+        history_line(&report).contains("material outside the edge needs SolidCraft 0.60.0"),
+        "{}",
+        history_line(&report)
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|feature| feature["type"] != "sheet_flange"));
+    let (document, _) = flange("inside");
+    assert_eq!(document["features"][2]["position"], "inside");
+}
+
 /// [`input_edge_flange`] with the sheet under a rule of `radius` bends and K-factor 0.4, and the
 /// flange under one of `radius` bends and `k_factor`. `own` is the radius the flange states.
 fn ruled_edge_flange(radius: f64, k_factor: f64, own: Option<f64>) -> Model {
-    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut model = input_edge_flange(false, "inside", std::f64::consts::FRAC_PI_2, 2.0);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let literal = |value: f64| json!({"kind": "literal", "value": value});
     let design = &mut wire["design"];
@@ -13615,7 +13642,7 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
         ),
     ];
     for (path, value, reason) in mutations {
-        let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+        let mut model = input_edge_flange(false, "inside", std::f64::consts::FRAC_PI_2, 2.0);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let input = input_topology_index(&wire, "f3d:model:feature#3");
         wire["model"]["feature_input_topologies"]
@@ -13660,7 +13687,7 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
 fn edge_flanges_refuse_bases_without_a_proven_rectangular_body() {
     let _integration_test = crate::parallel_test();
     for extra_body in [false, true] {
-        let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+        let mut model = input_edge_flange(false, "inside", std::f64::consts::FRAC_PI_2, 2.0);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         if extra_body {
             let mut other = wire["model"]["features"][1].clone();
@@ -13717,13 +13744,22 @@ fn sheet_measurements(cli: &Path, input: &Path, output: &Path) -> Value {
 fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
     for (back, position, degrees, radius, both) in [
-        (false, "outside", 90.0_f64, 2.0, false),
-        (true, "outside", 90.0, 2.0, false),
+        (false, "material_outside", 60.0_f64, 2.0, false),
+        (false, "material_outside", 90.0, 2.0, false),
+        (true, "material_outside", 90.0, 2.0, false),
+        (true, "material_outside", 120.0, 2.0, false),
+        (false, "material_outside", 90.0, 2.0, true),
         (false, "inside", 60.0, 1.5, false),
         (true, "inside", 120.0, 3.0, false),
-        (false, "outside", 90.0, 2.0, true),
     ] {
+        let outside = position == "material_outside";
+        // Older releases keep the original geometry for this position.
+        if outside && version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+            continue;
+        }
         let mut model = input_edge_flange(back, position, degrees.to_radians(), radius);
         let mut points = vec![[5.0, if back { 10.0 } else { 0.0 }, 1.0]];
         if both {
@@ -13747,6 +13783,8 @@ fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
         std::fs::write(&design, written(&model).0).unwrap();
         // Build the expected body independently with documented commands and an explicit
         // point on the intended edge. In particular the back case must grow toward +Y.
+        // For material outside, the reference is a flange whose bend starts at the edge
+        // (SolidCraft's "outside"); the source's place is worked out from it below.
         let reference = json!([
             {"command": "sketch.create", "params": {"plane": "XY", "name": "Base"}},
             {"command": "sketch.rectangle.two_point", "params": {"p0": [0, 0], "p1": [10, 10]}},
@@ -13755,39 +13793,61 @@ fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
             {"command": "sheet.flange", "params": {"sketch": "Base"}},
             {"command": "sheet.flange", "params": {
                 "edges": points, "height": "30 mm",
-                "angle": format!("{degrees} deg"), "radius": format!("{radius} mm"), "position": position,
+                "angle": format!("{degrees} deg"), "radius": format!("{radius} mm"),
+                "position": if outside { "outside" } else { position },
             }},
         ]);
         let script = dir.path().join("expected.json");
         std::fs::write(&script, serde_json::to_vec(&reference).unwrap()).unwrap();
         let actual = sheet_measurements(&cli, &design, &dir.path().join("actual.json"));
         let expected = sheet_measurements(&cli, &script, &dir.path().join("reference.json"));
-        let volume = expected["volume_mm3"].as_f64().unwrap();
+        // CADIR's material outside: the reference plane goes through the edge and the material
+        // lies outside it, so the planes of the inner faces meet at the edge. The bend is tangent
+        // to both planes, so with inside radius r and angle a it starts r tan(a/2) before their
+        // meeting line. The bend and the wall are the reference's, moved that far into the sheet,
+        // and the 10 mm wide, 1 mm thick sheet is that much shorter at each flange.
+        let (thickness, width) = (1.0, 10.0);
+        let inward = if outside {
+            radius * (degrees.to_radians() / 2.0).tan()
+        } else {
+            0.0
+        };
+        let volume = expected["volume_mm3"].as_f64().unwrap()
+            - points.len() as f64 * width * thickness * inward;
         assert!((actual["volume_mm3"].as_f64().unwrap() - volume).abs() / volume < 1e-4);
         assert_eq!(actual["faces"], expected["faces"]);
         for corner in ["min", "max"] {
             for axis in 0..3 {
                 let actual_at = actual["bbox"][corner][axis].as_f64().unwrap();
-                let expected_at = expected["bbox"][corner][axis].as_f64().unwrap();
+                let mut expected_at = expected["bbox"][corner][axis].as_f64().unwrap();
+                if axis == 1 && (both || (corner == "max") == back) {
+                    expected_at += if corner == "min" { inward } else { -inward };
+                } else if axis == 1 && outside && degrees > 90.0 {
+                    // The wall leans back over the sheet and may reach past its far edge.
+                    continue;
+                }
                 assert!(
                     (actual_at - expected_at).abs() < 1e-6,
-                    "{back} {position}: {actual} != {expected}"
+                    "{back} {position} {degrees}: {actual} != {expected}"
                 );
             }
         }
-        if !both && degrees == 90.0 && position == "outside" {
-            let corner = if back { "max" } else { "min" };
-            let y = if back { 13.0 } else { -3.0 };
-            assert!((actual["bbox"][corner][1].as_f64().unwrap() - y).abs() < 1e-6);
-            // 0.44 merges the plate, bend and flange side faces (one plane) into one face on each side: 14 becomes 10.
-            let version =
-                dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
-            let faces = if version < "0.44.0".parse().unwrap() {
-                14
+        if outside && degrees >= 90.0 {
+            // From 90 degrees on, the bend's outer face reaches r + t past the bend's start, and
+            // nothing reaches further: 3 - 2 tan(45) = 1 mm at 90 degrees, the thickness, and
+            // 3 - 2 tan(60) = -0.46 mm at 120 degrees.
+            let reach = radius + thickness - inward;
+            let (corner, y) = if back {
+                ("max", 10.0 + reach)
             } else {
-                10
+                ("min", -reach)
             };
-            assert_eq!(actual["faces"], faces);
+            let at = actual["bbox"][corner][1].as_f64().unwrap();
+            assert!((at - y).abs() < 1e-3, "{back} {degrees}: {at} != {y}");
+        }
+        if !both && degrees == 90.0 {
+            // The plate, bend and flange side faces (one plane) are one face on each side.
+            assert_eq!(actual["faces"], 10);
         }
     }
 }

@@ -751,7 +751,10 @@ Sheet-metal history includes base flanges (not of symmetric thickness) and full-
 on an unchanged rectangular base sheet. An edge flange needs its own CADIR input topology
 with edge midpoint, tangent, and end vertices; each midpoint must identify exactly one edge
 of the rebuilt base sheet. Fixed outer-face heights, angles between zero and 180 degrees,
-inside/outside bend placement, and positive bend radii map. Inner-face heights, partial widths,
+material-inside and material-outside bend placement, and positive bend radii map. Material outside
+means that the wall's inner face is at the selected edge. It needs SolidCraft 0.60 or newer; older
+targets keep the geometry and report the reason, because their other placements put the wall
+somewhere else. Inner-face heights, partial widths,
 object-ended heights, adjacent/tangent bend placement, and picks on already modified sheets
 keep the geometry and report the reason. Final-body edges alone never select a flange.
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
