@@ -47038,9 +47038,10 @@ fn combine_resolves_exact_bodies_in_its_multi_body_input_state() {
                 .unwrap()
                 .iter()
                 .find(|f| f["type"] == "combine");
+            // A body named twice is one body; its repeat counts once.
             assert_eq!(
                 mapped.is_some(),
-                failure == "none",
+                matches!(failure, "none" | "duplicate"),
                 "{operand} {failure}: {report:?}"
             );
             if let Some(mapped) = mapped {
