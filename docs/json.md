@@ -120,7 +120,11 @@ Malformed or repeated Boolean operands, unresolved latest variable bindings,
 face/cap sketch attachments without a stored complete frame, up-to-next extents without
 exact stored-target coverage, ambiguous directed region boundaries
 and missing required hole facts retain `onshape/history.not-supported` with a specific
-reason. A dropped sketch dimension instead uses
+reason. `onshape/history.hole-default-assumed` means the hole's record leaves out a value, such
+as its drill point angle or threaded depth, and Onshape's default was read instead; the hole stays
+native in the projected history unless it goes through the whole part. `onshape/record.malformed`
+means a stored record is unreadable, contradicts another record, or repeats an earlier feature; the
+loss names the record. A repeated feature stays native in the projected history. A dropped sketch dimension instead uses
 `onshape/sketch.constraint-not-supported`, preserving the solved geometry.
 Codec admission findings survive later reconstruction of history views as a typed
 `dutchman:projection_refusal` text entry in the operation's `source_settings`.
