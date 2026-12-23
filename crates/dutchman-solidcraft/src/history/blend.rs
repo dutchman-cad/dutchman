@@ -6313,6 +6313,48 @@ mod tests {
     }
 
     #[test]
+    fn an_input_edge_with_unproven_stored_geometry_is_refused() {
+        type Change = fn(&mut Value);
+        let cases: [(Change, &str); 4] = [
+            (
+                |sample| {
+                    sample.as_object_mut().unwrap().remove("tangent");
+                },
+                "its input edge tangent is missing",
+            ),
+            // The midpoint is one of the edge's own ends.
+            (
+                |sample| sample["interior"] = sample["start"].clone(),
+                super::INPUT_SOURCE,
+            ),
+            // A straight edge whose tangent runs another way.
+            (
+                |sample| sample["tangent"] = json!({"x": 0.0, "y": 1.0, "z": 0.0}),
+                super::INPUT_SOURCE,
+            ),
+            // A curve that is neither a line nor a circular arc.
+            (
+                |sample| sample["interior"] = json!({"x": 4.0, "y": 1.0, "z": 1.0}),
+                "blends on curved input edges other than circular arcs are not supported yet",
+            ),
+        ];
+        let read = |model: &Value| {
+            historical(
+                &json!({"id": "f", "ordinal": 2}),
+                &picks(&["a"]),
+                &Context::testing(model),
+            )
+            .map(|(inputs, _)| inputs.len())
+        };
+        assert_eq!(read(&blend_edges()), Ok(1));
+        for (change, reason) in cases {
+            let mut model = blend_edges();
+            change(&mut model["feature_input_topologies"][0]["edge_geometry"][0]);
+            assert_eq!(read(&model), Err(reason.to_owned()));
+        }
+    }
+
+    #[test]
     fn a_curvature_continuous_fusion_fillet_is_refused_rather_than_rounded_circular() {
         let mut weighted = rounded(&["a"], 2.0);
         weighted["tangency_weight"] = json!(1.0);
