@@ -3323,27 +3323,6 @@ mod typed_tests {
     }
 
     #[test]
-    fn only_a_wall_inside_its_edge_gives_a_tip_over_that_edge() {
-        let edges = [
-            ([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
-            ([0.0, 0.0, 1.0], [10.0, 0.0, 1.0]),
-        ];
-        for (position, count) in [("inside", 1), ("material_outside", 0), ("outside", 0)] {
-            let flange = json!({"type": "sheet_flange", "height": "30 mm",
-                "edges": [[5.0, 0.0, 1.0]], "position": position});
-            let tips = tip_edges(
-                &[flange],
-                &edges,
-                &[[0.0, -1.0, 0.0]],
-                1,
-                [0.0, 0.0, 1.0],
-                1.0,
-            );
-            assert_eq!(tips.len(), count, "{position}");
-        }
-    }
-
-    #[test]
     fn template_resolves_rule_by_identity() {
         let model = json!({"sheet_metal_rules": [{"id": "r", "thickness": 2.0}]});
         let mut ctx = Context::new(&model);
@@ -3601,6 +3580,16 @@ mod stacked_tests {
         let mut first = flange(&[FRONT], 20.0, "inside");
         first.degrees = 60.0;
         let why = build(&[first, flange(&[along(0.0, 20.0)], 10.0, "inside")]).unwrap_err();
+        assert!(why.contains("exactly one rebuilt edge"), "{why}");
+    }
+
+    #[test]
+    fn the_end_of_a_wall_outside_its_edge_is_not_guessed() {
+        let why = build(&[
+            flange(&[FRONT], 20.0, "material_outside"),
+            flange(&[along(0.0, 20.0)], 10.0, "inside"),
+        ])
+        .unwrap_err();
         assert!(why.contains("exactly one rebuilt edge"), "{why}");
     }
 
