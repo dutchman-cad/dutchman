@@ -55,6 +55,7 @@ pub mod module_host;
 pub mod module_package;
 mod module_process;
 mod names;
+mod offset_sense;
 #[cfg(feature = "onshape")]
 mod onshape;
 pub mod openscad;

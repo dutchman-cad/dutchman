@@ -147,6 +147,10 @@ keeps `onshape/history.not-supported` and the final STEP geometry. Fetch the bun
 again to capture the missing placement. Legacy explicit feature planes and built-in
 plane behavior remain supported.
 
+A construction plane offset from a reference that faces the other way is kept where the stored
+frames show the distance is along the plane's own normal; otherwise the history stops there and
+says that the offset states `reversed`.
+
 ## Editable history
 
 Design-layer history follows the timeline even when final parts cannot be matched to
