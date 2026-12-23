@@ -14677,11 +14677,6 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
         ),
         (
             "/model/features/2/definition/value/value/bend_position",
-            json!("adjacent"),
-            "bend position",
-        ),
-        (
-            "/model/features/2/definition/value/value/bend_position",
             json!("tangent_to_side"),
             "bend position",
         ),
@@ -14737,6 +14732,18 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
             unshared_value(&model.ir).unwrap()["model"]["feature_input_topologies"]
         );
     }
+    // A bend that starts at the edge has a SolidCraft equal, and is no longer refused.
+    let model = input_edge_flange(false, "adjacent", std::f64::consts::FRAC_PI_2, 2.0);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert!(document.to_string().contains("\"outside\""), "{document}");
 }
 
 /// The stated height runs from where the inner faces meet; the written one from where the outer
@@ -20003,7 +20010,11 @@ fn fixed_curves_hold_the_radius_and_ellipse_radius_dimensions_use_the_minor_radi
 fn bounded_conic_history(geometry: Value, start: [f64; 2], end: [f64; 2]) -> Model {
     let mut model = cube_with_history(10.0, whole_sketch(), None);
     let mut wire = unshared_value(&model.ir).unwrap();
-    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    // The curve and its closing line, stated as the sketch's one loop.
+    wire["model"]["sketches"][0]["profiles"] = json!([[
+        {"entity": "f3d:model:sketch-entity#1", "reversed": false},
+        {"entity": "f3d:model:sketch-entity#2", "reversed": false}
+    ]]);
     wire["model"]["sketch_constraints"] = json!([]);
     wire["model"]["sketch_entities"] = json!([entity(1, geometry), line(2, end, start)]);
     *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -36175,7 +36186,8 @@ fn a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix(
                         "{report:?}"
                     );
                 }
-                assert_rest_visible(&document, 1);
+                // The used sketch, and the one no remaining step reads, kept for reference.
+                assert_rest_visible(&document, 2);
             }
             None => assert_eq!(outcome.check, Check::Verified, "{report:?}"),
         }
@@ -45172,6 +45184,7 @@ fn blocked_between_two_extrudes(stored: Option<usize>, later: Value) -> Model {
         }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
     }));
     features.push(join);
+    let names: Vec<Value> = features.iter().map(|row| row["name"].clone()).collect();
     *model.ir = common::legacy::from_value(wire).unwrap();
     let Some(stored) = stored else {
         return model;
@@ -45186,11 +45199,19 @@ fn blocked_between_two_extrudes(stored: Option<usize>, later: Value) -> Model {
     let mut delta =
         serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
     delta["records"] = records;
+    // The design lists its features in id order, so the stored step is found by its name.
+    let after = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == names[stored])
+        .unwrap()["id"]
+        .clone();
     wire["design"]["evaluations"] = json!([{
         "id": "synthetic:history:evaluation#stored",
         "scope": wire["design"]["scopes"][0]["definition"],
         "of": {"kind": "state", "value": {"kind": "after", "value": {
-            "kind": "feature", "value": wire["design"]["features"][stored]["id"]}}},
+            "kind": "feature", "value": after}}},
         "status": "current",
         "content": {"base": {"kind": "empty"}, "delta": delta}
     }]);

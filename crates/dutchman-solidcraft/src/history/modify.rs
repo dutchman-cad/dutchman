@@ -1672,8 +1672,11 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
-    // One piece can keep the id of the body that was split, so the split did not make it.
-    let split = selected_id(selection).filter(|id| all && ctx.row("bodies", id).is_some());
+    // One piece can keep the id of the body that was split, so the split did not make it. When
+    // the pieces are not stated, that holds where the outputs name the other piece alone.
+    let split = selected_id(selection).filter(|id| {
+        (all || (kept_side.is_none() && outputs.len() == 1)) && ctx.row("bodies", id).is_some()
+    });
     let made = outputs.len();
     if let Some(id) = split.filter(|id| !outputs.iter().any(|out| out == id)) {
         outputs.push(id.to_owned());
