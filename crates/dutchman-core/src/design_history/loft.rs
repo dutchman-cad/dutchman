@@ -80,7 +80,7 @@ impl Selections<'_> {
         let row = self
             .sketches
             .get(id)
-            .ok_or("a loft section or path sketch is missing")?;
+            .ok_or_else(|| super::ops::unusable(id, self.projected))?;
         let owner = text(row, "owner").ok_or("a loft sketch owner is missing")?;
         let producer = self
             .positions

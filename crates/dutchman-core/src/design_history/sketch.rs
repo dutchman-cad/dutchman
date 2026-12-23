@@ -1,6 +1,6 @@
 //! Planar sketches: the placement frame and the free curves a sketch states.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
@@ -23,6 +23,13 @@ pub(super) struct Sketches<'a> {
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
     entities: BTreeMap<&'a str, Vec<&'a Value>>,
     entity_by_id: BTreeMap<&'a str, &'a Value>,
+    /// The step that draws each sketch, by sketch id.
+    steps: BTreeMap<&'a str, &'a Value>,
+    /// The 3D sketches of the design, and the steps that own one.
+    spatial: BTreeSet<&'a str>,
+    spatial_owners: BTreeSet<&'a str>,
+    /// The member documents the design's own features and sketches are qualified with.
+    members: BTreeSet<&'a str>,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -90,13 +97,90 @@ impl<'a> Sketches<'a> {
                 ))
             })
             .collect();
+        let steps = rows(design, "features")
+            .filter_map(|feature| Some((super::sketch_of(feature)?, feature)))
+            .collect();
+        let spatial = rows(design, "spatial_sketches")
+            .filter_map(|sketch| text(sketch, "id"))
+            .collect();
+        let spatial_owners = rows(design, "spatial_sketches")
+            .filter_map(|sketch| text(sketch, "owner"))
+            .collect();
+        let members = ["features", "sketches", "spatial_sketches"]
+            .into_iter()
+            .flat_map(|arena| rows(design, arena))
+            .filter_map(|row| super::sketch_names::member(text(row, "id")?))
+            .collect();
         Self {
             planes,
             sketches,
             entities,
             regions,
             entity_by_id,
+            steps,
+            spatial,
+            spatial_owners,
+            members,
         }
+    }
+
+    /// Whether the design holds this planar sketch, not only a mention of it.
+    pub(super) fn holds(&self, sketch: &str) -> bool {
+        self.sketches.contains_key(sketch)
+    }
+
+    /// Whether the design holds neither a planar nor a 3D sketch of this id.
+    pub(super) fn lacks(&self, sketch: &str) -> bool {
+        !self.holds(sketch) && !self.spatial.contains(sketch)
+    }
+
+    /// The step that owns a sketch.
+    pub(super) fn owner(&self, sketch: &str) -> Option<&'a str> {
+        text(self.sketches.get(sketch)?, "owner")
+    }
+
+    /// The first sketch `operation` names that the design does not hold.
+    pub(super) fn first_lacking<'v>(&self, operation: &'v Value) -> Option<&'v str> {
+        let mut names = BTreeSet::new();
+        super::sketch_names::named(operation, &mut names);
+        names.into_iter().find(|id| self.lacks(id))
+    }
+
+    /// What a message calls a sketch: its visible name, or the name of the step that draws it.
+    /// Only a sketch with neither is called by its id.
+    pub(super) fn label(&self, sketch: &str) -> String {
+        self.name(sketch)
+            .or_else(|| text(self.steps.get(sketch)?, "name"))
+            .filter(|name| !name.trim().is_empty())
+            .map_or_else(|| sketch.to_owned(), |name| format!("\"{name}\""))
+    }
+
+    /// Why a planar sketch the design does not hold cannot be used.
+    pub(super) fn absence(&self, sketch: &str) -> String {
+        let label = self.label(sketch);
+        if self.spatial.contains(sketch) {
+            return format!("the sketch {label} is a 3D sketch, which is not supported here yet");
+        }
+        if super::sketch_names::member(sketch).is_some_and(|member| !self.members.contains(member))
+        {
+            return format!(
+                "the sketch {label} is in another part, which this design does not hold"
+            );
+        }
+        let step = self.steps.get(sketch).and_then(|step| text(step, "id"));
+        if self.entities.contains_key(sketch)
+            || step.is_some_and(|step| self.spatial_owners.contains(step))
+        {
+            return format!(
+                "the sketch {label} is in the design, but reading its plane is not supported yet"
+            );
+        }
+        if step.is_some() {
+            return format!(
+                "the sketch {label} is in the design, but reading its plane and curves is not supported yet"
+            );
+        }
+        format!("the sketch {label} is not in the design")
     }
 
     fn placement(&self, sketch: &Value) -> Value {
@@ -509,7 +593,7 @@ impl<'a> Sketches<'a> {
         let record = self
             .sketches
             .get(sketch)
-            .ok_or_else(|| format!("the sketch {sketch} is not stated"))?;
+            .ok_or_else(|| self.absence(sketch))?;
         let mut rows = Vec::new();
         let mut unstated = false;
         for entity in self.entities.get(sketch).into_iter().flatten() {

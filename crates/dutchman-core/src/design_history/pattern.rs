@@ -227,7 +227,12 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
         .get(feature)
         .ok_or("its feature is not in the timeline")?;
     let mut ids = Vec::with_capacity(picks.len());
+    // A sketch adds no body, so one beside the features it helped to make changes no instance.
+    let repeats = picks.iter().any(|pick| !only_a_sketch(pick, plan));
     for pick in picks {
+        if repeats && only_a_sketch(pick, plan) {
+            continue;
+        }
         if pick.get("resolved").is_some() {
             return Err("patterns mixing feature and body seeds are not supported yet: SolidCraft requires one seed kind".to_owned());
         }
@@ -252,6 +257,27 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
         }
     }
     Ok(ids)
+}
+
+/// Whether a seed pick names a sketch itself, or a sketch step whose sketch the design does not
+/// hold.
+fn only_a_sketch(pick: &Value, plan: &Plan) -> bool {
+    let target = pick.get("target").unwrap_or(&Value::Null);
+    if !pick.as_object().is_some_and(|pick| pick.len() == 1) {
+        return false;
+    }
+    match kind(target) {
+        Some("sketch") => true,
+        Some("feature_result") => payload(target)
+            .as_str()
+            .and_then(|id| plan.features.get(id))
+            .and_then(super::sketch_of)
+            .is_some_and(|sketch| {
+                !super::json::rows(&plan.design, "sketches")
+                    .any(|row| super::json::text(row, "id") == Some(sketch))
+            }),
+        _ => false,
+    }
 }
 
 /// The instances the design skips, which the row lists so the mapper can refuse them.
@@ -750,6 +776,22 @@ fn circular(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
+/// A profile refusal worded for a path. Names in quotes stay as the design gives them.
+fn as_path(reason: &str) -> String {
+    reason
+        .split('"')
+        .enumerate()
+        .map(|(part, text)| {
+            if part % 2 == 0 {
+                text.replace("profile", "path")
+            } else {
+                text.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\"")
+}
+
 fn path(
     layout: &Value,
     feature: &str,
@@ -774,8 +816,8 @@ fn path(
     {
         return Err("its pattern path is not resolved".to_owned());
     }
-    let (sketch, _) = profile(layout.get("path"), feature, plan, sketches)
-        .map_err(|reason| reason.replace("profile", "path"))?;
+    let (sketch, _) =
+        profile(layout.get("path"), feature, plan, sketches).map_err(|reason| as_path(&reason))?;
     let selected = sketches.selected(layout.get("path").unwrap_or(&Value::Null), sketch);
     let selected = if kind(&selected) == Some("sketch_entities") {
         json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":selected.pointer("/value/entities")}})
@@ -1052,6 +1094,40 @@ mod tests {
         assert_eq!(value["pattern"]["direction"], xyz([1.0, 0.0, 0.0]));
         assert_eq!(value["pattern"]["second"]["count"], 2);
         assert_eq!(value["pattern"]["second"]["spacing"], 15.0);
+    }
+
+    #[test]
+    fn a_sketch_beside_a_seed_feature_repeats_nothing() {
+        let layout = json!({"kind": "linear", "value": {
+            "first": linear_run([1.0, 0.0, 0.0], pitch(4.0, 13.0))}});
+        let sketch = json!({"target": {"kind": "sketch", "value": "test:design:sketch#77"}});
+        let mut seeds = of_features(&[1]);
+        seeds["features"]["picks"]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(sketch.clone());
+        let (rows, _) = history(pattern(seeds.clone(), layout.clone()));
+        let value = &rows.last().unwrap()["definition"]["value"]["value"];
+        assert_eq!(
+            value["seeds"],
+            json!([{"kind": "feature", "value": feature_id(1)}])
+        );
+        assert_eq!(value["pattern"]["count"], 4);
+        // A pattern of the sketch alone is still refused.
+        seeds["features"]["picks"]["value"] = json!([sketch]);
+        let (rows, _) = history(pattern(seeds, layout));
+        assert_eq!(
+            rows.last().unwrap()["definition"]["value"]["kind"],
+            "native"
+        );
+    }
+
+    #[test]
+    fn a_path_refusal_keeps_the_names_in_it() {
+        assert_eq!(
+            as_path("its profile uses \"profile A\", a profile"),
+            "its path uses \"profile A\", a path"
+        );
     }
 
     #[test]
