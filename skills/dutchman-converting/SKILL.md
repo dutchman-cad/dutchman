@@ -574,7 +574,9 @@ outer-face heights, inside/outside placement, angles, and bend radii map. An att
 plate with its paired bend can map on an unchanged L-shaped or notched base: its entire straight
 profile edge must be proven, with a square plate of matching thickness. Curved, open, crossing,
 disconnected, or collinear base edges and base holes or partial regions remain unsupported
-by this proof. Other dimensions
+by this proof. A Creo flange that stops short of the ends of its edge keeps both distances on
+SolidCraft 0.60 and newer; one along two edges with a corner gap or relief stays a shape. Other
+dimensions
 or unproven selections keep geometry and explain the blocked feature. CADIR's hem developed
 length has no exact mapping to SolidCraft's outer-face length. Contour flanges map when cadmpeg supplies an open line/arc chain, one blind normal sweep
 and material on one side. Their thickness, inside bend radius and supplied K-factor become a

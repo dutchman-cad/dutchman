@@ -1759,3 +1759,152 @@ fn a_flange_whose_stored_edge_or_relief_is_not_complete_is_refused() {
         assert!(why.contains(reason), "{path}: {why}");
     }
 }
+
+const CREO: &str = "creo:model:feature#2";
+
+/// A flange with an unread edge, the reader's `width` and its `options`.
+fn part_width(width: Value, options: Value) -> Value {
+    let mut value = sheet(
+        "flange",
+        json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+        "height":{"kind":"distance","value":{"kind":"literal","value":20.0}},
+        "angle":{"kind":"literal","value":1.0},"height_datum":"outer_sharp","width":width,
+        "bend":{"radius":{"kind":"literal","value":2.0},"radius_side":"inside"}}),
+    );
+    let fields = value["kind"]["value"].as_object_mut().unwrap();
+    // A width that was not read is absent.
+    fields.retain(|_, field| !field.is_null());
+    value["native_options"] = options;
+    value
+}
+
+fn from_ends(first: Value, second: Value) -> Value {
+    json!({"kind":"from_ends","value":{"first":{"kind":"literal","value":first},
+        "second":{"kind":"literal","value":second}}})
+}
+
+fn along(x: f64, y: f64, z: f64) -> Value {
+    json!({"creo:setback_direction":{"kind":"vector","value":{"x":x,"y":y,"z":z}}})
+}
+
+fn run_as(feature: &str, value: &Value) -> Result<Value, String> {
+    let d = design();
+    project(
+        value,
+        feature,
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .map(|(row, _)| row)
+}
+
+#[test]
+fn a_creo_flange_keeps_its_set_backs_and_their_direction() {
+    let value = part_width(from_ends(json!(10.0), json!(30.0)), along(-2.0, 0.0, 0.0));
+    let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+        serde_json::from_value(value.clone()).unwrap();
+    let row = run_as(CREO, &value).unwrap();
+    assert_eq!(
+        row["value"]["width"],
+        json!({"kind":"set_back","first":10.0,"second":30.0,
+            "direction":{"x":-1.0,"y":0.0,"z":0.0}})
+    );
+    // The direction was read, so no setting of the flange is left unread.
+    assert!(row["value"].get("unread_sheet_options").is_none());
+    let mut other = value;
+    other["native_options"]["creo:other"] = json!(true);
+    let row = run_as(CREO, &other).unwrap();
+    assert_eq!(row["value"]["unread_sheet_options"], true);
+}
+
+#[test]
+fn a_creo_flange_whose_set_backs_are_not_all_read_is_refused() {
+    let good = || from_ends(json!(10.0), json!(30.0));
+    let without = |key: &str| {
+        let mut width = good();
+        width["value"].as_object_mut().unwrap().remove(key);
+        width
+    };
+    for (width, options, reason) in [
+        (without("first"), along(1.0, 0.0, 0.0), "was not fully read"),
+        (
+            without("second"),
+            along(1.0, 0.0, 0.0),
+            "was not fully read",
+        ),
+        (
+            from_ends(Value::Null, json!(30.0)),
+            along(1.0, 0.0, 0.0),
+            "was not fully read",
+        ),
+        // JSON has no other way to state a number that is not finite.
+        (
+            from_ends(json!("inf"), json!(30.0)),
+            along(1.0, 0.0, 0.0),
+            "was not fully read",
+        ),
+        (
+            from_ends(json!(10.0), json!(-1.0)),
+            along(1.0, 0.0, 0.0),
+            "not zero or more",
+        ),
+        (good(), json!({}), "which end was not read"),
+        (good(), along(0.0, 0.0, 0.0), "which end was not read"),
+        (
+            good(),
+            json!({"creo:setback_direction":{"kind":"text","value":"x"}}),
+            "which end was not read",
+        ),
+        // A direction alone still says the flange does not span its edge.
+        (Value::Null, along(1.0, 0.0, 0.0), "distances were not read"),
+        (
+            json!({"kind":"full"}),
+            along(1.0, 0.0, 0.0),
+            "distances were not read",
+        ),
+    ] {
+        let why = run_as(CREO, &part_width(width.clone(), options)).unwrap_err();
+        assert!(why.contains(reason), "{width}: {why}");
+    }
+}
+
+#[test]
+fn part_widths_of_other_formats_keep_their_refusal() {
+    for options in [json!({}), along(1.0, 0.0, 0.0)] {
+        let own = feature_id(2);
+        for feature in [
+            own.as_str(),
+            "f3d:model:feature#2",
+            "onshape:model:feature#2",
+        ] {
+            let value = part_width(from_ends(json!(10.0), json!(30.0)), options.clone());
+            assert_eq!(
+                run_as(feature, &value).unwrap_err(),
+                "a flange spanning only part of its edge is not supported yet"
+            );
+        }
+    }
+    // A Creo width of any other kind has it too, and a full one is still the whole edge.
+    let centered = part_width(json!({"kind":"centered"}), json!({}));
+    assert!(run_as(CREO, &centered)
+        .unwrap_err()
+        .contains("only part of its edge"));
+    let full = run_as(CREO, &part_width(json!({"kind":"full"}), json!({}))).unwrap();
+    assert_eq!(full["value"]["width"], json!({"kind":"full_edge"}));
+}
+
+#[test]
+fn a_creo_corner_gap_or_relief_is_refused_with_its_reason() {
+    let length = |value: f64| json!({"kind":"length","value":{"kind":"literal","value":value}});
+    for options in [
+        json!({"creo:corner_gap":length(0.5)}),
+        json!({"creo:corner_gap":length(0.5),"creo:corner_relief_diameter":length(4.0)}),
+        json!({"creo:corner_gap":length(0.5),"creo:corner_relief_width":length(4.0)}),
+        json!({"creo:corner_relief_width":length(4.0)}),
+    ] {
+        let why = run_as(CREO, &part_width(Value::Null, options)).unwrap_err();
+        assert!(why.contains("a gap or a relief at the corner"), "{why}");
+        assert!(why.contains("not supported yet"), "{why}");
+    }
+}

@@ -2116,4 +2116,98 @@ mod flange_edge_tests {
         let why = run(&mut super::Unmeasured, true, json!({})).unwrap_err();
         assert!(why.contains("only by comparing"), "{why}");
     }
+
+    fn set_back(first: f64, second: f64, direction: [f64; 3]) -> Value {
+        let [x, y, z] = direction;
+        json!({"bend_position": "at_edge", "width": {"kind": "set_back", "first": first,
+            "second": second, "direction": {"x": x, "y": y, "z": z}}})
+    }
+
+    /// Keeps every candidate it is asked to compare, and matches none.
+    struct Seen(Vec<Value>);
+
+    impl Host for Seen {
+        fn fit(
+            &mut self,
+            prefix: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            self.0.push(prefix.features.last().unwrap().clone());
+            Fit::Differs("synthetic mismatch".to_owned())
+        }
+    }
+
+    #[test]
+    fn known_set_backs_try_only_the_edges_along_them_and_never_the_whole_edge() {
+        // Of the four sides of both faces, two on each run along Y.
+        let mut host = Seen(Vec::new());
+        let why = run(&mut host, true, set_back(4.0, 6.0, [0.0, 1.0, 0.0])).unwrap_err();
+        assert!(why.contains("none of 4 candidate flanges"), "{why}");
+        let tried: Vec<_> = host
+            .0
+            .iter()
+            .map(|flange| {
+                (
+                    flange["edges"][0].clone(),
+                    flange["start_setback"].as_str().unwrap(),
+                    flange["end_setback"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        // Walking with the sheet on the left goes up the side at x = 10 and down the one at 0.
+        assert_eq!(
+            tried,
+            [
+                (json!([10.0, 10.0, 0.0]), "4 mm", "6 mm"),
+                (json!([0.0, 10.0, 0.0]), "6 mm", "4 mm"),
+                (json!([10.0, 10.0, 2.0]), "4 mm", "6 mm"),
+                (json!([0.0, 10.0, 2.0]), "6 mm", "4 mm"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_matching_edge_keeps_its_set_backs() {
+        let mut host = Matching(vec![(json!([0.0, 10.0, 2.0]), "outside")], 0);
+        let (flange, inferred) = run(&mut host, true, set_back(0.0, 6.0, [0.0, 1.0, 0.0])).unwrap();
+        assert_eq!(flange["start_setback"], "6 mm");
+        assert_eq!(flange["end_setback"], "0 mm");
+        assert_eq!(inferred.unwrap().candidates, 4);
+        // A flange along its whole edge says nothing of set-backs.
+        let mut host = Matching(vec![(json!([0.0, 10.0, 2.0]), "outside")], 0);
+        let (flange, _) = run(&mut host, true, json!({})).unwrap();
+        assert!(flange.get("start_setback").is_none());
+        assert!(flange.get("end_setback").is_none());
+    }
+
+    #[test]
+    fn set_backs_no_edge_can_hold_are_refused_before_anything_is_compared() {
+        for (changes, reason) in [
+            // The sides along X are 10 long.
+            (set_back(4.0, 6.0, [1.0, 0.0, 0.0]), "leave no wall"),
+            (set_back(20.0, 6.0, [0.0, 1.0, 0.0]), "leave no wall"),
+            (
+                set_back(1.0, 2.0, [1.0, 1.0, 0.0]),
+                "no edge of the base sheet runs in the direction",
+            ),
+            (set_back(-1.0, 2.0, [1.0, 0.0, 0.0]), "stops short"),
+            (set_back(1.0, 2.0, [0.0, 0.0, 0.0]), "which end"),
+            (
+                json!({"width": {"kind": "set_back", "first": 1.0,
+                    "direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}),
+                "stops short",
+            ),
+            (
+                json!({"width": {"kind": "set_back", "first": 1.0, "second": 2.0}}),
+                "which end",
+            ),
+        ] {
+            let mut host = Seen(Vec::new());
+            let why = run(&mut host, true, changes.clone()).unwrap_err();
+            assert!(why.contains(reason), "{changes}: {why}");
+            assert!(host.0.is_empty());
+        }
+    }
 }

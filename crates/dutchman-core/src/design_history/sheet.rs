@@ -1177,6 +1177,67 @@ fn sheet_edges(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, S
     historical_edges(picks, feature, plan)
 }
 
+/// The width of a flange that stops short of its edge's ends. The mapper reads this kind only
+/// with both distances and a direction beside it.
+const SET_BACK: &str = "set_back";
+/// Where a Creo flange states the direction from the end `first` is measured at to the other.
+const SET_BACK_DIRECTION: &str = "creo:setback_direction";
+
+/// How far a Creo flange stops short of each end of its edge. Its reader measures the two on
+/// the finished body, so `first` is told from `second` by a direction, not by an edge.
+fn set_backs(sheet: &Value, width: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    let distance = |key: &str| -> Result<f64, &'static str> {
+        let value = payload(width)
+            .get(key)
+            .filter(|value| !value.is_null())
+            .and_then(|value| binder.number(value).ok())
+            .ok_or(
+                "how far its flange stops short of each end of its edge was not fully read; \
+                 a flange along part of its edge needs both distances",
+            )?;
+        if !value.is_finite() || value < 0.0 {
+            return Err(
+                "the distance its flange stops short of an end of its edge is not zero or more; \
+                 this is not supported yet",
+            );
+        }
+        Ok(value)
+    };
+    let (first, second) = (distance("first")?, distance("second")?);
+    let direction = sheet
+        .get("native_options")
+        .and_then(|options| options.get(SET_BACK_DIRECTION))
+        .filter(|option| kind(option) == Some("vector"))
+        .and_then(|option| super::json::vector(payload(option)))
+        .and_then(|[x, y, z]| {
+            let length = (x * x + y * y + z * z).sqrt();
+            (length.is_finite() && length > 1e-9).then(|| [x / length, y / length, z / length])
+        })
+        .ok_or(
+            "its flange stops short of the ends of its edge, but which distance belongs to \
+             which end was not read",
+        )?;
+    Ok(json!({"kind":SET_BACK,"first":first,"second":second,
+        "direction":super::json::xyz(direction)}))
+}
+
+/// Whether a Creo flange has a corner of its own: a gap or a relief between its walls on two
+/// neighboring edges.
+fn has_corner(sheet: &Value) -> bool {
+    [
+        "creo:corner_gap",
+        "creo:corner_relief_diameter",
+        "creo:corner_relief_width",
+    ]
+    .iter()
+    .any(|key| {
+        sheet
+            .get("native_options")
+            .and_then(|options| options.get(key))
+            .is_some_and(|option| !option.is_null())
+    })
+}
+
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
@@ -1229,6 +1290,17 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         ],
         &[],
     )?;
+    // SolidCraft's guides give its corner gap as half of it cut from each flange, square from the
+    // corner's diagonal, and its corner relief as a size across. They don't say between which
+    // points of the walls the gap is measured, nor where the relief is centered.
+    if has_corner(sheet) {
+        return Err(
+            "its flange runs along two edges with a gap or a relief at the corner between them; \
+             this is not supported yet, because SolidCraft may measure that gap and place that \
+             relief differently"
+                .into(),
+        );
+    }
     let selection = data.get("edges").ok_or("its flange edges are missing")?;
     // An edge pick not read at all is left to the mapper, which keeps an edge only when
     // the rebuilt body matches the original. A partial or native selection is refused.
@@ -1251,11 +1323,31 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     if let Some(angle) = data.get("angle") {
         row.insert("angle".into(), json!(binder.number(angle)?));
     }
-    if let Some(width) = data.get("width") {
-        if kind(width) != Some("full") {
+    let creo = feature.starts_with("creo:");
+    match data.get("width") {
+        Some(width) if creo && kind(width) == Some("from_ends") => {
+            row.insert("width".into(), set_backs(sheet, width, binder)?);
+            // The direction was read, so it is no unread option.
+            row.insert(READ_OPTIONS.into(), json!([SET_BACK_DIRECTION]));
+        }
+        Some(width) if kind(width) != Some("full") => {
             return Err("a flange spanning only part of its edge is not supported yet".into());
         }
-        row.insert("width".into(), json!({"kind":"full_edge"}));
+        // A direction without its distances: the flange is known not to span its edge.
+        _ if creo
+            && sheet
+                .get("native_options")
+                .is_some_and(|options| options.get(SET_BACK_DIRECTION).is_some()) =>
+        {
+            return Err(
+                "its flange stops short of the ends of its edge, but the distances were not read"
+                    .into(),
+            );
+        }
+        Some(_) => {
+            row.insert("width".into(), json!({"kind":"full_edge"}));
+        }
+        None => {}
     }
     if let Some(datum) = text(data, "height_datum") {
         row.insert(

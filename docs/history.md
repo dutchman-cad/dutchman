@@ -834,8 +834,22 @@ flange only when the source's final solid matches exactly one of them, so no lat
 change the body, the body must be a single solid, and every candidate must be measured. The
 height, angle, radius, and the faces the height is measured from must have been read. The report
 says
-`history/flange-edge-inferred`. A narrower flange, two flanges made in one step, or a base that
-is not one plain rectangle keep the geometry and report the reason.
+`history/flange-edge-inferred`. A narrower flange of unread width, two flanges made in one step, or
+a base that is not one plain rectangle keep the geometry and report the reason.
+
+A Creo flange that stops short of one or both ends of its edge keeps both distances, written as
+SolidCraft's `start_setback` and `end_setback` (SolidCraft 0.60 and newer; older targets keep the
+geometry). cadmpeg measures the distances on the saved body and states the direction from the first
+end to the second. Dutchman tries the flange only on the edges of the base sheet that run in that
+direction and are longer than both distances together, never the other way round and never as the
+whole edge. A distance that was not read or is negative, distances that leave no wall, or a missing
+direction keep the geometry and report the reason. SolidCraft's start is the end met first walking
+along the edge with the sheet on the left, seen from the side the sheet grows to.
+
+A Creo flange along two edges with a gap or a relief at the corner between them is not supported
+yet. SolidCraft's guides describe the gap of a corner as half of it cut back from each flange,
+square from the corner's diagonal, and the relief as a size across. They do not say between which
+points of the two walls the gap is measured, or where the relief is centered.
 
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
