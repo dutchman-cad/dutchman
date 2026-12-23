@@ -26722,7 +26722,16 @@ fn a_face_extrude_reapplied_to_a_base_body_stored_as_the_design_ends_is_refused(
         .unwrap();
     extrude["ordinal"] = json!(3);
     extrude["outputs"] = json!([body]);
-    let model = cube_model(&wire);
+    let mut model = cube_model(&wire);
+    // The fixture states the body after the base feature too; here it is stored only at the end.
+    let mut design = serde_json::to_value(&model.ir).unwrap();
+    let states = design["design"]["evaluations"].as_array_mut().unwrap();
+    let stated = states.len();
+    states.retain(|state| {
+        state.pointer("/of/value/value/value") != Some(&json!("f3d:model:feature#2"))
+    });
+    assert_eq!(states.len() + 1, stated);
+    *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
