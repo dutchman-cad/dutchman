@@ -304,6 +304,17 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the placed row `id` is a use of the source occurrence `original`: that occurrence, or
+/// it again in another copy of the component that holds it (see `Products::fresh_id`).
+pub(super) fn is_use_of(id: &str, original: &str) -> bool {
+    id == original
+        || id.starts_with('[')
+            && id
+                .rsplit_once("]:")
+                .and_then(|(pair, _)| serde_json::from_str::<Value>(&format!("{pair}]")).ok())
+                .is_some_and(|pair| pair.get(0).and_then(Value::as_str) == Some(original))
+}
+
 /// Marks a placed row whose occurrence states no transform, its overrides included.
 pub(super) const UNSTATED: &str = "placement_unstated";
 
@@ -520,6 +531,26 @@ impl Products<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_occurrence_used_again_is_known_by_its_source_id() {
+        for original in ["f3d:model:occurrence#a", "x#q\"]:b", "[\"x\",1]:x"] {
+            let mut tree = Products {
+                definitions: &BTreeMap::new(),
+                rows: &BTreeMap::new(),
+                overrides: BTreeMap::new(),
+                used: BTreeSet::new(),
+                seen: BTreeSet::new(),
+                out: Vec::new(),
+                path: Vec::new(),
+                level: 0,
+            };
+            let (first, second) = (tree.fresh_id(original), tree.fresh_id(original));
+            assert_ne!(first, second);
+            assert!(is_use_of(&first, original) && is_use_of(&second, original));
+            assert!(!is_use_of(&second, "f3d:model:occurrence#b"));
+        }
+    }
 
     #[test]
     fn assembly_xref_document_with_two_top_components_composes_the_instance_pose() {

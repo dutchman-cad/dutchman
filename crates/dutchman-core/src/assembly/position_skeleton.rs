@@ -6,8 +6,9 @@ use super::*;
 pub(super) struct Skeleton<'a> {
     pub assembly: Assembly,
     pub paths: BTreeMap<&'a str, Located>,
-    /// The design's joints with nested connector frames as the assembly reads them.
-    pub rows: Vec<Value>,
+    /// The active joints between occurrences that can't be written, so nothing says whether
+    /// they close.
+    pub unchecked: Vec<Value>,
     world_posed: BTreeSet<Vec<usize>>,
     unstored: BTreeSet<Vec<usize>>,
 }
@@ -82,7 +83,19 @@ impl<'a> Skeleton<'a> {
             &frame_paths,
             &frame_worlds,
             &inserted,
+            // Every occurrence has a path here, whether or not it is written later.
+            &Stated::default(),
         );
+        let unchecked = framed
+            .iter()
+            .filter(|row| {
+                row.get("suppressed").and_then(Value::as_bool) != Some(true)
+                    // A component the design doesn't have holds nothing.
+                    && row.get("frame_projection_error").and_then(Value::as_str) != Some(NOT_PLACED)
+                    && joint(row, &frame_paths, &frame_worlds, &inserted).is_err()
+            })
+            .cloned()
+            .collect();
         let ordered = joints_in_timeline_order(&framed, arena("features"));
         let (joints, _) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
         assembly.joints = joints;
@@ -108,7 +121,7 @@ impl<'a> Skeleton<'a> {
         Ok(Self {
             assembly,
             paths,
-            rows: framed,
+            unchecked,
             world_posed,
             unstored,
         })

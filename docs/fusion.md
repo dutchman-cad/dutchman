@@ -959,10 +959,10 @@ transform, and each component as a product definition.
   instead. A part inside a design inserted into a component, which Fusion names by its key
   alone, is found inside that component. A component empty in its source becomes an empty
   SolidCraft component, so the joints to it are kept. A joint is left out, and reported as
-  Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
-  another design, joins a component placed more than once when the file does not say which copy
-  (or joins such a component's origin), or grounds a part inside a component placed more than once (grounding it would
-  ground every copy).
+  Dropped (`joints`), when it is of another kind, joins a component to itself, to one in
+  another design or to one this design does not place, joins a component placed more than once
+  when the file does not say which copy (or joins such a component's origin), or grounds a part
+  inside a component placed more than once (grounding it would ground every copy).
 
 ### Upstream gaps
 
