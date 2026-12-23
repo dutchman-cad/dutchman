@@ -3057,12 +3057,25 @@ fn with_losses(ir: &CadIr, losses: &[cadmpeg_ir::report::loss::LossNote]) -> Cad
 }
 
 #[test]
-fn a_body_held_before_a_step_is_known_as_such() {
+fn a_step_leaves_a_body_alone_only_when_both_states_hold_the_same_records() {
     let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
-    let ir = history(|_, _| vec![state(1, 1, &geometry), state(2, 2, &geometry)]);
-    let index = super::StateIndex::new(&ir);
-    assert!(!index.held_already(&feature_id(1), CUBE));
-    assert!(index.held_already(&feature_id(2), CUBE));
+    let mut elsewhere = geometry.clone();
+    elsewhere["points"][0]["position"] = geometry["points"][1]["position"].clone();
+    let unchanged =
+        |ir: &CadIr, step: u32| super::StateIndex::new(ir).unchanged_by(&feature_id(step), CUBE);
+    let same = history(|_, _| vec![state(1, 1, &geometry), state(2, 2, &geometry)]);
+    assert!(unchanged(&same, 2));
+    // No state before the first step holds it.
+    assert!(!unchanged(&same, 1));
+    let other = history(|_, _| vec![state(1, 1, &elsewhere), state(2, 2, &geometry)]);
+    assert!(!unchanged(&other, 2));
+    let alone = history(|_, _| vec![state(2, 2, &geometry)]);
+    assert!(!unchanged(&alone, 2));
+    let given = loss_of(
+        "history.state-body-inherited",
+        format!("scope {SCOPE}: the states after its timeline items hold the current bodies {CUBE} as the current geometry does, also before the item that makes them."),
+    );
+    assert!(!unchanged(&with_losses(&same, &[given]), 2));
 }
 
 /// A body the source gave to every state shows nothing of any step.
@@ -3104,26 +3117,46 @@ fn a_body_given_to_every_state_is_no_evidence() {
     }
 }
 
-/// The states from an inferred one on can hold the change of a step that comes later, and a step
-/// whose state is not read may have changed the body itself.
+/// The states from one that fills a gap on can hold the change of a step that comes later.
 #[test]
-fn an_assumed_state_settles_no_body() {
+fn a_state_that_fills_a_gap_settles_no_body() {
     let ir = |at: u32| cut_after_a_sketch(|ir| vec![state(1, at, &cube_at(ir, 3.0))]);
     let sketch = feature_id(2);
     let held = |ir: &CadIr| matches!(settled(ir), super::SettledBody::Held(_));
-    let inferred = loss_of(
+    let filled = loss_of(
         "history.state-inferred",
-        format!("scope {SCOPE}: the states after features {sketch} are inferred: no timeline item joins the states of BREP.x after state 1."),
+        format!("scope {SCOPE}: the states after features {sketch} are inferred: no timeline item joins the states of Design/BREP.x after state 1."),
     );
+    assert!(held(&ir(2)));
+    assert!(!held(&with_losses(&ir(2), std::slice::from_ref(&filled))));
+    // The state before that step still counts.
+    assert!(held(&with_losses(&ir(1), &[filled])));
+    // What a step does is known from its kind, also when its own state is not read.
     let unread = loss_of(
         "history.state-unread",
         format!("scope {SCOPE}: the state after feature {sketch} is not stated: its scope tail is not read."),
     );
-    for loss in [inferred, unread] {
-        assert!(held(&ir(2)));
-        assert!(!held(&with_losses(&ir(2), std::slice::from_ref(&loss))));
-        // The state before that step still counts.
-        assert!(held(&with_losses(&ir(1), &[loss])));
+    assert!(held(&with_losses(&ir(2), &[unread])));
+    // These make every state unusable, as they do for the measures of the states.
+    for (code, text) in [
+        (
+            "history.record-framing-failed",
+            "a record is cut short.".to_owned(),
+        ),
+        (
+            "history.rollback-unread",
+            format!(
+                "timeline {}: its marker is not read.",
+                ir(2).design.scopes[0].roots[0].as_str()
+            ),
+        ),
+        (
+            "history.state-of-a-new-kind",
+            format!("scope {SCOPE}: some words."),
+        ),
+    ] {
+        let ir = with_losses(&ir(2), &[loss_of(code, text)]);
+        assert!(!held(&ir), "{code}");
     }
 }
 

@@ -45,73 +45,185 @@ pub(super) fn holds_none(definition: &Value) -> bool {
             .is_some_and(Vec::is_empty)
 }
 
-/// Maps a base feature whose operation is `definition`.
-pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
-    let bodies = definition.get("bodies").unwrap_or(&Value::Null);
-    let found = bodies.get("kind").and_then(Value::as_str);
-    if found != Some("resolved") {
-        // A body stored only earlier in the timeline has no body in the final model for the
-        // selection to resolve to; the source still keeps it as this feature's history body.
-        if let Some(nest) = produced(feature, ctx) {
-            return import_produced(feature, &nest, ctx);
-        }
-        if let Some(copy) = linked(feature, ctx) {
-            return copy.and_then(|(id, body)| import_linked(feature, id, body, ctx));
-        }
-        return Err(super::unsupported_selection("body", found));
-    }
-    let ids: Vec<&str> = bodies
-        .pointer("/value/bodies")
-        .and_then(Value::as_array)
-        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    if let Some(earlier) = earlier_holder(feature, &ids, ctx) {
-        return Err(format!(
-            "the earlier base feature \"{}\" already holds one of its bodies; importing that body \
-             again would double it, and leaving it out is not supported yet",
-            name(earlier).unwrap_or("?")
-        ));
-    }
-    if ids.len() > 1 {
-        let found = stored_bodies(feature, &ids, ctx);
-        let produced = found.iter().any(|body| matches!(body, Stored::Proven(_)));
-        // No state of any of them is missing evidence: the final bodies are imported, with
-        // the same checks as one body.
-        if found.iter().all(|body| matches!(body, Stored::Missing)) {
-            return place(feature, &ids, ctx);
-        }
-        let nests = found
-            .into_iter()
-            .map(|body| match body {
-                Stored::Settled(nest) if produced && doubtful(feature, &nest, ctx) => None,
-                Stored::Proven(nest) | Stored::Settled(nest) => Some(nest),
-                Stored::Missing | Stored::Conflicting => None,
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| format!("its {} bodies do not all have a unique stored state; importing part of a base feature is not supported yet", ids.len()))?;
-        let imported = import_history_bodies(feature, &nests, ctx);
-        return match imported {
-            Err(why) if !produced => place_instead(feature, &ids, &why, ctx),
-            imported => imported,
+/// Maps a base feature whose operation is `definition`. `None` when earlier steps already made
+/// every body it lists.
+pub(super) fn map_step(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+) -> Result<Option<Value>, String> {
+    let Some(ids) = resolved(definition) else {
+        return map_unresolved(feature, definition, ctx).map(Some);
+    };
+    let mut own = Vec::new();
+    for id in &ids {
+        let Some(name) = made_earlier(feature, id, ctx) else {
+            own.push(*id);
+            continue;
         };
-    }
-    if let [body] = ids.as_slice() {
-        match stored_bodies(feature, &ids, ctx).pop() {
-            Some(Stored::Proven(nest)) => {
-                return import_history_body(feature, body, &nest, false, ctx);
-            }
-            Some(Stored::Settled(nest)) => {
-                return import_history_body(feature, body, &nest, true, ctx)
-                    .or_else(|why| place_instead(feature, &ids, &why, ctx));
-            }
-            Some(Stored::Missing | Stored::Conflicting) | None => {}
+        let step = feature.get("id").and_then(Value::as_str);
+        if !step
+            .zip(ctx.states())
+            .is_some_and(|(step, states)| states.unchanged_by(step, id))
+        {
+            return Err(format!(
+                "an earlier step already made its body \"{name}\", and no stored state shows that \
+                 this base feature leaves it as it was; importing it again would double it, which \
+                 is not supported yet"
+            ));
         }
     }
-    place(feature, &ids, ctx)
+    let left = ids.len().saturating_sub(own.len());
+    let mapped = if own.is_empty() && left > 0 {
+        None
+    } else {
+        Some(map_bodies(feature, &own, ids.len() == 1, ctx)?)
+    };
+    if left > 0 {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            format!(
+                "{left} of the {} bodies it lists came from earlier steps and stay as they are, so \
+                 they were not imported again",
+                ids.len()
+            ),
+        );
+    }
+    Ok(mapped)
 }
 
-/// The active base feature before `feature` that holds one of the bodies `ids` too.
-fn earlier_holder<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Option<&'a Value> {
+/// The bodies a base feature lists, when the selection is resolved.
+fn resolved(definition: &Value) -> Option<Vec<&str>> {
+    let bodies = definition.get("bodies")?;
+    (bodies.get("kind").and_then(Value::as_str) == Some("resolved")).then(|| {
+        bodies
+            .pointer("/value/bodies")
+            .and_then(Value::as_array)
+            .map(|ids| ids.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// Maps a base feature whose bodies the final model does not keep.
+fn map_unresolved(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    // A body stored only earlier in the timeline has no body in the final model for the
+    // selection to resolve to; the source still keeps it as this feature's history body.
+    if let Some(nest) = produced(feature, ctx) {
+        return import_produced(feature, &nest, ctx);
+    }
+    if let Some(copy) = linked(feature, ctx) {
+        return copy.and_then(|(id, body)| import_linked(feature, id, body, ctx));
+    }
+    let found = definition.pointer("/bodies/kind").and_then(Value::as_str);
+    Err(super::unsupported_selection("body", found))
+}
+
+/// Maps the bodies `ids` a base feature made, each on its own evidence: one that a usable state
+/// shows as from that state, and any other as the design ends with it, when no later step changes
+/// it in a way that would apply twice. `alone` when the feature lists one body only.
+fn map_bodies(
+    feature: &Value,
+    ids: &[&str],
+    alone: bool,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    let mut stated = Vec::new();
+    let mut ending = Vec::new();
+    let mut nests = Vec::new();
+    // The states around the feature, or its own result, are not given up for the final shape.
+    let mut proven = false;
+    for (id, found) in ids.iter().zip(stored_bodies(feature, ids, alone, ctx)) {
+        match found {
+            Stored::Proven(nest) => {
+                proven = true;
+                stated.push(*id);
+                nests.push(nest);
+            }
+            Stored::Settled(nest) => {
+                stated.push(*id);
+                nests.push(nest);
+            }
+            Stored::Missing | Stored::Conflicting => ending.push(*id),
+        }
+    }
+    if nests.is_empty() {
+        return place(feature, ids, ctx);
+    }
+    let later = later_changes(feature, &ending, ctx);
+    if let Some(twice) = later.iter().find(|row| !reapplies_to(row, ctx)) {
+        return Err(changed_twice(twice));
+    }
+    // Such a step would rebuild one body and find its result in the other.
+    if let Some(both) = later.iter().find(|row| changes(row, feature, &stated, ctx)) {
+        return Err(format!(
+            "the later feature \"{}\" changes several of its bodies, and only some of them are \
+             stored as they were before it; that is not supported yet",
+            name(both).unwrap_or("?")
+        ));
+    }
+    let named = ctx.named_bodies.len();
+    let builds = ctx.builds;
+    let imported = match (nests.as_slice(), stated.as_slice()) {
+        ([nest], [body]) => import_history_body(feature, body, nest, !proven, ctx),
+        _ => import_history_bodies(feature, &nests, ctx),
+    };
+    let imported = match imported {
+        Err(why) if !proven => return place_instead(feature, ids, &why, ctx),
+        imported => imported?,
+    };
+    if ending.is_empty() {
+        return Ok(imported);
+    }
+    // Two Imports: later steps rebuild on the bodies of the first and leave those of the second.
+    let rest = place(feature, &ending, ctx).inspect_err(|_| {
+        ctx.named_bodies.truncate(named);
+        ctx.builds = builds;
+    });
+    let mut rest = rest?;
+    if let Some(fields) = rest.as_object_mut() {
+        let title = name(feature).unwrap_or("Base Feature");
+        fields.insert("name".to_owned(), json!(format!("{title} (other bodies)")));
+    }
+    ctx.extra.push(imported);
+    Ok(rest)
+}
+
+/// Maps a base feature as [`map_step`] does, taking every body it lists for its own.
+#[cfg(test)]
+fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    match resolved(definition) {
+        Some(ids) => map_bodies(feature, &ids, ids.len() == 1, ctx),
+        None => map_unresolved(feature, definition, ctx),
+    }
+}
+
+/// The name of the body `id` when a step before the base feature `feature` made it.
+fn made_earlier(feature: &Value, id: &str, ctx: &Context) -> Option<String> {
+    if let Some(earlier) = earlier_holder(feature, id, ctx) {
+        let known = ctx.named_bodies.iter().find(|(known, _)| known == id);
+        return Some(known.map_or_else(
+            || name(earlier).unwrap_or("?").to_owned(),
+            |(_, name)| name.clone(),
+        ));
+    }
+    // Where the source puts a body in states from before it was made, an earlier step can list
+    // it as its result by mistake.
+    let early = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .zip(ctx.states())
+        .is_some_and(|(step, states)| states.may_hold_early(step, id));
+    if early || ctx.removed_bodies.contains(id) {
+        return None;
+    }
+    let (_, name) = ctx.named_bodies.iter().find(|(known, _)| known == id)?;
+    Some(name.clone())
+}
+
+/// The active base feature before `feature` that lists the body `id` too.
+fn earlier_holder<'a>(feature: &Value, id: &str, ctx: &Context<'a>) -> Option<&'a Value> {
     let at = feature.get("ordinal").and_then(Value::as_u64)?;
     ctx.arena("features").iter().find(|row| {
         super::operation_kind(row) == Some("base_feature")
@@ -120,28 +232,18 @@ fn earlier_holder<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Optio
                 .get("ordinal")
                 .and_then(Value::as_u64)
                 .is_some_and(|other| other < at)
-            && super::operation(row)
-                .pointer("/bodies/value/bodies")
-                .and_then(Value::as_array)
-                .is_some_and(|held| {
-                    held.iter()
-                        .any(|held| held.as_str().is_some_and(|held| ids.contains(&held)))
-                })
+            && resolved(super::operation(row)).is_some_and(|held| held.contains(&id))
     })
 }
 
-/// Whether `nest`, beside bodies the base feature `feature` is proven to have made, may not be as
-/// the feature left it: the model held it before, or it already is as the design ends although a
-/// later step changes it in a way that would apply twice.
-fn doubtful(feature: &Value, nest: &StoredBody, ctx: &Context) -> bool {
-    let Some((id, states)) = feature.get("id").and_then(Value::as_str).zip(ctx.states()) else {
-        return true;
-    };
-    let changes = later_rows(feature, &[nest.id.as_str()], ctx, |row, ids| {
-        outputs_any(row, ids) || moves_any(row, ids)
-    });
-    states.held_already(id, &nest.id)
-        || (changes.iter().any(|row| !reapplies_to(row, ctx)) && states.is_final(nest))
+/// Why a body the source stores only as the design ends is refused when `row` changes it.
+fn changed_twice(row: &Value) -> String {
+    format!(
+        "its body is stored only as the design ends, and the later feature \"{}\" \
+         changes it; we need a unique stored body from the end of this base feature \
+         to replay it, which is not supported yet for this file",
+        name(row).unwrap_or("?")
+    )
 }
 
 /// [`place`], after the state a later step's input or the base feature's end stores could not
@@ -185,12 +287,7 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
         later.clear();
     }
     if let Some(twice) = later.iter().find(|row| !reapplies_to(row, ctx)) {
-        return Err(format!(
-            "its body is stored only as the design ends, and the later feature \"{}\" \
-             changes it; we need a unique stored body from the end of this base feature \
-             to replay it, which is not supported yet for this file",
-            name(twice).unwrap_or("?")
-        ));
+        return Err(changed_twice(twice));
     }
     let mapped = import(feature, ids, ctx)?;
     if !later.is_empty() {
@@ -563,7 +660,7 @@ fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<(StoredB
     if ids.len() != 1 {
         return None;
     }
-    match stored_bodies(feature, ids, ctx).pop() {
+    match stored_bodies(feature, ids, true, ctx).pop() {
         Some(Stored::Proven(nest)) => Some((nest, false)),
         Some(Stored::Settled(nest)) => Some((nest, true)),
         _ => None,
@@ -571,25 +668,22 @@ fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<(StoredB
 }
 
 /// Each body of `ids` as it stood when the base feature ended: the stored state after the
-/// feature, or the nearest one before a later feature may change the body.
-fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
+/// feature, or the nearest one before a later feature may change the body. `alone` when the
+/// feature lists one body only.
+fn stored_bodies(feature: &Value, ids: &[&str], alone: bool, ctx: &Context) -> Vec<Stored> {
     let id = feature.get("id").and_then(Value::as_str);
     let Some((id, states)) = id.zip(ctx.states()) else {
         return ids.iter().map(|_| Stored::Missing).collect();
     };
     // Producer evidence, including ambiguity, takes precedence over any other state.
-    let made = states.made_by(id);
+    let mut made = states.made_by(id);
+    made.retain(|nest| states.is_evidence(nest));
     // Bodies no state or later step sets apart from the final ones are the final ones.
-    if made.is_empty()
-        && later_rows(feature, ids, ctx, |row, ids| {
-            outputs_any(row, ids) || moves_any(row, ids)
-        })
-        .is_empty()
-    {
+    if made.is_empty() && later_changes(feature, ids, ctx).is_empty() {
         return ids.iter().map(|_| Stored::Missing).collect();
     }
-    let tool = states.made_by_tool(id);
-    let alone = ids.len() == 1;
+    let mut tool = states.made_by_tool(id);
+    tool.retain(|nest| states.is_evidence(nest));
     ids.iter()
         .map(|body| {
             // A state that belongs to another final body is no evidence for this one. Among
@@ -660,17 +754,6 @@ fn settled(feature: &Value, id: &str, body: &str, ctx: &Context) -> Stored {
         leaving.extend(step);
     }
     match states.settled_body(id, &leaving, changer, body) {
-        // A body that already stands where a later move leaves it would move twice.
-        SettledBody::Held(nest)
-            if !later_rows(feature, &[body], ctx, |row, ids| {
-                super::operation_kind(row) == Some("move_body")
-                    && (outputs_any(row, ids) || moves_any(row, ids))
-            })
-            .is_empty()
-                && states.is_final(&nest) =>
-        {
-            Stored::Missing
-        }
         SettledBody::Held(nest) => Stored::Settled(nest),
         SettledBody::Conflicting => Stored::Conflicting,
         SettledBody::Missing => Stored::Missing,
@@ -716,7 +799,8 @@ fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
     let states = ctx.states()?;
     // A later feature's sampled input can state the body as it stood too. The producer's own
     // captured result is the one complete body the source keeps for it.
-    unique(states.made_by_tool(id)).or_else(|| unique(states.made_by(id)))
+    let evidence = |nests: Vec<StoredBody>| unique(nests).filter(|nest| states.is_evidence(nest));
+    evidence(states.made_by_tool(id)).or_else(|| evidence(states.made_by(id)))
 }
 
 /// The body a part copy starts from in its linked file, by the copy's id, or why it is not
@@ -792,7 +876,7 @@ fn import_linked(
 /// Later features then rebuild on it as they did in the source, so none is re-applied, and
 /// the replay right after it is compared with the bodies the source stores at that point.
 /// The body keeps the name later features select it by. With `whole`, a state that would import
-/// open or without some faces is refused.
+/// open, or without some of its faces or lumps, is refused.
 fn import_history_body(
     feature: &Value,
     body: &str,
@@ -812,7 +896,18 @@ fn import_history_body(
     let mut losses = Report::default();
     let text = step::restate(&part, &mut losses)
         .map_err(|err| format!("base feature \"{name}\": {err}"))?;
-    if whole && (step::opened_or_left_out(&text, &losses) || super::faces::shape_count(&text) != 1)
+    // STEP writes one shape per lump.
+    let lumps = part
+        .ir
+        .geometry
+        .regions
+        .iter()
+        .filter(|region| region.body.as_str() == nest.id && !region.shells.is_empty())
+        .count();
+    if whole
+        && (step::opened_or_left_out(&text, &losses)
+            || lumps == 0
+            || super::faces::shape_count(&text) != lumps)
     {
         return Err("its stored body does not write as one whole body".to_owned());
     }
@@ -1460,20 +1555,55 @@ fn reapplies_to(row: &Value, ctx: &Context) -> bool {
     reapplies(row) || ctx.refused_kind(row) == Some("hole")
 }
 
-/// The active features after `feature` on the timeline that output one of the bodies `ids`,
-/// which they then change, in timeline order.
-fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'a Value> {
-    later_rows(feature, ids, ctx, outputs_any)
+/// Whether the move `row` may work on one of the bodies `ids` of `feature` under another name: the
+/// one it has in a stored state, or the step that made it.
+fn moves_unnamed(row: &Value, feature: &Value, ids: &[&str], ctx: &Context) -> bool {
+    if super::operation_kind(row) != Some("move_body") {
+        return false;
+    }
+    let selection = super::operation(row).get("bodies").unwrap_or(&Value::Null);
+    let selected = selection
+        .pointer("/value/bodies")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    match selection.get("kind").and_then(Value::as_str) {
+        Some("historical") => {
+            // A state that lists a body under its own id has no other id for it.
+            let listed = |id: &str| {
+                selection
+                    .pointer("/value/state")
+                    .and_then(Value::as_str)
+                    .and_then(|state| ctx.row("feature_input_topologies", state))
+                    .and_then(|state| state.get("bodies"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|held| held.iter().any(|held| held.as_str() == Some(id)))
+            };
+            selected
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|id| ctx.row("bodies", id).is_none())
+                && ids.iter().any(|id| !listed(id))
+        }
+        Some("generated") => feature.get("id").is_some_and(|step| {
+            selected
+                .iter()
+                .any(|body| body.get("feature") == Some(step))
+        }),
+        _ => false,
+    }
 }
 
-/// The active features after `feature` on the timeline that do more than read the bodies
-/// `ids` and of which `touches` holds, in timeline order.
-fn later_rows<'a>(
-    feature: &Value,
-    ids: &[&str],
-    ctx: &Context<'a>,
-    touches: fn(&Value, &[&str]) -> bool,
-) -> Vec<&'a Value> {
+/// Whether the step `row` changes one of the bodies `ids` of `feature`: it states it as its
+/// output, or moves it.
+fn changes(row: &Value, feature: &Value, ids: &[&str], ctx: &Context) -> bool {
+    !reads_only(row, ids)
+        && (outputs_any(row, ids) || moves_any(row, ids) || moves_unnamed(row, feature, ids, ctx))
+}
+
+/// The active features after `feature` on the timeline that change one of its bodies `ids`, in
+/// timeline order.
+fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'a Value> {
     let Some(ordinal) = feature.get("ordinal").and_then(Value::as_u64) else {
         return Vec::new();
     };
@@ -1492,8 +1622,7 @@ fn later_rows<'a>(
                 .and_then(Value::as_u64)
                 .is_some_and(|at| at > ordinal)
         })
-        .filter(|row| !reads_only(row, ids))
-        .filter(|row| touches(row, ids))
+        .filter(|row| changes(row, feature, ids, ctx))
         .collect();
     rows.sort_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
     rows
@@ -2212,6 +2341,79 @@ mod tests {
             (row("fillet", json!({})), false),
         ] {
             assert_eq!(leaves(&step, &["body#1"], &ctx), expected, "{step}");
+        }
+    }
+
+    #[test]
+    fn a_body_an_earlier_step_named_is_not_imported_again() {
+        let model = json!({"features": [
+            {"id": "e", "name": "Block", "ordinal": 0, "outputs": ["body#1"],
+                "definition": {"kind": "operation", "value": {
+                    "kind": "extrude", "value": {"op": "new_body"}}}},
+            base(1),
+        ]});
+        let definition = json!({"bodies": {"kind": "resolved", "value": {"bodies": ["body#1"]}}});
+        let mut ctx = Context::testing(&model);
+        assert_eq!(made_earlier(&base(1), "body#1", &ctx), None);
+        ctx.named_bodies
+            .push(("body#1".to_owned(), "Block".to_owned()));
+        assert_eq!(
+            made_earlier(&base(1), "body#1", &ctx),
+            Some("Block".to_owned())
+        );
+        let why = map_step(&base(1), &definition, &mut ctx, &mut Report::default()).unwrap_err();
+        assert!(why.contains("already made its body \"Block\""), "{why}");
+        // A step that removed it since makes room for it.
+        ctx.removed_bodies.insert("body#1".to_owned());
+        assert_eq!(made_earlier(&base(1), "body#1", &ctx), None);
+    }
+
+    #[test]
+    fn a_move_of_a_body_under_another_id_still_changes_it() {
+        let model = |kind: &str, value: Value, held: Value| {
+            json!({"features": [base(1), {"id": "m", "name": "Move", "ordinal": 2, "outputs": [],
+                "definition": {"kind": "operation", "value": {"kind": "move_body",
+                    "value": {"bodies": {"kind": kind, "value": value}}}}}],
+                "bodies": [{"id": "body#1"}, {"id": "body#2"}],
+                "feature_input_topologies": [{"id": "s", "input_of": "m", "bodies": held}]})
+        };
+        let state = |body: &str| json!({"state": "s", "bodies": [body]});
+        let own = base(1)["id"].clone();
+        for (model, changed) in [
+            (model("historical", state("s1"), json!(["s1"])), true),
+            // The state lists the body under its own id, so the other one is not it.
+            (
+                model("historical", state("s1"), json!(["s1", "body#1"])),
+                false,
+            ),
+            (
+                model("historical", state("body#2"), json!(["body#2"])),
+                false,
+            ),
+            (
+                model("resolved", json!({"bodies": ["body#1"]}), json!([])),
+                true,
+            ),
+            (
+                model(
+                    "generated",
+                    json!({"bodies": [{"feature": own, "local_id": "1"}]}),
+                    json!([]),
+                ),
+                true,
+            ),
+            (
+                model(
+                    "generated",
+                    json!({"bodies": [{"feature": "x", "local_id": "1"}]}),
+                    json!([]),
+                ),
+                false,
+            ),
+        ] {
+            let ctx = Context::testing(&model);
+            let found = later_changes(&base(1), &["body#1"], &ctx);
+            assert_eq!(!found.is_empty(), changed, "{model}");
         }
     }
 

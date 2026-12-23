@@ -1267,8 +1267,10 @@ impl<'a> StateIndex<'a> {
     pub fn stands_as_final(&self, feature: &str, ids: &[&str]) -> bool {
         if ids.is_empty()
             || self.omits_bodies(feature)
-            || self.assumed.inferred(feature)
-            || ids.iter().any(|id| self.assumed.inherits(id))
+            || !self.usable(feature)
+            || ids
+                .iter()
+                .any(|id| self.assumed.inherits(id) || self.assumed.filled(feature, id))
         {
             return false;
         }
@@ -1287,23 +1289,57 @@ impl<'a> StateIndex<'a> {
         })
     }
 
-    /// Whether the state right before `feature` holds `body` already, so that the feature did not
-    /// make it. `false` when no state says.
-    pub fn held_already(&self, feature: &str, body: &str) -> bool {
+    /// Whether the states of the scope of `feature` are evidence.
+    fn usable(&self, feature: &str) -> bool {
         self.outputs
             .places
             .get(feature)
-            .and_then(|place| self.held_before(place))
-            .is_some_and(|before| before.contains(body))
+            .is_some_and(|place| self.assumed.usable(place.scope.definition.as_str()))
     }
 
-    /// Whether `body` has in its state every record it reaches in the final geometry, and no
-    /// other.
-    pub fn is_final(&self, body: &StateBody) -> bool {
-        self.records(&body.evaluation)
-            .and_then(|then| body_records(&then)?.remove(&body.id))
-            .zip(body_records(&self.ir.geometry).and_then(|mut last| last.remove(&body.id)))
-            .is_some_and(|(then, last)| then == last)
+    /// Whether the state that holds `body` shows it as the steps up to there left it, as far as
+    /// the source read that state itself.
+    pub fn is_evidence(&self, body: &StateBody) -> bool {
+        self.evaluations
+            .ids
+            .get(body.evaluation.as_str())
+            .is_some_and(|evaluation| {
+                self.assumed.usable(evaluation.scope.as_str())
+                    && !matches!(&evaluation.of,
+                        Evaluated::State(Position::After(Member::Feature(step)))
+                            if self.assumed.filled(step.as_str(), &body.id))
+            })
+    }
+
+    /// Whether the states before `feature` can hold `body` although nothing had made it yet.
+    pub fn may_hold_early(&self, feature: &str, body: &str) -> bool {
+        self.assumed.inherits(body) || self.assumed.unborn(feature, body)
+    }
+
+    /// Whether the states right before and right after `feature` hold `body` with the same
+    /// records. `false` when no state says.
+    pub fn unchanged_by(&self, feature: &str, body: &str) -> bool {
+        let held = |state: Option<StateBodies>| {
+            let (evaluation, _, state) = state?;
+            let held = StateBody {
+                id: body.to_owned(),
+                name: None,
+                evaluation,
+                state_of: None,
+            };
+            if !self.is_evidence(&held) || state.faces(body).is_empty() {
+                return None;
+            }
+            body_records(state.state.records())?.remove(body)
+        };
+        self.outputs
+            .places
+            .get(feature)
+            .filter(|place| !self.may_hold_early(feature, body) && !self.omits_around(place))
+            .and_then(|place| {
+                held(self.bodies_before(place)).zip(held(bodies(self, place.scope, &place.after)))
+            })
+            .is_some_and(|(before, after)| before == after)
     }
 
     /// The records of the state right after `feature`. `None` when no state says.
@@ -1374,9 +1410,8 @@ impl<'a> StateIndex<'a> {
     /// `body` as it stood right after `feature`: from the feature's own captured result, or else
     /// from the nearest state stored after it. `leaving` names the later steps, in order, that
     /// leave the body as it is, and `changer` the first one after them that may change it, whose
-    /// input state still counts. A step whose own state the source could not read counts as one
-    /// that may change it. A state of another scope says nothing, and neither does any state of a
-    /// body the source gave to all of them as the design ends with it.
+    /// input state still counts. A state of another scope says nothing, and neither does any state
+    /// of a body the source gave to all of them as the design ends with it.
     pub fn settled_body(
         &self,
         feature: &str,
@@ -1387,14 +1422,9 @@ impl<'a> StateIndex<'a> {
         let Some(place) = self.outputs.places.get(feature) else {
             return SettledBody::Missing;
         };
-        if self.assumed.inherits(body) {
+        if self.assumed.inherits(body) || !self.usable(feature) {
             return SettledBody::Missing;
         }
-        let known = leaving
-            .iter()
-            .take_while(|id| !self.assumed.unread(id))
-            .count();
-        let changer = leaving.get(known).copied().or(changer);
         let tools = self
             .evaluations
             .tools
@@ -1423,7 +1453,6 @@ impl<'a> StateIndex<'a> {
         };
         let between = leaving
             .iter()
-            .take(known)
             .filter_map(|id| same_scope(id))
             .flat_map(|other| [&other.before, &other.after]);
         let last = changer.and_then(same_scope).map(|other| &other.before);
@@ -1439,9 +1468,9 @@ impl<'a> StateIndex<'a> {
                 continue;
             }
             read = Some(position);
-            // From an inferred state on, the states can hold a change whose step is not known.
+            // From here on, the states can hold a change of this body whose step is not known.
             // That step may come later, and would then apply twice.
-            if matches!(position, Position::After(Member::Feature(id)) if self.assumed.inferred(id.as_str()))
+            if matches!(position, Position::After(Member::Feature(id)) if self.assumed.filled(id.as_str(), body))
             {
                 return SettledBody::Missing;
             }
