@@ -84,7 +84,7 @@ fn incomplete_second_joint_discards_the_complete_prefix_and_keeps_the_reason() {
     assert_eq!(result.source, Source::Declined);
     assert!(result.rows.is_empty(), "{:?}", result.rows);
     assert!(
-        matches!(result.fallback,Some(Fallback::Incomplete(reason)) if reason.contains("which parts it connects"))
+        matches!(result.fallback,Some(Fallback::Incomplete(reason)) if reason.contains("where it connects its parts"))
     );
 }
 #[test]

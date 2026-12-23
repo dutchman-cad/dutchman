@@ -10083,7 +10083,7 @@ mod tests {
                 connector_at(1, &[], facing(at([10.0, 0.0, 0.0], 0.0)))
             )]),
         );
-        let mut wire = crate::ir_wire::to_value(&plain.ir).unwrap();
+        let mut wire = serde_json::to_value(&plain.ir).unwrap();
         let named = by_way_of("f3d:model:component#frame", &mut wire["design"]["features"]);
         assert_eq!(named, 2);
         let in_context = Model {
