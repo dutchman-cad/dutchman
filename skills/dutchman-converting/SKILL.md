@@ -851,13 +851,21 @@ component members stay available, marked hidden (SolidCraft 0.42 and newer open 
 older releases show mixed shown/hidden parts whole), with an Info
 note. See the Fusion format documentation.
 
+FreeCAD variable set properties become editable parameters with their units and comments, and
+drive every sketch and feature that uses them; two sets with a property of the same name give
+`Set_Property` names. The report names each property left out, such as a yes or no value. If it
+says variable sets, spreadsheets, and expressions were left out, put each body in its own
+App::Part and convert again. See
+[Variable sets](https://github.com/dutchman-cad/dutchman/blob/main/docs/freecad.md#variable-sets-and-added-properties).
+
 FreeCAD numeric spreadsheet cells and supported formulas can remain editable parameters.
 Qualified object properties bind through decoded parameter identities; renaming preserves
 links. Text cells are omitted silently, and unused numeric cells get `Info` notes.
 A value-only expression loss gives a specific cause: unsupported function or conditional,
 unresolved or ambiguous reference, cycle, or unsupported syntax. A verified initial shape
-does not certify edit behavior. The current decoder omits named sketch constraint bindings
-such as `.Constraints.width`; their dimensions stay at their evaluated values. Object-label
+does not certify edit behavior. Sketch dimensions, extrude lengths, hole sizes, pattern counts
+and spacings, and revolve angles keep the expression that sets them; a
+`freecad/expression-binding` loss lists the properties that keep only a number. Object-label
 references require decoded label identities. Check geometry after editing parameters; see
 [FreeCAD expressions](https://github.com/dutchman-cad/dutchman/blob/main/docs/freecad.md#spreadsheet-parameters-and-expressions).
 

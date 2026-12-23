@@ -31,6 +31,9 @@ pub mod estimate;
 mod export_folder;
 mod format;
 mod freecad_losses;
+#[doc(hidden)]
+pub use freecad_losses::has_expressions as freecad_has_expressions;
+mod freecad_variables;
 mod fusion_archive;
 mod hidden;
 mod input_edges;

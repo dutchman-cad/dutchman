@@ -1067,7 +1067,9 @@ fn decode_native(
         ));
     }
 
+    let mut linked = std::collections::BTreeSet::new();
     if format == Format::FreeCadDocument {
+        linked = crate::freecad_variables::link(&mut ir, report);
         crate::freecad_losses::record(&ir, report);
     }
 
@@ -1137,8 +1139,9 @@ fn decode_native(
     }
     let retained = hide_solid_edge_construction(format, &mut ir, &decode_report.losses, report);
     report.extend_from_cadmpeg(decode_report.losses.iter().filter(|note| {
-        note.code.to_string().rsplit('/').next() != Some("body.construction")
-            || !retained.contains(&note.message)
+        let code = note.code.to_string();
+        (code.rsplit('/').next() != Some("body.construction") || !retained.contains(&note.message))
+            && !crate::freecad_variables::answered(&linked, &code, &note.message)
     }));
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);

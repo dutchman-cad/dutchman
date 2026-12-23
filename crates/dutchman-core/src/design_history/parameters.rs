@@ -31,7 +31,23 @@ pub struct Parameter {
     pub retain_without_sketches: bool,
     /// A length or angle written as a number with no unit, where the source states no value.
     pub unit_missing: bool,
+    /// A spreadsheet cell of a quantity that is not a length, an angle, or a plain value (an
+    /// area, a mass). It keeps its name and expression, and no value.
+    pub unsupported_quantity: bool,
+    /// The value of a cell that states none, as the parameters of the same quantity that take
+    /// it unchanged (`=Sizes.Width`) resolved it.
+    pub taken_value: Option<TakenValue>,
+    /// The source's comment on the parameter.
+    pub comment: Option<String>,
     pub entry: ParameterEntry,
+}
+
+/// A value in millimeters, radians, or no unit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TakenValue {
+    Length(f64),
+    Angle(f64),
+    Real(f64),
 }
 
 pub(crate) fn read(view: &ReadView, definition: &str) -> ScopeRead<Parameter, String> {
@@ -198,6 +214,11 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             },
         );
     }
+    let taken = if cells.is_empty() {
+        Taken::default()
+    } else {
+        Taken::new(rows)
+    };
     let mut out = Vec::new();
     for (_, _, _, row, owner) in ordered {
         let feature = match owner {
@@ -229,7 +250,13 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         if name.len() > MAX_TEXT {
             return Err("a parameter name is too long".into());
         }
-        let (value, unit) = amount(row)?;
+        // One cell of an area or a mass does not make the other parameters unreadable.
+        let unsupported_quantity = cell.is_some() && !supported_quantity(row);
+        let (value, unit) = if unsupported_quantity {
+            (None, None)
+        } else {
+            amount(row)?
+        };
         let definition = row
             .get("definition")
             .ok_or("a parameter has no definition")?;
@@ -260,8 +287,15 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         };
         let unit_missing =
             value.is_none() && dimensioned(row) && states_only_numbers(definition, &expression);
+        let taken_value = match text(row, "id") {
+            Some(id) if cell.is_some() && value.is_none() => taken.of(id, row),
+            _ => None,
+        };
         out.push(Parameter {
             unit_missing,
+            unsupported_quantity,
+            taken_value,
+            comment: text(row, "comment").map(str::to_owned),
             id: text(row, "id").ok_or("a parameter has no id")?.into(),
             owner: owner.map(|(_, id)| id.to_owned()),
             cell: cell.map(str::to_owned),
@@ -307,15 +341,90 @@ pub(super) fn stated_value(row: &Value) -> Option<&Value> {
     })
 }
 
+/// Whether the parameter is of a quantity that converts: a length, an angle, a plain number, or
+/// a value that is not a quantity.
+fn supported_quantity(row: &Value) -> bool {
+    match declared_kind(row) {
+        Some(ValueKind::Quantity(quantity)) => {
+            quantity == Quantity::LENGTH
+                || quantity == Quantity::ANGLE
+                || quantity == Quantity::REAL
+        }
+        Some(ValueKind::Integer | ValueKind::Boolean | ValueKind::Text) => true,
+        _ => false,
+    }
+}
+
+fn declared_kind(row: &Value) -> Option<ValueKind> {
+    serde_json::from_value(row.get("kind")?.clone()).ok()
+}
+
+/// The values parameters took unchanged from another one, by the id they took it from: `None`
+/// when they disagree.
+#[derive(Default)]
+struct Taken(BTreeMap<String, Option<TakenValue>>);
+
+impl Taken {
+    fn new(rows: &[Value]) -> Self {
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let Some((from, value)) = taken(row) else {
+                continue;
+            };
+            out.entry(from)
+                .and_modify(|held: &mut Option<TakenValue>| {
+                    if *held != Some(value) {
+                        *held = None;
+                    }
+                })
+                .or_insert(Some(value));
+        }
+        Self(out)
+    }
+
+    /// The value taken from `id`, when `row` states the same quantity.
+    fn of(&self, id: &str, row: &Value) -> Option<TakenValue> {
+        let value = self.0.get(id).copied().flatten()?;
+        let quantity = match value {
+            TakenValue::Length(_) => Quantity::LENGTH,
+            TakenValue::Angle(_) => Quantity::ANGLE,
+            TakenValue::Real(_) => Quantity::REAL,
+        };
+        matches!(declared_kind(row), Some(ValueKind::Quantity(own)) if own == quantity)
+            .then_some(value)
+    }
+}
+
+/// The parameter whose value `row` takes unchanged, and the value it resolved to.
+fn taken(row: &Value) -> Option<(String, TakenValue)> {
+    let definition = row
+        .get("definition")
+        .filter(|definition| kind(definition) == Some("expression"))?;
+    let (pieces, unplaced) = pieces(payload(definition)).ok()?;
+    let mut stated = pieces
+        .into_iter()
+        .filter(|piece| !matches!(piece, Piece::Text(text) if text.trim().is_empty()));
+    let (Some(Piece::Parameter(id)), None, true) =
+        (stated.next(), stated.next(), unplaced.is_empty())
+    else {
+        return None;
+    };
+    let number = payload(stated_value(row)?)
+        .as_f64()
+        .filter(|number| number.is_finite())?;
+    let value = match declared_kind(row)? {
+        ValueKind::Quantity(quantity) if quantity == Quantity::LENGTH => TakenValue::Length(number),
+        ValueKind::Quantity(quantity) if quantity == Quantity::ANGLE => TakenValue::Angle(number),
+        ValueKind::Quantity(quantity) if quantity == Quantity::REAL => TakenValue::Real(number),
+        _ => return None,
+    };
+    Some((id, value))
+}
+
 /// Whether the parameter is a length or an angle.
 fn dimensioned(row: &Value) -> bool {
-    row.get("kind")
-        .cloned()
-        .and_then(|declared| serde_json::from_value::<ValueKind>(declared).ok())
-        .is_some_and(|declared| {
-            matches!(declared, ValueKind::Quantity(quantity)
-                if quantity == Quantity::LENGTH || quantity == Quantity::ANGLE)
-        })
+    matches!(declared_kind(row), Some(ValueKind::Quantity(quantity))
+        if quantity == Quantity::LENGTH || quantity == Quantity::ANGLE)
 }
 
 /// Whether `expression` is source text that names neither a unit nor a parameter. The source
@@ -645,7 +754,7 @@ pub(super) fn unqualified(id: &str) -> std::borrow::Cow<'_, str> {
 
 /// The parameter row `id` names, in whichever scope of the design holds it: the row of that
 /// exact id, else the one row that differs from it only by a member-document qualifier.
-fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
+pub(super) fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
     let all = || super::json::rows(design, "parameters");
     let mut exact = all().filter(|row| text(row, "id") == Some(id));
     if let Some(row) = exact.next() {

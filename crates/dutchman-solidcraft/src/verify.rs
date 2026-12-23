@@ -801,6 +801,10 @@ pub enum VersionGate {
     /// Sketch geometry projected from an edge or a corner of the model, which follows it.
     /// 0.60.0 is the oldest release checked, and the oldest of the support window.
     SketchProjection,
+    /// Hole, pattern, and revolve sizes written as the parameters that drive them. New work, so
+    /// it starts at the default target, inside the support window; older targets keep the
+    /// numbers.
+    DrivenSizes,
 }
 
 impl VersionGate {
@@ -840,6 +844,7 @@ impl VersionGate {
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
             Self::HollowCoil => SolidCraftVersion::V0_60_0,
             Self::SketchProjection => SolidCraftVersion::V0_60_0,
+            Self::DrivenSizes => SolidCraftVersion::V0_60_0,
         }
     }
 

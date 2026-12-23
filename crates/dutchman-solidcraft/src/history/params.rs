@@ -2,11 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::source_params::{DesignParameter, ParameterValue, UNIT_MISSING};
+use crate::source_params::{
+    DesignParameter, ParameterValue, COMMENT, UNIT_MISSING, UNSUPPORTED_QUANTITY,
+};
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
 mod expression;
+mod freecad;
 use expression::validate;
 
 /// Units SolidCraft's expressions accept.
@@ -36,6 +39,16 @@ pub(crate) fn map(
     report: &mut Report,
 ) -> (Vec<Value>, BTreeMap<String, String>) {
     let parameters = crate::source_params::of(model);
+    if parameters.is_empty() && freecad_links(model) {
+        report.push(
+            Severity::Dropped,
+            "variables and expressions",
+            "variable sets, spreadsheets, and expressions were left out, so sizes keep their \
+             saved values; this document's parameters cannot be read in one order, which is not \
+             supported yet. Several bodies outside an App::Part may be the cause: put each body \
+             in its own App::Part in FreeCAD, then convert again",
+        );
+    }
     let owners: BTreeMap<&str, &str> = parameters
         .iter()
         .filter_map(|p| Some((p.owner.as_ref()?.as_str(), p.owner_name.as_deref()?)))
@@ -52,17 +65,27 @@ pub(crate) fn map(
             || !matches!(
                 p.value,
                 Some(ParameterValue::String(_)) | Some(ParameterValue::Boolean(_))
-            ) && (p
-                .expression
-                .trim_start()
-                .strip_prefix('=')
-                .is_some_and(|expr| !expr.trim_start().starts_with(['\'', '"']))
+            ) && (freecad::formula(p)
+                || p.expression
+                    .trim_start()
+                    .strip_prefix('=')
+                    .is_some_and(|expr| !expr.trim_start().starts_with(['\'', '"']))
                 || p.value.as_ref().and_then(literal).is_some())
     });
 
     let mut names = BTreeSet::new();
-    let mut renamed = Vec::with_capacity(ordered.len());
-    for parameter in &ordered {
+    let mut renamed = vec![String::new(); ordered.len()];
+    // A FreeCAD alias is a name a person gave, and every pad has a `Length`: the aliases take
+    // their names first.
+    let mut naming: Vec<(usize, &DesignParameter)> = ordered.iter().copied().enumerate().collect();
+    naming.sort_by_key(|(_, p)| {
+        !(freecad::is(p)
+            && !p.name.trim().is_empty()
+            && cells
+                .get(p.id.as_str())
+                .is_some_and(|address| address != &p.name))
+    });
+    for (index, parameter) in naming {
         let source = cells
             .get(parameter.id.as_str())
             .filter(|address| *address == &parameter.name || parameter.name.trim().is_empty())
@@ -91,14 +114,26 @@ pub(crate) fn map(
             );
         }
         names.insert(name.clone());
-        renamed.push(name);
+        if let Some(slot) = renamed.get_mut(index) {
+            *slot = name;
+        }
     }
     let bindings = Bindings::new(&ordered, &renamed, &owners, &cells);
     let mut expressions: Vec<Result<String, String>> = ordered
         .iter()
         .map(|parameter| {
+            if parameter.properties.contains_key(UNSUPPORTED_QUANTITY) {
+                return Err(
+                    "SolidCraft parameters are lengths, angles, and plain numbers".to_owned(),
+                );
+            }
             if parameter.properties.contains_key(UNIT_MISSING) {
                 return Err("it states neither a unit nor a value".to_owned());
+            }
+            if matches!(parameter.value, Some(ParameterValue::Boolean(_)))
+                && !cells.contains_key(parameter.id.as_str())
+            {
+                return Err("a SolidCraft parameter cannot hold a yes or no value".to_owned());
             }
             bindings.bind(parameter)
         })
@@ -114,6 +149,7 @@ pub(crate) fn map(
         reference_words(value, &mut feature_names);
     }
     let units = settle(&ordered, &renamed, &references, &mut expressions);
+    let unchecked = freecad::check(&ordered, &renamed, &references, &units, &mut expressions);
     let mut out = Vec::with_capacity(ordered.len());
     let mut written = BTreeMap::new();
     for ((parameter, name), expression) in ordered.iter().zip(&renamed).zip(expressions) {
@@ -170,15 +206,18 @@ pub(crate) fn map(
         let source_expr = Value::String(parameter.expression.clone());
         let outside_range =
             crate::container::validate_numbers(&source_expr, "parameter", "expr").is_err();
-        let referenced = ordered.iter().zip(&references).any(|(other, refs)| {
-            other.id != parameter.id
-                && (refs.contains(parameter.id.as_str())
-                    || other.dependencies.iter().any(|id| id == &parameter.id))
-        }) || feature_data.is_none()
-            || feature_names.contains(parameter.name.as_str())
-            || feature_names.contains(name.as_str())
-            || feature_names.contains(parameter.id.as_str());
-        if outside_range && !referenced {
+        // Read only when the answer matters: it looks at every parameter.
+        let referenced = || {
+            ordered.iter().zip(&references).any(|(other, refs)| {
+                other.id != parameter.id
+                    && (refs.contains(parameter.id.as_str())
+                        || other.dependencies.iter().any(|id| id == &parameter.id))
+            }) || feature_data.is_none()
+                || feature_names.contains(parameter.name.as_str())
+                || feature_names.contains(name.as_str())
+                || feature_names.contains(parameter.id.as_str())
+        };
+        if outside_range && !referenced() {
             report.push(
                 Severity::Dropped,
                 format!("parameter {name}"),
@@ -186,14 +225,73 @@ pub(crate) fn map(
             );
             continue;
         }
+        if unchecked.contains(name) {
+            report.push(
+                Severity::Info,
+                format!("parameter {name}"),
+                format!(
+                    "expression `{}` was written without a check: the file states no value for it",
+                    parameter.expression
+                ),
+            );
+        }
         written.insert(parameter.id.as_str().to_owned(), name.clone());
-        out.push(json!({"name": name, "expr": expr,
+        let mut row = json!({"name": name, "expr": expr,
             "unit": unit,
             "model": parameter.owner.is_some() && !cells.contains_key(parameter.id.as_str())
                 || inventor_model_parameter(parameter),
-        }));
+        });
+        if let (Some(comment), Some(fields)) =
+            (parameter.properties.get(COMMENT), row.as_object_mut())
+        {
+            fields.insert("comment".to_owned(), json!(comment));
+        }
+        out.push(row);
     }
     (out, written)
+}
+
+/// How the identities of a FreeCAD document start.
+const FREECAD: &str = "fcstd:";
+
+/// Whether `model` is from a FreeCAD document with variables, which every body of the document
+/// reads by name: spreadsheets, and the properties of a variable set or added to an object.
+/// cadmpeg gives every other FreeCAD parameter an owner.
+fn freecad_variables(model: &dutchman_core::Model) -> bool {
+    let design = &model.ir.design;
+    !design.spreadsheets.is_empty()
+        || design.parameters.iter().any(|parameter| {
+            parameter.owner.is_none() && parameter.id.as_str().starts_with(FREECAD)
+        })
+}
+
+/// The parameters the parts of an assembly made from `model`'s document share, as the source
+/// identity of each written name (`written` is what [`map`] wrote). A FreeCAD document states
+/// each parameter once, and any of its bodies can read it, so changing one has to change every
+/// body; any other source keeps a copy for each part. An identity includes the file's name: two
+/// linked files can each have a set or a spreadsheet with the same name.
+pub(crate) fn shared(
+    model: &dutchman_core::Model,
+    written: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let Some(file) = model.source_file.as_deref() else {
+        return BTreeMap::new();
+    };
+    written
+        .iter()
+        .filter(|(id, _)| id.starts_with(FREECAD))
+        .map(|(id, name)| (name.clone(), format!("{file}\n{id}")))
+        .collect()
+}
+
+/// Whether a FreeCAD document links sizes: it has variables or expressions, and states parameters for them to set.
+fn freecad_links(model: &dutchman_core::Model) -> bool {
+    let design = &model.ir.design;
+    design
+        .parameters
+        .iter()
+        .any(|parameter| parameter.id.as_str().starts_with(FREECAD))
+        && (freecad_variables(model) || dutchman_core::freecad_has_expressions(&model.ir))
 }
 
 /// Collect whole names rather than substrings (for example, `width2` is not `width`).
@@ -316,6 +414,7 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
                 let half = halves.entry(source.to_owned()).or_insert_with(|| {
                     let name = usable_name(&format!("{source}_half"), &names);
                     names.insert(name.clone());
+                    share(&mut history.shared, source, &name, "half");
                     history.params.push(json!({
                         "name": name,
                         "expr": format!("({source}) / 2"),
@@ -344,6 +443,7 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
             let magnitude = magnitudes.entry(source.to_owned()).or_insert_with(|| {
                 let name = usable_name(&format!("{source}_magnitude"), &names);
                 names.insert(name.clone());
+                share(&mut history.shared, source, &name, "magnitude");
                 history.params.push(json!({
                     "name": name,
                     "expr": format!("-({source})"),
@@ -356,6 +456,15 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
                 fields.insert("param".to_owned(), json!(magnitude));
             }
         }
+    }
+}
+
+/// Gives `helper`, a parameter made from `source`, an identity when `source` has one, so that
+/// the parts that share `source` write it once.
+fn share(shared: &mut BTreeMap<String, String>, source: &str, helper: &str, role: &str) {
+    if let Some(identity) = shared.get(source) {
+        let identity = format!("{identity}\n{role}");
+        shared.insert(helper.to_owned(), identity);
     }
 }
 
@@ -623,6 +732,13 @@ impl<'a> Bindings<'a> {
         if expression.len() > MAX_EXPRESSION_BYTES {
             return Err("expression exceeds 65536 bytes".to_owned());
         }
+        let translated;
+        let expression = if freecad::is(p) {
+            translated = freecad::translate(expression)?;
+            translated.as_str()
+        } else {
+            expression
+        };
         let append = |out: &mut String, text: &str| -> Result<(), String> {
             if text.len() > MAX_EXPRESSION_BYTES.saturating_sub(out.len()) {
                 return Err("rewritten expression exceeds 65536 bytes".to_owned());
@@ -669,7 +785,12 @@ impl<'a> Bindings<'a> {
             {
                 append(&mut out, word)?;
             } else {
-                append(&mut out, self.resolve(p, word)?.1)?;
+                match self.resolve(p, word) {
+                    Ok((_, name)) => append(&mut out, name)?,
+                    // FreeCAD's constant, which SolidCraft has no name for.
+                    Err(_) if word == "e" && freecad::is(p) => append(&mut out, "exp(1)")?,
+                    Err(why) => return Err(why),
+                }
             }
             end = stop;
         }
@@ -1511,6 +1632,217 @@ mod map_tests {
 
     fn cell(key: u32, name: &str, expression: &str, amount: Amount) -> Value {
         design_parameter(key, Some(name), expression, amount, Some(1))
+    }
+
+    /// `rows` as the FreeCAD reader states them: by its ids, with no declared unit.
+    fn freecad_sheets(rows: Vec<Value>) -> dutchman_core::Model {
+        let mut wire = dutchman_core::ir_wire::to_value(&sheets(rows).ir).unwrap();
+        for parameter in wire["design"]["parameters"].as_array_mut().unwrap() {
+            // The reader declares no display unit.
+            parameter.as_object_mut().unwrap().remove("unit");
+        }
+        let text = wire
+            .to_string()
+            .replace("test:design:parameter#", "fcstd:design:parameter#");
+        dutchman_core::Model {
+            ir: dutchman_core::ir_wire::from_str(&text).unwrap(),
+            ..cube()
+        }
+    }
+
+    /// The rows of `rows` as `(name, expression)`, and what the report says of `parameter`.
+    fn mapped(rows: Vec<Value>) -> (Vec<(String, String)>, Report) {
+        let mut report = Report::default();
+        let (params, _) = map(&freecad_sheets(rows), &mut report);
+        let text = |row: &Value, key: &str| row[key].as_str().unwrap().to_owned();
+        (
+            params
+                .iter()
+                .map(|row| (text(row, "name"), text(row, "expr")))
+                .collect(),
+            report,
+        )
+    }
+
+    fn row(name: &str, expression: &str) -> (String, String) {
+        (name.to_owned(), expression.to_owned())
+    }
+
+    fn note(report: &Report, parameter: &str) -> String {
+        report
+            .losses()
+            .iter()
+            .filter(|loss| loss.subject == format!("parameter {parameter}"))
+            .map(|loss| loss.detail.clone())
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    #[test]
+    fn a_freecad_alias_keeps_its_name_over_a_feature_size() {
+        // A parameter listed before the sheet's has the same name.
+        let (rows, _) = mapped(vec![
+            design_parameter(
+                1,
+                Some("Length"),
+                "Sheet.Length",
+                Amount::Length(20.0),
+                None,
+            ),
+            cell(2, "Length", "20 mm", Amount::Length(20.0)),
+        ]);
+        assert!(rows.contains(&row("Length", "20 mm")), "{rows:?}");
+        assert!(rows.contains(&row("Length_2", "Length")), "{rows:?}");
+    }
+
+    /// FreeCAD rounds what it puts in a whole-number property, halves away from zero.
+    #[test]
+    fn a_freecad_whole_number_is_rounded_as_freecad_rounds_it() {
+        let count = |key: u32, name: &str, expression: &str, value: i64| {
+            let mut row = design_parameter(key, Some(name), expression, Amount::None, Some(2));
+            row["kind"] = json!({"kind": "integer"});
+            row["value"] = json!({"kind": "integer", "value": value});
+            row.as_object_mut().unwrap().remove("unit");
+            row
+        };
+        let (rows, report) = mapped(vec![
+            cell(1, "n", "60", Amount::Real(60.0)),
+            count(2, "Few", "Sheet.n / 24", 3),
+            count(3, "Many", "Sheet.n / 20", 3),
+            count(4, "All", "Sheet.n", 60),
+        ]);
+        assert!(rows.contains(&row("Few", "round(n / 24)")), "{rows:?}");
+        // Whole as saved, and not after every edit of `n`.
+        assert!(rows.contains(&row("Many", "round(n / 20)")), "{rows:?}");
+        // A cell is no whole number: 60 now, and maybe 3.5 after an edit.
+        assert!(rows.contains(&row("All", "round(n)")), "{rows:?}");
+        assert_eq!(note(&report, "Few"), "");
+    }
+
+    #[test]
+    fn a_freecad_name_of_a_whole_number_is_not_rounded_again() {
+        let count = |key: u32, name: &str, expression: &str, owner: u32| {
+            let mut row = design_parameter(key, Some(name), expression, Amount::None, Some(owner));
+            row["kind"] = json!({"kind": "integer"});
+            row["value"] = json!({"kind": "integer", "value": 3});
+            row.as_object_mut().unwrap().remove("unit");
+            row
+        };
+        let (rows, _) = mapped(vec![
+            count(1, "First", "3", 1),
+            count(2, "Second", "Sheet.First", 2),
+        ]);
+        assert!(rows.contains(&row("Second", "First")), "{rows:?}");
+    }
+
+    /// FreeCAD puts `Sheet.Width / 7`, a length, into a whole-number or a plain property.
+    /// SolidCraft refuses the feature that reads a length as its count.
+    #[test]
+    fn a_freecad_plain_number_set_from_a_length_keeps_its_number() {
+        let mut count =
+            design_parameter(2, Some("Count"), "Sheet.Width / 7", Amount::None, Some(2));
+        count["kind"] = json!({"kind": "integer"});
+        count["value"] = json!({"kind": "integer", "value": 9});
+        count.as_object_mut().unwrap().remove("unit");
+        let (rows, report) = mapped(vec![
+            cell(1, "Width", "60 mm", Amount::Length(60.0)),
+            count,
+            design_parameter(
+                3,
+                Some("Ratio"),
+                "Sheet.Width / 2",
+                Amount::Real(30.0),
+                Some(2),
+            ),
+        ]);
+        for (name, value) in [("Count", "9"), ("Ratio", "30")] {
+            assert!(rows.contains(&row(name, value)), "{rows:?}");
+            let note = note(&report, name);
+            assert!(note.contains("another unit"), "{name}: {note}");
+        }
+    }
+
+    #[test]
+    fn a_freecad_formula_cell_without_a_value_stays_a_formula() {
+        let (rows, report) = mapped(vec![
+            cell(1, "Width", "60 mm", Amount::Length(60.0)),
+            cell(2, "Ratio", "Width / 40 mm", Amount::None),
+            design_parameter(
+                3,
+                Some("Height"),
+                "Sheet.Width / Sheet.Ratio",
+                Amount::Length(40.0),
+                Some(2),
+            ),
+        ]);
+        assert_eq!(
+            rows,
+            [
+                row("Width", "60 mm"),
+                row("Ratio", "Width / 40 mm"),
+                row("Height", "Width / Ratio"),
+            ],
+            "{report:?}"
+        );
+        assert!(
+            note(&report, "Ratio").contains("without a check"),
+            "{report:?}"
+        );
+        assert_eq!(note(&report, "Width"), "");
+    }
+
+    #[test]
+    fn a_freecad_formula_solidcraft_reads_as_another_value_keeps_the_number() {
+        let sized = |expression: &str, value: f64| {
+            let (rows, report) = mapped(vec![
+                cell(1, "Width", "60 mm", Amount::Length(60.0)),
+                design_parameter(
+                    2,
+                    Some("Height"),
+                    expression,
+                    Amount::Length(value),
+                    Some(2),
+                ),
+            ]);
+            let height = rows.into_iter().find(|(name, _)| name == "Height");
+            (height.unwrap().1, note(&report, "Height"))
+        };
+        assert_eq!(sized("Sheet.Width / 2", 30.0).0, "Width / 2");
+        // FreeCAD's `log` is the natural logarithm.
+        assert_eq!(
+            sized("1 mm * log(Sheet.Width / 1 mm)", 60_f64.ln()).0,
+            "1 mm * ln(Width / 1 mm)"
+        );
+        assert_eq!(sized("max(Sheet.Width; 1 in)", 60.0).0, "max(Width, 1 in)");
+        assert_eq!(sized("1 mm * e", std::f64::consts::E).0, "1 mm * exp(1)");
+        for (expression, value, reason) in [
+            // The stored value is not what the formula gives.
+            ("Sheet.Width / 2", 31.0, "SolidCraft gives 30"),
+            ("1 mm * cbrt(64)", 4.0, "unsupported function cbrt"),
+            ("Sheet.Width > 2 mm ? 8 mm : 4 mm", 8.0, "not supported yet"),
+            ("1 mm * mod(-7; 3)", -1.0, "another sign"),
+        ] {
+            let (written, note) = sized(expression, value);
+            assert_eq!(written, format!("{value} mm"), "{expression}");
+            assert!(note.contains(reason), "{expression}: {note}");
+        }
+    }
+
+    #[test]
+    fn a_cell_of_an_area_is_named_and_the_others_convert() {
+        let mut area = cell(2, "Area", "Width * Width", Amount::None);
+        area["kind"]["value"]["length"] = json!(2);
+        area.as_object_mut().unwrap().remove("unit");
+        let (rows, report) = mapped(vec![
+            cell(1, "Width", "60 mm", Amount::Length(60.0)),
+            area,
+            cell(3, "Half", "Width / 2", Amount::None),
+        ]);
+        assert_eq!(rows, [row("Width", "60 mm"), row("Half", "Width / 2")]);
+        assert!(
+            note(&report, "Area").contains("lengths, angles, and plain numbers"),
+            "{report:?}"
+        );
     }
 
     #[test]

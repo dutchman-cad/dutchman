@@ -278,8 +278,9 @@ pub(crate) fn link(ir: &CadIr, rows: &mut [Parameter]) {
 pub(crate) struct Copies {
     /// How many dimensions of a sketch cannot follow another object's, by both object names.
     pub(crate) unlinked: BTreeMap<(String, String), usize>,
-    /// The sketches whose dimensions have an expression that is not read completely.
-    unread: BTreeSet<String>,
+    /// The dimensions, by identity, whose expression is read completely: each reference to a
+    /// constraint converts, or is counted in `unlinked`.
+    pub(crate) followed: BTreeSet<String>,
 }
 
 impl Copies {
@@ -299,6 +300,7 @@ impl Copies {
                 continue;
             };
             let mut sources = BTreeSet::new();
+            let (mut found, mut read) = (false, true);
             for token in tokens {
                 let ExpressionToken::Text(text) = token else {
                     continue;
@@ -306,6 +308,7 @@ impl Copies {
                 let mut rest = String::new();
                 let mut at = 0;
                 for reference in references(text) {
+                    found = true;
                     // The design layer states a lone named reference beside its text.
                     let linked = if reference.index.is_some() {
                         constraints.target(parameter, text, &reference).is_some()
@@ -319,12 +322,18 @@ impl Copies {
                         reference.object.filter(|object| *object != sketch.as_str())
                     {
                         sources.insert(object.to_owned());
+                        // The count stands for this reference.
+                        rest.push_str(text.get(at..reference.start).unwrap_or_default());
+                        at = reference.stop;
+                    } else {
+                        read = false;
                     }
                 }
                 rest.push_str(text.get(at..).unwrap_or_default());
-                if !arithmetic(&rest) {
-                    copies.unread.insert(sketch.clone());
-                }
+                read &= arithmetic(&rest);
+            }
+            if found && read {
+                copies.followed.insert(parameter.id.as_str().to_owned());
             }
             for source in sources {
                 let count = copies
@@ -335,14 +344,6 @@ impl Copies {
             }
         }
         copies
-    }
-
-    /// Whether every expression of `sketch` that binds one of `paths` is read: each path is a
-    /// constraint's, and each reference in those expressions is resolved.
-    pub(crate) fn reads<'p>(&self, sketch: &str, mut paths: impl Iterator<Item = &'p str>) -> bool {
-        !self.unread.contains(sketch)
-            && paths
-                .all(|path| path.starts_with("Constraints[") || path.starts_with(".Constraints."))
     }
 }
 

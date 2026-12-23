@@ -37,6 +37,7 @@ mod coil;
 pub(crate) mod configuration;
 mod datum;
 mod dress_up;
+pub mod drives;
 mod extent;
 pub(crate) mod external_geometry;
 mod freecad;
@@ -77,7 +78,7 @@ use crate::{Report, Severity};
 
 use json::{kind, payload, text};
 
-pub use parameters::Parameter;
+pub use parameters::{Parameter, TakenValue};
 
 /// The design parameters of every scope the design layer states completely, scope by scope.
 pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
@@ -968,6 +969,7 @@ impl Plan {
                 rolled_back: false,
                 native_ref: None,
                 bound: Vec::new(),
+                drives: Vec::new(),
                 owner: self.owners.get(owner).cloned().flatten(),
             };
             let operation = json!({"kind": kind(&step.definition)});
@@ -1083,6 +1085,7 @@ impl Plan {
                     rolled_back,
                     native_ref: None,
                     bound: Vec::new(),
+                    drives: Vec::new(),
                     owner: self.owners.get(id).cloned().flatten(),
                 },
                 built,
@@ -1103,6 +1106,7 @@ impl Plan {
             rolled_back,
             native_ref: text(feature, "native_ref").map(str::to_owned),
             bound: Vec::new(),
+            drives: Vec::new(),
             owner: self.owners.get(id).cloned().flatten(),
         };
         // Assembly features do not change the part's body state. Their outcomes come
@@ -1279,6 +1283,7 @@ impl Plan {
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
+            header.drives = drives::of(operation, &self.design);
             for option in ignored {
                 report.push_coded(
                     Severity::Info,
@@ -1510,6 +1515,8 @@ struct Header {
     native_ref: Option<String>,
     /// The names of the parameters the feature's dimensions are bound to.
     bound: Vec<String>,
+    /// The parameter of each size, by the size's name ([`drives`]).
+    drives: Vec<(&'static str, String)>,
     /// The product definition that owns the feature.
     owner: Option<String>,
 }
@@ -1526,6 +1533,9 @@ impl Rows {
         }
         if !header.bound.is_empty() {
             properties.insert("bound_parameter".to_owned(), json!(header.bound.join(", ")));
+        }
+        for (size, id) in &header.drives {
+            properties.insert(format!("{}{size}", drives::PREFIX), json!(id));
         }
         let mut row = json!({
             "id": header.id,

@@ -8,6 +8,22 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod bindings;
+
+/// Whether a FreeCAD document sets any property by an expression.
+pub fn has_expressions(ir: &CadIr) -> bool {
+    ir.native
+        .namespace("fcstd")
+        .and_then(|native| native.arenas().get("properties"))
+        .into_iter()
+        .flatten()
+        .filter(|property| {
+            property.field("name").as_ref().and_then(Value::as_str) == Some("ExpressionEngine")
+        })
+        .filter_map(|property| property.field("values"))
+        .any(|values| bindings::has_expressions(&values))
+}
+
 pub(crate) fn record(ir: &CadIr, report: &mut Report) {
     let Some(native) = ir.native.namespace("fcstd") else {
         return;
@@ -31,6 +47,8 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
         }
     }
     let copies = Copies::read(ir);
+    // Read the design's parameters once, and only for a document that has expressions.
+    let mut links = None;
     for object in objects {
         let name = object
             .field("name")
@@ -98,11 +116,33 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
             }
             match property_name.as_str() {
                 Some("ExternalGeometry" | "CarbonCopy") => emit("freecad/sketch-reference", "associative sketch reference (external geometry or carbon copy)"),
-                // A sketch whose dimensions all follow the parameters they name loses no binding.
-                Some("ExpressionEngine")
-                    if kind.as_str() == Some("Sketcher::SketchObject")
-                        && copies.reads(&name, expression_paths(&values)) => {}
-                Some("ExpressionEngine") => emit("freecad/expression-binding", "source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert"),
+                // A variable set's expressions convert with it, or the writer names them.
+                Some("ExpressionEngine") if kind.as_str() == Some("App::VarSet") => {}
+                Some("ExpressionEngine") => {
+                    let Some(values) = property
+                        .field("values")
+                        .filter(bindings::has_expressions)
+                    else {
+                        continue;
+                    };
+                    let kept = links
+                        .get_or_insert_with(|| bindings::Bindings::new(ir).following(&copies.followed))
+                        .left_out(object.id(), &values);
+                    // Not `emit`: the saved values convert, so nothing is left out.
+                    let message = |paths: &[String]| {
+                        format!(
+                            "{name}: keeping the expressions that set {} is not supported \
+                             yet, so their saved values convert",
+                            bindings::listed(paths)
+                        )
+                    };
+                    let kept = (!kept.is_empty()).then(|| message(&kept));
+                    report.push_expressions(
+                        &name,
+                        &message(&bindings::paths(&values)),
+                        kept.as_deref(),
+                    );
+                }
                 Some("AssemblyType" | "SolverId" | "AttachedBy" | "Assembly3Version") => emit("freecad/assembly-workbench", "Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert"),
                 _ => {}
             }
@@ -127,21 +167,6 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
             format!("{sketch}: {detail}"),
         );
     }
-}
-
-/// The property path each expression of an expression list binds.
-fn expression_paths(values: &Value) -> impl Iterator<Item = &str> {
-    values
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|value| value.get("tag").and_then(Value::as_str) == Some("Expression"))
-        .map(|value| {
-            value
-                .pointer("/attributes/path")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-        })
 }
 
 /// How many of the elements `links` names are beyond the `stated` ones the design layer read.

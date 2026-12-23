@@ -18,3 +18,4 @@ mod freecad_omissions;
 
 mod freecad_part;
 mod freecad_sketch_copies;
+mod freecad_variables;

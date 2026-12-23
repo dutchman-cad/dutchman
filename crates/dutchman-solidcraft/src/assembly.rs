@@ -223,7 +223,7 @@ pub(crate) fn write(
         features: Vec::new(),
         params: Vec::new(),
         sheet_rules: Vec::new(),
-        taken: BTreeSet::new(),
+        taken: history::TakenNames::default(),
         looks: BTreeMap::new(),
         face_looks: Vec::new(),
         has_appearances,
@@ -387,6 +387,9 @@ pub(crate) fn write(
         outcome(&builder.histories, builder.outcomes),
     );
     crate::state_tolerances(builder.report, &result);
+    if result.mode != Mode::Import {
+        builder.report.parameters_written();
+    }
     builder.report.set_outcome(result);
     builder.container.finish(&doc)
 }
@@ -1168,7 +1171,7 @@ struct Builder<'r> {
     /// The sheet rules the parts' histories use, each once by name.
     sheet_rules: Vec<Value>,
     /// Parameter names given so far.
-    taken: BTreeSet<String>,
+    taken: history::TakenNames,
     /// Looks of the bodies the parts' histories make, by body name.
     looks: BTreeMap<String, Value>,
     /// Looks of those bodies' faces, each by a point in its part's own frame, which SolidCraft

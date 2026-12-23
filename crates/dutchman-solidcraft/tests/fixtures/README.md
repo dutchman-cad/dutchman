@@ -42,6 +42,38 @@ CC0-1.0. No third-party design files are included.
 The volumes and edits are recorded in the generated set's `manifest.json`. Both files
 exercise named sketch constraint expressions as well as spreadsheet parameters.
 
+`spreadsheet_drives.FCStd` was authored for Dutchman with FreeCAD's public scripting API and
+saved by FreeCAD 26.3.0. `spreadsheet_drives.py` makes it, and prints the volumes below. It is a
+60 × 40 × 12.7 mm plate with a row of three 6 mm holes, 10 mm deep. Every size comes from the
+spreadsheet `Sizes`: two sketches, a pad, a hole, and a linear pattern. The cells `Area`,
+`Weight`, `Root`, and `Slot` hold what SolidCraft parameters cannot. Its SHA-256 is
+`c689782e692d5f5bd786d47f92e993594bba14babdcea11d0caea63d59c1b956`.
+
+| Edit in `Sizes` | FreeCAD volume (mm³) |
+|---|---|
+| none | 29631.76998 |
+| `Width`: 60 → 90 mm | 67731.76998 |
+| `Depth`: → 50 mm | 37251.76998 |
+| `Thick`: 0.5 → 0.75 in | 44333.14392 |
+| `Bore`: 6 → 8 mm | 28972.03553 |
+| `Count`: 3 → 4 | 29349.02664 |
+| `Drill`: → 5 mm | 30055.88499 |
+
+`spreadsheet_loose_bodies.FCStd` was authored the same way, by `spreadsheet_two_bodies.py`: two
+20 × 10 × 10 mm blocks, in two bodies outside any `App::Part`, sized by one spreadsheet. Its
+SHA-256 is `2e40580624a38baea225f0564e90a72b060797dfe747ea75b056c754b5e0b5a8`.
+
+`spreadsheet_two_parts.FCStd` is the second document of the same script: the two blocks are each
+in an `App::Part`, and the second sketch takes its height from the first one's. FreeCAD gives
+each block 2,000 mm³ as saved, and 4,320 mm³ at `Width` 24 mm, height 12 mm, and `Height` 15 mm.
+The sheet also holds a cell, `Spare`, that nothing
+reads. Its SHA-256 is `5060850fca014b48af1a6fab2f9ac7d71dddd0c8faf4fbc9d58366c03d261ad9`.
+
+`linked_two_parts.FCStd` is the third document of the same script: the same two parts with no
+spreadsheet, the second sketch taking its height from the first one's. FreeCAD gives each block
+2,400 mm³ at a height of 12 mm. Its SHA-256 is
+`3b048f571def33c2d982a66244b931e3f435cad833f806a7bca242fa8174618f`.
+
 ## FreeCAD helix fixture
 
 `F13a-freecad-1.1.4.FCStd` is recipe F13, variant a, from the CC0-1.0 CAD fixture

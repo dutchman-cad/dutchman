@@ -1099,11 +1099,12 @@ still converted and each has its own report (shortened here):
 FreeCAD conversions retain numeric spreadsheet cells and supported formulas as parameters,
 resolving qualified object properties to parameter names. Text cells are omitted silently;
 unused numeric cells produce `Info` notes. Expression fallback losses name the cause,
-such as an unsupported function or an unresolved reference. The CLI and MCP use the same
+such as an unsupported function or an unresolved reference. The properties of
+[variable sets](freecad.md#variable-sets-and-added-properties) become parameters too. The CLI and MCP use the same
 losses and verification fields. Verification compares the initial geometry; it cannot
 certify source dependencies that the decoder did not expose. See
 [FreeCAD expressions](freecad.md#spreadsheet-parameters-and-expressions) before relying on
-parameter edits, particularly named sketch constraint expressions and object-label references.
+parameter edits: it lists the sizes that keep their expression, and the ones that keep a number.
 
 ## Safety
 

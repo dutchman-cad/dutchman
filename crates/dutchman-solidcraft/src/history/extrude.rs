@@ -338,7 +338,8 @@ pub(crate) fn map(
             .and_then(Value::as_str)
             == Some("total");
         if let Some(expression) = first.and_then(|length| {
-            ctx.bound_parameter(feature, length)
+            ctx.driven(feature, "first", length)
+                .or_else(|| ctx.bound_parameter(feature, length))
                 .or_else(|| ctx.owned_parameter(feature, kind, length))
                 .or_else(|| {
                     (symmetric && total_parameter)
@@ -350,6 +351,12 @@ pub(crate) fn map(
             // holds its first side in `distance2`.
             let swapped = !forward && extent.contains_key("distance2");
             let field = if swapped { "distance2" } else { "distance" };
+            extent.insert(field.to_owned(), json!(expression));
+        }
+        let second = number(definition.pointer("/extent/second/termination/length"))
+            .and_then(|length| ctx.driven(feature, "second", length));
+        if let Some(expression) = second.filter(|_| extent.contains_key("distance2")) {
+            let field = if forward { "distance2" } else { "distance" };
             extent.insert(field.to_owned(), json!(expression));
         }
     }

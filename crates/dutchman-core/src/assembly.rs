@@ -4755,7 +4755,10 @@ fn typed_part(
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
+    // Before the parameters: a constraint names the parameter that drives it.
+    crate::freecad_variables::keep(&mut ir.design, &source.design);
     history_slice::parameters(&mut ir.design, &source.design)?;
+    crate::freecad_variables::keep_sheets(&mut ir.design, &source.design);
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches
@@ -4780,6 +4783,7 @@ fn typed_part(
         carried_features,
         definition,
     )?;
+    crate::freecad_variables::detach(&mut ir.design);
     crate::design_history::slice_native::keep(&mut ir, source);
     ir.set_scope(source.scope());
     Ok(ir)
