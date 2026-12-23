@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dutchman_core::placement::{compose, rigid, Placement3x4, IDENTITY};
 use dutchman_core::{Assembly, Model};
 
 /// Where a part sits: its index in `parts`, level by level from the top assembly.
@@ -14,6 +15,9 @@ pub(crate) type PartPath = Vec<usize>;
 /// Two placements closer than this in every cell are the same placement, as for the layouts
 /// `dutchman-core` tells apart.
 const TOLERANCE: f64 = 1e-7;
+
+/// How far a cell of a rotation may be from 0 or 1 to count as a quarter turn.
+const SQUARE: f64 = 1e-6;
 
 /// The sub-assemblies a placement path goes through, outermost first: each one's part path,
 /// its identity, and the rest of the path from inside it.
@@ -158,54 +162,92 @@ pub(crate) fn find(assembly: &Assembly) -> BTreeMap<PartPath, PartPath> {
     walk.repeats
 }
 
-/// How often a leaf part is placed in the whole assembly, and how often by a reflection.
+/// How often a leaf part is placed in the whole assembly, how often by a reflection, and how
+/// often turned so that its box is not the part's own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Placed {
     pub total: usize,
     pub mirrored: usize,
+    pub turned: usize,
 }
 
 /// How often each written leaf part is placed, through every sub-assembly, by the part's
 /// address. A placement that is no rigid one, reflected or not, is left out, as it is written.
+/// `joints` says which placements are written, as for the writer.
 pub(crate) fn placed(
     assembly: &Assembly,
     repeats: &BTreeMap<PartPath, PartPath>,
+    joints: bool,
 ) -> BTreeMap<*const Model, Placed> {
-    let mut counts = BTreeMap::new();
-    count(assembly, assembly, &[], false, repeats, &mut counts);
-    counts
+    let mut walk = Count {
+        root: assembly,
+        repeats,
+        joints,
+        counts: BTreeMap::new(),
+    };
+    walk.assembly(assembly, &[], &IDENTITY, false);
+    walk.counts
 }
 
-fn count(
-    root: &Assembly,
-    assembly: &Assembly,
-    path: &[usize],
-    reflected: bool,
-    repeats: &BTreeMap<PartPath, PartPath>,
-    counts: &mut BTreeMap<*const Model, Placed>,
-) {
-    if path.len() > dutchman_core::MAX_DEPTH {
-        return;
-    }
-    for placement in &assembly.placements {
-        let Ok((_, mirrored)) = dutchman_core::placement::rigid(&placement.transform) else {
-            continue;
-        };
-        let mut at = path.to_vec();
-        at.push(placement.part);
-        let at = repeats.get(&at).cloned().unwrap_or(at);
-        let Some(part) = part_at(root, &at) else {
-            continue;
-        };
-        match &part.assembly {
-            Some(sub) => count(root, sub, &at, reflected ^ mirrored, repeats, counts),
-            None => {
-                let placed = counts.entry(std::ptr::from_ref(part)).or_default();
-                placed.total += 1;
-                placed.mirrored += usize::from(reflected ^ mirrored);
+struct Count<'a, 'r> {
+    root: &'a Assembly,
+    repeats: &'r BTreeMap<PartPath, PartPath>,
+    joints: bool,
+    counts: BTreeMap<*const Model, Placed>,
+}
+
+impl<'a> Count<'a, '_> {
+    fn assembly(
+        &mut self,
+        assembly: &'a Assembly,
+        path: &[usize],
+        rotation: &Placement3x4,
+        reflected: bool,
+    ) {
+        if path.len() > dutchman_core::MAX_DEPTH {
+            return;
+        }
+        for (index, placement) in assembly.placements.iter().enumerate() {
+            let transform = if self.joints {
+                &placement.transform
+            } else {
+                assembly
+                    .stored_placements
+                    .get(index)
+                    .unwrap_or(&placement.transform)
+            };
+            let Ok((own, mirrored)) = rigid(transform) else {
+                continue;
+            };
+            let rotation = compose(rotation, &own);
+            let reflected = reflected ^ mirrored;
+            let mut at = path.to_vec();
+            at.push(placement.part);
+            let at = self.repeats.get(&at).cloned().unwrap_or(at);
+            let Some(part) = part_at(self.root, &at) else {
+                continue;
+            };
+            match &part.assembly {
+                Some(sub) => self.assembly(sub, &at, &rotation, reflected),
+                None => {
+                    let placed = self.counts.entry(std::ptr::from_ref(part)).or_default();
+                    placed.total += 1;
+                    placed.mirrored += usize::from(reflected);
+                    placed.turned += usize::from(!square(&rotation));
+                }
             }
         }
     }
+}
+
+/// Whether a placement only swaps and flips the axes, which keeps the sides of a box: its
+/// angles are all multiples of 90 degrees.
+fn square(placement: &Placement3x4) -> bool {
+    placement.iter().all(|row| {
+        row.iter()
+            .take(3)
+            .all(|value| value.abs() < SQUARE || (value.abs() - 1.0).abs() < SQUARE)
+    })
 }
 
 fn part_at<'a>(mut assembly: &'a Assembly, path: &[usize]) -> Option<&'a Model> {

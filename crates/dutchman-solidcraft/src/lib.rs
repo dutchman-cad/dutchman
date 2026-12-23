@@ -3785,7 +3785,7 @@ impl SolidCraftWriter {
             uncompared.report(report);
             return;
         };
-        let counts = repeats::placed(assembly, &repeats);
+        let counts = repeats::placed(assembly, &repeats, self.joints);
         let placed: Vec<repeats::Placed> = parts
             .iter()
             .map(|&part| {
@@ -3797,12 +3797,18 @@ impl SolidCraftWriter {
         let settled = if doubt {
             vec![false; parts.len()]
         } else {
-            let wanted: Vec<_> = sources
+            let sought: Vec<_> = parts
                 .iter()
+                .zip(&sources)
                 .zip(&placed)
-                .map(|(source, placed)| (source.as_ref().ok(), placed.total))
+                .map(|((part, source), placed)| shape::Sought {
+                    source: source.as_ref().ok(),
+                    placed: placed.total,
+                    turned: placed.turned,
+                    bodies: part.ir.geometry.bodies.len(),
+                })
                 .collect();
-            shape::settle(&wanted, &opened.solids)
+            shape::settle(&sought, &opened.solids)
         };
         let mut checks: Vec<_> = parts
             .iter()

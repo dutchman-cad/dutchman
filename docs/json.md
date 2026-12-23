@@ -3509,10 +3509,12 @@ the file has a reference, but SolidCraft didn't open the result or couldn't veri
 In an assembly, each distinct part with a reference is compared. A part is first looked for in
 the opening of the whole assembly: it is right when there is a solid of the same volume and box
 sides for each of its solids in each placement, and no other part could claim those solids.
-That needs no further evaluation. Any other part is opened once by itself, within the time of
-the opening check, and compared as a single part is. This happens for a part with a stated
-volume (it has no box), and can happen for right parts placed at an angle that isn't a multiple
-of 90 degrees, or that share their size and volume with a part that differs. A part that isn't
+Where the box says nothing, the volume alone counts: for a placement turned by an angle that
+isn't a multiple of 90 degrees, and for the stated volume of a part with one body. That needs no
+further evaluation. Any other part is opened once by itself, within the time of the opening
+check, and compared as a single part is. This happens for a part with one stated volume for
+several bodies, and can happen for right parts that share their volume with a part that
+differs. A part that isn't
 compared is neither called right nor wrong: one `geometry/shape-not-compared` loss names all
 such parts, grouped by reason. Among them are a part with surface, wire, or hidden bodies, a
 part there was no time or memory to open, and a part whose mirrored copy couldn't be matched

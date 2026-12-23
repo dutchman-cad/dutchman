@@ -126,33 +126,62 @@ pub(crate) fn compare_part(
     }
 }
 
-/// Which parts of an assembly its opened `solids` already show right. Each of `parts` has its
-/// source volumes, when it has them, and how often it is placed. A part is settled when there
-/// is a solid of its volume and box for each of its solids in each placement, and no part that
-/// lacks one could claim the same solid.
-pub(crate) fn settle(parts: &[(Option<&SourceShape>, usize)], solids: &[Solid]) -> Vec<bool> {
+/// What [`settle`] looks for of one part of an assembly.
+#[derive(Clone, Copy)]
+pub(crate) struct Sought<'a> {
+    /// Its source volumes, when it has them.
+    pub source: Option<&'a SourceShape>,
+    /// How often it is placed, and how many of those placements turn its box.
+    pub placed: usize,
+    pub turned: usize,
+    /// Its source bodies.
+    pub bodies: usize,
+}
+
+/// Which parts of an assembly its opened `solids` already show right. A part is settled when
+/// there is a solid of its volume for each of its solids in each placement, and no part that
+/// lacks one could claim the same solid. The solid must have its box too, except where there
+/// is no box to compare: for a turned placement, and for the stated volume of a single body.
+pub(crate) fn settle(parts: &[Sought<'_>], solids: &[Solid]) -> Vec<bool> {
     let mut demands = Vec::new();
-    for (part, (source, placed)) in parts.iter().enumerate() {
-        let Some(source) = source.filter(|_| *placed > 0) else {
+    for (part, sought) in parts.iter().enumerate() {
+        let Some(source) = sought.source.filter(|_| sought.placed > 0) else {
             continue;
         };
+        // One stated volume for several bodies says nothing of each solid.
+        if source.source == ShapeSource::StatedVolume && sought.bodies != 1 {
+            continue;
+        }
         for wanted in &source.solids {
-            let candidates: Vec<usize> = solids
-                .iter()
-                .enumerate()
-                .filter(|(_, solid)| {
-                    same_size(wanted, solid)
-                        && difference(source.source, wanted, solid.volume, solid.slack).is_none()
-                })
-                .map(|(slot, _)| slot)
-                .collect();
-            demands.push(Demand {
-                part,
-                units: *placed,
-                candidates,
-            });
+            let turned = match wanted.sides {
+                Some(_) => sought.turned.min(sought.placed),
+                None => sought.placed,
+            };
+            for (units, boxed) in [(sought.placed - turned, true), (turned, false)] {
+                if units == 0 {
+                    continue;
+                }
+                let candidates: Vec<usize> = solids
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, solid)| {
+                        (!boxed || same_size(wanted, solid))
+                            && difference(source.source, wanted, solid.volume, solid.slack)
+                                .is_none()
+                    })
+                    .map(|(slot, _)| slot)
+                    .collect();
+                demands.push(Demand {
+                    part,
+                    boxed,
+                    units,
+                    candidates,
+                });
+            }
         }
     }
+    // Boxed demands first: they have fewer candidates to choose from.
+    demands.sort_by_key(|demand| !demand.boxed);
     let mut owners = vec![None; solids.len()];
     let mut doubted = vec![false; demands.len()];
     for (demand, wanted) in demands.iter().enumerate() {
@@ -208,6 +237,8 @@ pub(crate) fn settle(parts: &[(Option<&SourceShape>, usize)], solids: &[Solid]) 
 /// One source solid of a part, wanted once for each placement.
 struct Demand {
     part: usize,
+    /// Whether its candidates must have its box.
+    boxed: bool,
     units: usize,
     /// The opened solids that could be it.
     candidates: Vec<usize>,
