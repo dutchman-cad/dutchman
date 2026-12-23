@@ -32,8 +32,9 @@ fn design() -> Value {
 }
 /// Two bodies: faces 1 and 2 with edge 1 on the first, face 3 on the second, and edge 2
 /// between faces of both.
-fn plan() -> Plan {
-    let mut plan = Plan::new(&design()).unwrap();
+fn plan() -> Plan<'static> {
+    // The plan borrows the design; a test can leave this one allocated.
+    let mut plan = Plan::new(Box::leak(Box::new(design()))).unwrap();
     let id = |entity: Value| entity["value"].clone();
     plan.input_topologies = vec![json!({"id":"input","input_of":"consumer","bodies":[B1,B2],
         "faces":[id(face(1)),id(face(2)),id(face(3))],

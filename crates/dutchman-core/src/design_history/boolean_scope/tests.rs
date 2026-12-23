@@ -207,12 +207,10 @@ fn a_body_the_input_does_not_hold_is_refused() {
 #[test]
 fn a_missing_or_ambiguous_input_state_is_refused() {
     let output = output("cut", picks(&[A]));
-    let mut plan = Plan::new(
-        &json!({"scopes": [{"definition": "part", "roots": ["root"]}],
+    let design = json!({"scopes": [{"definition": "part", "roots": ["root"]}],
         "containers": [{"kind": "ordered",
-            "value": {"id": "root", "kind": "timeline", "members": []}}]}),
-    )
-    .unwrap();
+            "value": {"id": "root", "kind": "timeline", "members": []}}]});
+    let mut plan = Plan::new(&design).unwrap();
     assert!(named(&output, "consumer", &plan)
         .unwrap_err()
         .contains("missing"));
