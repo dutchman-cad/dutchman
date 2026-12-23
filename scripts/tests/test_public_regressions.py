@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -15,6 +16,9 @@ SCRIPT = ROOT / "scripts/public-regressions.py"
 SPEC = importlib.util.spec_from_file_location("public_regressions", SCRIPT)
 check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
+WINDOW_SPEC = importlib.util.spec_from_file_location("release_window", ROOT / "scripts/tests/test_release_window.py")
+window = importlib.util.module_from_spec(WINDOW_SPEC)
+WINDOW_SPEC.loader.exec_module(window)
 
 GB = 1024 * 1024  # in the kB the results use
 
@@ -70,7 +74,8 @@ class Case(unittest.TestCase):
 
 class RuleTests(Case):
     def test_same_results_pass_without_a_line(self):
-        self.assertEqual(self.assert_passes(row(), row()), ["1 designs, 1 compared, 0 regressed"])
+        self.assertEqual(self.assert_passes(row(), row()), ["1 planned = 1 gave a file + 0 failed + 0 timed out + 0 needs memory + 0 not tried; "
+                          "1 compared, 0 regressed"])
 
     def test_no_file_now(self):
         self.assert_regressed(row(), row(status="failed"), "gives no file",
@@ -97,7 +102,27 @@ class RuleTests(Case):
         # A design of sketches only was as empty before; surfaces only is a part without a solid.
         self.assert_passes(empty, empty)
         self.assert_passes(row(), row(solids=0, parts=1))
-        self.assert_passes(row(), row(solids=None, parts=None))
+
+    def test_a_file_that_cannot_be_read_now(self):
+        unread = row(solids=None, parts=None)
+        self.assert_regressed(row(), unread, "wrote a file that can't be read")
+        self.assert_regressed(row(solids=0, parts=0), unread, "can't be read")
+        self.assert_passes(unread, unread)
+        self.assert_passes(unread, row())
+
+    def test_fewer_solids_or_parts_are_named_and_pass(self):
+        for extra in ((), ("--fail-on-lost-steps",)):
+            lines = self.assert_passes(row(solids=10, parts=10), row(solids=1, parts=1), *extra)
+            self.assertRegex(lines[0], r"^note .*solids 10 -> 1; parts 10 -> 1")
+        self.assertIn("solids 2 -> 0", self.assert_passes(row(), row(solids=0, parts=1))[0])
+        self.assertEqual(len(self.assert_passes(row(), row(solids=3, parts=1))), 1)
+        _, lines, _ = self.run_check([row()], [row(solids=1)],
+                                     accepted="owner/designs/cad/part.f3d | merged | 2026-12-21")
+        self.assertFalse(any(line.startswith("unused") for line in lines), lines)
+
+    def test_memory_that_was_not_measured_is_named(self):
+        lines = self.assert_passes(row(), row(peak_rss_kb=None))
+        self.assertRegex(lines[0], r"^note .*peak memory was not measured, was 1.0 GB")
 
     def test_memory(self):
         self.assert_regressed(row(peak_rss_kb=2 * GB), row(peak_rss_kb=3 * GB + 1), "memory 2.0 GB -> 3.0 GB")
@@ -148,9 +173,28 @@ class MissingDesignTests(Case):
 
     def test_first_run(self):
         code, lines, _ = self.run_check(None, [row(status="failed")])
-        self.assertEqual((code, lines), (0, ["1 designs, no earlier results to compare with, 0 regressed"]))
+        self.assertEqual((code, lines), (0, ["1 planned = 0 gave a file + 1 failed + 0 timed out + 0 needs memory + "
+                                          "0 not tried; no earlier results to compare with, 0 regressed"]))
         self.assertEqual(self.run_check(None, [row(status="skipped")])[0], 1)
         self.assertEqual(self.run_check(None, [], plan=[row()])[0], 1)
+
+
+class TotalTests(Case):
+    def test_every_planned_design_is_counted_once(self):
+        rows = [row("a.f3d"), row("b.f3d", status="failed"), row("c.f3d", status="timeout"),
+                row("d.f3d", status="needs_memory"), row("e.f3d", status="skipped"),
+                row("f.f3d", status="failed", not_run=True)]
+        _, lines, _ = self.run_check(rows, rows, plan=[*rows, row("g.f3d")])
+        self.assertEqual(lines[-1].split(";")[0],
+                         "7 planned = 1 gave a file + 1 failed + 1 timed out + 1 needs memory + 3 not tried")
+        # The two that were not tried are not compared.
+        self.assertIn("; 4 compared, ", lines[-1])
+
+    def test_counts_that_do_not_add_up_are_refused(self):
+        for after, plan in (([row(), row("extra.f3d")], [row()]), ([row(status="odd")], None)):
+            code, lines, err = self.run_check(None, after, plan=plan)
+            self.assertEqual((code, lines), (2, []))
+            self.assertIn("don't add up", err)
 
 
 class AcceptedTests(Case):
@@ -244,6 +288,95 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^ +([\w-]+): write$", self.TEXT, re.M), ["issues"])
         self.assertIn("issues: write", self.job("report"))
         self.assertNotIn("secrets.", self.TEXT)
+
+    def held(self, name, context):
+        """Whether the job's own condition lets it run."""
+        expression = window.condition(self.job(name))
+        if not window.re.search(r"\b(always|cancelled|failure|success)\s*\(", expression):
+            # Without a status function, a job runs only when everything it needs succeeded.
+            needs = window.re.search(r"^    needs: (.+)$", self.job(name), window.re.M)
+            if needs and any(context.get(f"needs.{n}.result") != "success"
+                             for n in needs[1].strip("[]").split(", ")):
+                return False
+        return bool(window.evaluate(expression or "true", context))
+
+    def run_jobs(self, window_at, event="schedule", failing=()):
+        """The jobs that run when `window_at(job)` says whether the window is set as it starts."""
+        context, ran = {"github.event_name": event, "github.ref": "refs/heads/main"}, []
+        for name in ("changes", "build", "plan", "convert", "compare", "report"):
+            context["vars.RELEASE_WINDOW"] = "1" if window_at(name) else ""
+            runs = self.held(name, context)
+            context[f"needs.{name}.result"] = (("failure" if name in failing else "success")
+                                               if runs else "skipped")
+            if runs:
+                ran.append(name)
+                context["needs.changes.outputs.run"] = "true"
+        return ran
+
+    def test_a_window_set_during_a_run_stops_the_later_jobs(self):
+        jobs = ["changes", "build", "plan", "convert", "compare", "report"]
+        self.assertEqual(self.run_jobs(lambda job: False), jobs)
+        for first in range(len(jobs)):
+            later = jobs[first:]
+            self.assertEqual(self.run_jobs(lambda job: job in later), jobs[:first], jobs[first])
+            self.assertEqual(self.run_jobs(lambda job: job in later, event="workflow_dispatch"), jobs)
+
+    def test_a_window_that_skipped_a_job_claims_nothing(self):
+        # Set, then cleared before the comparison: the designs it held back are not a regression.
+        for held in (["build"], ["plan"], ["convert"], ["build", "plan"]):
+            ran = self.run_jobs(lambda job: job in held)
+            self.assertNotIn("compare", ran, held)
+            self.assertNotIn("report", ran, held)
+
+    def test_a_job_that_failed_is_still_reported(self):
+        for failing in ("changes", "build", "plan", "compare"):
+            self.assertIn("report", self.run_jobs(lambda job: False, failing=[failing]), failing)
+        self.assertIn("compare", self.run_jobs(lambda job: False, failing=["convert"]))
+
+    def test_conversions_leave_hosted_jobs_free(self):
+        self.assertIn("\n      max-parallel: 4\n", self.job("convert"))
+
+    def compare_step(self, before, issue, ref="refs/heads/main"):
+        """Runs the comparison's shell step with a stand-in `gh`; (exit code, issue text)."""
+        step = self.job("compare").split("- name: Compare with the last green run")[1]
+        script = window.re.search(r"^        run: \|\n((?:          .*\n|\n)+)", step, window.re.M)[1]
+        script = window.re.sub(r"^          ", "", script, flags=window.re.M)
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            for name in ("plan", "result", "bin"):
+                (folder / name).mkdir()
+            for name in ("scripts", "corpus"):
+                (folder / name).symlink_to(ROOT / name)
+            results = json.dumps({"files": [row()]})
+            (folder / "result/results.json").write_text(results)
+            (folder / "plan/plan.json").write_text(json.dumps({"chunks": [{"files": [row()]}]}))
+            if before:
+                (folder / "plan/before.json").write_text(results)
+            gh = folder / "bin/gh"
+            gh.write_text(f"#!/bin/sh\necho {issue}\n")
+            gh.chmod(0o755)
+            env = {**os.environ, "PATH": f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                   "GITHUB_REF": ref, "GITHUB_REPOSITORY": "owner/name", "RUN_URL": "https://example/run",
+                   "GITHUB_STEP_SUMMARY": str(folder / "summary.md"), "PYTHONDONTWRITEBYTECODE": "1"}
+            done = subprocess.run(["bash", "-e", "-c", script], cwd=folder, env=env, capture_output=True,
+                                  text=True)
+            text = folder / "result/issue.md"
+            return done.returncode, text.read_text() if text.exists() else ""
+
+    def test_without_earlier_results_an_open_issue_stays_open(self):
+        # A failed comparison records nothing and never reaches the closing comment.
+        code, text = self.compare_step(before=False, issue="7")
+        self.assertEqual(code, 1)
+        self.assertIn("nothing to compare with", text)
+        self.assertNotIn("as well as before", text)
+        self.assertEqual(self.compare_step(before=False, issue=""), (0, ""))
+        self.assertEqual(self.compare_step(before=True, issue="7"), (0, ""))
+        self.assertEqual(self.compare_step(before=False, issue="7", ref="refs/heads/topic"), (0, ""))
+
+    def test_the_issue_does_not_claim_a_comparison_that_did_not_happen(self):
+        text = check.issue_text(["x"], "", "accepted.txt", compared=False)
+        self.assertIn("no earlier results to compare with", text)
+        self.assertNotIn("than in the last green check", text)
 
     def test_only_a_green_run_on_main_becomes_the_reference(self):
         step = self.job("compare").split("- uses:")[-1]

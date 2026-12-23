@@ -9,6 +9,7 @@ name: Public regressions
 # neither the issue nor what later runs are compared with.
 #
 # The last green results are the newest `public-regressions-green` artifact of a run on main.
+# Without them, a run compares nothing, and while the issue is open it fails and records nothing.
 # Nothing is published besides the artifacts and the issue.
 
 on:
@@ -65,7 +66,7 @@ jobs:
   # cadmpeg's main, so a change there would look like a change in Dutchman.
   build:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (needs.changes.outputs.run == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 70
     container: debian:bookworm
@@ -98,7 +99,7 @@ jobs:
 
   plan:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (needs.changes.outputs.run == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -140,10 +141,13 @@ jobs:
   convert:
     name: convert ${{ matrix.chunk }} ${{ matrix.label }}
     needs: [build, plan]
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # The organization has 20 hosted jobs at once, for every workflow.
+      max-parallel: 4
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
@@ -168,12 +172,17 @@ jobs:
           path: out/
           retention-days: 14
 
-  # Runs when a convert job failed too: its designs then count as not tried.
+  # Runs when a convert job failed too: its designs then count as not tried. Not when the release
+  # window skipped them.
   compare:
     needs: [changes, build, plan, convert]
-    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (!cancelled() && needs.build.result == 'success' && needs.plan.result == 'success')
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (!cancelled() && needs.build.result == 'success' && needs.plan.result == 'success' && needs.convert.result != 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      # Looking for an open tracking issue when there is nothing to compare with.
+      issues: read
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -193,6 +202,7 @@ jobs:
       - name: Compare with the last green run
         env:
           LOST_STEPS: ${{ inputs.fail_on_lost_steps }}
+          GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           args=()
@@ -202,6 +212,18 @@ jobs:
           python3 scripts/public-regressions.py "${args[@]}" --after result/results.json \
             --plan plan/plan.json --accepted corpus/accepted-regressions.txt \
             --report result/REPORT.md --issue result/issue.md --run-url "$RUN_URL" || status=$?
+          # With the last green results gone, an open issue can't be checked: a green run here
+          # would record the worse results and let the next one close it.
+          if [ ! -f plan/before.json ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            number=$(gh issue list --repo "$GITHUB_REPOSITORY" --label public-regressions \
+              --state open --json number -q '.[0].number')
+            if [ -n "$number" ]; then
+              text="There was nothing to compare with: there are no green results from the last 90 days. This run is not recorded and this issue stays open. Check the designs it names, then close it by hand: the next run records the results later runs are compared with."
+              echo "::error::$text"
+              printf '\n%s\n\nRun: %s\n' "$text" "$RUN_URL" >> result/issue.md
+              [ "$status" != 0 ] || status=1
+            fi
+          fi
           [ ! -f result/REPORT.md ] || cat result/REPORT.md >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - uses: actions/upload-artifact@v7
@@ -223,10 +245,10 @@ jobs:
           retention-days: 90
 
   # One tracking issue (label `public-regressions`): opened or updated when a run on main is red
-  # or could not finish, closed when one is green.
+  # or could not finish, closed when one is green. A run the release window held back says nothing.
   report:
-    needs: [changes, compare]
-    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.ref == 'refs/heads/main' && needs.changes.result != 'skipped' && needs.changes.outputs.run != 'false')
+    needs: [changes, build, plan, convert, compare]
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.ref == 'refs/heads/main' && needs.changes.result != 'skipped' && needs.changes.outputs.run != 'false' && !(needs.changes.result == 'success' && (needs.build.result == 'skipped' || needs.plan.result == 'skipped' || (needs.build.result == 'success' && needs.plan.result == 'success' && needs.convert.result == 'skipped'))))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
