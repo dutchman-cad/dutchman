@@ -642,3 +642,82 @@ fn a_length_without_a_unit_or_a_value_is_marked() {
     assert!(!missing("size / 2", None));
     assert!(!missing("2", Some(50.8)));
 }
+
+/// A cell `id` of the sheet `a`, with its formula, and no stored value.
+fn formula_cell(id: &str, position: u32, quantity: Option<Value>) -> Value {
+    let mut row = parameter(id, position, Some("a"));
+    row["name"] = json!(id);
+    let fields = row.as_object_mut().unwrap();
+    fields.remove("value");
+    fields.remove("unit");
+    match quantity {
+        Some(quantity) => row["kind"]["value"] = quantity,
+        None => {
+            fields.remove("kind");
+        }
+    }
+    row
+}
+
+#[test]
+fn a_cell_of_another_quantity_keeps_the_other_parameters() {
+    let area = json!({"length":2,"mass":0,"angle":0,"time":0});
+    for quantity in [Some(area), None] {
+        let result = read(
+            &sheet_document(
+                vec![
+                    parameter("p", 0, Some("b")),
+                    formula_cell("Area", 0, quantity),
+                ],
+                vec![json!({"address":"B10","parameter":"Area"})],
+            ),
+            "part",
+        );
+        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+        let by_id = |id: &str| result.rows.iter().find(|row| row.id == id).unwrap();
+        assert!(by_id("Area").unsupported_quantity);
+        assert!(by_id("Area").entry.value.is_none());
+        assert!(!by_id("p").unsupported_quantity);
+        assert!(by_id("p").entry.value.is_some());
+    }
+}
+
+#[test]
+fn a_formula_cell_takes_the_value_of_what_reads_it_unchanged() {
+    let length = json!({"length":1,"mass":0,"angle":0,"time":0});
+    let reader = |id: &str, position: u32, value: f64, after: &str| {
+        let mut row = parameter(id, position, Some("b"));
+        row["definition"]["value"]["value"]["tokens"] =
+            json!([reference_to("Width"), {"kind":"text","value":after}]);
+        row["value"]["value"] = json!(value);
+        row
+    };
+    let taken = |readers: Vec<Value>| {
+        let mut rows = vec![formula_cell("Width", 0, Some(length.clone()))];
+        rows.extend(readers);
+        let result = read(
+            &sheet_document(rows, vec![json!({"address":"B1","parameter":"Width"})]),
+            "part",
+        );
+        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+        let row = result.rows.into_iter().find(|row| row.id == "Width");
+        let row = row.unwrap();
+        // The listed value stays what the source states.
+        assert!(row.entry.value.is_none());
+        row.taken_value
+    };
+    assert_eq!(
+        taken(vec![reader("q", 0, 60.0, ""), reader("r", 1, 60.0, " ")]),
+        Some(TakenValue::Length(60.0))
+    );
+    // A changed value, or two that disagree, state nothing about the cell.
+    assert_eq!(taken(vec![reader("q", 0, 30.0, " / 2")]), None);
+    assert_eq!(
+        taken(vec![reader("q", 0, 60.0, ""), reader("r", 1, 61.0, "")]),
+        None
+    );
+    let mut angle = reader("q", 0, 1.0, "");
+    angle["kind"]["value"] = json!({"length":0,"mass":0,"angle":1,"time":0});
+    angle.as_object_mut().unwrap().remove("unit");
+    assert_eq!(taken(vec![angle]), None);
+}
