@@ -660,14 +660,16 @@ fn current_definition(feature: &Value) -> Mapping<std::borrow::Cow<'_, Value>> {
         })
         .map(|row| {
             let mut row = row.clone();
-            if let Some(key) = replaced(&row) {
-                row["parameterId"] = json!(key);
+            if let (Some(key), Some(fields)) = (replaced(&row), row.as_object_mut()) {
+                fields.insert("parameterId".to_owned(), json!(key));
             }
             row
         })
         .collect();
     let mut feature = feature.clone();
-    feature["parameters"] = Value::Array(parameters);
+    if let Some(fields) = feature.as_object_mut() {
+        fields.insert("parameters".to_owned(), Value::Array(parameters));
+    }
     Ok(Cow::Owned(feature))
 }
 
