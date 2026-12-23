@@ -728,7 +728,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         .map_or_else(|| "Parts package".to_owned(), |name| clip(name, 200));
     report.saw(&name);
     Ok(Model {
-        ir: cadmpeg_ir::CadIr::empty(),
+        ir: cadmpeg_ir::CadIr::empty().into(),
         fidelity: None,
         name,
         source_file: None,
@@ -852,7 +852,7 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
             break;
         };
         assembly.parts.push(Model {
-            ir: cadmpeg_ir::CadIr::empty(),
+            ir: cadmpeg_ir::CadIr::empty().into(),
             fidelity: None,
             name: name.clone(),
             source_file: None,
@@ -1194,6 +1194,8 @@ fn read_model(
         Ok(mut model) => {
             model.name = clip(display, 200);
             model.source_file = None;
+            // The package's models are all held until it is written: their history rows aren't.
+            model.ir.release_history();
             let index = assembly.parts.len();
             assembly.parts.push(model);
             assembly.definitions.push(None);

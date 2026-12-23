@@ -642,7 +642,7 @@ mod tests {
             None,
         );
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "part".to_owned(),
             source_file: None,

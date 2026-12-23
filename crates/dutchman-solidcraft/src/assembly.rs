@@ -2312,7 +2312,9 @@ fn a_sketch_belongs_to_the_scope_whose_timeline_holds_its_owning_feature() {
         sketch(stray, "test:design:feature#elsewhere"),
     ]);
     let model = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string())
+            .unwrap()
+            .into(),
         fidelity: None,
         name: "synthetic".to_owned(),
         source_file: None,
@@ -2367,7 +2369,9 @@ fn independent_sketches_reuse_the_history_the_sketch_wire_projected() {
     design["features"] = json!(features);
     design["sketches"] = json!(sketches);
     let model = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string())
+            .unwrap()
+            .into(),
         fidelity: None,
         name: "synthetic".to_owned(),
         source_file: None,

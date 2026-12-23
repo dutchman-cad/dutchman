@@ -429,7 +429,7 @@ fn nested_model(
     ir.tolerances.clone_from(&model.ir.tolerances);
     ir.geometry = records;
     Ok(Model {
-        ir,
+        ir: ir.into(),
         fidelity: None,
         name: name.to_owned(),
         source_file: None,

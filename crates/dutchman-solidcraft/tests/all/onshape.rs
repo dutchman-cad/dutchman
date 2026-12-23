@@ -770,7 +770,7 @@ fn typed_parameter_plate(kind: ParameterPlate) -> (Model, Report) {
             }}, "native_options":{},"source_settings":{}
         }]);
     }
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     (model, report)
 }
 
@@ -799,7 +799,7 @@ fn typed_listed_fillet() -> (Model, Report) {
             "faces":["synthetic:input:face#front","synthetic:input:face#left"]}],
         "face_geometry":[],"face_owners":[],"vertices":[],"body_writers":[]
     }]);
-    model.ir = common::legacy::from_value(wire).unwrap();
+    *model.ir = common::legacy::from_value(wire).unwrap();
     let projected = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let feature = projected["model"]["features"]
         .as_array()
@@ -993,7 +993,7 @@ fn unequal_chamfers_keep_a_named_loss_when_the_shared_writer_cannot_prove_them()
             .as_array_mut()
             .unwrap()
             .push(json!({"kind":"feature","value":common::feature_id(3)}));
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let doc = write_synthetic(&model, &mut report);
         assert!(doc["features"]
             .as_array()
@@ -1149,7 +1149,7 @@ fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Mo
         .unwrap();
     feature["definition"]["operation"]["value"]["output"]["body"] =
         json!({"kind":"thin","thickness":thickness});
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 fn thin_bundle(midplane: bool, flip: bool, second: f64) -> (Model, Report) {
@@ -1223,7 +1223,7 @@ fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
         }
         wire["design"]["features"][1]["definition"]["operation"]["value"]["output"]["body"]
             ["thickness"]["value"]["side"]["kind"] = json!(side);
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let doc = write_synthetic_latest(&model, &mut report);
         let extrude = doc["features"]
             .as_array()
@@ -1255,7 +1255,7 @@ fn thin_outputs_refuse_unsupported_typed_pieces_and_preserve_older_targets() {
         entity["construction"] = json!(true);
     }
     let model = Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..model
     };
     let (projected, _) = dutchman_core::design_history::project(&model.ir, &mut report).unwrap();
@@ -1408,7 +1408,7 @@ fn a_reference_image_beside_sketches_keeps_a_design_sketch_only() {
             "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}, "v_axis": {"x": 0.0, "y": 1.0, "z": 0.0}},
         "bounds": [{"u": 10.0, "v": 10.0}, {"u": -10.0, "v": -10.0}]}}});
     features.push(image);
-    model.ir = common::legacy::from_value(wire).unwrap();
+    *model.ir = common::legacy::from_value(wire).unwrap();
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     writer.write(&model, &mut Vec::new(), &mut report).unwrap();
     assert!(
@@ -1634,7 +1634,7 @@ fn derived_companion_conversion_losses_are_reported_under_the_insert() {
     });
     onshape_feature(&mut wire, 2)["source_properties"]["design_reference"] =
         json!(serde_json::to_string(&reference).unwrap());
-    source.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *source.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let mut bytes = Vec::new();
     SolidCraftWriter::new()
         .target_version(Some(SolidCraftVersion::V0_44_0))
@@ -1836,7 +1836,7 @@ fn sketch_only_model() -> (Model, Report) {
     ir.geometry = Default::default();
     ir.design = Default::default();
     let base = Model {
-        ir,
+        ir: ir.into(),
         fidelity: None,
         name: "Sketch".to_owned(),
         source_file: Some("synthetic.onshape-bundle".to_owned()),

@@ -40,7 +40,7 @@ fn cube_with_history(length: f64, profile: Value, extent: Option<Value>) -> Mode
 
 fn cube_model(wire: &Value) -> Model {
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         fidelity: None,
         name: "cube".to_owned(),
         source_file: Some("cube.f3d".to_owned()),
@@ -260,7 +260,7 @@ fn sweep_history(change: impl FnOnce(&mut Value)) -> Model {
             .collect(),
     );
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -367,7 +367,7 @@ fn spatial_sweep_history(change: impl FnOnce(&mut Vec<Value>, &mut Value)) -> Mo
             .collect(),
     );
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -509,7 +509,7 @@ fn a_sweep_selecting_spatial_curves_by_native_records_is_a_precise_reason() {
     sweep["definition"]["operation"]["value"]["path"] = json!({
         "at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"native","value":{}}}]}});
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -656,7 +656,7 @@ fn whole_sketch_paths_require_one_non_construction_curve() {
             entities.push(extra);
         }
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base
         };
         let (document, report) = convert(
@@ -724,7 +724,7 @@ fn railed_sweep_history(whole_sketch: bool) -> Model {
         json!({"id": "f3d:model:feature#4", "ordinal": 2, "name": "Rail sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": RAIL}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}),
     );
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -1058,7 +1058,7 @@ fn native_option_loft(top: f64) -> Model {
     feature["definition"]["operation"]["value"]["native_options"] = json!({
         "test:loft_mode": {"kind":"bool","value":{"kind":"literal","value":true}}
     });
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 
@@ -1279,7 +1279,7 @@ fn pointed_loft(vertex: bool, first: bool) -> Model {
     feature_row(&mut wire, "f3d:model:feature#2")["definition"]["value"]["value"]["sections"]
         [index] = loft_section(json!({"kind": "vertex", "value": "synthetic:apex:vertex#0"}));
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -1319,7 +1319,7 @@ fn generated_loft_apex_names_do_not_shadow_source_features() {
     feature_row(&mut wire, "f3d:model:feature#3")["name"] = json!("Loft apex 3");
     feature_row(&mut wire, "f3d:model:feature#2")["name"] = json!("Loft apex 3 (2)");
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, _) = convert(
@@ -1383,7 +1383,7 @@ fn a_loft_section_taking_several_loops_of_its_sketch_is_refused() {
             .unwrap();
         loft["definition"]["value"]["value"]["sections"][0] = loft_section(section);
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..model
         };
         let (document, report) = convert(
@@ -1555,7 +1555,7 @@ fn railed_loft(top: f64) -> Model {
         .unwrap();
     loft["ordinal"] = json!(3);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -1595,7 +1595,7 @@ fn whole_sketch_railed_loft(split: bool) -> Model {
     point["sketch"] = json!(RAIL);
     entities.extend([construction, point]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -1796,7 +1796,7 @@ fn ruled_and_surface_lofts_map_to_what_solidcraft_builds() {
         }
     }
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..railed
     };
     let (_, report) = convert(
@@ -1948,7 +1948,7 @@ fn transition_geometry_history(property: Option<&str>) -> Model {
     later["definition"]["value"]["value"]["op"] = json!("cut");
     later["definition"]["value"]["value"]["extent"]["side"]["termination"]["length"] = json!(1.0);
     features.extend([cut, later]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -2038,7 +2038,7 @@ fn an_unused_joint_origin_does_not_stop_later_body_history() {
         "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "JointOrigin", "parameters": {}}}},
         "source_properties": {}, "source_content": []}),
     );
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -2222,7 +2222,7 @@ fn as_built_joints_between_features_do_not_stop_history() {
                 "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": source_tag, "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [],
             }));
         let changed = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..model
         };
         let (document, report) = convert(
@@ -2263,7 +2263,7 @@ fn a_native_feature_named_as_built_still_stops_history() {
         .unwrap()
         .push(json!({"id": "f3d:model:feature#4", "ordinal": 2, "name": "Renamed joint", "source_tag": "As-built", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "As-built", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     let changed = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (_, report) = convert(
@@ -2347,7 +2347,7 @@ fn reference_sketch_history() -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     feature_row(&mut wire, "f3d:model:feature#3")["ordinal"] = json!(2);
     feature_row(&mut wire, "f3d:model:feature#2")["ordinal"] = json!(1);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -2406,7 +2406,7 @@ fn flattened_history_leaves_out_a_sketch_with_an_unresolved_plane() {
     let mut model = reference_sketch_history();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["sketches"][0]["placement"] = json!({"kind": "unresolved"});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -2437,7 +2437,7 @@ fn flattened_history_leaves_out_a_sketch_that_does_not_map() {
         .collect::<Vec<_>>()});
     wire["design"]["sketch_entities"][0]["definition"] =
         json!({"kind":"free", "value":{"kind":"nurbs", "value":curve}});
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -2457,7 +2457,7 @@ fn reference_sketches_preserve_duplicate_source_names() {
     let mut model = reference_sketch_history();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     feature_row(&mut wire, "f3d:model:feature#3")["name"] = json!("Base sketch");
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -2560,7 +2560,7 @@ fn cut_from_a_construction_plane() -> Model {
             "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 4.0}}},
             "op": "cut"}}}, "source_properties": {}, "source_content": []}),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -2633,7 +2633,7 @@ fn a_displaced_replay_uses_only_the_imported_final_body() {
         let mut model = cube_with_history(10.0, first_profile(), None);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["sketches"][0]["placement"]["frame"]["origin"]["z"] = json!(offset);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
         let (document, report) = convert(&model, &writer);
         assert_reference_sketches(&document, 1);
@@ -2779,7 +2779,7 @@ fn a_measured_difference_keeps_the_source_base_before_the_failed_edit() {
     let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#0");
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     // A producer's tool capture proves the imported base, while a state checkpoint
     // independently proves the retained prefix before the measured failing edit.
     let mut typed = serde_json::to_value(&model.ir).unwrap();
@@ -2801,7 +2801,7 @@ fn a_measured_difference_keeps_the_source_base_before_the_failed_edit() {
         .as_array_mut()
         .unwrap()
         .sort_by_key(|e| e["id"].as_str().unwrap().to_owned());
-    model.ir = serde_json::from_value(typed).unwrap();
+    *model.ir = serde_json::from_value(typed).unwrap();
     let writer = SolidCraftWriter::new()
         .evaluator(std::sync::Arc::new(MeasuredReplayDifference("position")));
     let (document, report) = convert(&model, &writer);
@@ -2830,7 +2830,7 @@ fn a_retained_prefix_with_a_measured_source_state_difference_uses_the_final_impo
         .unwrap()["source_properties"] = json!({
         "body_centers": "1:5,5,12", "body_centers_exact": "1"
     });
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let writer =
         SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
     let (document, report) = convert(&model, &writer);
@@ -3054,7 +3054,7 @@ fn ring_history(extent: Value) -> Model {
                     "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
                     "direction": {"x": 0.0, "y": 0.0, "z": 1.0},
                 }, "extent": extent}}, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -3063,7 +3063,7 @@ fn changed_ring(change: impl FnOnce(&mut Value)) -> Model {
         "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     change(&mut wire["model"]["features"][1]["definition"]["value"]["value"]["construction"]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -3111,7 +3111,7 @@ fn helical_history(change: impl FnOnce(&mut Value)) -> Model {
         "tolerance": 0.0001, "allow_multi_profile_faces": false
     }}}}});
     change(&mut m["features"][1]["definition"]["value"]["operation"]["value"]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -3187,7 +3187,7 @@ fn helical_sweeps_keep_the_profile_axis_law_hand_and_operation() {
                         let mut block = base["model"]["features"][1].clone();
                         block["id"] = json!("f3d:model:feature#block");
                         features.insert(1, block);
-                        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+                        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
                     }
                     let (document, report) = convert(
                         &model,
@@ -3426,7 +3426,7 @@ fn one_sided_revolves_follow_the_oriented_axis() {
                             "direction": {"x": axis, "y": 0.0, "z": 0.0}
                         });
                     }
-                    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+                    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
                     let (design, report) = written(&model);
                     assert!(
                         history_line(&report).starts_with("2 of 2 features rebuilt"),
@@ -3558,7 +3558,7 @@ fn one_sided_revolves_keep_selected_curves_and_a_sketch_axis() {
             .as_array_mut()
             .unwrap()
             .push(line(5, [-10.0, 0.0], [-10.0, -10.0]));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -3601,7 +3601,7 @@ fn one_sided_revolves_bound_circular_profiles() {
             ["profile"] = whole_sketch();
         wire["model"]["sketches"][0]["profiles"] =
             json!([[{"entity": "f3d:model:sketch-entity#1", "reversed": false}]]);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (design, report) = written(&model);
         if radial == 0.0 {
             assert!(history_line(&report).contains("sweep side is not proven"));
@@ -3642,7 +3642,7 @@ fn a_one_sided_revolve_with_profiles_on_both_sides_names_the_missing_proof() {
             point["u"] = json!(point["u"].as_f64().unwrap() - 7.5);
         }
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model);
     assert!(history_line(&report)
         .contains("selected profile curves must lie on one side of the oriented axis"));
@@ -4060,7 +4060,7 @@ fn holed_cube(diameter: f64, change: impl FnOnce(&mut Value)) -> Model {
     let features = m["features"].as_array_mut().unwrap();
     features.push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Hole sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": HOLES}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     features.push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Hole", "suppressed": false, "dependencies": ["f3d:model:feature#3", "f3d:model:feature#2"], "definition": {"kind": "operation", "value": hole}, "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -4096,7 +4096,7 @@ fn holed_box(height: f64) -> Model {
         [0.0, 0.0, 1.0, 0.0],
     ];
     wire["model"]["features"][1]["definition"]["value"] = block([10.0, 10.0, height], identity);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -4645,7 +4645,7 @@ fn hole_to_an_input_face(z: f64) -> Model {
         "edge_geometry": geometry, "bodies": [], "face_owners": [], "face_geometry": [],
         "body_writers": [], "vertices": []}]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -4712,7 +4712,7 @@ fn countersink_to_face_with_later_box(to_tip: bool) -> Model {
                 [1.0, 0.0, 0.0, 20.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]
             ])}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
         }));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -4764,7 +4764,7 @@ fn pointed_to_face_holes_still_require_a_proven_earlier_cap() {
             // The saved bottom is z=0; the earlier extrusion instead starts at z=2.
             wire["model"]["sketches"][0]["placement"]["frame"]["origin"]["z"] = json!(2.0);
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &model,
             &SolidCraftWriter::new()
@@ -4845,7 +4845,7 @@ fn solidcraft_replays_countersink_to_face_with_a_later_fillet() {
     features.push(fillet);
     wire["model"]["feature_input_topologies"] = source["model"]["feature_input_topologies"].clone();
     wire["model"]["feature_input_topologies"][0]["input_of"] = json!("f3d:model:feature#5");
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (bytes, report) = written_with(&model, &replaying(&cli));
     assert!(
         history_line(&report).starts_with("5 of 5 features rebuilt"),
@@ -4942,7 +4942,7 @@ fn historical_hole(round: bool, placement: Value) -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["feature_input_topologies"] = json!([{"id": HOLE_INPUT, "input_of": "f3d:model:feature#4", "edges": input["edge_geometry"].as_array().unwrap().iter().map(|e| e["edge"].clone()).collect::<Vec<_>>(), "faces": [HOLE_FACE], "edge_geometry": input["edge_geometry"], "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -5026,7 +5026,7 @@ fn a_hole_on_a_historical_plane_the_cube_never_had_is_refused() {
     // The regenerated state states the cap's old plane too; the moved edges state the new one.
     wire["model"]["feature_input_topologies"][0]["face_geometry"] = json!([]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     for (version, reason) in [
@@ -5139,7 +5139,7 @@ fn curved_hole(rounded: bool, placement: Value) -> Model {
         .collect();
     wire["model"]["feature_input_topologies"][0]["edges"] = json!(edges);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -5227,7 +5227,7 @@ fn side_wall_hole() -> Model {
     // The regenerated state states the cap's plane too; the moved edges state the wall's.
     wire["model"]["feature_input_topologies"][0]["face_geometry"] = json!([]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -5380,7 +5380,7 @@ fn solidcraft_replays_a_later_curved_hole_after_signing_a_bottom_entry_axis() {
         .unwrap()
         .push(state);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (bytes, report) = written_with(&model, &replaying(&cli));
@@ -5414,7 +5414,7 @@ fn solidcraft_refuses_curved_hole_entries_with_wrong_side_or_unproven_boundaries
     wire["model"]["feature_input_topologies"][input]["edge_geometry"][4]["interior"]["x"] =
         json!(1.0);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (_, report) = written_with(&model, &replaying(&cli));
@@ -5548,7 +5548,7 @@ fn a_hole_can_select_sketch_points_or_circle_centers() {
             } else {
                 json!({"kind": "circle", "center": {"u": 3.0, "v": 3.0}, "radius": 1.0})
             }, "endpoint_refs": []}));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -5985,7 +5985,7 @@ fn holes_refuse_unproven_faces_and_unsupported_geometry() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]
             ["termination"]["length"] = json!(8.0);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         // The default target replays a face no extrusion cap accounts for; SolidCraft 0.18.2
         // has no such replay, so the cap proof is the only way the face can exist.
         let (_, report) = convert(
@@ -6083,7 +6083,7 @@ fn triangle_history() -> Model {
     m["parameters"][1]["value"] = json!({"kind": "length", "value": 40.0});
     let theta = 30.0_f64.atan2(40.0);
     m["parameters"].as_array_mut().unwrap().push(json!({"id": "f3d:model:parameter#3", "owner": "f3d:model:feature#1", "ordinal": 2, "name": "theta", "expression": format!("{} deg", theta.to_degrees()), "value": {"kind": "angle", "value": theta}, "dependencies": [], "properties": {}}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -6251,7 +6251,7 @@ fn stray_curve_history(change: impl FnOnce(&mut Value)) -> Model {
             line(6, [2.0, 2.0], [4.0, 3.0]),
         ]);
     change(&mut wire["model"]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -6565,7 +6565,7 @@ fn narrow_gap_history(width: f64) -> Model {
     // State the selection only after all of its synthetic boundaries exist.
     wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
         json!({"kind":"planar","value":profile});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -6614,7 +6614,7 @@ fn narrow_annulus_history(width: f64) -> Model {
     // State the selection only after all of its synthetic boundaries exist.
     wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
         json!({"kind":"planar","value":profile});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -6663,7 +6663,7 @@ fn merged_centre_annulus_history(width: f64) -> Model {
         circle(5, [20.0, 0.0], 0.01),
         circle(6, [20.0, 0.0], 0.01 - width),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -6756,7 +6756,7 @@ fn shared_circle_regions() -> Model {
     wire["model"]["features"][1]["outputs"] = json!([]);
     wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
         json!({"kind":"planar","value":profile});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -6928,7 +6928,7 @@ fn trimmed_half_disc_revolve(upper: bool, angle: f64) -> Model {
     construction["profile"] = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
         "regions": [regions[usize::from(!upper)].clone()]}});
     construction["axis"]["direction"] = json!({"x": 1.0, "y": 0.0, "z": 0.0});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -7078,7 +7078,7 @@ fn tab_taken_history() -> Model {
         "kind":"planar","value":{"kind":"sketch_regions","value":{"sketch":SKETCH,
         "regions":[{"kind":"loops","outer":0,"holes":[]},{"kind":"loops","outer":1,"holes":[]}]}}
     });
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -7193,7 +7193,7 @@ fn listed_square_history() -> Model {
         .as_array_mut()
         .unwrap()
         .extend([json!([id(11)]), json!([id(12)])]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -7272,7 +7272,7 @@ fn overlapping_crossing_curves_keep_the_refusal() {
         .as_array_mut()
         .unwrap();
     crossed.extend([member(false), member(true)]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -7303,7 +7303,7 @@ fn bow_tie_profile() -> Model {
         line(3, [0.0, 10.0], [10.0, 0.0]),
         line(4, [10.0, 0.0], [0.0, 0.0]),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -7530,7 +7530,7 @@ fn explicit_regions_keep_unused_layout_lines_out_of_their_holes() {
             .unwrap()
             .push(other);
         let mut shared = model.clone();
-        shared.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *shared.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(&shared, &writer);
         if wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"]["kind"]
             == "native"
@@ -7543,7 +7543,7 @@ fn explicit_regions_keep_unused_layout_lines_out_of_their_holes() {
             .iter()
             .all(|c| c["construction"] == false));
         wire["model"]["features"][2]["suppressed"] = json!(true);
-        shared.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *shared.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, _) = convert(&shared, &writer);
         // The layout lines are entities 5 to 8, found by id: the curves are in cadmpeg's id order.
         let keys: Vec<u32> = (1..=28).collect();
@@ -7612,7 +7612,7 @@ fn an_inventor_shaped_extrude_needs_confirmation_for_several_profiles() {
                 "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}}),
         );
     }
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (document, report) = convert(&model, &writer);
     assert_reference_sketches(&document, 1);
     assert_eq!(
@@ -7681,7 +7681,7 @@ fn assembly_of_histories() -> Model {
             parts: vec![part("First"), part("Second")],
             placements: vec![placed(0, 0.0), placed(1, 30.0), placed(1, 60.0)],
         }),
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         ..part("pair")
     }
 }
@@ -7810,7 +7810,7 @@ fn assembly_with_face_colours() -> Model {
                 }
             }
         }
-        part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     }
     model
 }
@@ -7902,7 +7902,7 @@ fn inspecting_an_assembly_maps_each_parts_history() {
 /// The cube history followed by a pattern of its extrude, laid out by `layout`.
 fn patterned(layout: Value) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
-    model.ir = common::legacy::append_pattern(
+    *model.ir = common::legacy::append_pattern(
         &model.ir,
         "f3d:model:feature#3",
         "Copies",
@@ -7960,7 +7960,7 @@ fn appending_a_pattern_preserves_its_seed_design_and_timeline() {
 fn pattern_seeds(mut model: Model, seeds: Value) -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][2]["definition"]["value"]["value"]["seeds"] = seeds;
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -8035,7 +8035,7 @@ fn body_patterns_resolve_generated_and_input_state_seeds() {
             "id": "synthetic:history-input:state#0", "input_of": "f3d:model:feature#3",
             "bodies": state_bodies, "faces": [], "edges": [], "vertices": [],
             "edge_geometry": [], "face_owners": [], "face_geometry": [], "body_writers": []}]);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new()
@@ -8290,7 +8290,7 @@ fn compatibility_floor_blocks_composite_chains_but_keeps_single_stages() {
             .push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Later copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "f3d:model:feature#3"}], "pattern": {"kind": "mirror", "plane_origin": {"x": 0.0, "y": 20.0, "z": 0.0},
                     "plane_normal": {"x": 0.0, "y": 1.0, "z": 0.0}}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..patterned(layout)
         };
         let (_, report) = convert(&model, &writer);
@@ -8380,7 +8380,7 @@ fn later_patterns_can_select_a_whole_composite_mirror_result() {
     wire["model"]["features"][0]["name"] = json!("Copies stage 1");
     wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "f3d:model:feature#3"}], "pattern": {"kind": "linear", "direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 30.0, "count": 2, "omitted_instances": [], "symmetric": false}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, report) = convert(&model, &composite_writer());
@@ -8484,7 +8484,7 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
             }
             if let Some(cli) = cli.clone() {
                 let axis_only = Model {
-                    ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+                    ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
                     ..model.clone()
                 };
                 let (_, report) = convert(
@@ -8518,7 +8518,7 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
             }
             assert_eq!(corrected, 1);
             Model {
-                ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+                ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
                 ..model
             }
         } else {
@@ -8575,7 +8575,7 @@ fn path_pattern(whole_sketch: bool) -> Model {
             "curves": ["f3d:model:sketch-entity#21"]}})
     };
     features.push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}], "pattern": {"kind": "curve_driven", "path": path, "spacing": 20.0, "count": 3}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -8720,7 +8720,7 @@ fn patterns_refuse_unnamed_bodies_and_excessive_rectangular_products() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][1]["outputs"] = json!([]);
     let unnamed = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (_, report) = convert(
@@ -8868,7 +8868,7 @@ fn a_face_color_becomes_a_face_look_on_that_face() {
             face["color"] = json!({"r": 0.0, "g": 0.0, "b": 1.0, "a": 1.0});
         }
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -8953,7 +8953,7 @@ fn nonuniform_spline_profiles_keep_one_closed_loop_and_extrude() {
         ]);
         m["sketches"][0]["profiles"] = json!([[{"entity": "f3d:model:sketch-entity#1", "reversed": false}, {"entity": "f3d:model:sketch-entity#2", "reversed": false}]]);
         m["sketch_constraints"] = json!([]);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -9011,7 +9011,7 @@ fn nonuniform_spline_sweep_paths_expand_the_source_curve() {
                 entity["geometry"] = nonuniform_spline_geometry();
             }
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -9057,7 +9057,7 @@ fn nonuniform_spline_constraints_follow_chain_endpoints_and_fixed_pieces() {
         {"id": "f3d:model:sketch-constraint#5", "sketch": SKETCH,
          "definition": {"kind": "curvature", "first": "f3d:model:sketch-entity#1", "second": "f3d:model:sketch-entity#3"}}
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -9111,7 +9111,7 @@ fn nonuniform_spline_projected_copies_keep_every_control_point() {
         {"id": "f3d:model:sketch-constraint#1", "sketch": SKETCH,
          "definition": {"kind": "projected_copy", "source": "f3d:model:sketch-entity#1", "result": "f3d:model:sketch-entity#3"}}
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -9181,7 +9181,7 @@ fn periodic_spline_profile(profile: Value) -> Model {
                 {"u": 10.0, "v": 10.0}, {"u": -10.0, "v": 10.0},
                 {"u": -10.0, "v": -10.0}, {"u": 10.0, "v": -10.0}]}}})
     )]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -9233,7 +9233,7 @@ fn spline_annulus() -> Model {
             "holes":[[{"entity":"f3d:model:sketch-entity#1"}]]
         }}}
     }]}});
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 
@@ -9267,7 +9267,7 @@ fn a_clamped_nonperiodic_closed_spline_also_bounds_a_hole() {
     curve["knots"] = json!([0., 0., 0., 1., 2., 3., 4., 4., 4.]);
     curve["poles"]["points"][0] = json!({"u": 0., "v": -10.});
     curve["poles"]["points"][5] = json!({"u": 0., "v": -10.});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -9316,7 +9316,7 @@ fn solidcraft_cuts_an_annulus_around_a_periodic_spline() {
     cut["definition"]["value"]["value"]["op"] = json!("cut");
     m["features"] = json!([base_sketch, base_extrude, sketch, cut]);
     m["parameters"] = json!([]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let got = volumes(&cli, &written(&model).0);
     let expected = std::f64::consts::PI * (900. * 12. - 625. * 10.) + (400. - 400. / 6.) * 10.;
     assert_eq!(got.len(), 1);
@@ -9348,7 +9348,7 @@ fn opening_the_spline_does_not_infer_a_hole() {
         .unwrap();
     pad["definition"]["operation"]["value"]["profile"] = json!({"at":{"kind":"input"},
         "picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":SKETCH}}]}});
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -9376,7 +9376,7 @@ fn weighted_periodic_splines_name_solidcrafts_missing_weights() {
     let points = curve["poles"]["points"].as_array().unwrap().clone();
     curve["poles"] = json!({"kind": "rational", "points": points.iter().enumerate()
         .map(|(i, p)| json!({"point": p, "weight": if i % 4 == 0 { 2.0 } else { 1.0 }})).collect::<Vec<_>>()});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -9419,7 +9419,7 @@ fn solidcraft_extrudes_a_spline_profile() {
                 {"u": 0.0, "v": 0.0}, {"u": 15.0, "v": 30.0}, {"u": 30.0, "v": 0.0}]}}})
         ),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     // Under a quadratic arch: base × control height / 3 = 300 mm², extruded 10 mm.
     let got = volumes(&cli, &written(&model).0);
     assert_eq!(got.len(), 1, "{got:?}");
@@ -9550,7 +9550,7 @@ fn primitive_history_reading(definition: Value, input_bodies: &[&str]) -> Model 
             "body_writers": []}]);
     }
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -10088,7 +10088,7 @@ fn a_helix_surface_is_written_to_the_step_and_needs_no_note() {
                      "axis": {"x": 0.0, "y": 0.0, "z": 1.0}},
             "profile": {"kind": "circle", "angle": 0.0, "radius": 1.0}}}, "record_bounds": [null, null, null, null]}]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let (_, report) = convert(&model, &SolidCraftWriter::new().import_only(true));
@@ -10119,7 +10119,7 @@ fn based_cube() -> Model {
     let features = m["features"].as_array_mut().unwrap();
     features.retain(|feature| feature["ordinal"].as_u64() >= Some(2));
     features.push(json!({"id": "f3d:model:feature#1", "ordinal": 0, "name": "Base Feature 1", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "base_feature", "value": {"bodies": {"kind": "resolved", "value": {"bodies": [body], "native": "f3d:base#1"}}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -10143,7 +10143,7 @@ fn stored_cube(with_hole: bool) -> Model {
         }
         features.push(json!({"id": format!("synthetic:reference:feature#stored{index}"), "ordinal": 10 + index, "name": sketch["name"], "suppressed": false, "reference_only": true, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": id}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -10229,7 +10229,7 @@ fn stored_geometry_without_bodies_is_refused_specifically() {
         .find(|f| f["id"] == "f3d:model:feature#1")
         .unwrap();
     stored["definition"]["operation"]["value"]["bodies"] = json!([]);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -10317,7 +10317,7 @@ fn pasted_copies_are_imported_where_the_paste_stands_in_the_timeline() {
         "value": {"bodies": {"kind": "resolved", "value": {"native": "f3d:paste#1"}}}}});
     paste["outputs"] = json!([body]);
     paste["name"] = json!("Paste 1");
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -10371,7 +10371,7 @@ fn based_cube_changed_later_fixture(nested: bool) -> (Model, Value) {
             "topology": topology,
         }]);
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     (model, wire)
 }
 
@@ -10411,7 +10411,7 @@ fn with_alternative_capture(model: &Model, producer: &str, topology: &Value) -> 
     );
     evaluations.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..model.clone()
     }
 }
@@ -10517,7 +10517,9 @@ fn a_base_feature_import_uses_stored_topology_instead_of_final_topology() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     translate_origins(&mut wire["geometry"]);
     let moved = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string())
+            .unwrap()
+            .into(),
         ..model
     };
     assert_eq!(coordinates(&moved), original);
@@ -10540,7 +10542,7 @@ fn fallback_cube(stored: bool, later: bool, op: &str) -> Model {
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -10650,7 +10652,7 @@ fn a_sketchless_extrude_whose_body_a_later_fillet_changes_says_why_it_stops() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
         json!({"kind": "planar", "value": {"kind": "native", "value": "synthetic:profile#1"}});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let mut report = Report::default();
     report.push_coded(
         Severity::Degraded,
@@ -10688,7 +10690,7 @@ fn a_stored_result_reports_an_external_profile_only_for_the_affected_feature() {
     // An unresolved carrier alone says nothing about whether it is external.
     wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
         json!({"kind": "planar", "value": {"kind": "unresolved", "value": "synthetic:profile#1"}});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     for (subject, detail, external) in [
         ("source", "feature \"Block\": profile sketch absent", true),
         ("source", "feature \"Other\": profile sketch absent", false),
@@ -10778,7 +10780,7 @@ fn measured_inference_precedes_an_eligible_stored_result() {
     let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = wire["model"]["features"][1]["id"].clone();
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let mut report = Report::default();
     report.push_coded(
         Severity::Degraded,
@@ -10820,7 +10822,7 @@ fn a_sketch_with_no_timeline_row_is_written_before_the_extrude_that_uses_it() {
         .as_array_mut()
         .unwrap()
         .retain(|feature| feature["name"] != "Base sketch");
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -10876,7 +10878,7 @@ fn with_unresolved_sketch(model: &Model, name: &str) -> Model {
         "plane":{"kind":"placed","inputs":[],"after":[],"resolved_in":{}},
         "solve":{"status":"current"},"loops":[],"native_options":{},"source_settings":{}}));
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..model.clone()
     }
 }
@@ -11015,7 +11017,7 @@ fn with_reference_spatial_line(model: &Model, name: &str, start: [f64; 3], end: 
             "carrier":{"kind":"line","origin":xyz(start),"direction":xyz(delta.map(|n| n/length))},
             "range":[0.0,length]}}}, "roles":[],"native_options":{},"source_settings":{}}));
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..model.clone()
     }
 }
@@ -11086,7 +11088,7 @@ fn a_base_feature_proven_to_hold_no_bodies_builds_nothing() {
         .as_array_mut()
         .unwrap()
         .push(json!({"id": "f3d:model:feature#9", "ordinal": 9, "name": "Base Feature 2", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "base_feature", "value": {"bodies": {"kind": "resolved", "value": {"bodies": [], "native": "f3d:base#2"}}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -11122,7 +11124,7 @@ fn a_base_feature_holding_every_body_writes_no_second_copy() {
         .as_array_mut()
         .unwrap()
         .retain(|feature| feature["ordinal"] == 0);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     let (document, _) = convert(&model, &writer);
     assert_eq!(types(&document)[0], ("import".to_owned(), false));
@@ -11158,7 +11160,7 @@ fn a_base_feature_alone_is_verified_against_the_original() {
         .as_array_mut()
         .unwrap()
         .retain(|feature| feature["ordinal"] == 0);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::With(cli)),
@@ -11180,7 +11182,7 @@ fn flanged_cube(thickness: f64, side: &str) -> Model {
             feature["definition"] = json!({"kind":"operation", "value": {"kind": "sheet_metal_base_flange", "value": {"profile": whole_sketch(), "thickness": thickness, "side": side}}});
         }
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -11284,7 +11286,7 @@ fn contour_flange_model(change: Value) -> Model {
             "kind": "sheet_metal_contour_flange", "value": {"construction": definition},
         },
     });
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     if opposite {
         // Design contour spans travel relative to the sketch normal. Preserve
         // the old fixture's opposite direction in the typed signed endpoints.
@@ -11305,7 +11307,7 @@ fn contour_flange_model(change: Value) -> Model {
                 }
             }
         }
-        model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     }
     model
 }
@@ -11359,7 +11361,7 @@ fn contour_flanges_keep_arc_entities_in_source_order() {
             "start_angle": -std::f64::consts::FRAC_PI_2, "end_angle": 0.0,
         }),
     );
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -11517,7 +11519,7 @@ fn sheet_operation(mut definition: Value) -> Model {
         .as_array_mut()
         .unwrap()
         .push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Sheet wall", "suppressed": false, "definition": {"kind": "operation", "value": definition}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -11582,7 +11584,7 @@ fn input_edge_flange(back: bool, position: &str, angle: f64, radius: f64) -> Mod
         .push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Sheet wall", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_edge_flange", "value": {"edges": {"kind": "historical", "value": {
                     "state": state, "edges": [edges[usize::from(back)]], "native": "synthetic edge",
                 }}, "height": {"kind": "distance", "value": 30.0}, "angle": angle, "height_datum": "outer_faces", "bend_position": position, "width": {"kind": "full_edge"}, "bend_radius": radius}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -11659,7 +11661,7 @@ fn ruled_edge_flange(radius: f64, k_factor: f64, own: Option<f64>) -> Model {
         ruled += 1;
     }
     assert_eq!(ruled, 2);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 
@@ -11791,7 +11793,7 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
                 "range": [-5.0, 5.0],
             });
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -11827,7 +11829,7 @@ fn edge_flanges_refuse_bases_without_a_proven_rectangular_body() {
             wire["model"]["sketch_entities"][0]["geometry"]["end"]["u"] = json!(9.0);
             wire["model"]["sketch_entities"][1]["geometry"]["start"]["u"] = json!(9.0);
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -11883,7 +11885,7 @@ fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
                 "test:sheet:historical-edge#front",
                 "test:sheet:historical-edge#back",
             ]);
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             points.push([5.0, 10.0, 1.0]);
             let (document, report) = convert(
                 &model,
@@ -12062,7 +12064,7 @@ fn attached_plate_on(near: f64, radius: f64, extra: bool, attached: usize) -> Mo
     features.push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Plate", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_attached_plate", "value": {"profile": {"kind": "sketch", "value": PLATE}, "thickness": 1.0, "side": "forward", "attachment": attachment("plate")}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     features.push(json!({"id": "f3d:model:feature#5", "ordinal": 4, "name": "Bend", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_bend", "value": {"plate": "f3d:model:feature#4", "attachment": attachment("bend"), "inside_radius": radius, "relief": {"form": "style_default", "width": 1.0, "depth": 0.5,
                        "minimum_remnant": 0.0, "seam_gap": 0.0}, "transition": {"form": "style_default", "radius": 0.0}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -12234,7 +12236,7 @@ fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model 
                 "direction": point(ux, uy, 0.0)}, "range": [0.0, length]}),
         );
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -12292,7 +12294,7 @@ fn translated_attached_plates_keep_rectangular_and_concave_base_edges() {
                         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
                         wire["model"]["sketches"][1]["placement"]["frame"]["origin"]["x"] =
                             json!(translated[edge][0] - 1.0);
-                        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+                        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
                     }
                     let (document, report) = convert(
                         &model,
@@ -12342,7 +12344,7 @@ fn attached_plates_use_the_actual_concave_base_edge_on_either_face_and_winding()
             let mut model = polygon_attached_plate(&points, edge, top);
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["sketches"][1]["placement"]["frame"]["origin"]["x"] = json!(9.0);
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             let (document, report) = convert(
                 &model,
                 &SolidCraftWriter::new().verification(Verification::Off),
@@ -12378,7 +12380,7 @@ fn attached_plates_accept_explicit_single_base_profile_selections() {
         let mut model = polygon_attached_plate(&L_BASE, 3, true);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = profile;
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -12436,7 +12438,7 @@ fn attached_plates_refuse_unproven_nonrectangular_base_picks() {
             row["carrier"] = json!({"curve":{"kind":"line",
                 "origin":row["interior"],"direction":row["tangent"]},"range":[-5.0,5.0]});
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -12492,7 +12494,7 @@ fn attached_plates_name_base_profiles_that_cannot_be_proven() {
             .unwrap()
             .push(line(10 + i as u32, a, b));
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -12519,7 +12521,7 @@ fn attached_plates_name_curved_base_profiles_and_thickness_edge_picks() {
                 "kind": "circle", "center": {"u": 5.0, "v": 5.0}, "radius": 2.0,
             }),
         ));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -12546,7 +12548,7 @@ fn attached_plates_name_curved_base_profiles_and_thickness_edge_picks() {
         "supports": [], "tangent": {"x":0.0,"y":0.0,"z":1.0},
         "faces": ["test:sheet:historical-face#top", "test:sheet:historical-face#rim"],
     });
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -12633,7 +12635,7 @@ fn cube_under(features: &[(&str, Value)]) -> Model {
         })
         .collect();
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         fidelity: None,
         name: "cube".to_owned(),
         source_file: Some("cube.ipt".to_owned()),
@@ -12711,7 +12713,7 @@ fn a_design_cadmpeg_decodes_no_feature_of_is_a_stop_not_a_design_without_history
             json!({"id": "f3d:model:feature#9", "ordinal": 9, "name": "Base1", "suppressed": false, "definition": {"kind": "operation", "value": native}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}),
         );
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let mut report = Report::default();
     let outcome = SolidCraftWriter::new().plan(&model, &mut report);
     assert!(
@@ -12784,7 +12786,7 @@ fn parameters_alone() -> Model {
         ],
     });
     Model {
-        ir: common::design_fixture(wire),
+        ir: common::design_fixture(wire).into(),
         fidelity: None,
         name: "Parameters".to_owned(),
         source_file: Some("Parameters.f3d".to_owned()),
@@ -12826,7 +12828,7 @@ fn a_design_of_parameters_alone_is_written_with_its_parameters() {
     let mut empty = parameters_alone();
     let mut wire = dutchman_core::ir_wire::to_value(&empty.ir).unwrap();
     wire["design"]["parameters"] = json!([]);
-    empty.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *empty.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     assert!(writer.convertible(&empty).is_err());
 }
 
@@ -12845,7 +12847,7 @@ fn changed_extrude(change: impl FnOnce(&mut Value)) -> Model {
     let mut model = cube_with_history(10.0, whole_sketch(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     change(&mut wire["model"]["features"][1]["definition"]["value"]["value"]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -12874,7 +12876,7 @@ fn coplanar_construction_datums_preserve_reversed_extrude_placement() {
             }),
         );
         wire["model"]["features"][2]["ordinal"] = json!(2);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (actual, _) = convert(&model, &writer);
         assert_eq!(actual["features"], expected["features"]);
     }
@@ -12951,7 +12953,7 @@ fn plane_ended_extrude(z: f64, datum: bool, change: impl FnOnce(&mut Value)) -> 
             .as_array_mut()
             .unwrap()
             .push(json!({"id": "f3d:model:feature#3", "ordinal": 1, "name": "End plane", "suppressed": false, "dependencies": [], "outputs": [], "definition": {"kind": "operation", "value": {"kind": "datum_plane", "value": {"frame": frame}}}, "source_properties": {}, "source_content": []}));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     }
     model
 }
@@ -13006,7 +13008,7 @@ fn plane_ended_extrudes_follow_a_placed_sketch_normal() {
         "normal": {"x": 2.0, "y": 0.0, "z": 0.0},
         "u_axis": {"x": 0.0, "y": 0.0, "z": 1.0}
     });
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -13202,12 +13204,12 @@ fn split_through_all_cuts_match_the_symmetric_volume() {
     cut["definition"]["value"]["value"]["extent"] =
         json!({"kind":"symmetric", "side":{"termination":{"kind":"through_all"}}});
     m["features"].as_array_mut().unwrap().extend([sketch, cut]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
 
     let mut centered = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     centered["model"]["features"][1]["definition"]["value"]["value"]["extent"] =
         json!({"kind":"symmetric", "side":{"termination":{"kind":"blind", "length":10.0}}});
-    model.ir = common::legacy::from_str(&centered.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&centered.to_string()).unwrap();
     let equivalent = model.clone();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let features = wire["model"]["features"].as_array_mut().unwrap();
@@ -13218,7 +13220,7 @@ fn split_through_all_cuts_match_the_symmetric_volume() {
     cut["definition"]["value"]["value"]["extent"] = json!({"kind":"two_sided",
         "first":{"termination":{"kind":"through_all"}},
         "second":{"termination":{"kind":"through_all"}}});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (doc, report) = convert(&model, &two_sided_split_writer());
     let cuts: Vec<_> = doc["features"]
         .as_array()
@@ -13276,7 +13278,7 @@ fn a_later_face_end_can_select_the_first_half_of_a_split_extrude() {
     wire["model"]["features"][1]["definition"]["value"]["value"]["extent"] = json!({
         "kind":"two_sided", "first":{"termination":{"kind":"blind", "length":10.0}},
         "second":{"termination":{"kind":"through_all"}}});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (doc, report) = convert(&model, &two_sided_split_writer());
     assert!(
         history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -13412,7 +13414,7 @@ fn face_ended_extrude(from_face: bool, offset: f64, resolved: bool) -> Model {
         });
     }
     wire["model"]["features"].as_array_mut().unwrap().push(next);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -13483,7 +13485,7 @@ fn circular_extent_face(from: bool, mixed: bool) -> Model {
     g["loops"].as_array_mut().unwrap().push(
         json!({"id":"synthetic:extent:loop#0","face":"synthetic:cube:face#top","boundary":{"kind":"ring","coedges":boundary,"vertex_uses":[]}}),
     );
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -13527,7 +13529,7 @@ fn curved_terminal_face() -> Model {
         "edge":"synthetic:extent:edge#2","sense":"forward","pcurves":[]}));
     g["loops"].as_array_mut().unwrap().push(json!({"id":"synthetic:extent:loop#1",
         "face":"synthetic:cube:face#top", "boundary":{"kind":"ring","coedges":["synthetic:extent:coedge#2"],"vertex_uses":[]}}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -13617,7 +13619,7 @@ fn analytic_terminal_band(kind: &str) -> Model {
         curve["geometry"]["value"]["radius"] = json!(radius);
     }
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -13672,7 +13674,7 @@ fn analytic_terminal_bands_keep_exact_carriers_trims_and_target_gates() {
             }
         }
         let mut unresolved = model;
-        unresolved.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *unresolved.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(&unresolved, &trim_extent_writer());
         assert!(
             history_line(&report).contains("no resolved interior trim point"),
@@ -13948,7 +13950,7 @@ fn curved_end_state_and_membership_limits() {
             .unwrap()
             .extend(extra_features);
         eprintln!("historical state limits: {case}: translating fixture");
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         if case == "too many states" {
             // The added datums leave the body unchanged. Keep their distinct
             // consumer positions, but let them read the nearest retained state
@@ -13966,7 +13968,7 @@ fn curved_end_state_and_membership_limits() {
                         .and_then(|index| index.parse::<usize>().ok())
                         .is_none_or(|index| index < original_states)
                 });
-            model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+            *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
         }
         eprintln!("historical state limits: {case}: converting fixture");
         let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
@@ -14077,7 +14079,7 @@ fn solidcraft_rebuilds_circular_and_mixed_face_extents() {
             wire["model"]["sketch_entities"] = json!(entities);
             wire["model"]["sketch_constraints"] = json!([]);
             wire["model"]["sketches"][0]["profiles"] = json!([profile]);
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             let (bytes, report) = written_with(&model, &trim_extent_writer());
             assert!(
                 history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -14113,7 +14115,7 @@ fn circular_extent_faces_use_the_earlier_bodys_placement() {
                 "normal":{"x":0.0,"y":-1.0,"z":0.0},
                 "u_axis":{"x":1.0,"y":0.0,"z":0.0}
             });
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             let (document, report) = convert(&model, &trim_extent_writer());
             assert!(
                 history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -14145,7 +14147,7 @@ fn classified_circular_extent_faces_use_the_outer_trim() {
             .find(|f| f["id"] == "synthetic:cube:face#top")
             .unwrap()["loops"] =
             json!({"kind":"classified","outer":"synthetic:extent:loop#0","inner":[]});
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(&model, &trim_extent_writer());
         assert!(
             history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -14187,7 +14189,7 @@ fn unresolved_circular_trims_keep_a_named_reason() {
         .unwrap()
         .remove("param_range");
     assert!(removed.is_some());
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(&model, &trim_extent_writer());
     assert!(
         history_line(&report)
@@ -14217,7 +14219,7 @@ fn nonplanar_extent_starts_keep_a_named_reason() {
         .unwrap()["geometry"] = json!({"kind":"solved","value":{
             "kind":"cylinder","origin":{"x":0.0,"y":0.0,"z":0.0},
             "axis":{"x":0.0,"y":0.0,"z":1.0},"ref_direction":{"x":1.0,"y":0.0,"z":0.0},"radius":3.0}});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(&model, &trim_extent_writer());
     assert!(
         history_line(&report)
@@ -14260,7 +14262,7 @@ fn extrude_ending_at_plane(z: f64, source: Option<&str>) -> Model {
     }
     wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]["termination"] =
         termination;
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -14297,7 +14299,7 @@ fn plane_started_extrudes_start_at_the_plane_offset() {
             "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}
         }
     });
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -14375,7 +14377,7 @@ fn two_sided_plane_ended_extrudes_after_bodies_end_at_a_blind_distance() {
         } else {
             json!({"kind": "two_sided", "first": blind, "second": plane})
         };
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new()
@@ -14438,7 +14440,7 @@ fn shape_ended_extrude(target: Option<Value>) -> Model {
         ["side"]["termination"];
     let target = target.unwrap_or_else(|| termination["face"].clone());
     *termination = json!({"kind": "to_shape", "target": target});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -14537,7 +14539,7 @@ fn body_ended_extrude(stepped: bool) -> Model {
     input["faces"] = json!(faces);
     input["edges"] = json!(edges);
     input["edge_geometry"] = json!(geometry);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -14599,7 +14601,7 @@ fn a_reduced_shape_target_with_a_different_result_is_refused() {
     let mut model = body_ended_extrude(false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][2]["definition"]["value"]["value"]["op"] = json!("new_body");
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &replaying(&cli)
@@ -14916,7 +14918,7 @@ fn face_selections_that_cannot_be_placed_stop_the_history() {
         let termination = &mut wire["model"]["features"][2]["definition"]["value"]["value"]
             ["extent"]["side"]["termination"];
         termination["face"] = selection;
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -14970,7 +14972,7 @@ fn a_face_at_an_angle_to_the_sketch_is_gated_to_solidcraft_0_44() {
         wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]
             ["termination"]["face"] =
             json!({"kind": "faces", "value": ["synthetic:cube:face#front"]});
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let writer = SolidCraftWriter::new()
             .verification(Verification::Off)
             .target_version(target.map(|t| t.parse().unwrap()));
@@ -15047,7 +15049,7 @@ fn slanted_face_extent(from: bool, historical: bool) -> Model {
             definition["extent"]["side"]["termination"]["face"] = selection;
         }
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -15118,7 +15120,7 @@ fn a_two_sided_extrude_can_end_at_a_face_along_the_positive_normal() {
     definition["start"] = json!({"kind": "offset_profile_plane", "offset": 5.0});
     definition["extent"] = json!({"kind": "two_sided", "first": first,
         "second": {"termination": {"kind": "blind", "length": 2.0}}});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -15142,7 +15144,7 @@ fn a_face_end_does_not_silently_reverse_the_extrude() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][2]["definition"]["value"]["value"]["direction"] =
         json!({"kind": "profile_normal"});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -15201,7 +15203,7 @@ fn sketch_relation_history_with(definition: Value, parameter: Option<Value>) -> 
             .unwrap()
             .push(parameter);
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -15229,7 +15231,7 @@ fn typed_point_coincidences_are_carried_without_losing_history() {
     wire["design"]["sketch_constraints"][0]["relation"] = json!({"kind":"coincident","value":{
         "a":{"kind":"entity","value":"f3d:model:sketch-entity#8"},
         "b":{"kind":"entity","value":"test:design:sketch-entity#coincident"}}});
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -15490,7 +15492,7 @@ fn bounded_conic_history(geometry: Value, start: [f64; 2], end: [f64; 2]) -> Mod
     wire["model"]["sketches"][0]["profiles"] = json!([]);
     wire["model"]["sketch_constraints"] = json!([]);
     wire["model"]["sketch_entities"] = json!([entity(1, geometry), line(2, end, start)]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -15610,7 +15612,7 @@ fn static_pattern_and_projected_copy_relations_map_to_point_and_radius_associati
         } else if kind == "circular_pattern" {
             entity6["geometry"]["center"] = json!({"u": -10.0, "v": -10.0});
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -15685,7 +15687,7 @@ fn solver_only_sketch_relations_are_counted_without_flattening() {
         "id": "f3d:model:sketch-constraint#2", "sketch": SKETCH,
         "definition": {"kind": "angle_difference", "first": 1, "second": 2, "difference": 3, "value": 0.0},
     }));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -15792,7 +15794,7 @@ fn design_native_center_alignments_require_the_solved_circle_center() {
             .unwrap();
         point["definition"] =
             json!({"kind":"free","value":{"kind":"point","value":{"u":center[0],"v":center[1]}}});
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -15826,7 +15828,7 @@ fn inactive_design_constraints_do_not_change_the_sketch_or_loss_counts() {
         .as_array_mut()
         .unwrap()
         .extend([inactive_native, active]);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -15863,7 +15865,7 @@ fn virtual_relations_are_counted_and_inactive_or_disabled_relations_are_quiet() 
             json!({"id": "f3d:model:sketch-constraint#3", "sketch": SKETCH, "active": false,
             "definition": {"kind": "scalar_equality", "first": 1, "second": 2}}),
         ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -15891,7 +15893,7 @@ fn modifying(definition: Value) -> Model {
         .unwrap()
         .push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Modify", "suppressed": false, "definition": {"kind": "operation", "value": definition}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -16088,7 +16090,7 @@ fn combined_spheres_fixture(operation: &str, keep_tools: bool) -> (Model, Value)
     ]);
     (
         Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base
         },
         wire,
@@ -16135,7 +16137,7 @@ fn split_cube(x: f64, shifted: bool, after: Option<Value>) -> Model {
         );
     }
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -16229,7 +16231,7 @@ fn a_split_places_a_body_moved_by_its_own_transform_before_naming_the_pieces() {
         [1.0, 0.0, 0.0, ty],
         [0.0, 0.0, 1.0, tz]
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -16305,7 +16307,7 @@ fn split_of_a_consumed_cube_fixture(kept: bool) -> (Model, Value) {
     }
     (
         Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base
         },
         wire,
@@ -16368,7 +16370,7 @@ fn split_of_a_based_cube_fixture() -> (Model, Value) {
     );
     (
         Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..model
         },
         wire,
@@ -16389,7 +16391,7 @@ fn a_split_with_a_native_target_splits_the_body_it_consumed() {
         .unwrap();
     split["definition"]["value"]["value"]["targets"] = json!({"kind": "native", "value": "n"});
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let writer = split_writer();
@@ -16433,7 +16435,7 @@ fn a_consumed_body_without_a_producer_reuses_the_body_it_is_a_state_of() {
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["state_of"] = json!("synthetic:cube:body#0");
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, report) = convert(&model, &split_writer());
@@ -16505,7 +16507,7 @@ fn a_split_checkpoint_is_not_taken_at_the_import_helper_before_it() {
     let split = feature_row(&mut wire, "f3d:model:feature#4");
     split["source_properties"] = json!({"body_centers": "1:2.5,5,5", "body_centers_exact": "1"});
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let writer = SolidCraftWriter::new()
@@ -16527,7 +16529,7 @@ fn a_split_reuses_a_base_import_selected_by_the_final_body_identity() {
     let (model, mut wire) = split_of_a_based_cube_fixture();
     wire["model"]["features"][0]["definition"]["value"]["value"]["bodies"] = json!({"kind": "resolved", "value": {"bodies": ["synthetic:cube:body#0"], "native": "synthetic selection"}});
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, report) = convert(&model, &split_writer());
@@ -16567,7 +16569,7 @@ fn a_split_with_several_consumed_history_bodies_is_refused_by_name() {
     split["definition"]["value"]["value"]["targets"] =
         json!({"kind":"native","value":"unresolved consumed body"});
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, report) = convert(&model, &split_writer());
@@ -16646,7 +16648,7 @@ fn split_by_face(lift: f64, selection: Option<Value>) -> Model {
     let split = features.iter_mut().find(|f| f["name"] == "Split").unwrap();
     split["definition"]["value"]["value"]["tool"] = json!({"kind": "faces", "value": selection});
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -16709,7 +16711,7 @@ fn split_by_two_faces(second: f64) -> Model {
         "kind": "historical", "value": {
             "state": state, "faces": tools, "native": "synthetic selection"}}});
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -16755,7 +16757,7 @@ fn split_by_adjacent_faces() -> Model {
         .unwrap()
         .retain(|id| id != "test:split:historical-edge#13");
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -16918,7 +16920,7 @@ fn splitting_by_faces_of_the_final_model_is_refused_by_name() {
         .unwrap();
     split["definition"]["value"]["value"]["tool"] =
         json!({"kind": "faces", "value": cube_faces(&["top"])});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -16979,7 +16981,7 @@ fn a_boolean_whose_operands_keep_a_native_member_per_body_maps_those_bodies() {
             {"body": "synthetic:cube:body#0", "native": "body:1"}]}},
         "tools": {"kind": "resolved_set", "value": {"members": [
             {"body": "synthetic:tool:body#0", "native": "body:2"}]}}});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -17008,7 +17010,7 @@ fn a_boolean_referencing_a_removed_tool_reports_a_history_blocker() {
             });
         }
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -17112,7 +17114,7 @@ fn later_body_mirrors_require_boolean_tools_to_be_retained() {
             .unwrap()
             .push(json!({"id": "f3d:model:feature#5", "ordinal": 3, "name": "Mirror tool", "suppressed": false, "definition": {"kind": "operation", "value": mirror}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base
         };
         let (document, report) = convert(
@@ -17191,7 +17193,7 @@ fn blend_on(base: Model, kind: &str, dimension: Value, opposite: bool, z0: f64) 
     };
     wire["model"]["feature_input_topologies"] = json!([{"id": "f3d:model:feature-input-topology#1", "input_of": "f3d:model:feature#3", "edges": ["test:input:entity#near", "test:input:entity#opposite"], "faces": ["front", "left", "back", "right"], "edge_geometry": [sample("test:input:entity#near", 0.0), sample("test:input:entity#opposite", 10.0)], "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -17301,7 +17303,7 @@ fn closed_circle_blend_from(hole: bool, seam: f64, sketch_based: bool) -> Model 
         "kind": "circle", "center": {"x": c, "y": c, "z": 10.0}, "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "radius": r
     }}}));
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -17325,7 +17327,7 @@ fn closed_circle_blends_keep_older_targets_and_non_circular_curves_refused() {
     wire["model"]["feature_input_topologies"][0]["edge_geometry"][0]["carrier"]["range"] =
         json!([0.0, std::f64::consts::PI]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let writer = SolidCraftWriter::new()
@@ -17379,7 +17381,9 @@ fn closed_blends_distinguish_missing_historical_carriers_from_non_circular_curve
         }
     }
     let model = Model {
-        ir: serde_json::from_value(typed).unwrap(),
+        ir: serde_json::from_value::<cadmpeg_ir::CadIr>(typed)
+            .unwrap()
+            .into(),
         ..base
     };
     let writer = SolidCraftWriter::new()
@@ -17406,7 +17410,7 @@ fn closed_circle_blends_refuse_ellipses_whose_samples_alias_a_circle() {
         "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "major_direction": {"x": 1.0, "y": 0.0, "z": 0.0},
         "major_radius": 5.0, "minor_radius": 3.0});
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let writer = SolidCraftWriter::new()
@@ -17544,7 +17548,7 @@ fn solidcraft_chamfers_closed_boss_and_hole_edges() {
             group["spec"] = json!({"kind": "distance", "distance": setback});
             operation["value"]["flip_direction"] = json!(false);
             let model = Model {
-                ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+                ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
                 ..base
             };
             let (bytes, report) = written_with(&model, &writer);
@@ -17612,7 +17616,7 @@ fn solidcraft_replays_closed_circle_work_with_a_connected_straight_edge_chain() 
     model["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["edges"] =
         json!(["test:input:entity#near", "test:input:entity#opposite"]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let (document, report) = convert(&model, &replaying(&cli));
@@ -17681,7 +17685,7 @@ fn smooth_groups_blend() -> Model {
             edge("left", p(0.0, 2.0), p(0.0, 10.0), p(0.0, 6.0), json!({"x": 0.0, "y": 1.0, "z": 0.0})),
         ]}));
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -17769,7 +17773,7 @@ fn arc_angle_chamfer() -> Model {
     feature["definition"]["value"] = json!({"kind": "chamfer",
         "value": {"groups": [group], "flip_direction": false}});
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -17844,7 +17848,7 @@ fn front_angle_chamfer() -> Model {
     feature["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["edges"] =
         json!(["front"]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -18017,7 +18021,7 @@ fn multibody_blend(kind: &str, dimension: Value) -> Model {
         .push(later_state);
     m["features"].as_array_mut().unwrap().push(later);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -18330,7 +18334,7 @@ fn bounded_blends_sample_current_base_deltas_before_replay_matching() {
         } else {
             operation["groups"][0]["edges"] = selection;
         }
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let projected = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let projected_blend = projected["model"]["features"]
             .as_array()
@@ -18438,7 +18442,7 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
             .swap(0, input);
         change(&mut wire["model"]);
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base.clone()
         };
         let (document, report) = convert(&model, &replaying(cli));
@@ -18473,7 +18477,7 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
         .unwrap()
         .remove("tangent");
     let recovered = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base.clone()
     };
     let (document, report) = convert(&recovered, &replaying(cli));
@@ -18686,7 +18690,10 @@ fn with_prism_bodies(base: Model, prisms: &[Prism]) -> Model {
     }
     let mut ir = common::legacy::from_str(&wire.to_string()).unwrap();
     ir.finalize();
-    Model { ir, ..base }
+    Model {
+        ir: ir.into(),
+        ..base
+    }
 }
 
 /// The geometry rows of prism `k` in `shell`, by arena.
@@ -18837,7 +18844,7 @@ fn chamfered_cube(spec: Value, cut: Option<(f64, f64)>) -> Model {
         "faces": ["front", "top"]});
     wire["model"]["feature_input_topologies"] = json!([{"id": "f3d:model:feature-input-topology#1", "input_of": "f3d:model:feature#3", "edges": ["top-front"], "faces": ["front", "top"], "edge_geometry": [sample], "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let Some((on_top, on_front)) = cut else {
@@ -18992,7 +18999,7 @@ fn chamfered_stack() -> Model {
     };
     m["feature_input_topologies"] = json!([{"id": "f3d:model:feature-input-topology#1", "input_of": "f3d:model:feature#3", "edges": ["top-front", "bottom-front"], "faces": ["front", "top", "lower-front", "bottom"], "edge_geometry": [sample("top-front", 10.0, ["front", "top"]), sample("bottom-front", -10.0, ["lower-front", "bottom"])], "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     // Cross-sections on the side face (X = 0), counter-clockwise in (Y, Z), run along X.
@@ -19157,7 +19164,7 @@ fn blended_hole(kind: &str, dimension: Value, circles: &[(f64, f64)]) -> Model {
             "ends": {"start": id("vertex"), "end": id("vertex")}}));
     }
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -19498,7 +19505,7 @@ fn solidcraft_refuses_a_blend_whose_midpoint_lies_on_two_rebuilt_edges() {
     model["features"].as_array_mut().unwrap().push(earlier);
     model["features"][2]["ordinal"] = json!(4);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let (_, report) = written_with(&model, &replaying(&cli));
@@ -19527,7 +19534,7 @@ fn a_distance_angle_chamfer_requires_perpendicular_input_faces() {
     entities[3]["geometry"]["start"]["u"] = json!(10.0);
     wire["model"]["sketch_constraints"] = json!([]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let parallelogram = [[0.0, 0.0], [10.0, 0.0], [20.0, 10.0], [10.0, 10.0]];
@@ -19551,7 +19558,7 @@ fn a_fillet_of_tangency_weight_one_maps_as_a_circular_fillet() {
         wire["model"]["features"][2]["definition"]["value"]["value"]["groups"][0]
             ["tangency_weight"] = json!(weight);
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base.clone()
         };
         let (document, report) = convert(&model, &writer);
@@ -19598,7 +19605,7 @@ fn a_chord_length_fillet_maps_to_solidcraft_s_chord_style() {
     entities[3]["geometry"]["start"]["u"] = json!(10.0);
     wire["model"]["sketch_constraints"] = json!([]);
     let oblique = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base.clone()
     };
     let parallelogram = [[0.0, 0.0], [10.0, 0.0], [20.0, 10.0], [10.0, 10.0]];
@@ -19688,7 +19695,7 @@ fn blends_keep_multiple_picks_and_groups_and_refuse_repeated_geometry_and_weight
     wire["model"]["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"]["value"]
         ["edges"] = json!(["test:input:entity#near", "test:input:entity#opposite"]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base.clone()
     };
     let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
@@ -19704,7 +19711,7 @@ fn blends_keep_multiple_picks_and_groups_and_refuse_repeated_geometry_and_weight
     wire["model"]["feature_input_topologies"][0]["edge_geometry"][1]["edge"] =
         json!("test:input:entity#opposite");
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base.clone()
     };
     let (_, report) = convert(&model, &writer);
@@ -19722,7 +19729,7 @@ fn blends_keep_multiple_picks_and_groups_and_refuse_repeated_geometry_and_weight
             groups[0]["tangency_weight"] = json!(0.5);
         }
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base.clone()
         };
         let (_, report) = convert(&model, &writer);
@@ -19770,7 +19777,7 @@ fn signed_axis_dimensions_keep_their_expression_and_drive_positive_magnitudes() 
         m["parameters"][1]["value"]["value"] = json!(-10.0);
         m["parameters"][1]["dependencies"] = json!(["f3d:model:parameter#3"]);
         m["parameters"].as_array_mut().unwrap().push(json!({"id": "f3d:model:parameter#3", "name": "span", "expression": "10 mm", "value": {"kind": "length", "value": 10.0}, "ordinal": 0, "dependencies": [], "properties": {}}));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, _) = convert(&model, &SolidCraftWriter::new());
         let dimension = &document["features"][0]["sketch"]["constraints"][4];
         assert_eq!(dimension["type"], format!("distance_{axis}"));
@@ -19826,7 +19833,7 @@ fn used_datum_helpers_keep_the_resolved_dependent_sketch_and_replay() {
             json!({"id": "f3d:model:feature#datum", "ordinal": 0, "name": "Attachment", "suppressed": false, "definition": {"kind": "operation", "value": definition}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}),
         );
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base.clone()
         };
         let (document, report) = convert(&model, &SolidCraftWriter::default());
@@ -19915,7 +19922,7 @@ fn helper_info_survives_mapping_and_replay_fallbacks() {
             features.push(json!({"id": "f3d:model:feature#unknown", "ordinal": 3, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
         }
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base
         };
         let (_, report) = convert(&model, &SolidCraftWriter::default());
@@ -19958,7 +19965,7 @@ fn partial_history_model() -> Model {
         .as_array_mut()
         .unwrap()
         .push(extrude);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -20456,7 +20463,7 @@ fn partial_history_appearance_bindings_reach_the_visible_original() {
             {"id": "synthetic:test:binding#body", "target": {"entity": {"kind":"body","value":body}}, "appearance": "synthetic:test:appearance#red", "channels": {}},
             {"id": "synthetic:test:binding#face", "target": {"entity": {"kind":"face","value":"synthetic:cube:face#top"}}, "appearance": "synthetic:test:appearance#blue", "channels": {}}
         ]);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (doc, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -20564,7 +20571,7 @@ fn with_later_blocker(mut model: Model) -> Model {
         .as_array_mut()
         .unwrap()
         .push(json!({"id": "f3d:model:feature#99", "ordinal": 99, "name": "Later blocker", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -20734,7 +20741,7 @@ fn partial_history_keeps_a_sketch_without_a_timeline_row() {
         .as_array_mut()
         .unwrap()
         .retain(|feature| feature["ordinal"] != 3);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -20759,7 +20766,7 @@ fn partial_history_is_not_required_to_keep_sketches_without_timeline_rows() {
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"] = json!([]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     let (document, report) = convert(&model, &writer);
     assert_reference_sketches(&document, 1);
@@ -20769,7 +20776,7 @@ fn partial_history_is_not_required_to_keep_sketches_without_timeline_rows() {
         Check::NotApplicable(_)
     ));
     wire["model"]["sketches"][0]["placement"] = json!({"kind": "unresolved"});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(&model, &writer);
     assert!(report
         .losses()
@@ -20783,7 +20790,7 @@ fn a_later_unresolved_sketch_is_reported_without_losing_the_prefix() {
     let mut model = partial_history_model();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["sketches"][1]["placement"] = json!({"kind": "unresolved"});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -21105,7 +21112,7 @@ fn a_later_sketch_with_a_mismatching_parameter_keeps_its_measured_dimension() {
         "id": "f3d:model:sketch-constraint#99", "sketch": TOP,
         "definition": {"kind": "distance", "entities": ["f3d:model:sketch-entity#11"], "parameter": "f3d:model:parameter#99"}
     }));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
@@ -21174,7 +21181,7 @@ fn spreadsheet_function_expressions_evaluate_in_solidcraft() {
     side["expression"] =
         json!("min(max(20 mm, abs(-30 mm)), sqrt(400) * 1 mm) * sin(30) + 0 * pi * 1 mm");
     side["value"] = json!({"kind":"length", "value":10.0});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let bytes = written(&model).0;
     let initial = volumes(&cli, &bytes);
     assert_eq!(initial.len(), 1);
@@ -21230,7 +21237,7 @@ fn sketch_choice_keeps_required_profiles_but_not_reference_sketches() {
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             feature_row(&mut wire, "f3d:model:feature#3")["ordinal"] = json!(2);
             feature_row(&mut wire, "f3d:model:feature#2")["ordinal"] = json!(3);
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         }
         let (document, report) = convert(&model, &writer);
         assert_partial(&document, &report, 1);
@@ -21276,7 +21283,7 @@ fn a_face_extrude_reapplied_to_a_base_body_stored_as_the_design_ends_is_refused(
         .unwrap();
     extrude["outputs"] = json!([body]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (_, report) = convert(
@@ -21312,7 +21319,7 @@ fn face_extrudes_on_imported_history_bases_require_matching_results() {
         let nests = based_cube_changed_later_fixture(true).1;
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let writer = SolidCraftWriter::new()
             .replay(Verification::With(cli.clone()))
             .verification(if checked {
@@ -21781,7 +21788,7 @@ fn offset_faces_count_live_bodies_instead_of_source_aliases() {
                 "members": [{"kind": "body", "id": "test:face:generated-body#second"}]
             }]);
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         for target in ["0.18.2", "0.44.1", "0.45.0"] {
             let (doc, report) = convert(
                 &model,
@@ -21838,7 +21845,7 @@ fn offset_faces_refuse_input_topology_without_unique_body_ownership() {
         "test:face:historical-body#one",
         "test:face:historical-body#two"
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (doc, report) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -21876,7 +21883,7 @@ fn two_body_face_move(owners: &[(&str, &str)], faces: &[&str]) -> Model {
             .iter()
             .map(|face| format!("test:face:historical-face#{face}"))
             .collect::<Vec<_>>());
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -21971,7 +21978,7 @@ fn solidcraft_offsets_coincident_local_faces_on_their_own_bodies() {
             edge[key]["z"] = json!(12.0);
         }
     }
-    second.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *second.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let assembly = model.assembly.as_mut().unwrap();
     assembly.parts = vec![
         Model {
@@ -22039,7 +22046,7 @@ fn solidcraft_offsets_an_annular_face_from_its_interior() {
         })
         .collect::<Vec<_>>());
     wire["model"]["feature_input_topologies"] = json!([topology]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let writer = replaying(&cli).target_version(Some("0.45.0".parse().unwrap()));
     let (doc, report) = convert(&model, &writer);
     let offset = doc["features"]
@@ -22125,7 +22132,7 @@ fn a_historical_face_without_edge_geometry_is_refused_for_that_reason() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["feature_input_topologies"][0]["edge_geometry"] = json!([]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (_, report) = convert(
@@ -22225,7 +22232,7 @@ fn face_loft(up: bool, top: f64, change: impl FnOnce(&mut Value)) -> Model {
     features.push(json!({"id": "f3d:model:feature#9", "ordinal": 2, "name": "Far sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     features.push(loft);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -22310,7 +22317,7 @@ fn face_extrude_then_chamfer(up: bool) -> Model {
                 "spec": {"kind": "distance", "distance": 1.0},
             }], "flip_direction": false}}}, "source_properties": {}, "source_content": []}));
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -22365,7 +22372,7 @@ fn sketch_entity_distances_keep_expressions_driving_geometry() {
         m["parameters"][1]["expression"] = json!("Width / 2");
         m["parameters"][1]["dependencies"] = json!(["f3d:model:parameter#3"]);
         m["parameters"].as_array_mut().unwrap().push(json!({"id": "f3d:model:parameter#3", "name": "Width", "expression": "20 mm", "value": {"kind": "length", "value": 20.0}, "ordinal": 0, "dependencies": [], "properties": {}}));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, _) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -22482,7 +22489,7 @@ fn an_inventor_extrude_distance_keeps_its_value_when_the_bound_parameter_differs
     let mut model = cube_with_bound_distance_parameter(false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["parameters"][0]["value"]["value"] = json!(7.0);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -22589,7 +22596,7 @@ fn an_inventor_angle_dimension_drives_its_angle_parameter() {
             "dependencies": [], "properties": {}}),
         );
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -22643,7 +22650,7 @@ fn an_inventor_axis_distance_dimension_drives_half_its_parameter() {
         "name": "d7", "expression": "10 mm", "value": {"kind": "length", "value": 10.0},
         "ordinal": 2, "dependencies": [], "properties": {}}),
     );
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -22813,7 +22820,7 @@ fn an_extrude_distance_keeps_its_value_when_no_single_parameter_matches() {
     let mut model = cube_with_height_parameter(1.0);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["parameters"][0]["value"]["value"] = json!(7.0);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -22831,7 +22838,7 @@ fn a_partial_revolve_angle_follows_the_parameter_that_sets_it() {
         {"id": "f3d:model:parameter#1", "owner": "f3d:model:feature#2", "name": "d1", "expression": "Turn", "dependencies": ["f3d:model:parameter#2"], "value": {"kind": "angle", "value": std::f64::consts::FRAC_PI_2}, "properties": {"source_kind": "AlongAngle"}, "ordinal": 0},
         {"id": "f3d:model:parameter#2", "name": "Turn", "expression": "90 deg", "value": {"kind": "angle", "value": std::f64::consts::FRAC_PI_2}, "ordinal": 0, "dependencies": [], "properties": {}},
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     // The switch records the operand's parameter identity in the design operation;
     // matching an owned parameter's evaluated value alone does not state a binding.
     let mut design = serde_json::to_value(&model.ir).unwrap();
@@ -22843,7 +22850,7 @@ fn a_partial_revolve_angle_follows_the_parameter_that_sets_it() {
         .unwrap();
     revolve["definition"]["operation"]["value"]["span"]["end"]["value"] =
         json!({"kind":"parameter","value":"f3d:model:parameter#1"});
-    model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -22871,7 +22878,7 @@ fn selecting_nested_loops_leaves_the_inner_one_a_hole() {
     // not the end-cap comparison.
     wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]["termination"]
         ["length"] = json!(5.0);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -22901,7 +22908,7 @@ fn a_loose_corner_is_held_so_a_parameter_edit_moves_only_what_it_drives() {
             }
         }
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -22974,7 +22981,7 @@ fn block_with_height_parameter() -> Model {
         {"id": "f3d:model:parameter#2", "owner": "f3d:model:feature#1", "ordinal": 0, "name": "d2", "expression": "Height", "dependencies": ["f3d:model:parameter#3"], "value": {"kind": "length", "value": 10.0}, "properties": {}},
         {"id": "f3d:model:parameter#3", "name": "Height", "expression": "10 mm", "value": {"kind": "length", "value": 10.0}, "ordinal": 0, "dependencies": [], "properties": {}},
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -23004,7 +23011,7 @@ fn a_sketch_on_the_end_of_a_feature_moves_with_the_dimensions_that_place_it() {
     m["features"].as_array_mut().unwrap().push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Pocket sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": pocket}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     m["features"].as_array_mut().unwrap().push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Pocket", "suppressed": false, "dependencies": ["f3d:model:feature#2", "f3d:model:feature#3"], "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind":"planar", "value": {"kind": "sketch_profiles", "value": {"sketch": pocket, "profiles": [0]}}}, "direction": {"kind": "reversed_profile_normal"}, "start": {"kind": "profile_plane"}, "extent": {"kind": "one_sided",
                 "side": {"termination": {"kind": "blind", "length": 2.0}}}, "op": "cut"}}}, "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -23050,7 +23057,7 @@ fn an_empty_base_region_does_not_consume_an_import_name() {
         .as_array_mut()
         .unwrap()
         .insert(0, empty);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -23085,7 +23092,7 @@ fn an_omitted_base_region_does_not_discard_history_or_shift_body_colors() {
     // A nonempty region whose shell is unavailable: the exporter omits it.
     wire["geometry"]["regions"].as_array_mut().unwrap().insert(0,
         json!({"id": "test:model:region#omitted", "body": body, "shells": ["test:model:shell#missing"]}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -23114,7 +23121,7 @@ fn an_offset_datum_with_independent_sketch_consumers_does_not_stop_history() {
         .unwrap()
         .push(json!({"id": "test:model:feature#offset", "ordinal": 0, "name": "Offset datum", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "datum_offset_plane", "value": {"distance": -7.0, "reference": {"kind": "resolved_plane", "frame": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "normal": {"x": 0.0, "y": 0.0, "z": 1.0}, "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     let changed = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, report) = convert(
@@ -23136,7 +23143,9 @@ fn an_offset_datum_with_independent_sketch_consumers_does_not_stop_history() {
     let mut unresolved = dutchman_core::ir_wire::to_value(&changed.ir).unwrap();
     unresolved["model"]["sketches"][0]["placement"] = json!({"kind": "unresolved"});
     let changed = Model {
-        ir: common::legacy::from_str(&unresolved.to_string()).unwrap(),
+        ir: common::legacy::from_str(&unresolved.to_string())
+            .unwrap()
+            .into(),
         ..changed
     };
     // The datum itself still has its resolved plane. The explicitly unresolved
@@ -23170,7 +23179,7 @@ fn a_body_split_uses_the_signed_offset_datum_frame() {
             "normal": {"x": 2.0, "y": 0.0, "z": 0.0},
             "u_axis": {"x": 0.0, "y": 3.0, "z": 0.0}}}, "distance": -5.0}}});
     let changed = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, report) = convert(
@@ -23282,7 +23291,7 @@ fn shell_box(outward: Option<bool>, mode: Option<&str>) -> Model {
     shell["outward"] = json!(outward);
     shell["mode"] = json!(mode);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -23343,7 +23352,7 @@ fn shells_require_their_own_historical_input_faces() {
                 json!("f3d:model:feature#2");
         }
         let changed = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..model.clone()
         };
         let (document, report) = convert(
@@ -23378,7 +23387,7 @@ fn a_body_the_source_leaves_unnamed_gets_a_name_later_features_can_target() {
         .unwrap()
         .remove("name");
     let changed = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, report) = convert(
@@ -23414,7 +23423,7 @@ fn a_join_before_any_body_makes_and_names_the_first_body() {
         }
     }
     let changed = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, report) = convert(
@@ -23503,7 +23512,7 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
         features.push(cut);
         features.reverse();
         let changed = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..model
         };
         let writer = SolidCraftWriter::new()
@@ -23568,7 +23577,7 @@ fn cube_with_circle_profile(length: f64, profile: Value, radius: f64) -> Model {
     let loops = sketch["sketches"][0]["profiles"][0].clone();
     sketch["sketches"][0]["profiles"] =
         json!([loops, [{"entity": "f3d:model:sketch-entity#5", "reversed": false}]]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -23760,7 +23769,7 @@ fn a_host_evaluator_skips_parameter_verification_for_history_without_parameters(
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["parameters"] = json!([]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(&model, &writer);
     assert_eq!(report.outcome().unwrap().mode, Mode::History);
     assert_eq!(report.outcome().unwrap().check, Check::Verified);
@@ -24036,7 +24045,7 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
         wire["model"]["features"][1]["source_properties"] =
             json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
         wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         if let Some(faces) = faces {
             let mut records = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
             let body = records.bodies[0].id.as_str().to_owned();
@@ -24047,7 +24056,7 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
             wire["model"]["features"][1]["source_properties"] = json!({
                 "body_centers": format!("{body}:5,5,5"), "body_centers_exact": body
             });
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             let delta = cadmpeg_ir::design::evaluation::StateDelta {
                 records,
@@ -24060,7 +24069,7 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
                     "kind": "feature", "value": wire["design"]["features"][1]["id"]}}},
                 "status": "current", "content": {"base": {"kind": "empty"}, "delta": delta}
             }]);
-            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
             let evaluation = &model.ir.design.evaluations[0];
             let state = model
                 .ir
@@ -24118,7 +24127,7 @@ fn an_inferred_partial_profile_needs_known_bodies_at_its_own_source_state() {
                 json!({"body_centers": center, "body_centers_exact": "cube"});
         }
         wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &model,
             &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default())),
@@ -24151,7 +24160,7 @@ fn hidden_cube_with_history() -> Model {
     wire["geometry"]["bodies"][0]["visible"] = json!(false);
     wire["model"]["product_definitions"] = json!([{"id": "f3d:model:component#root", "kind": "part", "bodies": [body], "bom_properties": {}, "sketches": [], "storage": {"kind":"embedded"}, "occurrences": [], "instance_bodies": []}]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -24234,7 +24243,7 @@ fn a_cut_before_any_feature_builds_a_body_is_refused_when_mapping() {
     let mut model = cube_with_history(10.0, json!({"kind": "sketch", "value": SKETCH}), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][1]["definition"]["value"]["value"]["op"] = json!("cut");
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -24321,7 +24330,7 @@ fn design_cube(features: Vec<Value>, sketches: &[(u32, u32)], rollback: Option<u
     Model {
         // This recipe edits typed design records, not the projected model view.
         // The legacy adapter would interpret the cube's stale view as an edit.
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         fidelity: None,
         name: "cube".to_owned(),
         source_file: Some("cube.par".to_owned()),
@@ -24605,7 +24614,7 @@ fn design_features_map_in_timeline_order() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["design"]["features"].as_array_mut().unwrap().reverse();
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, _) = projected(model);
@@ -24760,7 +24769,7 @@ fn dividing_line() -> Model {
                 "start": {"u": 0.0, "v": 5.0}, "end": {"u": 10.0, "v": 5.0}}}},
             "roles": [], "native_options": {}, "source_settings": {}}),
         );
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 
@@ -24814,7 +24823,7 @@ fn a_design_extent_the_design_leaves_unstated_is_refused_not_guessed() {
         .as_object_mut()
         .unwrap()
         .remove("span");
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = projected(model);
     let blocked = report
         .outcome()
@@ -24870,7 +24879,7 @@ fn a_native_symmetric_extrude_keeps_its_literal_distance() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["kind"] =
             json!("symmetric");
-        model.ir = common::legacy::from_str(&wire.to_string().replace("f3d:", namespace)).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string().replace("f3d:", namespace)).unwrap();
         let (doc, _) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -24888,11 +24897,11 @@ fn native_parameters_do_not_change_a_fallback_without_mapped_sketches() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["sketches"][0]["placement"] = json!({"kind":"unresolved"});
         wire["model"]["sketch_constraints"] = json!([]);
-        model.ir = common::legacy::from_str(&wire.to_string().replace("f3d:", namespace)).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string().replace("f3d:", namespace)).unwrap();
         let writer = SolidCraftWriter::new().verification(Verification::Off);
         let (with_parameters, _) = written_with(&model, &writer);
         wire["model"]["parameters"] = json!([]);
-        model.ir = common::legacy::from_str(&wire.to_string().replace("f3d:", namespace)).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string().replace("f3d:", namespace)).unwrap();
         let (without_parameters, _) = written_with(&model, &writer);
         assert_eq!(
             with_parameters, without_parameters,
@@ -24929,7 +24938,7 @@ fn spatial_044_model() -> Model {
         {"id": "f3d:model:sketch-constraint#444", "sketch": SPATIAL, "definition": {"kind": "tangent", "first": spatial_id(1), "second": spatial_id(2)}},
     ]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -25023,7 +25032,7 @@ fn spatial_044_older_targets_keep_the_legacy_sketch_bytes() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["spatial_sketch_constraints"] = json!([]);
         let no_relations = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..model.clone()
         };
         let (without, _) = convert(
@@ -25078,7 +25087,7 @@ fn spatial_044_extrude(lift: f64) -> Model {
     ]);
     feature_row(&mut wire, "f3d:model:feature#2")["definition"]["value"] = json!({"kind":"extrude", "value": {"profile": {"kind": "spatial_sketch_profiles", "value": {"sketch": SPATIAL, "profiles": [0]}}, "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"}, "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 10.0}}}, "op": "new_body"}});
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -25245,7 +25254,7 @@ fn spatial_044_constraints_and_extrude_replay_against_the_source_cube() {
     rise["expression"] = json!("10 mm");
     rise["value"]["value"] = json!(10.0);
     let straight = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let (bytes, proof) = written_with(&straight, &writer);
@@ -25301,7 +25310,7 @@ fn spatial_044_failed_constraint_replay_retries_the_solved_geometry() {
         .unwrap()
         .push(parameter);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let (doc, report) = convert(
@@ -25343,7 +25352,7 @@ fn spatial_044_independent_sketches_survive_an_earlier_blocker() {
     feature_row(&mut wire, "f3d:model:feature#2")["ordinal"] = json!(3);
     wire["model"]["features"].as_array_mut().unwrap().push(json!({"id":"f3d:model:feature#44", "ordinal":1, "name":"Earlier blocker", "suppressed":false,"definition":{"kind":"operation","value":{"kind":"native","value":{"kind":"Synthetic unsupported operation","parameters":{}}}},"dependencies":[],"source_properties":{},"source_content":[],"outputs":[]}));
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let (doc, report) = convert(&model, &spatial_044_writer());
@@ -25392,7 +25401,7 @@ fn two_square_selection() -> Model {
             .collect()
     };
     m["sketches"][0]["profiles"] = json!([ring(1), ring(5)]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -25683,7 +25692,7 @@ fn split_square_selection() -> Model {
         .as_array_mut()
         .unwrap()
         .push(line(5, [5.0, -1.0], [5.0, 11.0]));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -25743,7 +25752,7 @@ fn an_annulus_disc_and_remote_region_cannot_claim_uniqueness_from_shared_centroi
     ]);
     let ring = |id| json!([{"entity": format!("f3d:model:sketch-entity#{id}"), "reversed": false}]);
     m["sketches"][0]["profiles"] = json!([ring(1), ring(2), ring(3)]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(&model, &SolidCraftWriter::new().evaluator(host.clone()));
     let extrude = &report.outcome().unwrap().features[1];
     assert_eq!(
@@ -25878,7 +25887,7 @@ fn fallback_links_only_the_saved_reference_sketch() {
     }
     wire["model"]["features"][1]["definition"]["value"]["value"]["profile"]["value"] =
         json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [99]}});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -25996,7 +26005,7 @@ fn scoped_extrude(operation: &str) -> Model {
         .unwrap()
         .extend([second, scoped]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -26021,7 +26030,7 @@ fn intermediate_coincident_join() -> Model {
         .as_array_mut()
         .unwrap()
         .push(later);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -26043,7 +26052,7 @@ fn counted_intermediate_join(before: &str, after: &str) -> Model {
         .as_array_mut()
         .unwrap()
         .push(later);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -26199,7 +26208,7 @@ fn scoped_extrudes_keep_older_target_bytes() {
         // legacy mapping of precisely the same geometry and construction recipe.
         wire["model"]["features"][3]["outputs"] = json!([]);
         let legacy = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..model.clone()
         };
         for target in ["0.18.2", "0.25.1", "0.40.1", "0.43.0", "0.43.9"] {
@@ -26266,7 +26275,7 @@ fn scoped_extrudes_are_confirmed_against_source_bodies() {
 /// topology under the producer's identity. No native files are used.
 fn consumed_boolean_tool(history_producer: Option<&str>) -> Model {
     let (mut model, wire) = consumed_boolean_tool_wire(history_producer);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -26366,7 +26375,7 @@ fn unproved_consumed_boolean_tools_remain_blocked_on_every_target() {
             wire["model"]["features"][1]["outputs"] =
                 json!(["synthetic:tool:body#0", "synthetic:other:body#0"]);
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         if matches!(proof, "ambiguous bodies" | "multiple outputs") {
             // Both independent candidates must exist in the typed capture inventory.
             model = with_alternative_capture(
@@ -26451,7 +26460,7 @@ fn generated_combine_tools_require_a_single_declared_producer_result() {
         wire["model"]["features"][2]["definition"]["value"]["value"]["operands"]["tools"] = json!({
             "kind":"generated", "value":{"bodies":[{"feature":"f3d:model:feature#3", "local_id":selected}], "native":"opaque tool"}
         });
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         for target in ["0.43.0", "0.44.0"] {
             let (document, report) = convert(
                 &model,
@@ -26536,7 +26545,7 @@ fn scoped_extrude_cuts_can_select_several_bodies_and_leave_another_whole() {
         .as_array_mut()
         .unwrap()
         .insert(3, third);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -26570,7 +26579,7 @@ fn scoped_extrudes_reject_targets_that_disagree_with_the_source() {
     // Both names resolve, but the second body is whole in the saved source.
     wire["model"]["features"][3]["outputs"] =
         json!(["synthetic:cube:body#0", "synthetic:other:body#0"]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -26649,7 +26658,7 @@ fn body_mirror_outputs_name_consumed_generated_boolean_tools() {
     ]);
     wire["model"]["feature_result_topologies"] = json!([{"id":"synthetic:history-result:state#0",
         "output_of":"f3d:model:feature#3", "members":[{"kind":"body", "id":"synthetic:mirror:body#0"}]}]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -26728,7 +26737,7 @@ fn clockwise_rounded_plate(flipped: bool) -> Model {
     if flipped {
         wire["model"]["sketches"][0]["placement"]["frame"]["normal"]["z"] = json!(-1.0);
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -26994,7 +27003,7 @@ fn opaque_generated_edge_identities_are_supported_cadir_but_need_source_geometry
             wire["model"]["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"] = json!({"kind": "generated", "value": {
                 "edges": [{"feature": "f3d:model:feature#2", "local_id": identity}], "native": "synthetic selection"}});
             let model = Model {
-                ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+                ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
                 ..model.clone()
             };
             let (_, report) = convert(&model, &spatial_hole_writer());
@@ -27067,7 +27076,7 @@ fn variable_fillet_without_radius_origin_keeps_source_geometry() {
             }
         }
         let model = Model {
-            ir: dutchman_core::ir_wire::from_value(design).unwrap(),
+            ir: dutchman_core::ir_wire::from_value(design).unwrap().into(),
             ..base
         };
         let (document, report) = convert(
@@ -27103,7 +27112,7 @@ fn variable_fillet_generated_edge_without_radius_origin_keeps_source_geometry() 
                 "edges": [{"feature": "f3d:model:feature#2", "local_id": "synthetic-edge"}],
                 "native": "synthetic selection"}});
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base
         };
         let (document, report) = convert(
@@ -27229,7 +27238,7 @@ fn unresolved_revolve_before_trimmed_cuts(explicit_all: bool) -> Model {
         "edges":["synthetic:shared:edge#0"], "edge_geometry":[{"edge":"synthetic:shared:edge#0",
             "start":{"x":10,"y":8,"z":0},"end":{"x":10,"y":8,"z":26},
             "interior":{"x":10,"y":8,"z":13},"supports": [], "tangent":{"x":0,"y":0,"z":1},"faces":[]}]}]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -27324,7 +27333,7 @@ fn unresolved_revolve_keeps_construction_and_reference_helpers() {
             "direction":{"u":0,"v":1}}),
         ),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -27528,7 +27537,7 @@ fn feature_profiles_take_the_complete_bound_sketch_for_extrudes_and_revolves() {
     let mut no_profile_table = cube_with_history(10.0, whole_sketch(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&no_profile_table.ir).unwrap();
     wire["model"]["sketches"][0]["profiles"] = json!([]);
-    no_profile_table.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *no_profile_table.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     for (mut model, path) in [
         (
             cube_with_history(10.0, whole_sketch(), None),
@@ -27552,7 +27561,7 @@ fn feature_profiles_take_the_complete_bound_sketch_for_extrudes_and_revolves() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         *wire.pointer_mut(path).unwrap() =
             json!({"kind": "feature", "value": "f3d:model:feature#1"});
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (actual, report) = convert(&model, &writer);
         assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
         assert_eq!(actual, expected);
@@ -27600,7 +27609,7 @@ fn feature_profiles_require_an_earlier_active_resolved_planar_sketch() {
             }
             _ => assert_eq!(case, "not_sketch", "unknown rejection case"),
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(&model, &writer);
         assert_ne!(
             report.outcome().unwrap().mode,
@@ -27644,7 +27653,7 @@ fn feature_profiles_still_compare_the_selected_area_with_the_source_cap() {
             *u = json!(u.as_f64().unwrap() * 2.0);
         }
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -27715,7 +27724,7 @@ fn feature_profiles_do_not_treat_reference_axes_as_profile_geometry() {
             json!({"kind": "point", "position": {"u": 0.0, "v": 0.0}})
         ),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -27810,7 +27819,7 @@ fn multi_region_boxes() -> Model {
     extrude["definition"]["value"]["value"]["op"] = json!("join");
     m["features"].as_array_mut().unwrap().push(extrude);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -27856,7 +27865,7 @@ fn multi_region_history_rejects_a_shortened_lump_in_solidcraft() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][3]["definition"]["value"]["value"]["extent"]["side"]["termination"]
         ["length"] = json!(5.0);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = written_with(
         &model,
         &SolidCraftWriter::new().verification(Verification::With(cli)),
@@ -27929,7 +27938,7 @@ fn a_resolved_selection_of_a_captured_base_body_is_not_ambiguous() {
     let last = features.len() - 1;
     features[last]["name"] = json!("Move");
     features[last]["definition"]["value"] = body_move([5.0, 0.0, 0.0], None);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -27959,7 +27968,7 @@ fn copying_body_moves_keep_the_source_and_name_the_copy() {
     let mut model = modifying(definition);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][2]["outputs"] = json!(["synthetic:copy:body#0"]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -28021,7 +28030,7 @@ fn body_moves_rebuild_from_a_captured_base_with_two_identity_aliases() {
     }
     wire["model"]["feature_input_topologies"] = json!(inputs);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let writer = SolidCraftWriter::new()
@@ -28141,7 +28150,7 @@ fn solidcraft_replays_body_moves_and_later_features_with_source_centroids() {
             .unwrap()
             .push(later);
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..base
         };
         let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
@@ -28297,7 +28306,7 @@ fn a_tilted_coil_profile_is_moved_with_a_note_and_an_axial_one_is_untouched() {
     let mut wire = dutchman_core::ir_wire::to_value(&axial.ir).unwrap();
     wire["model"]["sketches"][0]["placement"]["frame"]["normal"] =
         json!({"x": 0.0, "y": -1.0, "z": 0.0});
-    axial.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *axial.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(&axial, &writer);
     assert_eq!(coil_profile_notes(&report), 0, "{report:?}");
     let features = document["features"].as_array().unwrap();
@@ -28342,7 +28351,7 @@ fn checkpoint_backoff_keeps_three_edits_before_the_fourth_difference() {
                     row["ordinal"] = json!(row["ordinal"].as_u64().unwrap() + 5);
                 }
             }
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             let writer = SolidCraftWriter::new()
                 .evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
             let (document, report) = convert(&model, &writer);
@@ -28451,7 +28460,7 @@ fn checkpoint_backoff_stops_at_an_unmeasured_checkpoint_but_allows_an_extra_body
                 row["ordinal"] = json!(row["ordinal"].as_u64().unwrap() + 5);
             }
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(SecondCheckpoint {
             extra_body,
             inner: RecordedEvaluator::default(),
@@ -28511,7 +28520,7 @@ fn checkpoint_backoff_still_rejects_a_prefix_inside_the_final_shape() {
     rows[2]["ordinal"] = json!(3);
     rows.push(cut);
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     // Checkpoints require complete source B-reps in 0.7. The sampled blend
@@ -28585,7 +28594,7 @@ fn checkpoint_backoff_still_rejects_a_prefix_inside_the_final_shape() {
             "status":"current","of":position,"content":{"base":{"kind":"empty"},
             "delta":{"records":records,"removed":[],"names":[],"owners":owners,"members":{},"instance_bodies":[],"poses":[]}}}));
     }
-    model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(PrefixEvaluator {
         source: 10.0,
         kept: 4.0,
@@ -28691,7 +28700,7 @@ fn translated_and_rotated_cube_faces_replay_in_052() {
         }
         // The regenerated state states the cap's plane too; the turned edges state the new one.
         wire["model"]["feature_input_topologies"][0]["face_geometry"] = json!([]);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let writer = SolidCraftWriter::new()
             .target_version(Some("0.52.0".parse().unwrap()))
             .verification(Verification::Off)
@@ -28719,7 +28728,7 @@ fn translated_and_rotated_cube_faces_replay_in_052() {
                 edge[key]["x"] = json!(edge[key]["x"].as_f64().unwrap() + 1.0);
             }
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(&model, &writer);
         assert!(
             history_line(&report).contains(refusal),
@@ -28767,7 +28776,7 @@ fn multi_side_tapers_require_052_and_preserve_travel() {
                 ["direction"] = json!({"kind":"reversed_profile_normal"});
         }
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..model
         };
         let writer = SolidCraftWriter::new()
@@ -28784,7 +28793,7 @@ fn multi_side_tapers_require_052_and_preserve_travel() {
         feature_row(&mut inner, "f3d:model:feature#2")["definition"]["value"]["value"]
             ["inner_wire_taper"] = json!("same_as_outer");
         let inner = Model {
-            ir: common::legacy::from_str(&inner.to_string()).unwrap(),
+            ir: common::legacy::from_str(&inner.to_string()).unwrap().into(),
             ..model
         };
         let (_, report) = convert(&inner, &writer);
@@ -28871,7 +28880,7 @@ fn translated_whole_cylinder_faces_require_a_matching_replay_and_052() {
             }
         }
         let model = Model {
-            ir: common::legacy::from_str(&input.to_string()).unwrap(),
+            ir: common::legacy::from_str(&input.to_string()).unwrap().into(),
             ..model.clone()
         };
         let writer = SolidCraftWriter::new()
@@ -28923,7 +28932,7 @@ fn a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix(
         });
         rows.push(row);
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
         different_history: true,
         ..RecordedEvaluator::default()
@@ -28968,7 +28977,7 @@ fn replay_difference_names_the_second_recorded_step_or_the_whole_history() {
             };
             rows.push(row);
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
             different_history: true,
             ..RecordedEvaluator::default()
@@ -29048,7 +29057,7 @@ fn extrude_output_consumed_by_a_later_join_keeps_its_history_binding_and_replays
         "id":"test:history-body:consumed#0", "produced_by":a, "consumed_by":b,
         "state":{"ordinal":1,"identifier":1}, "topology":topology
     }]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().target_version(Some("0.52.0".parse().unwrap())),
@@ -29112,7 +29121,7 @@ fn empty_sketch_placeholders_explain_the_missing_geometry() {
     wire["model"]["sketch_entities"] = json!([]);
     wire["model"]["sketch_constraints"] = json!([]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (_, report) = convert(
@@ -29168,7 +29177,7 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
     wire["model"]["sketch_constraints"] = json!([]);
     wire["model"]["sketches"][0]["profiles"] = json!([]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, _) = convert(
@@ -29276,7 +29285,7 @@ fn cube_draft(change: impl FnOnce(&mut Value), top_reversed: bool) -> Model {
         "source_content": [], "outputs": ["synthetic:cube:body#0"]}),
     );
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -29444,7 +29453,7 @@ fn a_mirror_of_a_draft_is_refused_by_name() {
         "source_properties": {}, "source_content": [], "outputs": []}),
     );
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, report) = convert(&model, &draft_writer());
@@ -29481,7 +29490,7 @@ fn drafts_below_the_release_window_keep_the_original_geometry_with_a_named_reaso
 fn without_stored_states(mut model: Model) -> Model {
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     wire["design"]["evaluations"] = json!([]);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 
@@ -29490,7 +29499,7 @@ fn next_ended_extrude(stepped: bool) -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]["termination"] =
         json!({"kind":"through_next"});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -29506,7 +29515,7 @@ fn through_next_extrudes_require_input_geometry_and_result_replay() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["feature_input_topologies"] = json!([]);
     let mut missing = model;
-    missing.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *missing.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(&without_stored_states(missing), &writer);
     assert!(
         history_line(&report).contains("without stored input face geometry"),
@@ -29571,7 +29580,7 @@ fn through_next_extrudes_replay_the_first_input_face() {
     }
     // The regenerated state states the old planes too; the stretched edges state the new ones.
     wire["model"]["feature_input_topologies"][0]["face_geometry"] = json!([]);
-    cut.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *cut.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &cut,
         &replaying(&cli)
@@ -29625,7 +29634,7 @@ fn through_next_extrudes_replay_the_first_input_face() {
                 .unwrap()
                 .retain(|edge| edge["faces"] != json!([top]));
         }
-        incomplete.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *incomplete.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &incomplete,
             &replaying(&cli)
@@ -29644,7 +29653,7 @@ fn through_next_extrudes_replay_the_first_input_face() {
     let mut mismatch = next_ended_extrude(false);
     let mut wire = dutchman_core::ir_wire::to_value(&mismatch.ir).unwrap();
     wire["model"]["features"][2]["definition"]["value"]["value"]["start"]["offset"] = json!(11.0);
-    mismatch.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *mismatch.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &mismatch,
         &replaying(&cli)
@@ -29670,7 +29679,7 @@ fn through_next_extrudes_keep_fixture_geometry_without_input_faces() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"] = dutchman_core::ir_wire::to_value(&history.ir).unwrap()["model"].clone();
     wire["model"]["feature_input_topologies"] = json!([]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let model = without_stored_states(model);
     let (document, report) = convert(
         &model,
@@ -29734,7 +29743,7 @@ fn inventor_native_record_classes_explain_the_stop_without_guessing_sheet_metal(
                     "kind": "inventor:class_abcd1234", "parameters": {}
                 }}}
             }));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let mut report = Report::default();
         let outcome = SolidCraftWriter::new().plan(&model, &mut report);
         assert_eq!(outcome.mode, Mode::PartialHistory);
@@ -29875,7 +29884,7 @@ fn split_face_history_refuses_old_targets_and_missing_input_geometry() {
     wire["model"]["feature_input_topologies"][input]["edge_geometry"] = json!([]);
     wire["model"]["feature_input_topologies"][input]["face_geometry"] = json!([]);
     let changed = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, _) = convert(
@@ -29915,7 +29924,9 @@ fn split_face_history_does_not_use_final_faces_or_native_tools() {
                 json!({"kind": "path", "value": {"kind": "native", "value": "synthetic tool"}});
         }
         let changed = Model {
-            ir: common::legacy::from_str(&changed.to_string()).unwrap(),
+            ir: common::legacy::from_str(&changed.to_string())
+                .unwrap()
+                .into(),
             ..model.clone()
         };
         let (document, report) = convert(
@@ -29959,7 +29970,9 @@ fn split_face_history_does_not_guess_projection_or_tool_extension() {
             .find(|f| f["definition"]["value"]["kind"] == "split_face")
             .unwrap()["definition"]["value"]["value"]["method"] = method;
         let changed = Model {
-            ir: common::legacy::from_str(&changed.to_string()).unwrap(),
+            ir: common::legacy::from_str(&changed.to_string())
+                .unwrap()
+                .into(),
             ..model.clone()
         };
         let (document, report) = convert(
@@ -30143,7 +30156,9 @@ fn split_face_history_refuses_unresolved_tool_faces_and_unextended_tools() {
             .pointer_mut(path)
             .unwrap() = value;
         let changed = Model {
-            ir: common::legacy::from_str(&changed.to_string()).unwrap(),
+            ir: common::legacy::from_str(&changed.to_string())
+                .unwrap()
+                .into(),
             ..model.clone()
         };
         let (document, report) = convert(&changed, &split_face_writer());
@@ -30216,7 +30231,7 @@ fn sketch_split_face(curves: Vec<Value>, tool: Option<Value>) -> Model {
         .find(|f| f["definition"]["value"]["kind"] == "split_face")
         .unwrap()["definition"]["value"]["value"]["tool"] = json!({"kind": "path", "value": tool});
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -30327,7 +30342,7 @@ fn unextended(model: Model) -> Model {
         .unwrap()["definition"]["value"]["value"]["method"] =
         json!({"kind": "surface_intersection", "extend": false});
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -30512,7 +30527,7 @@ fn a_split_face_that_cannot_be_mapped_is_left_out_and_the_history_continues() {
         .unwrap()
         .extend([sketch_feature, extrude]);
     let changed = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let (document, report) = convert(&changed, &split_face_writer());
@@ -30600,7 +30615,7 @@ fn split_face_partition_dependent_feature_is_refused_after_split_is_left_out() {
         .unwrap()
         .push(feature);
     let changed = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     let writer = split_face_writer().replay(Verification::With(cli));
@@ -30682,7 +30697,7 @@ fn through_all_cuts_accept_unique_generated_result_bodies() {
         cut["definition"]["value"]["value"]["extent"] =
             json!({"kind":"symmetric", "side":{"termination":{"kind":"through_all"}}});
         m["features"].as_array_mut().unwrap().extend([sketch, cut]);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let writer = SolidCraftWriter::new()
             .verification(Verification::Off)
             .target_version(Some(target.parse().unwrap()));
@@ -30793,7 +30808,7 @@ fn solid_edge_design_profiles_without_a_plane_are_not_invented() {
     // The fixture bridge keeps the model view when it differs from what the edited design
     // projects, so the view states the unresolved placement too.
     wire["model"]["sketches"][0]["placement"] = json!({"kind": "unresolved"});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = projected(model);
     assert!(!document["features"]
         .as_array()
@@ -30815,7 +30830,9 @@ fn solid_edge_hole(form: Value, extent: Value, specification: Value) -> Model {
     });
     let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     Model {
-        ir: common::legacy::from_str(&wire.to_string().replace("f3d:", "se:")).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string().replace("f3d:", "se:"))
+            .unwrap()
+            .into(),
         source_file: Some("synthetic.par".to_owned()),
         ..model
     }
@@ -31053,7 +31070,7 @@ fn solid_edge_protrusions_and_cutouts_keep_through_all_extents() {
             "state": {"ordinal": 1, "identifier": 1},
             "topology": topology,
         }]);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         for target in ["0.18.2", "0.52.0"] {
             let (document, report) = convert(
                 &model,
@@ -31186,7 +31203,7 @@ fn thread_base_cylinder(with_input: bool) -> Model {
             "vertices":[],"bodies":[],"face_owners":[],"body_writers":[],"edge_geometry":[],
             "face_geometry":[{"face":id("face",2),"surface":before,"reversed":false}]}]);
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -31280,7 +31297,7 @@ fn drafts_require_selected_faces_on_the_target_body() {
             state["face_owners"][1]["body"] = json!("synthetic:other:body#0");
         }
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
             ..model
         };
         let (document, report) = convert(&model, &draft_writer());
@@ -31330,7 +31347,7 @@ fn cylindrical_draft(flipped: bool) -> Model {
             "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}
     ]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -31348,7 +31365,7 @@ fn sketch_only_edits_refresh_the_unchanged_extrusions_profile() {
     wire["model"]["sketches"][0]["profiles"] =
         json!([[{"entity":"f3d:model:sketch-entity#1","reversed":false}]]);
     assert_eq!(wire["model"]["features"], features);
-    model.ir = common::legacy::from_value(wire).unwrap();
+    *model.ir = common::legacy::from_value(wire).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -31446,7 +31463,7 @@ fn a_through_all_hole_proves_a_whole_region_extrusion_cap() {
         if absent {
             op["extent"]["side"]["termination"]["length"] = json!(8.0);
         }
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let mut writer = SolidCraftWriter::new().verification(Verification::Off);
         if absent {
             // The default target replays a face no extrusion cap accounts for; SolidCraft
@@ -31533,7 +31550,7 @@ fn unordered_snapshots_import_bodies_and_keep_reference_sketches() {
     wire["design"]["containers"][0] = json!({"kind": "unordered", "value": {
         "id": "se:design:container#1", "kind": "group", "members": []
     }});
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     dutchman_core::design_history::project(&model.ir, &mut Report::default()).unwrap();
     let (document, report) = convert(
         &model,
@@ -31586,7 +31603,7 @@ fn drilled_cube(points: &[[f64; 2]], direction: [f64; 3]) -> Model {
         "shape": {"construction": {"kind": "form", "value": {"kind": {"kind": "simple"}}}, "diameter": 3.0},
         "extent": {"kind": "through_all"}}}}, "source_properties": {}, "source_content": []}));
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -31728,7 +31745,7 @@ fn rolled_back_history(bar: Option<&str>, suppress: &[&str]) -> Model {
         .unwrap();
     timeline["value"]["rollback"] = rollback;
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..base
     }
 }
@@ -31866,7 +31883,7 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
         wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({
             "kind":"planar","value":{"kind":"sketch_regions","value":{
                 "sketch":SKETCH,"regions":regions}}});
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -31955,7 +31972,7 @@ fn solidworks_outside_datum_model(outside: bool) -> Model {
         operation["start"] = json!({"at":{"kind":"input"},"picks":{"kind":"named",
             "value":[{"target":{"kind":"datum","value":{"feature":"f3d:model:feature#5"}}}]}});
     }
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 
@@ -32106,7 +32123,7 @@ fn directed_through_all_holes_respect_the_stated_side_of_a_box() {
                 "status": "current", "content": {"base": {"kind": "empty"},
                     "delta": delta}
             }]);
-            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         }
         let writer = SolidCraftWriter::new()
             .target_version(Some(version))
@@ -32199,7 +32216,7 @@ fn split_start_plane(hole: bool, carrier: u8) -> Model {
         "faces": ["test:split:face#left", "test:split:face#right"],
         "edges": [], "vertices": [], "bodies": [], "edge_geometry": [],
         "face_owners": [], "body_writers": [], "face_geometry": geometry}]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -32269,7 +32286,7 @@ fn targeted_sweep(operation: &str) -> Model {
     feature["definition"]["operation"]["value"]["output"]["boolean"]["targets"] = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[
             {"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"body","feature":"f3d:model:feature#2","index":0}}},"resolved":[{"kind":"body","value":"synthetic:cube:body#0"}]}]}});
     Model {
-        ir: dutchman_core::ir_wire::from_value(document).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(document).unwrap().into(),
         ..base
     }
 }
@@ -32287,7 +32304,7 @@ fn all_sweep_targets_omit_the_explicit_list() {
             .unwrap();
         feature["definition"]["operation"]["value"]["output"]["boolean"]["targets"] =
             json!({"kind":"all"});
-        model.ir = dutchman_core::ir_wire::from_value(document).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(document).unwrap();
         // Omitting the list keeps the all-body operation available before the
         // existing 0.60 gate for explicit sweep target lists.
         for version in ["0.59.0", "0.60.0"] {
@@ -32370,7 +32387,7 @@ fn sweep_targets_refuse_older_writers_and_unnamed_bodies() {
     sweep["definition"]["operation"]["value"]["output"]["boolean"]["targets"]["picks"]["value"]
         [0]["resolved"] = json!([{"kind":"body","value":"synthetic:missing:body#0"}]);
     let model = Model {
-        ir: dutchman_core::ir_wire::from_value(source).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(source).unwrap().into(),
         ..model
     };
     let (document, report) = convert(
@@ -32402,7 +32419,7 @@ fn sweep_surface_targets_keep_a_specific_refusal() {
         .unwrap();
     sweep["definition"]["operation"]["value"]["output"]["body"] = json!({"kind":"sheet"});
     let model = Model {
-        ir: dutchman_core::ir_wire::from_value(source).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(source).unwrap().into(),
         ..model
     };
     let (document, report) = convert(
@@ -32440,7 +32457,7 @@ fn sheet_option_maps_require_a_matching_rebuild() {
         sheet["native_options"] = json!({});
         sheet[map] =
             json!({"test:option": {"kind": "integer", "value": {"kind": "literal", "value": 1}}});
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         for difference in [false, true] {
             let writer = if difference {
                 SolidCraftWriter::new()
@@ -32491,7 +32508,7 @@ fn solidworks_outside_cut_accepts_a_resolved_selected_loop() {
     let mut wire = serde_json::to_value(ir).unwrap();
     wire["design"]["features"][3]["definition"]["operation"]["value"]["outside"] =
         json!({"kind":"literal","value":true});
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -32519,7 +32536,7 @@ fn solidworks_outside_cut_after_two_sided_stock_needs_result_proof() {
     let mut wire = serde_json::to_value(ir).unwrap();
     wire["design"]["features"][3]["definition"]["operation"]["value"]["outside"] =
         json!({"kind":"literal","value":true});
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -32678,7 +32695,7 @@ fn outside_cut_replay_fixture(stock: &str, blind: bool, selected: bool, mismatch
         .unwrap();
     cut["definition"]["operation"]["value"]["outside"] = json!({"kind":"literal","value":true});
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..final_model
     }
 }
@@ -32955,7 +32972,7 @@ fn several_start_faces_require_the_same_stated_oriented_plane() {
             if refusal != "missing" {
                 geometry.as_array_mut().unwrap().push(right);
             }
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             let (document, report) = convert(
                 &model,
                 &SolidCraftWriter::new().verification(Verification::Off),
@@ -33006,7 +33023,7 @@ fn consecutive_outside_fixture(symmetric: bool, mismatch: bool) -> Model {
     }
 
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..model
     }
 }
@@ -33097,7 +33114,7 @@ fn variable_fillet_box(radii: &[(f64, f64)], law: &str, reversed: bool) -> Model
                         "index": usize::from(reversed)}}},
                     "resolved": [{"kind": "vertex", "value": vertex}]}]}}}});
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..base
     }
 }
@@ -33438,14 +33455,14 @@ fn native_helpers_keep_rectangle_circle_and_divided_rectangle_extrudes_mapped() 
         unsolved["design"]["sketch_entities"][0]["definition"] = json!({"kind":"defined","value":{
             "form":{"kind":"native","value":"creo:line"}}});
         let mut missing = model.clone();
-        missing.ir = dutchman_core::ir_wire::from_value(unsolved).unwrap();
+        *missing.ir = dutchman_core::ir_wire::from_value(unsolved).unwrap();
         let (document, _) = projected(missing);
         assert!(!document["features"]
             .as_array()
             .unwrap()
             .iter()
             .any(|feature| feature["type"] == "extrude"));
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let (document, report) = projected(model);
         assert_eq!(
             types(&document)[..2],

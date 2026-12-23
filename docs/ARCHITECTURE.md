@@ -336,6 +336,15 @@ for what it evaluates only: the stored states of the whole history are read type
 names, evaluations and the faces of the final geometry by id only. It is built once for each
 projection and dropped with it.
 
+A model's document is a `ModelIr` (`model_ir.rs`): the CADIR document and the rows and messages of
+its last projection. The decode keeps them there, and the component slicer, the history mapper and
+the reference sketches use them instead of projecting again. The document can be changed only
+through `DerefMut`, which drops the kept rows, so they always belong to the document as it is; the
+next reader projects the changed one. Rows are shared or handed over, not copied: the slicer borrows
+them, the history mapper takes them, and a design split into components keeps only the arenas its
+sketches need. A part that waits while an assembly's other files are read keeps none, and is
+projected again when it is mapped.
+
 Curves that bound a selected trimmed sketch region stay solid (not
 construction), so SolidCraft splits the sketch there and sweeps that region, not the merged
 area around it. Complete-loop extrudes whose regions those curves subdivide use an editable

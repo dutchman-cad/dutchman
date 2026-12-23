@@ -813,7 +813,7 @@ mod tests {
 
     fn empty_model() -> Model {
         Model {
-            ir: cadmpeg_ir::CadIr::empty(),
+            ir: cadmpeg_ir::CadIr::empty().into(),
             fidelity: None,
             name: String::new(),
             source_file: None,
@@ -1142,7 +1142,7 @@ mod tests {
         let mut current = document.clone();
         select(
             &Model {
-                ir: cadmpeg_ir::CadIr::empty(),
+                ir: cadmpeg_ir::CadIr::empty().into(),
                 fidelity: None,
                 name: String::new(),
                 source_file: None,
@@ -1164,7 +1164,7 @@ mod tests {
         let mut stored = document;
         select(
             &Model {
-                ir: cadmpeg_ir::CadIr::empty(),
+                ir: cadmpeg_ir::CadIr::empty().into(),
                 fidelity: None,
                 name: String::new(),
                 source_file: None,

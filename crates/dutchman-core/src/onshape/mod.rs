@@ -587,7 +587,7 @@ fn read_studio(
     let inputs = topology::Inputs::new(bundle, &prefix, mid, features).map_err(Error::Decode)?;
     let step_path = format!("{prefix}/export.step");
     let empty = || Model {
-        ir: cadmpeg_ir::CadIr::empty(),
+        ir: cadmpeg_ir::CadIr::empty().into(),
         fidelity: None,
         name: path
             .file_stem()

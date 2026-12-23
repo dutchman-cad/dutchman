@@ -148,7 +148,7 @@ fn design(stored: f64, states: &[usize]) -> Model {
     .map(|(_, state)| state)
     .collect();
     let source = model.ir.source.clone();
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model.ir.source = source;
     model
 }

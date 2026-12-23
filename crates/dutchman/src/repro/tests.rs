@@ -79,7 +79,7 @@ fn seam_model(count: usize) -> Model {
         }
     }
     document["geometry"] = Value::Object(combined);
-    model.ir = dutchman_core::ir_wire::from_value(document).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(document).unwrap();
     // One failing body may contain several disjoint cube regions; this allows the
     // worked example to produce exactly 88 findings without changing the check.
     let extra_regions: Vec<_> = model

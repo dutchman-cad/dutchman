@@ -3218,7 +3218,7 @@ mod compact_loss_tests {
             "value": {"kind": "number", "value": 7.0}
         }]);
         let model = Model {
-            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
             fidelity: None,
             name: "Block".into(),
             source_file: None,
@@ -3326,7 +3326,7 @@ mod compact_loss_tests {
                     "native_options": {}, "source_settings": {}
                 }))
                 .collect::<Vec<_>>());
-            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
             model
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

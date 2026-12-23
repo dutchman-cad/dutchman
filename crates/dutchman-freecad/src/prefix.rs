@@ -55,7 +55,7 @@ pub(crate) fn recover(
             }
         }
         let mut prefix = model.clone();
-        prefix.ir = dutchman_core::ir_wire::from_value(wire).ok()?;
+        *prefix.ir = dutchman_core::ir_wire::from_value(wire).ok()?;
         let mapping = dutchman_solidcraft::mapped_history(&prefix, &mut Report::default());
         mapping.features.unwrap_or(mapping.sketches)
     };

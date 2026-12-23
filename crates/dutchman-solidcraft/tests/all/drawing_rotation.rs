@@ -39,7 +39,7 @@ fn object(name: &str, definition: DrawingDefinition) -> Drawing {
 /// The cube with a page holding one front view at 1:2, turned 30 degrees counterclockwise.
 fn turned_model() -> Model {
     let mut model = Model {
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "cube".to_owned(),
         source_file: Some("cube.FCStd".to_owned()),

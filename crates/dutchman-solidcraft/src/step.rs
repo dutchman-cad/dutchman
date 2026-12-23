@@ -340,10 +340,10 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
         .iter()
         .map(|body| body.id.as_str())
         .collect();
-    let projected = dutchman_core::design_history::project(&model.ir, &mut Report::default());
+    let projected = model.ir.history();
     let features = projected
-        .as_ref()
-        .and_then(|(rows, _)| rows.get("features"))
+        .rows()
+        .and_then(|rows| rows.get("features"))
         .and_then(serde_json::Value::as_array);
     let outputs = |feature: &serde_json::Value| -> Vec<String> {
         feature
@@ -475,9 +475,9 @@ fn restate_with_limit(
     split: bool,
 ) -> Result<String, Error> {
     let plan = plan(model)?;
-    let endpoints_unstated = dutchman_core::ir_wire::to_value(&model.ir)
+    let endpoints_unstated = serde_json::to_value(&model.ir.geometry)
         .ok()
-        .and_then(|wire| bounds::endpoints_unstated(&wire))
+        .and_then(|geometry| bounds::endpoints_unstated(&geometry))
         .unwrap_or(0);
     if endpoints_unstated > 0 {
         report.push_at(
@@ -842,7 +842,7 @@ mod tests {
                 target.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
             }
         }
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         model
     }
 
@@ -900,7 +900,7 @@ mod tests {
             .push(extra);
         wire["geometry"]["regions"][0]["shells"] =
             serde_json::json!([shell, "f3d:brep:shell#999999"]);
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let err = restate(&model, &mut Report::default()).unwrap_err();
         assert!(err.to_string().contains("solid/void relationship"));
         assert!(restatable(&model).is_err());
@@ -922,7 +922,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!("f3d:brep:shell#999999"));
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         model
     }
 
@@ -1166,7 +1166,7 @@ mod tests {
         // reduction; diagnostics must preserve that output exactly.
         ir.geometry.faces.pop();
         let model = Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic incomplete cube".into(),
             source_file: None,
@@ -1204,7 +1204,7 @@ mod tests {
         ir.geometry.edges[0].carrier = cadmpeg_ir::topology::EdgeCarrier::Free;
         ir.geometry.curves.retain(|curve| curve.id != removed);
         let model = Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic open cube".into(),
             source_file: None,

@@ -782,7 +782,7 @@ pub(crate) fn imported_restated(
     {
         return Ok(History::default());
     }
-    let wire = dutchman_core::ir_wire::to_value(&model.ir)
+    let wire = dutchman_core::ir_wire::model_to_value(&model.ir)
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
@@ -2147,11 +2147,13 @@ fn map_into(
     if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
         return Err("planning time budget reached".to_owned());
     }
+    // One projection answers both whether the design layer projects a history and what it is.
+    let projection = model.ir.take_history();
+    projection.tell(report);
     if crate::design_only_history(model) {
-        let _ = dutchman_core::design_history::project(&model.ir, report);
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
-    let mut document = dutchman_core::ir_wire::to_value_with_report(&model.ir, report)
+    let mut document = dutchman_core::ir_wire::with_rows(&model.ir, projection.into_rows())
         .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
     // The rows as projected, before this mapper reshapes them. The Onshape reader's own rows
@@ -2938,8 +2940,8 @@ pub(crate) fn sketches_where(
     // expanded once, without expanding native records or the rest of the model.
     let Some(wire) = cache
         .wire
-        .get_or_init(|| wire::only_arenas(&model.ir, wire::SKETCH_ARENAS).ok())
-        .as_ref()
+        .get_or_init(|| model.ir.sketch_rows().ok())
+        .as_deref()
     else {
         return (kept, count);
     };
@@ -3016,7 +3018,7 @@ pub(crate) fn sketches_where(
 /// asked for, so a conversion that maps several groups of sketches builds them once.
 #[derive(Default)]
 pub(crate) struct SketchWire {
-    wire: OnceCell<Option<Value>>,
+    wire: OnceCell<Option<std::sync::Arc<Value>>>,
     params: OnceCell<(Vec<Value>, BTreeMap<String, String>, Report)>,
 }
 
@@ -3041,13 +3043,13 @@ impl SketchWire {
     }
 
     #[cfg(test)]
-    fn set(&self, wire: Option<Value>) -> Result<(), Option<Value>> {
-        self.wire.set(wire)
+    fn set(&self, wire: Value) {
+        assert!(self.wire.set(Some(wire.into())).is_ok());
     }
 
     #[cfg(test)]
-    fn get(&self) -> Option<&Option<Value>> {
-        self.wire.get()
+    fn get(&self) -> Option<&Value> {
+        self.wire.get()?.as_deref()
     }
 }
 
@@ -5397,27 +5399,22 @@ mod tests {
                 continue;
             };
             let whole = SketchWire::new();
-            whole
-                .set(Some(
-                    dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"].clone(),
-                ))
-                .unwrap();
+            whole.set(dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"].clone());
             let subset = SketchWire::new();
             let (mut a_notes, mut b_notes) = (Report::default(), Report::default());
             let a = sketches_where(&model, &whole, &mut a_notes, &|_| true);
             let b = sketches_where(&model, &subset, &mut b_notes, &|_| true);
             let keys = |wire: &SketchWire| -> Vec<String> {
                 wire.get()
-                    .and_then(Option::as_ref)
                     .and_then(Value::as_object)
                     .map(|rows| rows.keys().cloned().collect())
                     .unwrap_or_default()
             };
-            if let Some(held) = subset.get().and_then(Option::as_ref) {
+            if let Some(held) = subset.get() {
                 assert!(keys(&subset)
                     .iter()
                     .all(|k| wire::SKETCH_ARENAS.contains(&k.as_str())));
-                let full = whole.get().and_then(Option::as_ref).unwrap();
+                let full = whole.get().unwrap();
                 for arena in wire::SKETCH_ARENAS {
                     assert_eq!(held.get(arena), full.get(arena), "{name}: {arena}");
                 }
@@ -6204,7 +6201,7 @@ mod tests {
             .push(json!({
             "kind":"unordered","value":{"id":"synthetic:design:container#group","kind":"group",
                 "members":[{"kind":"feature","value":design::feature_id(2)}]}}));
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let mapping = map(
             &model,
             &mut Report::default(),
@@ -6542,7 +6539,7 @@ mod tests {
     #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
     fn stored_outputs(outputs: Value) -> Result<Value, String> {
         let mut source = cube();
-        source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        *source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
         source.fidelity = None;
         let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
         let template = wire["geometry"].clone();
@@ -6580,7 +6577,7 @@ mod tests {
             })
             .unwrap();
         wire["geometry"]["bodies"][first]["name"] = json!("Solid");
-        source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let model = &wire["model"];
         let mut ctx = Context::new(model).with_geometry(&wire["geometry"]);
         ctx.set_source(&source);

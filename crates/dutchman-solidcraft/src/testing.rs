@@ -135,7 +135,10 @@ pub(crate) fn designed(
     design["parameters"] = Value::Array(parameters);
     design["spreadsheets"] = Value::Array(spreadsheets);
     let ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    Model { ir, ..model }
+    Model {
+        ir: ir.into(),
+        ..model
+    }
 }
 
 /// A design feature row of the given number, name and operation.

@@ -190,7 +190,7 @@ mod tests {
                 "path":[1,0], "binding":{"state":"bound","occurrence":"synthetic:assembly:occurrence#0"},
                 "transform":[[1,0,0,25],[0,1,0,0],[0,0,1,0],[0,0,0,1]]
             }]});
-            model.ir = crate::test_products::read(&wire);
+            *model.ir = crate::test_products::read(&wire);
             Ok(model)
         };
         fn leaf_x(model: &Model) -> f64 {
