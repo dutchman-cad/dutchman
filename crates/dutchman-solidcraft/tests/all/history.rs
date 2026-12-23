@@ -40854,9 +40854,37 @@ fn first_join_sweeps_and_lofts_preserve_other_target_refusals() {
             feature["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":op},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
             // A topology cache is proof of emptiness only when it contains no bodies.
             *model.ir = dutchman_core::ir_wire::from_value(source).unwrap();
-            let mut wire = unshared_value(&model.ir).unwrap();
-            wire["model"]["feature_input_topologies"] = json!([{"id":"synthetic:state#1","input_of":id,"bodies":bodies,"faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_geometry":[],"face_owners":[],"body_writers":[]}]);
-            *model.ir = common::legacy::from_value(wire).unwrap();
+            if bodies == json!([]) {
+                // The legacy adapter fills a state that names no body with the final ones,
+                // so state the empty one as the design stores it.
+                let mut wire = serde_json::to_value(&model.ir).unwrap();
+                let (root, before) = wire["design"]["containers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find_map(|container| {
+                        let members = container["value"]["members"].as_array()?;
+                        let at = members.iter().position(|member| member["value"] == id)?;
+                        let before = at.checked_sub(1).map(|at| members[at].clone());
+                        Some((container["value"]["id"].clone(), before))
+                    })
+                    .unwrap();
+                let position = match before {
+                    Some(member) => json!({"kind":"after","value":member}),
+                    None => json!({"kind":"start","value":root}),
+                };
+                let scope = wire["design"]["scopes"][0]["definition"].clone();
+                wire["design"]["evaluations"] = json!([{
+                    "id":"synthetic:history:evaluation#empty", "scope":scope,
+                    "of":{"kind":"state","value":position}, "status":"current",
+                    "content":{"base":{"kind":"empty"},
+                        "delta":cadmpeg_ir::design::evaluation::StateDelta::default()}}]);
+                *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            } else {
+                let mut wire = unshared_value(&model.ir).unwrap();
+                wire["model"]["feature_input_topologies"] = json!([{"id":"synthetic:state#1","input_of":id,"bodies":bodies,"faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_geometry":[],"face_owners":[],"body_writers":[]}]);
+                *model.ir = common::legacy::from_value(wire).unwrap();
+            }
             let (document, report) = convert(
                 &model,
                 &SolidCraftWriter::new().verification(Verification::Off),
