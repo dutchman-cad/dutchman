@@ -633,13 +633,32 @@ pub(super) fn transform_proof(
     refusal: &'static str,
 ) -> Result<(), String> {
     let mut faces = boundaries(feature, value, ctx)?;
-    let [face] = faces.as_mut_slice() else {
+    let (Some(face), true) = (faces.pop(), faces.is_empty()) else {
         return Err("transforming several faces is not supported yet".into());
     };
-    let (origin, normal, cylindrical) = match plane(std::slice::from_ref(face), &samples(face)) {
+    let mut proof = stored_proof(face)?;
+    proof.transform_refusal = Some(refusal);
+    let normal = unit(cross(proof.x, proof.y)).ok_or("its face has no plane")?;
+    ctx.blends.push(
+        EntryFace {
+            point: proof.origin,
+            normal,
+            rings: Vec::new(),
+            sagitta: 0.0,
+            proof,
+        }
+        .existing(),
+    );
+    Ok(())
+}
+
+/// What finds one stored planar or whole cylindrical face on the rebuilt bodies by its complete
+/// boundary.
+fn stored_proof(mut face: Boundary) -> Result<Proof, String> {
+    let (origin, normal, cylindrical) = match plane(std::slice::from_ref(&face), &samples(&face)) {
         Ok((origin, normal)) => (origin, normal, false),
         Err(_) => {
-            let cylinder = cylinder_carrier(face, false)?;
+            let cylinder = cylinder_carrier(&face, false)?;
             if !cylinder.curved.iter().all(|c| c.3) {
                 return Err("transforming part of a cylinder is not supported yet".into());
             }
@@ -662,38 +681,28 @@ pub(super) fn transform_proof(
     let x = unit(cross(helper, normal)).ok_or("its face has no plane")?;
     let y = cross(normal, x);
     if !cylindrical {
-        face.area = area(face, origin, x, y)?;
+        face.area = area(&face, origin, x, y)?;
     }
-    ctx.blends.push(
-        EntryFace {
-            point: origin,
-            normal,
-            rings: Vec::new(),
-            sagitta: 0.0,
-            proof: Proof {
-                sketch: 0,
-                name: String::new(),
-                origin,
-                x,
-                y,
-                faces,
-                entry: None,
-                placements: Vec::new(),
-                cylindrical_terminal: cylindrical,
-                transform_refusal: Some(refusal),
-                mirrored_start: None,
-                world_side: false,
-                input_faces: Vec::new(),
-                inferred_target: false,
-                inferred_body: false,
-                inferred_point_side: false,
-                datum_entry: false,
-                carried: None,
-            },
-        }
-        .existing(),
-    );
-    Ok(())
+    Ok(Proof {
+        sketch: 0,
+        name: String::new(),
+        origin,
+        x,
+        y,
+        faces: vec![face],
+        entry: None,
+        placements: Vec::new(),
+        cylindrical_terminal: cylindrical,
+        transform_refusal: None,
+        mirrored_start: None,
+        world_side: false,
+        input_faces: Vec::new(),
+        inferred_target: false,
+        inferred_body: false,
+        inferred_point_side: false,
+        datum_entry: false,
+        carried: None,
+    })
 }
 
 fn points_on(
