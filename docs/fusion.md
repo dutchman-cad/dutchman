@@ -1569,6 +1569,16 @@ An unresolved axis remains a stop: Dutchman does not choose a nearby sketch line
 an origin axis on the source's behalf. A newer decode that resolves the construction
 can therefore move the first stop to a later feature without a mapper change.
 
+Fusion also takes an axis that runs parallel to the profile's plane but lies outside it, such
+as an origin axis picked for a face away from the origin, and turns the profile about that
+axis moved straight onto the plane. Dutchman writes the moved axis when a cylinder, cone, or
+torus that the step added to the stored shape is centered on it and holds an edge of the
+profile. The axis is then a fixed line and no longer follows the one that was picked. The
+history stops there when no such face shows the line, when the shape before or right after the
+step is not stored (the final shape stands in for the one after the last step that builds),
+or when the stored shape turns about the axis outside the plane. An axis that is not
+parallel to the plane is not supported yet.
+
 When a hole reports that the source decoder did not resolve its termination,
 CADIR contains an unresolved end condition. Dutchman keeps the imported shape;
 it cannot safely infer a blind depth or a through-all hole from this record.

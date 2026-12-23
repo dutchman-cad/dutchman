@@ -585,6 +585,34 @@ pub(super) fn bounds_by(ctx: &Context, at: impl Fn(V3) -> f64) -> Option<(f64, f
     (low.is_finite() && high.is_finite()).then_some((low, high))
 }
 
+/// The start, middle, and end of every boundary edge of the face mapped last by [`map`]. A full
+/// circle gives half of itself.
+pub(super) fn boundary_runs(ctx: &Context) -> Option<Vec<[V3; 3]>> {
+    let proof = ctx.blends.last()?.face.as_ref()?;
+    Some(
+        proof
+            .faces
+            .iter()
+            .flat_map(|face| &face.edges)
+            .map(|edge| match edge {
+                Edge::Line { start, end } => [*start, scale(add(*start, *end), 0.5), *end],
+                Edge::Arc {
+                    start, mid, end, ..
+                } => [*start, *mid, *end],
+                Edge::Circle {
+                    start,
+                    center,
+                    axis,
+                    ..
+                } => {
+                    let from = sub(*start, *center);
+                    [*start, add(*center, cross(*axis, from)), sub(*center, from)]
+                }
+            })
+            .collect(),
+    )
+}
+
 /// One point on each face `value` selects, from the boundary samples of its input topology:
 /// inside a planar face (clear of its edges and its holes), on the middle of a cylindrical one.
 /// Faces of any other surface, and boundaries that are not lines, arcs and circles, are refused.

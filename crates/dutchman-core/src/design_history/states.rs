@@ -1296,6 +1296,38 @@ impl<'a> StateIndex<'a> {
         self.records(&evaluation)
     }
 
+    /// The records of the state right before `feature`, read at its own input position or,
+    /// across steps that never change a body, earlier. `None` when none is stored, or when the
+    /// states around the step leave bodies out.
+    pub fn records_before(&self, feature: &str) -> Option<Rc<Topology>> {
+        let place = self.outputs.places.get(feature)?;
+        if self.omits_around(place) {
+            return None;
+        }
+        let (evaluation, _, _) = self.bodies_before(place)?;
+        self.records(&evaluation)
+    }
+
+    /// Whether no step that can build a body comes after `feature` in its scope, so that the
+    /// final geometry is the shape it left. `false` for a feature without a timeline position.
+    pub fn ends_history(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let Some(rank) = self.outputs.positions.get(&place.after) else {
+            return false;
+        };
+        !self.outputs.places.iter().any(|(id, other)| {
+            other.scope.definition == place.scope.definition
+                && !self.outputs.bodyless.contains(id.as_str())
+                && self
+                    .outputs
+                    .positions
+                    .get(&other.after)
+                    .is_none_or(|other| other > rank)
+        })
+    }
+
     /// The bodies only a captured result of `feature`'s own tool holds: its complete result, as
     /// the producer stated it, rather than the state of the model where a later feature's input
     /// was sampled.

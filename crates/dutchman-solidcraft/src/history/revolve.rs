@@ -18,6 +18,7 @@ use super::sketch::{cross, dot, number, p2, unit, v3, Mapped};
 use super::{name, Context};
 
 pub(super) mod open;
+mod projected;
 
 /// Marks a one-sided partial revolve of a face, whose angle was signed for the side its face
 /// sketch was assumed to be on: the replay that proves the face's side negates the angle when
@@ -125,9 +126,25 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .get(&sketch_id)
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let sketch_feature = sketch.feature;
-    let placed = axis(construction.get("axis"), sketch.normal, sketch.origin)?;
-    let axis =
-        sketch_line(construction.get("axis"), &sketch_id, sketch).unwrap_or_else(|| placed.clone());
+    let stated = construction.get("axis");
+    let beside = projected::beside(stated, sketch.normal, sketch.origin);
+    let moved = beside.is_some();
+    let placed = match beside {
+        Some(beside) => beside.prove(
+            feature,
+            sketch,
+            &sketch_id,
+            &profiles,
+            face_profile.is_some(),
+            ctx,
+        )?,
+        None => axis(stated, sketch.normal, sketch.origin)?,
+    };
+    // A line of the sketch stated beside its own plane was not placed with the sketch: only the
+    // line the stored shape shows is written then.
+    let axis = sketch_line(stated, &sketch_id, sketch)
+        .filter(|_| !moved)
+        .unwrap_or_else(|| placed.clone());
     let (mut angle, symmetric, mut other_side) = turn(construction.get("extent"), ctx)?;
     let mut bound = None;
     let mut face_side = false;
@@ -484,7 +501,8 @@ fn sketch_line(axis: Option<&Value>, sketch_id: &str, sketch: &Mapped) -> Option
     (curve.kind == "line").then(|| json!({"type": "sketch_line", "curve": curve.id}))
 }
 
-/// The axis as a SolidCraft line in model space, which must lie in the sketch plane.
+/// The axis as a SolidCraft line in model space, which must lie in the sketch plane. A closed
+/// profile's axis parallel to that plane but outside it is [`projected`]'s and never gets here.
 fn axis(axis: Option<&Value>, normal: [f64; 3], plane_origin: [f64; 3]) -> Result<Value, String> {
     let axis = axis.ok_or("it has no axis")?;
     let origin = v3(axis.get("origin")).ok_or("its axis is malformed")?;
@@ -496,8 +514,19 @@ fn axis(axis: Option<&Value>, normal: [f64; 3], plane_origin: [f64; 3]) -> Resul
         origin[1] - plane_origin[1],
         origin[2] - plane_origin[2],
     ];
-    if dot(direction, normal).abs() > IN_PLANE || dot(offset, normal).abs() > IN_PLANE {
-        return Err("its axis is not in the sketch plane".to_owned());
+    if dot(direction, normal).abs() > IN_PLANE {
+        return Err(
+            "its axis is not parallel to the plane of its profile; SolidCraft turns a profile \
+             only about a line in the profile's plane"
+                .to_owned(),
+        );
+    }
+    if dot(offset, normal).abs() > IN_PLANE {
+        return Err(
+            "its axis lies outside the plane of its profile, which is not supported yet for \
+             this form of revolve"
+                .to_owned(),
+        );
     }
     Ok(json!({"type": "line", "origin": origin, "dir": direction}))
 }
@@ -694,8 +723,10 @@ mod tests {
             json!({"type": "line", "origin": [5.0, 0.0, 0.0], "dir": [0.0, 1.0, 0.0]})
         );
         let normal = json!({"origin": v([0.0; 3]), "direction": v([0.0, 0.0, 1.0])});
-        assert!(axis(Some(&normal), n, o).is_err());
+        let reason = axis(Some(&normal), n, o).unwrap_err();
+        assert!(reason.contains("not parallel to the plane"), "{reason}");
         let lifted = json!({"origin": v([0.0, 0.0, 3.0]), "direction": v([1.0, 0.0, 0.0])});
-        assert!(axis(Some(&lifted), n, o).is_err());
+        let reason = axis(Some(&lifted), n, o).unwrap_err();
+        assert!(reason.contains("outside the plane"), "{reason}");
     }
 }
