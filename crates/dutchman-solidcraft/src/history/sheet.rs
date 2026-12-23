@@ -3414,6 +3414,7 @@ mod tests {
 
     #[test]
     fn a_contour_flange_solidcraft_cannot_hold_is_refused_with_its_reason() {
+        let blind = json!({"termination": {"kind": "blind", "length": 10.0}});
         for (change, reason) in [
             (
                 json!({"extent": {"kind": "two_sided", "first": blind, "second":

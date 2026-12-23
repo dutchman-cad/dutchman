@@ -14878,7 +14878,7 @@ fn a_wall_keeps_its_height_datum_and_bend_position() {
 /// toward the top, that leaves the side of y = 0 in place. `edit` changes the stated bend.
 fn pad_fold(wall: bool, degrees: f64, edit: impl FnOnce(&mut Value)) -> Model {
     let mut model = if wall {
-        pad_wall(&[FRONT], |_| {})
+        pad_wall(&[FRONT_EDGE], |_| {})
     } else {
         cube_with_history(1.0, first_profile(), None)
     };
@@ -14953,7 +14953,7 @@ fn pad_fold(wall: bool, degrees: f64, edit: impl FnOnce(&mut Value)) -> Model {
             .unwrap()
             .push(json!({"kind": "feature", "value": id}));
     }
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     model
 }
 
@@ -39898,7 +39898,7 @@ fn as_one_body(model: Model) -> Model {
         .unwrap();
     body["value"]["kind"] = json!("body");
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..model
     }
 }
@@ -39918,7 +39918,7 @@ fn a_bodys_steps_after_its_last_active_one_are_left_out_of_the_design() {
         .unwrap();
     step["definition"]["operation"] = json!({"kind": "native", "value": {
         "kind": "test:FlatPattern", "native_options": {}, "source_settings": {}}});
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     let (document, report) = convert(&model, &writer);
     assert!(
         history_line(&report).starts_with("2 of 2 features rebuilt"),
