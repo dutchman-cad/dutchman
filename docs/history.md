@@ -617,6 +617,14 @@ profiles) is not mapped yet either: the source can loft the filled outer loop wh
 read as a ring, so whether an inner loop is a hole is not known.
 A loft section that is an open curve chain (a surface loft through arcs, for example) is not
 supported yet: SolidCraft lofts take closed profiles only.
+A loft's free section or guide condition, sharp point end, unflipped section and untrimmed
+support ask for nothing more than the section itself, so they are accepted. Merging tangent
+faces changes no shape and is left to SolidCraft. Other controls are not supported yet, and the
+reason names the control and the kind of value it states: tangent, curvature, direction,
+normal-to-profile, default (except Onshape's) and unread source conditions; tangent point
+ends; seams, flipped sections, support trimming and spine points; guide tangency and
+influence; section coupling; style, rebuild, smoothing and section law; extension past the
+end sections; spines; a second direction of sections; and source settings.
 An Inventor loft from a regular polygon to a circle centered on it (two sections, no rails) can
 differ slightly in volume in SolidCraft, which matches points around a circle differently; see the
 [Inventor page](inventor.md).
