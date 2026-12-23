@@ -33,6 +33,7 @@
 //! declines the feature, naming the parameter.
 
 mod body;
+mod body_targets;
 mod boolean_scope;
 mod carrier;
 mod coil;
@@ -40,6 +41,7 @@ pub(crate) mod configuration;
 mod construction;
 mod datum;
 mod dress_up;
+mod end_body;
 mod extent;
 pub mod handover;
 mod helix;
@@ -198,6 +200,8 @@ pub(crate) fn replay_only_diagnostic(detail: &str) -> bool {
 
 /// An extrude ends at a constructed plane, whose stored position replaces its construction.
 pub const CODE_PLANE_LIMIT_FIXED: &str = "design-history/plane-limit-fixed";
+/// A reading of a sheet-metal step that the source does not state, or cannot be kept.
+pub const CODE_SHEET_ASSUMED: &str = "design-history/sheet-metal-assumed";
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
 /// A step whose body the source does not settle, tried on the only body there is.
@@ -220,6 +224,8 @@ pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
+/// A step's target body is taken together with the copies a pattern made of it.
+pub const CODE_TARGET_COPIES: &str = "design-history/target-with-copies";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 /// What the report says of a joint or rigid group that the design reader could not decode.
@@ -407,6 +413,9 @@ fn project_planned<'a>(
     if ir.design.features.is_empty() {
         return None;
     }
+    // Feature records that are rewritten below. The plan borrows them, so they outlive it.
+    let flat_ends = OnceCell::new();
+    let every_body = OnceCell::new();
     let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -770,6 +779,14 @@ fn project_planned<'a>(
         })
         .cloned()
         .collect();
+    for name in end_body::resolve(ir, &mut plan, &flat_ends) {
+        report.push_coded(
+            Severity::Info,
+            &name,
+            CODE_PLANE_LIMIT_FIXED,
+            "the surface body it ends at is a flat offset copy; the extrusion ends at the stored plane of that body and no longer follows the offset",
+        );
+    }
     let construction::Constructions { steps, refusals } = construction::find(&plan, &outputs_index);
     plan.constructions = steps;
     plan.after_possible_body = after_possible_body(
@@ -781,6 +798,7 @@ fn project_planned<'a>(
     for (id, reason) in refusals {
         plan.order.refusals.entry(id).or_insert(reason);
     }
+    let body_targets = body_targets::settle(&mut plan, &every_body);
     let mut out = Rows::default();
     let mut parts = std::mem::take(&mut plan.parts);
     plan.result_topologies = plan
@@ -839,6 +857,9 @@ fn project_planned<'a>(
         })
         .collect();
     plan.parts = parts;
+    let named = body_targets.results(&plan.result_topologies);
+    plan.result_topologies.extend(named);
+    plan.body_targets = body_targets;
     // Attached sketches may pick a linked plane rather than carry a second copy of its solved
     // frame. Give the sketch reader the same proven plane.
     let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
@@ -1098,6 +1119,8 @@ struct Plan<'a> {
     saves_sheet: bool,
     /// Steps that make construction geometry only, left out of the history.
     constructions: BTreeSet<String>,
+    /// The target lists that name bodies by the steps that made them.
+    body_targets: body_targets::BodyTargets,
     result_topologies: Vec<Value>,
     /// The flat faces of the one new solid each loft made, for lofts with a section whose
     /// source names its sketch and not the region.
@@ -1473,6 +1496,7 @@ impl<'a> Plan<'a> {
             final_body_count: None,
             saves_sheet: false,
             constructions: BTreeSet::new(),
+            body_targets: body_targets::BodyTargets::default(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
@@ -2039,6 +2063,9 @@ impl<'a> Plan<'a> {
             }
             Ok((definition, dependencies))
         });
+        let built = self
+            .body_targets
+            .restrict(id, built, &self.result_topologies);
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let evaluated = binder.evaluated();
@@ -2099,6 +2126,14 @@ impl<'a> Plan<'a> {
                     &header.name,
                     CODE_INFERRED_TARGET,
                     "its target body is not stated in the file; Dutchman used the only body that exists at this point in the history",
+                );
+            }
+            if self.body_targets.counts_copies(id) {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_TARGET_COPIES,
+                    "the design names its target only by the step that made the body; the copies that a pattern or mirror made of that body are taken as part of it",
                 );
             }
             for option in ignored {
@@ -2652,9 +2687,30 @@ impl Rows {
                     .pointer("/value/unread_bend_relief")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                let assumptions: Vec<String> = definition
+                    .pointer("/value/assumptions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                let read_options = definition
+                    .get_mut("value")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|fields| fields.remove(sheet::READ_OPTIONS))
+                    .unwrap_or(Value::Null);
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
+                    for assumption in assumptions {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            CODE_SHEET_ASSUMED,
+                            assumption,
+                        );
+                    }
                     let options = payload(operation)
                         .get("native_options")
                         .and_then(Value::as_object)
@@ -2690,7 +2746,15 @@ impl Rows {
                             _ => "sheet-metal native",
                         };
                         let keys = options
-                            .map(|options| options.keys().cloned().collect::<Vec<_>>().join(", "))
+                            .map(|options| {
+                                options
+                                    .keys()
+                                    .filter(|key| !sheet::is_read(&read_options, key))
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .filter(|keys| !keys.is_empty())
                             .unwrap_or_else(|| "sheet-metal rule options".to_owned());
                         report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; rebuilt geometry must match the original"));
                     }

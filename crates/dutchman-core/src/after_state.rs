@@ -80,6 +80,7 @@ fn holding(source: &CadIr, name: String) -> Model {
         merge_bodies: false,
         openscad: None,
         preview: None,
+        linked_copies: Default::default(),
     }
 }
 
@@ -103,6 +104,7 @@ mod tests {
             merge_bodies: false,
             openscad: None,
             preview: None,
+            linked_copies: Default::default(),
         }
     }
 

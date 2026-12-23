@@ -768,6 +768,8 @@ pub enum VersionGate {
     CircularFaceExtent,
     /// Resolved analytic curved faces used as extrude ends.
     CurvedTerminalFace,
+    /// To Object with an offset from a curved face.
+    OffsetSurfaceEnd,
     /// To Object on a whole cylindrical terminal face.
     CylindricalTerminalFace,
     /// Removals of whole bodies (`remove`).
@@ -809,6 +811,21 @@ pub enum VersionGate {
     /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has it in the oldest
     /// supported release; older targets keep the original geometry.
     SheetFold,
+    /// A hole to both sides of its sketch plane, written as two holes with the sketch-point side
+    /// control. New work, so it starts at the oldest release of the support window.
+    HoleBothSides,
+    /// A mirrored part copy: the linked body, a Mirror that names its copy, and a Remove of the
+    /// unmirrored body. The gate starts at the default target, which is inside the support
+    /// window.
+    MirroredPartCopy,
+    /// Lofts of a thin wall between two open sections, written as a loft between two closed
+    /// section sketches. New work, so it starts at the default target, inside the support
+    /// window; older targets keep the original geometry.
+    ThinLoft,
+    /// Extrude From and To Object on construction planes at a slant to the sketch. SolidCraft has
+    /// had them since 0.52.0; the gate starts at the default target, which is inside the support
+    /// window.
+    SlantedPlaneExtent,
 }
 
 impl VersionGate {
@@ -843,12 +860,17 @@ impl VersionGate {
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
             Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
+            Self::OffsetSurfaceEnd => SolidCraftVersion::V0_65_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin => SolidCraftVersion::V0_60_0,
-            Self::MeasuredSplit => SolidCraftVersion::V0_60_0,
-            Self::SheetFold => SolidCraftVersion::V0_60_0,
+            Self::CornerJoin
+            | Self::MeasuredSplit
+            | Self::SheetFold
+            | Self::HoleBothSides
+            | Self::MirroredPartCopy
+            | Self::ThinLoft
+            | Self::SlantedPlaneExtent => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -974,6 +996,8 @@ impl SolidCraftVersion {
 
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
+    /// SolidCraft 0.65.0.
+    pub const V0_65_0: Self = Self([0, 65, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
@@ -7565,6 +7589,14 @@ pub(crate) fn outside_contained(
     }
     if targets.is_none() && bodies.len() > 1 && bounds.get("open_side").is_some() {
         return Err(OPEN_CUT_TARGET.to_owned());
+    }
+    // A revolved region is measured around its axis.
+    if let Some(axis) = bounds.get("axis") {
+        return match crate::history::revolved_region_contains(axis, bodies) {
+            Some(true) => Ok(()),
+            Some(false) => Err(OUTSIDE_TOO_SMALL.to_owned()),
+            None => Err(unmeasured.to_owned()),
+        };
     }
     let vector = |key: &str| -> Result<[f64; 3], String> {
         serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)

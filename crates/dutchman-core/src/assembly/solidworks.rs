@@ -56,6 +56,7 @@ pub(super) fn select_configuration(
         // The mesh shows the saved configuration.
         preview: model.preview.clone().filter(|_| saved),
         configuration_geometry: model.configuration_geometry.clone(),
+        linked_copies: model.linked_copies.clone(),
     })
 }
 

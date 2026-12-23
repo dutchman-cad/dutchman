@@ -560,6 +560,11 @@ fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
         assert_eq!(check(absent, vec![]).unwrap().0["kind"], "hole");
     }
     let before = state(json!([body]));
+    // "All bodies" needs no proof: a hole without a list goes through every body.
+    assert_eq!(
+        check(json!({"kind":"all"}), vec![]).unwrap().0["kind"],
+        "hole"
+    );
     let (projected, _) = check(targets(&[body]), vec![before.clone()]).unwrap();
     assert_eq!(projected["kind"], "hole");
     assert_eq!(projected["value"]["shape"]["diameter"], 4.0);
@@ -1160,4 +1165,60 @@ fn an_unread_target_stops_when_another_component_builds_a_body() {
         .losses()
         .iter()
         .any(|loss| loss.subject == "Hole" && loss.detail.contains("a body of another component")));
+}
+
+fn hole_side(value: Value) -> Value {
+    hole(bore(4.0), |hole| {
+        hole["native_options"] = json!({"solidedge:hole-side": value});
+    })
+}
+
+#[test]
+fn a_hole_to_both_sides_is_marked_and_keeps_the_stated_direction() {
+    for extent in ["through_all", "next"] {
+        let mut operation = hole_side(json!({"kind": "text", "value": lit(json!("both"))}));
+        operation["value"]["extent"] = json!({"kind": extent});
+        let row = hole_row(operation);
+        assert_eq!(row["value"]["both_sides"], true, "{extent}");
+        assert_eq!(row["value"]["direction"], xyz([0.0, 0.0, -1.0]));
+    }
+    // Another key says nothing about the side.
+    let other = hole_row(hole(bore(4.0), |hole| {
+        hole["native_options"] =
+            json!({"test:hole-side": {"kind": "text", "value": lit(json!("both"))}});
+    }));
+    assert!(other["value"].get("both_sides").is_none());
+}
+
+#[test]
+fn a_hole_side_that_is_not_known_is_refused() {
+    let why = refusal(hole_side(
+        json!({"kind": "text", "value": lit(json!("left"))}),
+    ));
+    assert!(why.contains("side its hole drills to"), "{why}");
+    for value in [
+        json!({"kind": "text", "value": lit(json!("Both"))}),
+        json!({"kind": "integer", "value": lit(json!(3))}),
+        json!({"kind": "text", "value": {"kind": "parameter", "value": "both"}}),
+        json!("both"),
+    ] {
+        let operation = json!({"native_options": {"solidedge:hole-side": value}});
+        assert!(super::both_sides(&operation).is_err(), "{operation}");
+    }
+}
+
+#[test]
+fn a_hole_to_both_sides_needs_a_direction_and_no_fixed_depth() {
+    let both = || hole_side(json!({"kind": "text", "value": lit(json!("both"))}));
+    let mut fixed = both();
+    fixed["value"]["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))});
+    let why = refusal(fixed);
+    assert!(why.contains("how the depth divides"), "{why}");
+    let mut undirected = both();
+    undirected["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("direction");
+    let why = refusal(undirected);
+    assert!(why.contains("side of its entry form"), "{why}");
 }

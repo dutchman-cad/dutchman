@@ -597,6 +597,7 @@ mod tests {
             openscad: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
         };
         model.ir.model.drawings = vec![page, view, template];
         model

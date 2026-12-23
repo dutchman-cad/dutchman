@@ -8,7 +8,7 @@ pub(super) fn project(
     feature: &str,
     plan: &Plan,
     _sketches: &Sketches<'_>,
-    _binder: &Binder<'_>,
+    binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
     let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the loft is not completely readable: {e}"))?;
@@ -60,7 +60,7 @@ pub(super) fn project(
     if feature.starts_with("onshape:") {
         drop_default_conditions(&mut operation);
     }
-    let row = normalize(&operation, &selections)?;
+    let row = normalize(&operation, &selections, binder)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
@@ -397,7 +397,55 @@ fn value_kind(value: &Value) -> String {
     }
 }
 
-fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String> {
+/// The wall of a thin loft: its thickness, the side of the sections it lies on, and the inside
+/// radius of its corners, zero for sharp ones. A corner treatment the source leaves out stays
+/// out, so the writer can refuse it where the sections have corners.
+fn wall(body: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    if body.get("start").is_some() || body.get("ends").is_some() {
+        return Err(
+            "a thin loft with a second wall or with treated wall ends is not supported yet".into(),
+        );
+    }
+    let thickness = body
+        .get("thickness")
+        .ok_or("the thin loft's wall thickness is not stated")?;
+    if kind(thickness) != Some("one_side") {
+        return Err(
+            "a thin loft with its wall on both sides of the sections is not supported yet".into(),
+        );
+    }
+    let stated = payload(thickness);
+    let value = stated
+        .get("value")
+        .ok_or("the thin loft's wall thickness is not stated")?;
+    let side =
+        match stated.get("side").and_then(kind) {
+            Some(side @ ("left" | "right")) => side,
+            Some(_) => return Err(
+                "the thin loft's wall side is not the left or right of its open sections; this \
+                 side is not supported yet"
+                    .into(),
+            ),
+            None => return Err("the side of the thin loft's wall is not stated".into()),
+        };
+    let mut out = json!({"thickness": binder.number(value)?, "side": side});
+    let radius = match body.get("corner_round") {
+        None => return Ok(out),
+        Some(corners) if kind(corners) == Some("sharp") => 0.0,
+        Some(corners) if kind(corners) == Some("round") => binder.number(payload(corners))?,
+        Some(_) => return Err("this corner form of a thin loft is not supported yet".into()),
+    };
+    out.as_object_mut()
+        .ok_or("a thin loft row cannot be formed")?
+        .insert("inside_radius".into(), json!(radius));
+    Ok(out)
+}
+
+fn normalize(
+    value: &Value,
+    selections: &Selections<'_>,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
     for key in ["native_options", "source_settings"] {
         if value.get(key).and_then(Value::as_object).is_none() {
             return Err("loft native options are not supported yet".into());
@@ -525,17 +573,22 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     object.insert(
         "solid".into(),
         match output.get("body").and_then(kind) {
-            Some("solid") => json!(true),
+            Some("solid" | "thin") => json!(true),
             Some("sheet") => json!(false),
             _ => return Err("the loft output form is unresolved".into()),
         },
     );
+    if let Some(body) = output.get("body").filter(|b| kind(b) == Some("thin")) {
+        object.insert("wall".into(), wall(body, binder)?);
+    }
     let boolean = output.get("boolean");
     let op = match boolean.and_then(kind) {
         Some("new_body") => "new_body",
         Some("apply") => {
             let b = boolean.ok_or("loft combination is missing")?;
-            if b.get("targets").is_some() {
+            if b.get("targets")
+                .is_some_and(|targets| kind(targets) != Some("all"))
+            {
                 return Err("named loft combination targets are not supported yet".into());
             }
             b.get("op")

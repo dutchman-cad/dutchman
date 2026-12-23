@@ -174,6 +174,7 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
             source_step: None,
             configuration_geometry: model.configuration_geometry.clone(),
             preview: None,
+            linked_copies: model.linked_copies.clone(),
             merge_bodies: model.merge_bodies,
             openscad: model.openscad.clone(),
         },

@@ -2207,7 +2207,7 @@ fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
 /// profile's normal toward the viewer.
 const OPEN_PROFILE_SIDE: &str = "solidedge:open-profile-side";
 
-/// Never discard a stated material side while mapping an extrusion as closed loops.
+/// Never discard a stated material side while mapping a sweep as closed loops.
 fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     let Some(side) = operation
         .get("native_options")
@@ -2562,6 +2562,7 @@ pub(super) fn revolve(
         }
     }
     let operation = &operation;
+    let open_side = open_profile_side(operation)?.map(str::to_owned);
     refuse_stated(
         operation,
         REVOLVE_KEYS,
@@ -2680,6 +2681,9 @@ pub(super) fn revolve(
         construction.insert("kind".into(), json!(missing));
     }
     let mut row = Map::new();
+    if let Some(side) = open_side {
+        row.insert("open_side".to_owned(), json!(side));
+    }
     row.insert(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
@@ -5515,6 +5519,18 @@ mod face_extent_tests {
         let row = revolve(&json!({"profile":{"at":{"kind":"input"},"picks":{"kind":"unread"}},"output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}}}), "f", &plan, &sketches, &binder).unwrap().0;
         assert_eq!(row["value"]["construction"]["kind"], "unresolved");
         assert_eq!(row["value"]["construction"]["value"]["kind"], "profile");
+    }
+
+    #[test]
+    fn an_open_revolve_cut_keeps_its_material_side() {
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let binder = Binder::new(&d);
+        let row = revolve(&json!({"profile":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+            "native_options":{OPEN_PROFILE_SIDE:{"kind":"text","value":{"kind":"literal","value":"left"}}},
+            "output":{"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"cut"}}}}), "f", &plan, &sketches, &binder).unwrap().0;
+        assert_eq!(row["value"]["open_side"], "left");
     }
 
     #[test]

@@ -1970,7 +1970,7 @@ fn reference_links<'a, T: EntitySchema>(
 }
 
 /// The ids of the faces of `body` in `topology`.
-fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
+pub(super) fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
     let regions: BTreeSet<&str> = topology
         .regions
         .iter()

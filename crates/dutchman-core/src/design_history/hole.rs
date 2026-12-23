@@ -38,6 +38,29 @@ const HOLE_KEYS: &[&str] = &[
 /// start edge is not carried by the row, as on the model rows.
 const THREAD_KEYS: &[&str] = &["face", "start", "spec", "native_options", "source_settings"];
 
+/// The option of a Solid Edge hole that drills to both sides of its sketch plane. The hole's
+/// own direction is then the side that its entry form and thread belong to.
+const HOLE_SIDE: &str = "solidedge:hole-side";
+
+/// Whether the hole drills to both sides of its sketch plane. A value that is not known is
+/// refused: ignoring it would drill one side only.
+fn both_sides(operation: &Value) -> Result<bool, String> {
+    let Some(side) = operation
+        .get("native_options")
+        .and_then(|options| options.get(HOLE_SIDE))
+    else {
+        return Ok(false);
+    };
+    let both = kind(side) == Some("text")
+        && side.pointer("/value/kind").and_then(Value::as_str) == Some("literal")
+        && side.pointer("/value/value").and_then(Value::as_str) == Some("both");
+    if both {
+        Ok(true)
+    } else {
+        Err("the side its hole drills to has a value that is not supported yet".to_owned())
+    }
+}
+
 /// A hole of the design as a `hole` row, with the feature rows it reads.
 pub(super) fn project(
     operation: &Value,
@@ -67,7 +90,11 @@ pub(super) fn project(
         && operation.get("start").is_none_or(Value::is_null);
     let mut scoped = None;
     if let Some(targets) = operation.get("targets").filter(|targets| {
-        !design_body && !infer_target && !infer_body && super::ops::stated(targets)
+        !design_body
+            && !infer_target
+            && !infer_body
+            && kind(targets) != Some("all")
+            && super::ops::stated(targets)
     }) {
         if unread_input(targets)
             && !plan
@@ -109,6 +136,13 @@ pub(super) fn project(
     }
     let mut dependencies = Vec::new();
     let direction = direction(operation.get("direction"))?;
+    let both_sides = both_sides(operation)?;
+    if both_sides {
+        if direction.is_none() {
+            return Err("it drills to both sides of its sketch, and the side of its entry form is not stated".to_owned());
+        }
+        row.insert("both_sides".to_owned(), json!(true));
+    }
     let positions = operation.get("positions").ok_or("it states no positions")?;
     let face = operation
         .get("start")
@@ -202,6 +236,9 @@ pub(super) fn project(
         .transpose()?;
     let drill = drill_point(bore.get("bottom"), binder)?;
     let (extent, face) = extent(operation.get("extent"), binder)?;
+    if both_sides && extent.as_ref().and_then(kind) == Some("blind") {
+        return Err("a hole of fixed depth to both sides of its sketch is not supported yet: the file does not settle how the depth divides between the two sides".to_owned());
+    }
     let trimmed = matches!(drill, Drill::Trimmed);
     if trimmed && face.is_none() {
         return Err(

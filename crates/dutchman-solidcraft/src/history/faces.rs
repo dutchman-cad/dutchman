@@ -243,6 +243,11 @@ pub(super) fn end_pick(
         .ok_or_else(|| "its curved terminating face has no resolved interior trim point".to_owned())
 }
 
+/// A point inside the trim of the stored face `id`.
+pub(super) fn interior_point(ctx: &Context, id: &str) -> Option<V3> {
+    appearance_point(ctx, ctx.row("faces", id)?)
+}
+
 /// Whether `selection` names exactly one face whose surface the source states and is not a
 /// plane. Only such an end may be replaced by the feature's stored result when refused.
 pub(super) fn curved(ctx: &Context, feature: &Value, selection: Option<&Value>) -> bool {
