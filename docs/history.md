@@ -900,8 +900,7 @@ says
 `history/flange-edge-inferred`. A narrower flange, two flanges made in one step, or a base with
 an edge that can't take the flange keeps the geometry and reports the reason.
 
-A flange whose edge was read can still leave out where its height is measured from, as an
-Onshape flange that isn't bent square does. Dutchman then builds it from the outer and from the
+A flange whose edge was read can still leave out where its height is measured from. Dutchman then builds it from the outer and from the
 inner faces, and keeps it only when the source's final solid matches exactly one of the two, so
 no later step may change the body. The report says `history/flange-datum-inferred`.
 
