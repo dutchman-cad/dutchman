@@ -522,7 +522,7 @@ fn project_planned<'a>(
     if ir.design.features.is_empty() {
         return None;
     }
-    let mut plan = match Plan::new(design) {
+    let mut plan = match Plan::new(design, &body_holders(ir)) {
         Ok(plan) => plan,
         Err(reason) => {
             report.push_coded(
@@ -1138,7 +1138,7 @@ impl<'a> Plan<'a> {
         })
     }
 
-    fn new(design: &'a Value) -> Result<Self, String> {
+    fn new(design: &'a Value, holders: &BTreeMap<&str, &str>) -> Result<Self, String> {
         let mut order = timeline::order(design)?;
         let features: BTreeMap<String, &Value> = json::rows(design, "features")
             .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature)))
@@ -1186,7 +1186,15 @@ impl<'a> Plan<'a> {
                     .map(str::to_owned);
                 owners.insert(
                     id.clone(),
-                    component.or_else(|| several.then(|| scope.definition.clone())),
+                    component.or_else(|| {
+                        several.then(|| {
+                            features
+                                .get(id)
+                                .and_then(|feature| holder_of_bodies(feature, holders))
+                                .unwrap_or(&scope.definition)
+                                .to_owned()
+                        })
+                    }),
                 );
             }
         }
@@ -2418,6 +2426,39 @@ fn report_without_geometry(
 
 fn sketch_operation(sketch: &str) -> Value {
     json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}})
+}
+
+/// Each body that exactly one product definition holds, with that definition.
+fn body_holders(ir: &CadIr) -> BTreeMap<&str, &str> {
+    let mut holders = BTreeMap::new();
+    for definition in &ir.model.product_definitions {
+        for body in &definition.bodies {
+            holders
+                .entry(body.as_str())
+                .and_modify(|held| *held = None)
+                .or_insert_with(|| Some(definition.id.as_str()));
+        }
+    }
+    holders
+        .into_iter()
+        .filter_map(|(body, held)| Some((body, held?)))
+        .collect()
+}
+
+/// The one definition that holds every body a stored feature names. A base feature states its
+/// bodies, so it belongs with them when it states no component of its own, whichever
+/// component's timeline lists it.
+fn holder_of_bodies<'a>(feature: &Value, holders: &BTreeMap<&str, &'a str>) -> Option<&'a str> {
+    let operation = feature.pointer("/definition/operation")?;
+    if kind(operation) != Some("stored") {
+        return None;
+    }
+    let mut bodies = payload(operation).get("bodies")?.as_array()?.iter();
+    let holder = |body: &Value| holders.get(body.as_str()?).copied();
+    let first = holder(bodies.next()?)?;
+    bodies
+        .all(|body| holder(body) == Some(first))
+        .then_some(first)
 }
 
 /// The features with an earlier step of their component that can have made a body.
