@@ -2816,7 +2816,7 @@ pub(crate) struct Cap {
     pub(crate) mirrored: bool,
 }
 
-/// How close, in millimetres, the end of an extrude must come to the plane of a face the next
+/// How close, in millimeters, the end of an extrude must come to the plane of a face the next
 /// feature starts from.
 const END_MM: f64 = 1e-3;
 
@@ -2869,7 +2869,7 @@ impl Proof {
         Some((normal, dot(self.origin, normal)))
     }
 
-    /// The same face `by` millimetres along its normal.
+    /// The same face `by` millimeters along its normal.
     pub(crate) fn shifted(&self, by: f64) -> Option<Proof> {
         let offset = scale(self.normal()?, by);
         let mut moved_proof = self.clone();
