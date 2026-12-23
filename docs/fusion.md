@@ -589,7 +589,8 @@ targets keep the original geometry with a named version reason.
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
 plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
 no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
-source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
+source keeps it in SolidCraft too. A target body that the source names only by a surface of one of
+its faces is that face's body in the input state. Input faces whose boundaries prove they lie on one plane split
 too: their plane extends through the target body. With "Extend Splitting Tool"
 off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
 the faces reach across the body. With the setting on, a Split Body by flat

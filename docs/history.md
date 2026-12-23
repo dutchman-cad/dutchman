@@ -442,7 +442,8 @@ no end, so Fusion splits alike with it on and off. The piece that keeps the body
 source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
 too: their plane extends through the target body. With "Extend Splitting Tool"
 off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
-the faces reach across the body. With the setting on, a Split Body by flat
+the faces reach across the body. A target body that the source names only by a surface of one of
+its faces is that face's body. With the setting on, a Split Body by flat
 faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
 it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
 as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
