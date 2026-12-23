@@ -40,6 +40,7 @@ mod modify;
 mod move_body;
 mod move_face;
 mod next_end;
+mod open_evidence;
 mod open_profile;
 mod open_region;
 pub(crate) mod order;
@@ -4475,6 +4476,7 @@ pub(crate) fn prove_blends(
     // Strip private source geometry before any render or replay. It is kept only for the
     // proofs, paired with the exact emitted result checkpoint.
     let checks = take_result_samples(mapping);
+    let boxes = open_evidence::take(mapping);
     let mut stop = hole_sides::settle(mapping, &mut replay);
     prove_inputs(
         mapping,
@@ -4490,6 +4492,7 @@ pub(crate) fn prove_blends(
         .or_else(|| hole_sides::unsettled(mapping));
     hole_sides::stop_at(mapping, stop);
     next_end::prove(mapping, &mut result);
+    open_evidence::refuse(mapping, &boxes, &mut result);
     late_join::prove(mapping, &mut result);
 }
 
@@ -4506,6 +4509,8 @@ pub(crate) enum ResultCheck {
     NextGroup,
     /// That the same cut, ended at the next face, leaves the body the cut through everything does.
     NextWitness,
+    /// That the bodies after a step fill the box the file stores there.
+    StepBox(dutchman_core::design_history::states::measures::Corners),
 }
 
 /// Removes the private result samples from the rows of a history and returns them by row id.

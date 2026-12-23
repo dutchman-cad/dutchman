@@ -935,6 +935,9 @@ impl SolidCraftWriter {
                 if check == history::ResultCheck::NextWitness {
                     return self.next_witness(model, history, id, step);
                 }
+                if let history::ResultCheck::StepBox(stored) = check {
+                    return self.step_box_fit(model, history, id, step, stored);
+                }
                 if next_cut && final_state {
                     return self.finished_fit(model, history, step, progress);
                 }
@@ -1449,6 +1452,36 @@ impl SolidCraftWriter {
         };
         let whole = volumes(&through)??;
         Ok(match history::material_differs(&whole, &ended) {
+            Some(why) => Fit::Differs(why),
+            None => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            }),
+        })
+    }
+
+    /// Compares the box of all bodies after the step `id` with the box the file stores there.
+    fn step_box_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+        stored: dutchman_core::design_history::states::measures::Corners,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let prefix = through_last(history, &[id]);
+        let prefix = prefix.as_ref().unwrap_or(history);
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let design = self
+            .history_design(model, prefix, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let Some(bodies) = verify::states::replay(evaluator.as_ref(), self.timeout, &design) else {
+            return Ok(Fit::Unknown);
+        };
+        Ok(match verify::states::step_box_differs(stored, &bodies) {
             Some(why) => Fit::Differs(why),
             None => Fit::Matches(Measure {
                 against: dutchman_core::InferredAgainst::OriginalShape,

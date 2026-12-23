@@ -1623,6 +1623,13 @@ inside one earlier rebuilt body of revolution about the same axis: a full revolv
 extrusion along the axis of circles centered on it. Full and partial turns keep their angle.
 A revolve of selected open curves is not supported.
 
+For an open join of an older Solid Edge part, the file can state the box of the body after the
+step, and that the step created no face that closes its profile. With a stored box, a closing
+counts only when the whole region that the join sweeps lies in it, and two different closings
+that both fit are refused. After the replay, the box around the rebuilt bodies after the step
+must be the stored one. A box that matches proves no join: other shapes can fill the same box.
+Without these values the rules above are unchanged.
+
 An extrusion that runs to both sides of its sketch and names one vertex reaches
 that vertex on one side and goes equally far on the other. It becomes a fixed
 length of twice the distance from the profile plane to the point, whichever side

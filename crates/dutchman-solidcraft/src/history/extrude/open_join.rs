@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use super::{dot, forward, number, start_offset, unit, v3, Context, ALONG_NORMAL};
 use crate::history;
+use crate::history::open_evidence::{self, Evidence};
 
 mod flange;
 
@@ -309,6 +310,13 @@ pub(super) fn region(
     }
     let entities = entities_of(sketch_id, ctx);
     let side = profiles.get("open_side").and_then(Value::as_str);
+    let evidence = Evidence::read(definition);
+    let within = evidence
+        .corners
+        .map(|corners| move |p| open_evidence::extruded(frame, (low, high), corners, p));
+    let holds = within
+        .as_ref()
+        .map(|within| within as &dyn Fn([f64; 2]) -> bool);
     let close = |ctx: &mut Context, rows: &[Value]| -> Result<u64, String> {
         let id = ctx.id();
         let (copy, _) = history::sketch::synthesized(id, "Open join region", (origin, x, y), rows)?;
@@ -321,7 +329,7 @@ pub(super) fn region(
     let mut composed = None;
     if !layers.is_empty() {
         let stock = history::open_region::Material::new(layers, (low, high));
-        match history::open_region::enclose_join(&entities, side, &stock) {
+        match open_evidence::enclose_join(&entities, side, &stock, holds) {
             Ok(rows) => {
                 let removed = first.is_some_and(|at| removes_after(at, ordinal, &used, ctx));
                 return Ok((close(ctx, &rows)?, removed));
@@ -335,6 +343,8 @@ pub(super) fn region(
             .is_some_and(|n| n < ordinal)
     };
     let mut reason = refused.to_owned();
+    // With a stored box every closing that fits is read, to refuse two that differ.
+    let mut fitting: Vec<(Vec<Value>, bool)> = Vec::new();
     for base in ctx.arena("features").iter().filter(earlier) {
         let op = history::operation(base);
         if history::operation_kind(base) != Some("extrude")
@@ -389,7 +399,7 @@ pub(super) fn region(
         else {
             continue;
         };
-        match history::open_region::enclose_join(&entities, side, &region) {
+        match open_evidence::enclose_join(&entities, side, &region, holds) {
             Ok(_) if !in_history(base, ctx) => {
                 reason = "the earlier extrude that holds the closing edge of this open profile join was left out, so the join has nothing to close against; not supported yet".to_owned();
             }
@@ -398,11 +408,25 @@ pub(super) fn region(
                     .get("ordinal")
                     .and_then(Value::as_u64)
                     .is_some_and(|at| removes_after(at, ordinal, &[], ctx));
-                return Ok((close(ctx, &rows)?, removed));
+                if holds.is_none() {
+                    return Ok((close(ctx, &rows)?, removed));
+                }
+                fitting.push((rows, removed));
             }
             Err(why) if in_history(base, ctx) => reason = why,
             Err(_) => (),
         }
+    }
+    if let Some((rows, removed)) = fitting.first() {
+        if fitting
+            .iter()
+            .any(|(other, _)| !open_evidence::same_region(rows, other))
+        {
+            return Err(open_evidence::TWO_CLOSINGS.to_owned());
+        }
+        // One of equal closings that no later step touched is enough.
+        let removed = *removed && fitting.iter().all(|(_, removed)| *removed);
+        return Ok((close(ctx, rows)?, removed));
     }
     const NOWHERE: &str = "no closing edge inside";
     let unread_flange = ctx

@@ -2402,6 +2402,28 @@ fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
 /// profile's normal toward the viewer.
 const OPEN_PROFILE_SIDE: &str = "solidedge:open-profile-side";
 
+/// The corners of the box of the body after an open protrusion of an older part, in millimeters.
+const BODY_BOX: [&str; 2] = ["solidedge:body-box-min", "solidedge:body-box-max"];
+
+/// Keeps what the source stores about an open join: the writer checks the join against it. An
+/// option that is not stated as described here says nothing.
+fn open_join_evidence(operation: &Value, row: &mut Map<String, Value>) {
+    let Some(options) = operation.get("native_options") else {
+        return;
+    };
+    let [low, high] = BODY_BOX.map(|key| {
+        options
+            .get(key)
+            .filter(|option| kind(option) == Some("point"))
+            .and_then(|option| vector(payload(option)))
+    });
+    if let Some((low, high)) = low.zip(high) {
+        if low.iter().zip(high).all(|(low, high)| *low < high) {
+            row.insert("body_box".to_owned(), json!([low, high]));
+        }
+    }
+}
+
 /// Never discard a stated material side while mapping a sweep as closed loops.
 fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     let Some(side) = operation
@@ -2513,6 +2535,7 @@ pub(super) fn extrude(
     let mut row = Map::new();
     if let Some(side) = open_side {
         row.insert("open_side".to_owned(), json!(side));
+        open_join_evidence(operation, &mut row);
     }
     if let Some(outside) = operation.get("outside") {
         row.insert("outside".to_owned(), outside.clone());
@@ -2953,6 +2976,7 @@ pub(super) fn revolve(
     let mut row = Map::new();
     if let Some(side) = open_side {
         row.insert("open_side".to_owned(), json!(side));
+        open_join_evidence(operation, &mut row);
     }
     row.insert(
         "construction".to_owned(),
@@ -8336,6 +8360,22 @@ mod open_profile_side_tests {
         use cadmpeg_ir::design::{dimension::Dimension, options::NativeOption};
         let text = cadmpeg_core::text::NonBlankString::new(side.to_owned()).unwrap();
         serde_json::to_value(NativeOption::Text(Dimension::Literal(text))).unwrap()
+    }
+
+    #[test]
+    fn what_the_file_stores_about_an_open_join_reaches_its_row() {
+        let point = |x: f64| json!({"kind":"point","value":{"x":x,"y":x,"z":x}});
+        let mut row = serde_json::Map::new();
+        open_join_evidence(
+            &json!({"native_options":{
+                "solidedge:body-box-min":point(0.0),
+                "solidedge:body-box-max":point(2.0)}}),
+            &mut row,
+        );
+        assert_eq!(row["body_box"], json!([[0.0, 0.0, 0.0], [2.0, 2.0, 2.0]]));
+        let mut none = serde_json::Map::new();
+        open_join_evidence(&json!({"native_options":{}}), &mut none);
+        assert!(none.is_empty());
     }
 
     #[test]

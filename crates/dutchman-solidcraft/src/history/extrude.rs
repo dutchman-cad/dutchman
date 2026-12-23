@@ -1224,6 +1224,11 @@ fn map_ends(
         }
         ctx.blends.push(result_only());
     }
+    if definition.get("open_side").is_some()
+        && definition.get("op").and_then(Value::as_str) == Some("join")
+    {
+        super::open_evidence::Evidence::read(definition).mark(&mut out);
+    }
     if closing_over_removed {
         if let Some(fields) = out.as_object_mut() {
             fields.insert(EARLIER_REMOVAL.to_owned(), Value::Bool(true));
