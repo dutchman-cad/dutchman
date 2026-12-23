@@ -14,7 +14,7 @@ When a feature blocks SolidCraft history conversion, earlier editable features a
 sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts retained source features;
 `mode: partial_history` and verification `partial` distinguish this from full verified
 history. The reason says whether retained features replayed or remain unverified. Later
-sketches with unresolved planes or external geometry are reported and left out. A sketch
+sketches with unresolved planes are reported and left out. A sketch
 that fails replay is retried without constraints, with the loss reported. If there is
 no body-building prefix, resolved sketches remain hidden beside the imported shape for
 reference. A measured shape mismatch removes unconfirmed body-building features from the
@@ -203,6 +203,32 @@ Spreadsheet parameters follow the usual expression/value fallback. Conical helic
 flat spirals are not supported yet: SolidCraft's sketch-profile coil has no cone angle or
 radial growth. Replay verification still applies, including fallback when a profile or
 Boolean operation cannot rebuild.
+
+## External geometry in sketches
+
+A sketch that uses edges or corners of the part as external geometry stays editable, with its
+constraints to them. Each reference becomes one of two things:
+
+- **A live projection.** When SolidCraft's rebuild before the sketch has exactly the edge or
+  corner the FreeCAD file names, the sketch projects that edge or corner and follows it. A hole
+  8 mm from a side stays 8 mm from it when the part gets wider. This covers straight edges,
+  full circles and arcs parallel to the sketch, edges at right angles to it, and corners. It
+  needs SolidCraft 0.60 or newer and its command-line tool during the conversion.
+- **Held geometry.** Otherwise the curve is held where FreeCAD saved it. The part and its
+  dimensions are right, but the curve does not follow later changes to the model. The report
+  names each reference, such as `Pad.Edge7`, and says why (`history/projected-geometry-held`).
+
+FreeCAD's *defining* external geometry can be part of a profile, and works the same way.
+
+An edge is held, for example, when a feature between the referenced one and the sketch changed
+it (the sketch names `Pad.Edge7`, and a chamfer took that edge away), when its curve is of
+another kind, when it is a section of a face rather than a projection, or when the file keeps
+no names for the part's edges.
+
+A reference that is broken in the FreeCAD file is held too, under its own code
+(`history/projected-geometry-broken`). FreeCAD does not keep a name we can read for it, so the
+report gives its place in the sketch. Repair or delete the reference in FreeCAD, then convert
+again.
 
 ## Periodic sketch B-splines
 
@@ -518,7 +544,8 @@ even when its timeline reports success.
 
 ## What's left out
 
-- Associative sketch references from external geometry and carbon copies are not supported yet; the report names the sketch. Stored geometry can still convert.
+- Carbon copies are not supported yet as live references; the report names the sketch. Stored geometry can still convert.
+- External geometry that cannot follow the model is held where FreeCAD saved it, and the report names it. See [External geometry in sketches](#external-geometry-in-sketches).
 - Spreadsheet grids, formatting, and text cells are left out. Numeric cells and aliases follow the parameter rules above.
 - Source expression bindings that the decoder cannot resolve, including named sketch constraints, are left out; saved dimension values can still convert.
 - Assembly3 and Assembly4 solver and attachment behavior is not supported yet. Stored App::Link placements can still convert; workbench properties are reported by object name.

@@ -277,7 +277,9 @@ reference dimensions. Nonparallel line spacing and curve-only coincidences witho
 point loci remain reported losses. A point beyond a finite line's end uses an endpoint
 point-pair dimension when the source value matches that distance instead of the perpendicular
 distance to the line. A value matching neither measurement is reported, without reshaping
-the sketch to force it. Disjoint parallel segments can likewise retain a uniquely nearest
+the sketch to force it. FreeCAD external geometry is held in place, or becomes a live
+projection of the same edge or corner: see
+[External geometry in sketches](freecad.md#external-geometry-in-sketches). Disjoint parallel segments can likewise retain a uniquely nearest
 endpoint pair when their source value identifies it. Infinite reference axes never gain
 artificial endpoint dimensions.
 
