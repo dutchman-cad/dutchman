@@ -3075,8 +3075,16 @@ fn as_built(
                 turned.and(angle_limits),
                 distance_limits.filter(|(min, max)| z >= min - 1e-3 && z <= max + 1e-3),
             );
-            if kept != (angle_limits, distance_limits) {
-                note = Some("its limits are left out: its position lies outside them".to_owned());
+            let lost = match (kept.0 != angle_limits, kept.1 != distance_limits) {
+                (true, true) => Some("angle limits and travel limits"),
+                (true, false) => Some("angle limits"),
+                (false, true) => Some("travel limits"),
+                (false, false) => None,
+            };
+            if let Some(lost) = lost {
+                note = Some(format!(
+                    "its {lost} are left out: its position lies outside them"
+                ));
             }
             Motion::Cylindrical {
                 angle,
@@ -10479,6 +10487,41 @@ mod tests {
             notes,
             ["joint 1: its limits are left out: its angle lies outside them"]
         );
+    }
+
+    #[test]
+    fn a_cylindrical_joint_names_the_limits_it_leaves_out() {
+        // The second part is 5 mm along the axis and turned 0.3 rad about it.
+        let placed = at([0.0, 0.0, 5.0], 0.3);
+        let (holds, lost_by) = (Some((-1.0, 10.0)), Some((-0.1, 0.1)));
+        for (angle_limits, distance_limits, lost) in [
+            (lost_by, holds, "angle limits"),
+            (holds, lost_by, "travel limits"),
+            (lost_by, lost_by, "angle limits and travel limits"),
+        ] {
+            let joint = Joint {
+                conflicting: false,
+                as_built_group: false,
+                a: vec![0],
+                b: vec![1],
+                frame_a: IDENTITY,
+                frame_b: IDENTITY,
+                suppressed: false,
+                motion: Motion::Cylindrical {
+                    angle: 0.0,
+                    distance: 0.0,
+                    angle_limits,
+                    distance_limits,
+                },
+                flip: true,
+                label: None,
+            };
+            let (_, _, note) = as_built(&IDENTITY, &placed, &joint).unwrap();
+            assert_eq!(
+                note.unwrap(),
+                format!("its {lost} are left out: its position lies outside them")
+            );
+        }
     }
 
     #[test]

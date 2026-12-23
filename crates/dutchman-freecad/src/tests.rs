@@ -972,6 +972,19 @@ fn joints_of_a_freecad_document_are_written_from_the_converted_joints() {
             "{reason}: {said:?}"
         );
     }
+    // A slider that is not written has no limits to speak of.
+    let mut model = joint_model();
+    let joint = &mut model.assembly.as_mut().unwrap().joints[0];
+    joint.a = Vec::new();
+    joint.motion = Motion::Slider {
+        distance: 0.0,
+        limits: Some((-10.0, 25.0)),
+    };
+    let (_, report) = written(&model, FreeCadWriter::new());
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("slider's limits")));
 }
 
 #[test]
