@@ -258,6 +258,7 @@ Saved meshes remain outside the exact-body conversion path, as before.
 
 The same commit folds identity root components into file definitions. The placed
 view retains the surrounding document container that previous conversions wrote.
+SolidWorks assemblies are the exception: their document adds no container.
 The codec's component and document identity namespaces distinguish those roles,
 including scoped member identities (`model:component` and
 `archive:product-definition`). Xrefs, unresolved insertion declarations, and

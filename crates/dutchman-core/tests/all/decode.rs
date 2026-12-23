@@ -575,11 +575,10 @@ fn solidworks_assembly_resolves_parts_and_keeps_reader_losses() {
         1
     );
     let assembly = model.assembly.unwrap();
-    let parts = assembly.parts[0].assembly.as_ref().unwrap();
-    assert_eq!(parts.placements.len(), 2);
-    assert_eq!(parts.parts.len(), 1);
+    assert_eq!(assembly.placements.len(), 2);
+    assert_eq!(assembly.parts.len(), 1);
     assert_eq!(
-        parts.placements[1].transform,
+        assembly.placements[1].transform,
         [
             [0.0, -1.0, 0.0, 30.0],
             [1.0, 0.0, 0.0, 0.0],

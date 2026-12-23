@@ -72,6 +72,50 @@ fn report_configuration_fallback(
     );
 }
 
+/// The bodies an assembly file holds itself, as its only part, when it places no component
+/// that can be written; `None` when it holds none.
+fn own_bodies(model: &Model) -> Result<Option<Assembly>, String> {
+    let bodies: Vec<&str> = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .collect();
+    if bodies.is_empty() {
+        return Ok(None);
+    }
+    let document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
+    let part = only(
+        model,
+        &document,
+        &bodies,
+        HistoryOwner::Root,
+        model.name.clone(),
+    )?;
+    let hidden = all_hidden(&part);
+    let mut assembly = Assembly {
+        own_part: Some(0),
+        parts: vec![part],
+        placements: vec![Placement {
+            unproven: false,
+            hidden,
+            name: None,
+            part: 0,
+            transform: IDENTITY,
+        }],
+        joints: Vec::new(),
+        left_out: Vec::new(),
+        held: Vec::new(),
+        joint_notes: Vec::new(),
+        stored_placements: Vec::new(),
+        identities: vec![None],
+        definitions: vec![None],
+    };
+    assembly.remember_placements();
+    Ok(Some(assembly))
+}
+
 pub(super) fn resolve(
     model: &Model,
     input: &Path,
@@ -117,9 +161,10 @@ pub(super) fn resolve(
                     Stage::Input,
                     format!(
                         "{stored}: {err}; also looked beside the assembly in {}; \
-                         copy the referenced parts beside the assembly with their referenced \
-                         names, or zip the project with its parts and convert the ZIP",
-                        folder.display()
+                         add the missing file \"{}\" to the assembly's folder and convert again, \
+                         or zip the project with its parts and convert the ZIP",
+                        folder.display(),
+                        file.unwrap_or(stored)
                     ),
                 )
             })?;
@@ -246,18 +291,20 @@ pub(super) fn resolve(
             }
         )));
     }
-    let mut assembly = local_components_with_threads(
+    let components = local_components_with_threads(
         model,
         &external,
         finder.threads,
         finder.part_positions,
         report,
     )
-    .map_err(Error::Assembly)?
-    .map(|(assembly, _)| assembly)
-    .ok_or_else(|| {
-        Error::Assembly("no component placements could be read from the assembly".to_owned())
-    })?;
+    .map_err(Error::Assembly)?;
+    let mut assembly = match components {
+        Some((assembly, _)) => assembly,
+        None => own_bodies(model).map_err(Error::Assembly)?.ok_or_else(|| {
+            Error::Assembly("no component placements could be read from the assembly".to_owned())
+        })?,
+    };
     // Layout numbers are local to this component-tree build. Distinct assembly files
     // must not make unrelated leaf parts share a writer definition just because both
     // were assigned layout 0. Already resolved external trees keep their own namespace.
@@ -399,6 +446,91 @@ mod tests {
     }
 
     #[test]
+    fn missing_part_names_the_file_to_add_in_a_nine_part_assembly() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = cube();
+        // Nine distinct synthetic part references, plus a repeat of the missing ninth.
+        for i in 0..8 {
+            std::fs::write(dir.path().join(format!("Part{i}.SLDPRT")), []).unwrap();
+        }
+        let rows = (0..10)
+            .map(|i| {
+                occurrence(
+                    i,
+                    &format!(r"C:\Synthetic\part{}.sldprt", i.min(8)),
+                    json!({"kind":"root"}),
+                )
+            })
+            .collect();
+        let source = assembly(&cube, rows);
+        let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+        let mut report = Report::default();
+        let result = resolve(
+            &source,
+            &dir.path().join("Top.sldasm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(dir.path())),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.completeness().placed, 8);
+        assert_eq!(result.completeness().placements(), 10);
+        assert_eq!(result.left_out.len(), 2);
+        for left in &result.left_out {
+            assert_eq!(left.file.as_deref(), Some("part8.sldprt"));
+            assert!(left.reason.contains("not found"));
+            assert!(left
+                .reason
+                .contains("add the missing file \"part8.sldprt\""));
+        }
+    }
+
+    #[test]
+    fn an_assembly_that_places_nothing_keeps_the_bodies_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = cube();
+        let mut suppressed = occurrence(1, "Pin.SLDPRT", json!({"kind":"root"}));
+        suppressed["suppressed"] = json!(true);
+        for own in [true, false] {
+            let mut wire = assembly_wire(&cube, vec![suppressed.clone()]);
+            if own {
+                wire["geometry"]["bodies"] =
+                    crate::ir_wire::to_value(&cube.ir).unwrap()["geometry"]["bodies"].clone();
+            }
+            let source = Model {
+                ir: crate::test_products::read(&wire),
+                ..cube.clone()
+            };
+            std::fs::write(dir.path().join("Pin.SLDPRT"), b"").unwrap();
+            let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+            let result = resolve(
+                &source,
+                &dir.path().join("Top.SLDASM"),
+                &mut Report::default(),
+                &decode,
+                &Finder::new(&PartSearch::project(dir.path())),
+                &mut Vec::new(),
+                &mut SolidWorksReads::new(),
+            );
+            if own {
+                let assembly = result.unwrap().unwrap();
+                assert_eq!(assembly.own_part, Some(0));
+                assert_eq!(assembly.placements.len(), 1);
+                assert_eq!(
+                    assembly.parts[0].ir.geometry.bodies.len(),
+                    cube.ir.geometry.bodies.len()
+                );
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("no component placements"), "{error}");
+            }
+        }
+    }
+
+    #[test]
     fn resolved_configurations_place_distinct_bodies_and_components() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("part.sldprt"), []).unwrap();
@@ -514,7 +646,7 @@ mod tests {
             assert!(loss.detail.contains("looked beside the assembly"));
             assert!(loss
                 .detail
-                .contains("copy the referenced parts beside the assembly"));
+                .contains(&format!("add the missing file \"{name}\"")));
             assert!(loss.detail.contains("zip the project with its parts"));
             assert!(result
                 .left_out

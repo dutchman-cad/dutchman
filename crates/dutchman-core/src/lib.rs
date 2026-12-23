@@ -419,16 +419,8 @@ pub fn assembly_references(
             .map(|definition| (definition.id.as_str(), definition))
             .collect();
         for row in value.as_array().into_iter().flatten().take(MAX_PLACEMENTS) {
-            // The document root is a definition the file itself holds, placed by a
-            // synthetic row. Its name is the input's own, so it is not a reference.
+            // The document root has no row here, so the input's own name is not a reference.
             // Its direct children can themselves be saved local sub-assemblies.
-            if row
-                .get("file_root_component")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-            {
-                continue;
-            }
             let definition = row
                 .pointer("/prototype/definition")
                 .and_then(serde_json::Value::as_str)

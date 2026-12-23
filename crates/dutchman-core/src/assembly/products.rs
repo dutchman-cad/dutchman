@@ -137,8 +137,7 @@ pub(super) fn is_member_identity(id: &str) -> bool {
             .is_some_and(|scope| scope.contains('@'))
 }
 
-/// Fusion and SolidWorks file roots are now the components themselves. Keep
-/// the document containers Dutchman wrote around them before cadmpeg #1465.
+/// Fusion file roots are now the components themselves. Keep the document containers Dutchman wrote around them before cadmpeg #1465.
 /// Component identities survive the fold; Fusion archive document identities
 /// use the separate `f3d:archive:product-definition` namespace. This is a placed
 /// view only: neither the decoded definitions nor their geometry are rewritten.
@@ -197,10 +196,8 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
                 .get("occurrences")
                 .and_then(Value::as_array)
                 .is_some_and(|children| children.iter().any(|child| !stays_in_file(child)));
-        (fusion_scope(namespace) == Some("model:component")
-            || namespace == "sldprt:assembly:model"
-            || member_root)
-            && file
+        // SolidWorks already uses the file as its assembly container.
+        (fusion_scope(namespace) == Some("model:component") || member_root) && file
     };
     if !definitions.iter().any(component_file) {
         return Ok(());
@@ -261,19 +258,8 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
         fields.insert("sketches".to_owned(), json!([]));
         fields.insert("occurrences".to_owned(), Value::Array(file_children));
         containers.push(container);
-        let mut root = json!({"id":root_id, "prototype":id, "transform":IDENTITY,
-            "overrides":[], "file_root_component":true});
-        if id.starts_with("sldprt:") {
-            let fields = root
-                .as_object_mut()
-                .ok_or("a root component placement has no fields")?;
-            for (key, source) in [("name", "source_name"), ("native_ref", "native_ref")] {
-                if let Some(value) = definition.get(source) {
-                    fields.insert(key.to_owned(), value.clone());
-                }
-            }
-        }
-        roots.push(root);
+        roots.push(json!({"id":root_id, "prototype":id, "transform":IDENTITY,
+            "overrides":[], "file_root_component":true}));
         replaced.insert(id.to_owned(), container_id);
     }
     if replaced.is_empty() {
@@ -520,6 +506,30 @@ impl Products<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solidworks_file_root_does_not_add_an_occurrence() {
+        // Synthetic definition-owned products, with two independent part insertions.
+        // The file is the assembly container, not an additional source occurrence.
+        let mut model = json!({"product_definitions":[
+            {"id":"sldprt:assembly:model#1", "storage":{"kind":"file"},
+             "occurrences":["left","right"], "bodies":[]},
+            {"id":"part", "storage":{"kind":"external", "path":"Pin.sldprt"},
+             "occurrences":[]}
+        ], "occurrences":[
+            {"id":"left", "prototype":"part", "transform":IDENTITY},
+            {"id":"right", "prototype":"part",
+             "transform":[[1,0,0,17],[0,1,0,0],[0,0,1,0]]}
+        ]});
+        project(&mut model).unwrap();
+        let rows = model["occurrences"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row["parent"], json!({"kind":"root"}));
+            assert!(row.get("file_root_component").is_none());
+        }
+        assert_eq!(rows[1]["transform"][0][3], 17);
+    }
 
     #[test]
     fn assembly_xref_document_with_two_top_components_composes_the_instance_pose() {
