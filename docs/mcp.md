@@ -46,8 +46,7 @@ Unreadable or oversized members use `onshape/member.not-supported`; malformed fe
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
 caller resource budgets can still stop conversion. Inspect the reported losses before
 relying on editable history.
-Open, one-sided thin walls retain directed left/right data in the reader; writing
-those sides is not supported yet, so the final STEP geometry remains.
+Thin walls from Onshape are not supported yet; the original shape is kept.
 
 Onshape sketch constraint losses name the source constraint kind and why it could not
 be mapped. The solved sketch geometry remains; inspect these losses even when body
@@ -161,11 +160,10 @@ bundle's STEP geometry. Fillets and chamfers (tangent chains included) need a So
 0.40 or newer target. See [Onshape](onshape.md) for the supported subset.
 Ellipses and elliptical arcs map through the shared sketch writer. Variables retain
 units, expressions, and sketch/extrude dependencies, also alongside a STEP fallback.
-Thin extrudes map stored thicknesses, side, and direction controls after proving the
-selected input-body scope. Missing controls retain final STEP geometry with
+Thin walls from Onshape are not supported yet: the original shape is kept, with
 `onshape/extrude.thin-not-supported`. Repeated ellipse trims use intersection
 records and solved chord endpoints; outside-face witnesses recover complete closed
-source loops. All unresolved thin construction retains `onshape/extrude.thin-not-supported`;
+source loops;
 asymmetric chamfers report missing input reference-face ordering.
 Unproven open dividers and exhausted cumulative region-recovery budgets produce
 `onshape/history.not-supported` before writing, including with verification off.
@@ -190,10 +188,7 @@ Default-plane frames and explicit sketch-region boundaries can be resolved from
 compressed REST query records; deterministic IDs alone are insufficient. The same
 history counts and source-geometry checks apply.
 Custom FeatureScript features report `onshape/history.not-supported`, naming the feature.
-When the bundle stores the complete body right after one, its row is `frozen`, later features
-can map onto that fixed body, and `history/cut-off-by-custom-feature` names each earlier
-feature the body replaces. Otherwise the row is `blocked`, its reason says whether the state is
-missing or incomplete, and the final STEP shape is retained.
+They are not supported yet: the row is `blocked` and the original shape is retained.
 
 Local CLI and desktop progress can name the current timeline feature, such as
 “Feature 29 of 37 · Extrude 1”, and explain when measurement takes longer.
@@ -1530,8 +1525,8 @@ degraded content needs review. Report fields
 and CLI/MCP behavior are unchanged.
 Onshape up-to-next extents use exact intersections with stored input faces to prove
 coverage and first termination over closed profile boundaries. Face/cap attachments
-need stored complete frames. Thin extrudes need stored thickness, side, and direction
-controls plus a proved input-body scope. Missing or contradictory data retains the
+need stored complete frames. Thin walls from Onshape are not supported yet;
+the original shape is kept. Missing or contradictory data retains the
 existing named loss and final STEP geometry; region holes use closed-boundary
 containment and closed-form line/conic intersections, never area or finite samples.
 

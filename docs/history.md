@@ -691,9 +691,7 @@ remain editable; a guide rail requires the default orientation without twist or 
 A sweep whose section keeps its angle to the path tangent is written with the default
 orientation when the path is drawn in one plane sketch; on any other path it is not mapped
 yet.
-An Onshape sweep that twists its profile, trims its ends, extends along the full path, or keeps
-its profile's orientation through the older setting keeps the original geometry and names the
-setting, also when it cuts or scales.
+Sweeps from Onshape are not supported yet; the original shape is kept.
 
 Loft settings that state the plain loft keep the loft editable: trimming at the end sections,
 a position-only or default section condition, and smoothing that is off. A surface style,
@@ -1061,18 +1059,8 @@ All of these must hold, and otherwise the history stops at the step as described
 Only one step per part is frozen. The part counts as partly converted: the frozen step is not
 counted as rebuilt.
 
-A custom Onshape feature follows wider rules, because the file never says how one is built:
-
-- Every custom feature of a part can be frozen, not only one, and the finished part may have
-  several bodies.
-- A later step that can't be rebuilt stops the history at that step; the custom feature's fixed
-  body and the steps up to there are kept.
-- When the replay could not run, or differs from the original, the original shape stays the
-  visible model and the history is not reported as verified.
-- Each earlier step whose body the fixed body replaces is named in a Degraded
-  `history/cut-off-by-custom-feature` loss.
-- Without a complete stored body right after it, the history stops there and the reason says
-  whether that state is missing or incomplete. See [Onshape](onshape.md).
+Custom Onshape features are not supported yet. The history stops at one and the original shape
+is kept. See [Onshape](onshape.md).
 
 ## Partial history
 

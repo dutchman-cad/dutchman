@@ -63,8 +63,7 @@ Unreadable or oversized members use `onshape/member.not-supported`; malformed fe
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
 caller resource budgets can still stop conversion. Inspect the reported losses before
 relying on editable history.
-Open, one-sided thin walls retain directed left/right data in the reader; writing
-those sides is not supported yet, so the final STEP geometry remains.
+Thin walls from Onshape are not supported yet; the original shape is kept.
 
 Onshape sketch constraint losses name the source constraint kind and why it could not
 be mapped. The solved sketch geometry remains; inspect these losses even when body
@@ -132,9 +131,8 @@ named reason. They retain the imported final shape until cadmpeg associates thos
 states with an owning feature; they are not skipped as geometry-neutral records.
 Ellipses and elliptical arcs keep editable geometry. Variables keep their units and
 expressions, including when conversion falls back to STEP with no usable sketch.
-Thin walls map from stored thicknesses, side, and direction controls, and a proved
-sole input-body selection for modifying operations. Missing or contradictory controls
-retain the final STEP geometry with `onshape/extrude.thin-not-supported`.
+Thin walls from Onshape are not supported yet. The original shape is kept, with
+`onshape/extrude.thin-not-supported`.
 Repeated ellipse carriers use solved chord endpoints and intersection records to retain distinct trimmed regions.
 Asymmetric chamfers explain the missing input reference-face ordering.
 Unproven open dividers and exhausted cumulative region-recovery budgets produce
@@ -169,10 +167,8 @@ Bundles marked `consistent: false` are refused; fetch again or use a version lin
 Older v1 bundles without consistency metadata still convert. Default-plane sketches
 and explicit sketch-region extrudes also accept the API's compressed query records;
 ambiguous boundaries retain a specific history loss and the final STEP geometry.
-A custom FeatureScript feature becomes one fixed body when the bundle stores its complete
-result, and later steps stay editable on it. The report names the custom feature and every
-earlier step the fixed body cuts off. When that result is missing or incomplete, the history
-stops there with the reason, and the final STEP shape is kept.
+Custom FeatureScript features are not supported yet. The history stops at one with the reason,
+and the original shape is kept.
 
 ## Public share links
 
