@@ -99,7 +99,9 @@ fn sweeps(
         return Err("sweeps of several sketches with a later correction of the result are not supported yet".into());
     }
     let family = operation_kind(feature).ok_or(malformed)?;
-    let recipes = recipes(feature, ctx)?;
+    let mut recipes = recipes(feature, ctx)?;
+    // Written as through all, the cuts give one result in any order.
+    let to_next = family == "extrude" && next_end::group_as_through_all(&mut recipes, ctx)?;
     let label = name(feature).unwrap_or("Sweep");
     let earlier_bodies = ctx.builds;
     let mut prefix = preceding.to_vec();
@@ -111,11 +113,23 @@ fn sweeps(
         let mut source = feature.clone();
         *source.pointer_mut("/definition/value").ok_or(malformed)? = recipe.clone();
         let earlier_proofs = ctx.blends.len();
+        let earlier_rows = ctx.extra.len();
         let mut sweep = match family {
             "extrude" => extrude::map(&source, definition, ctx, &prefix)?,
             "revolve" => revolve::map(&source, definition, ctx)?,
             _ => return Err(malformed.into()),
         };
+        // The other half of a sweep to both sides names its sketch too.
+        for half in ctx.extra.iter_mut().skip(earlier_rows) {
+            if half.get("type").and_then(Value::as_str) == Some("extrude") {
+                if let Some(fields) = half.as_object_mut() {
+                    fields.insert(
+                        "name".to_owned(),
+                        json!(format!("{label} (sketch {}, first side)", index + 1)),
+                    );
+                }
+            }
+        }
         // The first sweep makes the body and the others join it. A join with no target can
         // also take a body that an earlier step made, so then the new body must have a name.
         if index == 0 {
@@ -134,6 +148,9 @@ fn sweeps(
         let last = index.saturating_add(1) == recipes.len();
         proven.sweep(&mut sweep, ctx, earlier_proofs, last)?;
         if last {
+            if let Some(fields) = sweep.as_object_mut().filter(|_| to_next) {
+                fields.insert(next_end::NEXT_RESULT.to_owned(), json!(true));
+            }
             if recipes
                 .iter()
                 .any(|recipe| recipe.pointer("/value/open_side").is_some())
@@ -185,10 +202,9 @@ impl Proven {
             .ok_or("its sweeps of several sketches are malformed")?;
         let region = fields.contains_key(extrude::OUTSIDE_RESULT);
         if fields.contains_key(extrude::BASE_FACE_RESULT)
-            || fields.contains_key(next_end::NEXT_RESULT)
             || (fields.contains_key(extrude::SHAPE_RESULT) && !region)
         {
-            return Err("a sweep of several sketches from a face or to the next face is not supported yet: its result is known only after all of them".into());
+            return Err("a sweep of several sketches from a face is not supported yet: its result is known only after all of them".into());
         }
         self.region |= region && cut;
         if last {
@@ -335,6 +351,67 @@ mod tests {
         assert!(last.get("targets").is_none());
         assert_ne!(first["sketch"], last["sketch"]);
         assert_eq!(first["extent"], last["extent"]);
+    }
+
+    /// Two cuts whose sketches both have the ends of `extent`, after a body.
+    fn next_step(extent: &Value, op: &str) -> Value {
+        let mut step = sweep([op, op]);
+        let first = &mut step["definition"]["value"]["value"];
+        first["extent"] = extent.clone();
+        first["additional_sweeps"][0]["value"]["extent"] = extent.clone();
+        step
+    }
+
+    #[test]
+    fn cuts_to_the_next_face_run_through_all_and_are_proven_after_the_last() {
+        let mut model = model();
+        // A stored input gives no proof for the step as a whole, so it changes nothing.
+        model["feature_input_topologies"] = json!([{"id":"input","input_of":"source"}]);
+        let seed = [json!({"type":"extrude","operation":"new_body","name":"Seed"})];
+        let next = json!({"termination":{"kind":"through_next"}});
+        let both = json!({"kind":"two_sided","first":next,"second":next});
+        let one = json!({"kind":"one_sided","side":next});
+        for (extent, names) in [
+            (
+                &both,
+                &[
+                    "Ribs (sketch 1, first side)",
+                    "Ribs (sketch 1)",
+                    "Ribs (sketch 2, first side)",
+                    "Ribs",
+                ][..],
+            ),
+            (&one, &["Ribs (sketch 1)", "Ribs"]),
+        ] {
+            let mut ctx = context(&model);
+            ctx.builds = true;
+            let step = next_step(extent, "cut");
+            let last = map(&step, &mut ctx, &mut Report::default(), &seed).unwrap();
+            let mut rows = ctx.extra.clone();
+            rows.push(last);
+            let found: Vec<_> = rows.iter().map(|row| row["name"].clone()).collect();
+            assert_eq!(found, names);
+            for (at, row) in rows.iter().enumerate() {
+                assert_eq!(row["operation"], "cut");
+                assert_eq!(row["extent"]["through_all"], true);
+                let marked = row.get(next_end::NEXT_RESULT).is_some();
+                assert_eq!(marked, at + 1 == rows.len());
+            }
+        }
+        let mut ctx = context(&model);
+        ctx.builds = true;
+        let why = map(
+            &next_step(&both, "join"),
+            &mut ctx,
+            &mut Report::default(),
+            &seed,
+        )
+        .unwrap_err();
+        assert!(why.contains("a join of several sketches"), "{why}");
+        ctx.target_version = "0.59.0".parse().unwrap();
+        let step = next_step(&both, "cut");
+        let why = map(&step, &mut ctx, &mut Report::default(), &seed).unwrap_err();
+        assert!(why.contains("requires SolidCraft 0.60"), "{why}");
     }
 
     #[test]

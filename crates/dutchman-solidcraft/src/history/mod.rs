@@ -58,7 +58,7 @@ pub(crate) use extrude::{
     is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
     OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
 };
-pub(crate) use next_end::NEXT_RESULT;
+pub(crate) use next_end::{group_differs, MAX_GROUP, NEXT_RESULT};
 pub(crate) use open_region::{second_parts, Stop};
 pub(crate) use revolve::open::{
     contains as revolved_region_contains, is_region as is_revolved_region,
@@ -132,6 +132,9 @@ pub(crate) struct History {
     /// Cuts to the next face written as through all, by feature id, with the source feature as
     /// the report names it. Each stays only when the source's bodies prove it ([`next_end`]).
     pub(crate) next_ends: BTreeMap<u64, String>,
+    /// The cuts of each such step over several sketches, by the id of its last cut, which is
+    /// the one in `next_ends`. They are proven as one step.
+    pub(crate) next_groups: BTreeMap<u64, Vec<u64>>,
     /// Holes to both sides of their sketch plane: the id of the hole on the other side, with
     /// the id of the hole on the stated side ([`hole_sides`]).
     pub(crate) hole_sides: BTreeMap<u64, u64>,
@@ -2636,6 +2639,7 @@ fn map_into(
                 if operation(feature).get("additional_sweeps").is_some() {
                     let written = history.features.get(before..).unwrap_or_default();
                     several_sketches::note(feature, written, &mut ctx);
+                    next_end::note_group(&mut history, before);
                 }
                 let mut kept = outcome(FeatureStatus::Mapped, empty_reason);
                 kept.output.ids = history
@@ -3267,6 +3271,8 @@ pub(crate) enum ResultCheck {
     Outside,
     /// That a cut to the next face, written as through all, cut nothing behind that face.
     NextCut,
+    /// That each cut of [`History::next_groups`] meets a wall that no other cut of it removes.
+    NextGroup,
 }
 
 fn prove_inputs(
