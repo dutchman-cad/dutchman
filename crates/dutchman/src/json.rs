@@ -2310,6 +2310,9 @@ mod tests {
                 source: 1000.0,
                 from: dutchman_core::ShapeSource::DisplayMesh,
             }],
+            missing_bodies: Vec::new(),
+            source_file: None,
+            unprefixed: None,
         });
         report.record_edge_gaps(vec![dutchman_core::EdgeGap {
             name: "Test".into(),
