@@ -46838,15 +46838,18 @@ fn inventor_sheet_cut_options_are_reported_and_change_no_geometry() {
     let _integration_test = crate::parallel_test();
     const ACROSS: &str = "design-history/sheet-cut-across-bend";
     const NORMAL: &str = "design-history/sheet-cut-normal";
+    // The writer reports its one projection; `projected` would add a second to the count.
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
     for depth in [None, Some(0.75)] {
-        let (plain, _) = projected(inventor_sheet_cut(depth, false, false, false));
+        let (plain, _) = convert(&inventor_sheet_cut(depth, false, false, false), &writer);
         for (across, normal, expected) in [
             (false, false, vec![]),
             (true, false, vec![ACROSS]),
             (false, true, vec![NORMAL]),
             (true, true, vec![ACROSS, NORMAL]),
         ] {
-            let (document, report) = projected(inventor_sheet_cut(depth, false, across, normal));
+            let (document, report) =
+                convert(&inventor_sheet_cut(depth, false, across, normal), &writer);
             let losses: Vec<_> = report
                 .losses()
                 .iter()
