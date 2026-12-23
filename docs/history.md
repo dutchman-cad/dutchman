@@ -202,7 +202,8 @@ also apply.
 **A part against the mesh its file keeps for the screen:** the part is incomplete when a side of
 the mesh's box is longer than the part's by more than 1% of the mesh's diagonal (at least
 0.01 mm), or when the mesh has over 2% more area. Only a smaller part counts. The mesh must go
-through most corners of the bodies that were read, within 0.01 mm, or it isn't compared. See
+through most corners of the bodies that were read, within 0.01 mm, or it isn't compared. It isn't compared either when the
+mesh of a flat face is over 0.01 mm off that face: the mesh is then older than the part. See
 [Missing geometry](json.md#missing-geometry).
 
 **Proofs against the source before a feature maps** (a failed proof leaves the feature out or
