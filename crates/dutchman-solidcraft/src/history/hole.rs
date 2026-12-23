@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
+use super::live::Slot;
 use super::sketch::{cross, dot, number, synthesized, unit, v3, Mapped, Shape, V3};
 use super::{describe, name, Context};
 
@@ -323,6 +324,7 @@ pub(crate) fn map(
     let plain = (first_faces.len() > 1).then(|| (out.clone(), tapped.clone()));
     let end = HoleEnd { wall, depth, to };
     let thread_note = finish(&mut out, end, points.clone(), tapped, form, ctx);
+    offer_parameters(&mut out, feature, diameter, depth, form, ctx);
     if let Some((plain, tapped)) = plain {
         let sketch_points = points
             .as_ref()
@@ -435,6 +437,46 @@ fn keeps_open_side(points: Option<&Value>) -> bool {
         .and_then(|points| points.get("flip"))
         .and_then(Value::as_bool)
         == Some(true)
+}
+
+/// Offers the parameter that the design binds to each of the hole's written sizes.
+fn offer_parameters(
+    out: &mut Value,
+    feature: &Value,
+    diameter: f64,
+    depth: Option<f64>,
+    form: &Value,
+    ctx: &Context,
+) {
+    let recess = |key: &str| number(form.get(key));
+    let sizes = [
+        ("diameter", Slot::HoleDiameter, Some(diameter)),
+        ("depth", Slot::HoleDepth, depth),
+        (
+            "/hole/cb_diameter",
+            Slot::CounterboreDiameter,
+            recess("diameter"),
+        ),
+        ("/hole/cb_depth", Slot::CounterboreDepth, recess("depth")),
+    ];
+    for (key, slot, size) in sizes {
+        let Some(size) = size else { continue };
+        // Only a field that still holds that size can take its name.
+        let written = if key.starts_with('/') {
+            out.pointer(key)
+        } else {
+            out.get(key)
+        };
+        if written.and_then(Value::as_str) != Some(format!("{size} mm").as_str()) {
+            continue;
+        }
+        if let (Some(name), Some(fields)) = (
+            super::live::expression(ctx, feature, slot, size),
+            out.as_object_mut(),
+        ) {
+            super::live::offer(fields, key, name);
+        }
+    }
 }
 
 /// Where a hole ends: the depth of its bore to the shoulder, and how it is written, as a depth

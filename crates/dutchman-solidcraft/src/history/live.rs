@@ -27,15 +27,20 @@ const REPLAY_MULTIPLE: u32 = 12;
 
 /// The switch by source format: whose bound feature values may be written as the parameter's
 /// name. Every other format keeps its numbers until its files are counted.
-pub(super) fn writes_parameter_names(format: &str) -> bool {
-    format == "creo"
+fn writes_parameter_names(format: &str, slot: Slot) -> bool {
+    match format {
+        "creo" => true,
+        // A Solid Edge revolve angle is already written as its bound parameter.
+        "solidedge" => slot != Slot::RevolveAngle,
+        _ => false,
+    }
 }
 
-/// Whether the source of the history under way is one whose values may take names.
-pub(super) fn follows_parameters(ctx: &Context) -> bool {
+/// Whether the source of the history under way is one whose value of `slot` may take a name.
+pub(super) fn follows_parameters(ctx: &Context, slot: Slot) -> bool {
     ctx.source
         .and_then(|model| model.ir.source.as_ref())
-        .is_some_and(|source| writes_parameter_names(source.format()))
+        .is_some_and(|source| writes_parameter_names(source.format(), slot))
 }
 
 /// Offers `name` for the field `key` of a mapped feature, which holds its number.
@@ -66,13 +71,25 @@ struct Offer {
 
 impl Offer {
     fn write(&self, history: &mut History, value: &Value) {
-        if let Some(fields) = history
-            .features
-            .get_mut(self.at)
-            .and_then(Value::as_object_mut)
-        {
+        let Some(feature) = history.features.get_mut(self.at) else {
+            return;
+        };
+        if self.key.starts_with('/') {
+            if let Some(slot) = feature.pointer_mut(&self.key) {
+                *slot = value.clone();
+            }
+        } else if let Some(fields) = feature.as_object_mut() {
             fields.insert(self.key.clone(), value.clone());
         }
+    }
+}
+
+/// The value a name is offered for: a field of the feature, or a JSON pointer into it.
+fn field<'a>(feature: &'a Value, key: &str) -> Option<&'a Value> {
+    if key.starts_with('/') {
+        feature.pointer(key)
+    } else {
+        feature.get(key)
     }
 }
 
@@ -91,7 +108,7 @@ fn offers(history: &History) -> Vec<Offer> {
             .into_iter()
             .flatten()
         {
-            if let Some(number) = feature.get(key) {
+            if let Some(number) = field(feature, key) {
                 offers.push(Offer {
                     at,
                     key: key.clone(),
@@ -247,6 +264,10 @@ pub(super) enum Slot {
     ChamferDistance,
     ShellThickness,
     RevolveAngle,
+    HoleDiameter,
+    HoleDepth,
+    CounterboreDiameter,
+    CounterboreDepth,
 }
 
 fn tag(value: &Value) -> Option<&str> {
@@ -264,6 +285,10 @@ fn dimensions(operation: &Value, slot: Slot) -> Vec<&Value> {
         Slot::ChamferDistance => "chamfer",
         Slot::ShellThickness => "shell",
         Slot::RevolveAngle => "revolve",
+        Slot::HoleDiameter
+        | Slot::HoleDepth
+        | Slot::CounterboreDiameter
+        | Slot::CounterboreDepth => "hole",
     };
     if tag(operation) != Some(expected) {
         return Vec::new();
@@ -275,7 +300,28 @@ fn dimensions(operation: &Value, slot: Slot) -> Vec<&Value> {
             .into_iter()
             .flatten()
     };
+    let counterbore = |key: &str| {
+        value
+            .pointer("/shape/head")
+            .filter(|head| tag(head) == Some("counterbore"))
+            .and_then(|head| head.get("value"))
+            .and_then(|head| head.get(key))
+            .filter(|dimension| !dimension.is_null())
+    };
     match slot {
+        Slot::HoleDiameter => value
+            .pointer("/shape/diameter")
+            .filter(|dimension| !dimension.is_null())
+            .into_iter()
+            .collect(),
+        Slot::HoleDepth => value
+            .get("extent")
+            .filter(|limit| tag(limit) == Some("amount"))
+            .and_then(|limit| limit.get("value"))
+            .into_iter()
+            .collect(),
+        Slot::CounterboreDiameter => counterbore("diameter").into_iter().collect(),
+        Slot::CounterboreDepth => counterbore("depth").into_iter().collect(),
         Slot::FilletRadius => sets()
             .filter_map(|set| set.pointer("/section/size"))
             .filter(|size| tag(size) == Some("radius"))
@@ -383,7 +429,7 @@ pub(super) fn expression(
     magnitude: f64,
 ) -> Option<String> {
     let full_turn = slot == Slot::RevolveAngle && TAU - magnitude <= super::revolve::FULL_TURN;
-    if full_turn || !follows_parameters(ctx) {
+    if full_turn || !follows_parameters(ctx, slot) {
         return None;
     }
     let id = feature.get("id")?.as_str()?;
@@ -442,11 +488,15 @@ mod tests {
     use crate::verify::Placed;
     use crate::SolidCraftWriter;
 
-    const SLOTS: [Slot; 4] = [
+    const SLOTS: [Slot; 8] = [
         Slot::FilletRadius,
         Slot::ChamferDistance,
         Slot::ShellThickness,
         Slot::RevolveAngle,
+        Slot::HoleDiameter,
+        Slot::HoleDepth,
+        Slot::CounterboreDiameter,
+        Slot::CounterboreDepth,
     ];
 
     fn bound(id: &str) -> Value {
@@ -468,6 +518,16 @@ mod tests {
             Slot::RevolveAngle => json!({"kind": "revolve", "value": {"span": {"kind": "between",
                 "start": {"kind": "at_origin"},
                 "end": {"kind": "amount", "value": dimension}}}}),
+            Slot::HoleDiameter => json!({"kind": "hole", "value": {"shape":
+                {"kind": "bore", "diameter": dimension}}}),
+            Slot::HoleDepth => json!({"kind": "hole", "value": {"extent":
+                {"kind": "amount", "value": dimension}}}),
+            Slot::CounterboreDiameter => json!({"kind": "hole", "value": {"shape":
+                {"kind": "bore", "head": {"kind": "counterbore",
+                    "value": {"diameter": dimension}}}}}),
+            Slot::CounterboreDepth => json!({"kind": "hole", "value": {"shape":
+                {"kind": "bore", "head": {"kind": "counterbore",
+                    "value": {"depth": dimension}}}}}),
         }
     }
 
@@ -516,6 +576,43 @@ mod tests {
             );
             assert_eq!(found.as_deref(), Some("d5"), "{slot:?}");
         }
+    }
+
+    #[test]
+    fn solid_edge_values_take_names_and_a_revolve_angle_is_left_to_its_binding() {
+        let model = crate::testing::from_format("solidedge");
+        let wire = json!({});
+        let mut ctx = Context::new(&wire);
+        ctx.source = Some(&model);
+        for slot in SLOTS {
+            assert_eq!(
+                super::follows_parameters(&ctx, slot),
+                slot != Slot::RevolveAngle,
+                "{slot:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_inside_a_field_takes_its_name() {
+        let mut history = History {
+            features: vec![json!({"id": 1, "hole": {"cb_depth": "2 mm"},
+                NAMES: {"/hole/cb_depth": "p_2_Depth"}})],
+            next_id: 2,
+            ..History::default()
+        };
+        let body = |_: &History, _: Duration| {
+            let placed = Placed {
+                center: Some([0.0; 3]),
+                lengths: Some([1.0; 3]),
+                size: None,
+                volume: Some(1.0),
+                faces: Some(6),
+            };
+            (Some(vec![placed]), Duration::from_millis(1))
+        };
+        assert_eq!(settle(&mut history, Duration::from_secs(1), body), 0);
+        assert_eq!(history.features[0]["hole"]["cb_depth"], "p_2_Depth");
     }
 
     #[test]
