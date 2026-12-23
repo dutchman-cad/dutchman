@@ -347,8 +347,9 @@ impl<'a> Sketches<'a> {
 
     /// Whether whole lines and circles that are not one ring still enclose exactly what the
     /// whole sketch shows: separate rings, each proved alone and clear of the others, where a
-    /// ring may also be a convex outline divided by lines between its own corners. Any other
-    /// arrangement (crossed, doubled, touching, nested) keeps the `reason` of its refusal.
+    /// ring may also be a convex outline divided by lines between its own corners, or two convex
+    /// outlines that cross, whose areas together have no gap between them. Any other
+    /// arrangement (self-crossed, doubled, touching, nested) keeps the `reason` of its refusal.
     fn require_rings_or_dividers(
         &self,
         sketch: &str,
@@ -368,7 +369,7 @@ impl<'a> Sketches<'a> {
             ])
         };
         // Lines that share an end point belong to one part. A circle is a part of its own.
-        let mut corners: BTreeMap<[u64; 2], usize> = BTreeMap::new();
+        // A source can state one corner twice with a last-digit difference.
         let mut points: Vec<[f64; 2]> = Vec::new();
         let mut lines: Vec<(&Value, usize, usize)> = Vec::new();
         let mut boxes: Vec<[f64; 4]> = Vec::new();
@@ -393,9 +394,11 @@ impl<'a> Sketches<'a> {
                         let Some(point) = uv(geometry.get(key)) else {
                             return Err(reason);
                         };
-                        // Adding zero makes both signs of zero the same corner.
-                        let corner = point.map(|value| (value + 0.0).to_bits());
-                        *end = *corners.entry(corner).or_insert_with(|| {
+                        let [u, v] = point;
+                        let known = points
+                            .iter()
+                            .position(|&[a, b]| fragments::near((a, b), (u, v)));
+                        *end = known.unwrap_or_else(|| {
                             points.push(point);
                             points.len() - 1
                         });
@@ -412,9 +415,10 @@ impl<'a> Sketches<'a> {
         {
             return Err(reason);
         }
-        for part in connected_parts(points.len(), &lines) {
+        let parts = connected_parts(points.len(), &lines);
+        for part in &parts {
             let ring: Vec<&Value> = part.iter().map(|(edge, ..)| *edge).collect();
-            if !divided_convex_outline(&points, &part)
+            if !divided_convex_outline(&points, part)
                 && self.prove_curve_boundary(sketch, &json!(ring)).is_err()
             {
                 return Err(reason);
@@ -449,7 +453,12 @@ impl<'a> Sketches<'a> {
             a.iter().all(|value| value.is_finite())
                 && boxes.iter().skip(index + 1).all(|b| clear(a, b))
         });
-        if apart {
+        // Two parts and two boxes: both parts are lines, and there is no circle.
+        let crossed = matches!(
+            (parts.as_slice(), boxes.len()),
+            ([first, second], 2) if convex_outlines_cross(&points, first, second)
+        );
+        if apart || crossed {
             Ok(())
         } else {
             Err(reason)
@@ -583,6 +592,58 @@ fn divided_convex_outline(points: &[[f64; 2]], part: &[(&Value, usize, usize)]) 
         let scale = first[0].hypot(first[1]) * second[0].hypot(second[1]);
         turn > scale * 1e-9 && stated.contains(&(a.0.min(b.0), a.0.max(b.0)))
     })
+}
+
+/// Whether two parts are each a plain convex outline and the two cross: a side of one passes
+/// through a side of the other, and no end comes within [`RING_GAP`] of the other's sides.
+fn convex_outlines_cross(
+    points: &[[f64; 2]],
+    first: &[(&Value, usize, usize)],
+    second: &[(&Value, usize, usize)],
+) -> bool {
+    // A plain ring has as many lines as corners.
+    let plain = |part: &[(&Value, usize, usize)]| {
+        let corners: std::collections::BTreeSet<usize> = part
+            .iter()
+            .flat_map(|(_, low, high)| [*low, *high])
+            .collect();
+        corners.len() == part.len() && divided_convex_outline(points, part)
+    };
+    if !plain(first) || !plain(second) {
+        return false;
+    }
+    let side = |[au, av]: [f64; 2], [bu, bv]: [f64; 2], [u, v]: [f64; 2]| {
+        (bu - au) * (v - av) - (bv - av) * (u - au)
+    };
+    let distance = |[u, v]: [f64; 2], [au, av]: [f64; 2], [bu, bv]: [f64; 2]| {
+        let (du, dv) = (bu - au, bv - av);
+        let at = (((u - au) * du + (v - av) * dv) / (du * du + dv * dv)).clamp(0.0, 1.0);
+        (u - au - at * du).hypot(v - av - at * dv)
+    };
+    let mut crossed = false;
+    for (_, a, b) in first {
+        for (_, c, d) in second {
+            let (Some(&a), Some(&b), Some(&c), Some(&d)) = (
+                points.get(*a),
+                points.get(*b),
+                points.get(*c),
+                points.get(*d),
+            ) else {
+                return false;
+            };
+            let ends = [
+                distance(a, c, d),
+                distance(b, c, d),
+                distance(c, a, b),
+                distance(d, a, b),
+            ];
+            if ends.iter().any(|gap| *gap <= RING_GAP) {
+                return false;
+            }
+            crossed |= side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0;
+        }
+    }
+    crossed
 }
 
 /// The resolved frame of a placed sketch. A plane the design does not resolve stays
@@ -2412,6 +2473,79 @@ mod native_helper_tests {
             separate.push(line);
         }
         assert_eq!(selected(separate, "creo:point").unwrap()["picks"], original);
+    }
+
+    /// One ring of lines through `corners`. The last line ends `slip` to the right of the
+    /// corner it closes on.
+    fn outline(name: &str, corners: &[(f64, f64)], slip: f64) -> Vec<Value> {
+        let (_, square) = super::super::tests::square_sketch(1, 1);
+        let count = corners.len();
+        corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(index, (start, end))| {
+                let mut line = square[0].clone();
+                line["id"] = json!(format!("{name}{index}"));
+                line["construction"] = json!(false);
+                let end_u = if index + 1 == count {
+                    end.0 + slip
+                } else {
+                    end.0
+                };
+                line["definition"]["value"]["value"] = json!({
+                    "start":{"u":start.0,"v":start.1},"end":{"u":end_u,"v":end.1}});
+                line
+            })
+            .collect()
+    }
+
+    /// The sketch with a point at a line end, as a constraint on that end states one.
+    fn with_end_point(mut entities: Vec<Value>) -> Vec<Value> {
+        let mut point = entities[0].clone();
+        point["id"] = json!("end");
+        point["definition"] = json!({"kind":"free","value":{
+            "kind":"point","value":{"u":7.,"v":7.}}});
+        entities.push(point);
+        entities
+    }
+
+    #[test]
+    fn a_last_digit_difference_at_a_corner_keeps_the_ring_closed() {
+        let original = super::super::tests::whole_sketch(1)["picks"].clone();
+        let first = outline("a", &[(7., 7.), (13., 7.), (13., 16.), (7., 16.)], 0.);
+        let corners = [(41., 7.), (47., 7.), (44., 12.)];
+        // 41 + 4e-14 differs from 41 only in its last digits.
+        let second = outline("b", &corners, 4e-14);
+        let both = with_end_point([first.clone(), second].concat());
+        assert_eq!(selected(both, "creo:point").unwrap()["picks"], original);
+        // A gap that the boundary tolerance does not cover is still a gap.
+        let open = with_end_point([first, outline("b", &corners, 1e-5)].concat());
+        assert!(selected(open, "creo:point").is_err());
+    }
+
+    #[test]
+    fn two_crossing_convex_rings_keep_whole_sketch_selection() {
+        let original = super::super::tests::whole_sketch(1)["picks"].clone();
+        let base = outline("a", &[(7., 7.), (24., 7.), (24., 18.), (7., 18.)], 0.);
+        // One corner of each lies inside the other.
+        let across = [(19., 11.), (33., 12.), (32., 27.), (18., 25.)];
+        let both = |other: Vec<Value>| with_end_point([base.clone(), other].concat());
+        assert_eq!(
+            selected(both(outline("b", &across, 4e-14)), "creo:point").unwrap()["picks"],
+            original
+        );
+        // A corner on the other ring's side.
+        let touching = [(24., 11.), (33., 12.), (32., 27.)];
+        // Not convex: the two rings could close off an area that belongs to neither.
+        let notched = [(19., 11.), (33., 12.), (22., 14.), (18., 25.)];
+        for (corners, name) in [(&touching[..], "touching"), (&notched[..], "notched")] {
+            let sketch = both(outline("b", corners, 0.));
+            assert!(selected(sketch, "creo:point").is_err(), "{name}");
+        }
+        let third = outline("c", &[(50., 7.), (55., 7.), (55., 9.)], 0.);
+        let three = both([outline("b", &across, 0.), third].concat());
+        assert!(selected(three, "creo:point").is_err(), "three rings");
     }
 
     #[test]
