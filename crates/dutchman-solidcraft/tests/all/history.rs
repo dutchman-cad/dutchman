@@ -1331,8 +1331,8 @@ fn loft_sections_with_matching_round_holes_keep_inner_boundaries() {
                 ["value"]["value"]["regions"][0]["holes"] = json!([]);
         }
         if case == "point" {
-            wire["model"]["features"][2]["definition"]["value"]["value"]["sections"][1]["value"] =
-                json!({"kind":"point","value":{"x":5.0,"y":5.0,"z":20.0}});
+            wire["model"]["features"][2]["definition"]["value"]["value"]["sections"][1] =
+                loft_section(json!({"kind":"point","value":{"x":5.0,"y":5.0,"z":20.0}}));
         }
         let (document, report) = convert(
             &cube_model(&wire),
@@ -3154,7 +3154,7 @@ fn steps_on_faces_stated_by_their_planes() -> Model {
     let picked = |origin: [f64; 3], normal: [f64; 3], u_axis: [f64; 3]| {
         let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
         json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
-            "target": {"kind": "native"},
+            "target": {"kind": "native", "value": {}},
             "witness": {"curves": [], "surface": {"kind": "plane", "origin": xyz(origin),
                 "normal": xyz(normal), "u_axis": xyz(u_axis)}}}]}})
     };
@@ -3984,7 +3984,10 @@ fn conical_helical_sweeps_name_the_missing_solidcraft_option() {
             .verification(Verification::Off)
             .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1)),
     );
-    assert!(history_line(&report).contains("no radial growth or cone angle"));
+    assert!(history_line(&report).contains(
+        "a non-zero helix taper angle is not supported yet: SolidCraft's sketch-profile coil has \
+         no cone angle"
+    ));
 }
 
 #[test]
@@ -5521,6 +5524,10 @@ fn a_sketch_hole_follows_the_plate_when_its_height_changes() {
         let source = unshared_value(&source.ir).unwrap();
         wire["model"]["parameters"] = source["model"]["parameters"].clone();
         wire["model"]["features"][1] = source["model"]["features"][1].clone();
+        // The view states the number; the design binds the length to its parameter.
+        wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]
+            ["termination"]["length_parameter"] =
+            json!({"kind": "parameter", "value": "f3d:model:parameter#1"});
     };
     // The sketch lies on the bottom cap and drills up to the end of the plate, so the
     // hole has to grow with it.
@@ -8376,7 +8383,18 @@ fn solidcraft_replays_both_lobes_of_a_self_intersecting_profile() {
 /// Four lines through `corners` in this order, extruded 10 mm, followed by `steps`. `joined`:
 /// named as cadmpeg's SolidWorks reader names lines it joined itself, in stored order.
 fn outline_history(corners: &[[f64; 2]], joined: bool, steps: &[Value]) -> Model {
-    let mut model = cube_with_history(10.0, first_profile(), None);
+    outline_of(first_profile(), corners, joined, steps)
+}
+
+/// A joined or drawn outline whose extrude takes the whole sketch, as cadmpeg's SolidWorks
+/// reader states it: the pick names none of the outline's lines.
+fn whole_outline(corners: &[[f64; 2]], joined: bool) -> Model {
+    let profile = json!({"kind": "sketch", "value": SKETCH});
+    outline_of(profile, corners, joined, &[])
+}
+
+fn outline_of(profile: Value, corners: &[[f64; 2]], joined: bool, steps: &[Value]) -> Model {
+    let mut model = cube_with_history(10.0, profile, None);
     let mut wire = unshared_value(&model.ir).unwrap();
     let m = &mut wire["model"];
     m["sketch_constraints"] = json!([]);
@@ -8498,17 +8516,14 @@ fn a_rectangle_its_relations_state_gets_its_corners_back_in_order() {
     }});
     for corners in [OUT_OF_ORDER, ALSO_OUT_OF_ORDER] {
         for (tilt, stated) in [(false, true), (false, false), (true, true), (true, false)] {
-            let model = changed(
-                held_by(outline_history(&corners, true, &[]), &[5, 4, 5, 4]),
-                |m| {
-                    if tilt {
-                        m["sketches"][0]["placement"] = tilted.clone();
-                    }
-                    if !stated {
-                        m["sketches"][0]["profiles"] = json!([]);
-                    }
-                },
-            );
+            let model = changed(held_by(whole_outline(&corners, true), &[5, 4, 5, 4]), |m| {
+                if tilt {
+                    m["sketches"][0]["placement"] = tilted.clone();
+                }
+                if !stated {
+                    m["sketches"][0]["profiles"] = json!([]);
+                }
+            });
             let (document, report) = convert(
                 &model,
                 &SolidCraftWriter::new().verification(Verification::Off),
@@ -8538,7 +8553,7 @@ fn a_rectangle_already_in_order_is_left_as_it_is() {
     let relations = &[5, 4, 5, 4];
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     let (document, report) = convert(
-        &held_by(outline_history(&RECTANGLE, true, &[]), relations),
+        &held_by(whole_outline(&RECTANGLE, true), relations),
         &writer,
     );
     assert!(!report
@@ -8546,7 +8561,7 @@ fn a_rectangle_already_in_order_is_left_as_it_is() {
         .iter()
         .any(|loss| loss.detail.contains(PUT_BACK)));
     let (plain, _) = convert(
-        &held_by(outline_history(&RECTANGLE, false, &[]), relations),
+        &held_by(whole_outline(&RECTANGLE, false), relations),
         &writer,
     );
     assert_eq!(written_ends(&document), written_ends(&plain));
@@ -8556,7 +8571,7 @@ fn a_rectangle_already_in_order_is_left_as_it_is() {
 fn solidcraft_proves_the_rectangle_its_relations_state_against_the_original() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
-    let model = held_by(outline_history(&OUT_OF_ORDER, true, &[]), &[5, 4, 5, 4]);
+    let model = held_by(whole_outline(&OUT_OF_ORDER, true), &[5, 4, 5, 4]);
     let volume: f64 = volumes(&cli, &written(&model).0).iter().sum();
     assert!((volume - 1000.0).abs() < 1e-6, "{volume}");
     let (document, report) = convert(&model, &replaying(&cli));
@@ -8610,7 +8625,7 @@ fn the_sides_of_a_rejoined_rectangle_keep_their_names_and_nothing_may_name_a_dia
     };
     let (drawn, _) = convert(&outline_history(&IN_ORDER, false, &[]), &writer);
     for key in 1..=4 {
-        let model = held_by(outline_history(&OUT_OF_ORDER, true, &[]), RELATIONS);
+        let model = held_by(whole_outline(&OUT_OF_ORDER, true), RELATIONS);
         let (document, report) = convert(&dimensioned(model, key), &writer);
         let line = history_line(&report);
         if key % 2 == 1 {
@@ -8632,7 +8647,7 @@ fn a_relation_against_a_diagonals_new_direction_keeps_the_outline_refused() {
     // 0 and 2 say vertical, rows 1 and 3 horizontal.
     for (row, fits) in [(0, true), (1, false)] {
         let model = changed(
-            held_by(outline_history(&OUT_OF_ORDER, true, &[]), RELATIONS),
+            held_by(whole_outline(&OUT_OF_ORDER, true), RELATIONS),
             |m| {
                 m["sketch_constraints"][row]["definition"]["entities"] =
                     json!(["sldprt:model:sketch-entity#compact:9:1:1"]);
@@ -8655,9 +8670,8 @@ fn a_relation_against_a_diagonals_new_direction_keeps_the_outline_refused() {
 #[test]
 fn a_crossed_outline_that_is_not_stated_as_one_rectangle_stops() {
     let _integration_test = crate::parallel_test();
-    let crossed = |corners: &[[f64; 2]], relations: &[u32]| {
-        held_by(outline_history(corners, true, &[]), relations)
-    };
+    let crossed =
+        |corners: &[[f64; 2]], relations: &[u32]| held_by(whole_outline(corners, true), relations);
     let uneven = [[0.0, 0.0], [10.0, 10.0], [0.0, 10.0], [12.0, 0.0]];
     let slanted = [[0.0, 0.0], [7.0, 11.0], [-4.0, 8.0], [11.0, 3.0]];
     let construction = changed(crossed(&OUT_OF_ORDER, &[5, 4, 5, 4]), |m| {
@@ -9887,13 +9901,10 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
             report.losses()
         );
         assert!(types(&document).iter().any(|(kind, _)| kind == "pattern"));
-        let model = if file == "P08b.FCStd" {
-            assert_eq!(document["features"][4]["pattern"]["count"], "7");
+        if file == "P08b.FCStd" {
+            // The recipe's eight distinct holes, about +Z.
+            assert_eq!(document["features"][4]["pattern"]["count"], "8");
             assert_eq!(document["features"][4]["pattern"]["angle"], "360 deg");
-            // The pinned decoder resolves Z_Axis as +Z now (it resolved it as -Y before cadmpeg
-            // main 4062d266) and still includes a duplicate endpoint where the recipe has eight
-            // distinct holes. Never repair native decoding in the mapper: expose the gap and
-            // isolate it in this neutral test model.
             assert!(
                 (document["features"][4]["pattern"]["axis"][2]
                     .as_f64()
@@ -9902,20 +9913,31 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
                     .abs()
                     < 1e-9
             );
-            let mut wire = unshared_value(&model.ir).unwrap();
-            for feature in wire["model"]["features"].as_array_mut().unwrap() {
-                if feature["name"] == "PolarPattern" {
-                    feature["definition"]["value"]["operation"]["value"]["pattern"]["axis_dir"] =
-                        json!({"x": 0.0, "y": 0.0, "z": 1.0});
-                }
-            }
+            // One hole too few must be measured and refused. The writer reads the design
+            // layer, so edit the pattern there.
             if let Some(cli) = cli.clone() {
-                let axis_only = Model {
-                    ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+                let mut wire = unshared_value(&model.ir).unwrap();
+                let mut changed = 0;
+                for feature in wire["design"]["features"].as_array_mut().unwrap() {
+                    if feature["name"] == "PolarPattern" {
+                        let layout = &mut feature["definition"]["operation"]["value"]["layout"];
+                        assert_eq!(layout["kind"], "circular");
+                        layout["value"]["angular"]["spacing"] = json!({
+                            "kind": "pitch", "value": {
+                                "count": {"kind": "literal", "value": 7},
+                                "pitch": {"kind": "literal", "value": std::f64::consts::TAU / 7.0}
+                            }
+                        });
+                        changed += 1;
+                    }
+                }
+                assert_eq!(changed, 1);
+                let seven = Model {
+                    ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
                     ..model.clone()
                 };
                 let (_, report) = convert(
-                    &axis_only,
+                    &seven,
                     &SolidCraftWriter::new().verification(Verification::With(cli)),
                 );
                 // A measured difference removes the unconfirmed body-building recipe.
@@ -9927,30 +9949,7 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
                 );
                 assert!(history_line(&report).contains("volume"));
             }
-            // The writer reads design history first. Editing the projected legacy
-            // angles leaves the design run authoritative and repeats the endpoint.
-            let mut corrected = 0;
-            for feature in wire["design"]["features"].as_array_mut().unwrap() {
-                if feature["name"] == "PolarPattern" {
-                    let layout = &mut feature["definition"]["operation"]["value"]["layout"];
-                    assert_eq!(layout["kind"], "circular");
-                    layout["value"]["angular"]["spacing"] = json!({
-                        "kind": "pitch", "value": {
-                            "count": {"kind": "literal", "value": 8},
-                            "pitch": {"kind": "literal", "value": std::f64::consts::TAU / 8.0}
-                        }
-                    });
-                    corrected += 1;
-                }
-            }
-            assert_eq!(corrected, 1);
-            Model {
-                ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
-                ..model
-            }
-        } else {
-            model
-        };
+        }
         if let Some(cli) = cli {
             let (design, report) = written_with(
                 &model,
@@ -15858,7 +15857,6 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
     for (z, change, reason) in [
         (-10.0, "wrong_side", "not along the selected extrude side"),
         (10.0, "symmetric", "ends both reach an object"),
-        (10.0, "negative_end", "not along the selected extrude side"),
     ] {
         let model = plane_ended_extrude(z, false, |definition| {
             let side = definition["extent"]["side"].clone();
@@ -15896,6 +15894,20 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
             history_line(&report)
         );
     }
+    // Both ends on one side of the sketch: the plane fixes where the slab ends.
+    let model = plane_ended_extrude(10.0, false, |definition| {
+        let side = definition["extent"]["side"].clone();
+        definition["extent"] = json!({"kind": "two_sided",
+            "first": {"termination": {"kind": "blind", "length": 2.0}}, "second": side});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let extent = &document["features"][1]["extent"];
+    assert_eq!(extent["direction"], "positive", "{}", history_line(&report));
+    assert_eq!(extent["start_offset"], "2 mm", "{extent}");
+    assert_eq!(extent["distance"], "8 mm", "{extent}");
 }
 
 /// An earlier cube followed by another extrusion using its top face as an end or start.
@@ -43447,7 +43459,7 @@ fn object_offset_normal_planes_and_curved_refusals() {
     ] {
         let surface = if matches!(kind, "plane" | "slanted") {
             json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":12.0},
-                "normal":{"x":0.0,"y":if kind == "slanted" { 0.6 } else { 0.0 },"z":0.8},"u_axis":{"x":1.0,"y":0.0,"z":0.0}})
+                "normal":{"x":0.0,"y":if kind == "slanted" { 0.6 } else { 0.0 },"z":if kind == "slanted" { 0.8 } else { 1.0 }},"u_axis":{"x":1.0,"y":0.0,"z":0.0}})
         } else {
             torus_ring()
         };
