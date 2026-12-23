@@ -66,6 +66,7 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | Kind | What it is |
 |---|---|
 | `sketch` | Names an entry in `sketches`. |
+| `sketch_3d` | Names an entry in `sketches_3d`. See [3D sketches](#3d-sketches). |
 | `extrude`, `revolve`, `fillet`, `chamfer`, `hole`, `shell` | See below. |
 | `pattern`, `mirror` | See [Pattern and mirror](#pattern-and-mirror). |
 | `sheet_base`, `sheet_edge_flange`, `sheet_attached_plate`, `sheet_bend` | See [Sheet metal](#sheet-metal). |
@@ -443,6 +444,39 @@ faces only.
   several curves is their total. A dimension has its
   `value` right there. `drives: false` marks one that only measures.
 
+### 3D sketches
+
+A 3D sketch has no plane, so it is never in `sketches`, and its step is `sketch_3d`, not `sketch`.
+Look its `sketch` id up in `sketches_3d`. That list is left out when the design has no 3D sketch, so
+a missing `sketches_3d` means there are none. Anything that uses a 3D sketch as a profile, a path, or a
+tool stays `unread` for now, and so does a 3D sketch whose curves or constraints we can't read at all.
+Its reason says why.
+
+Each entry has `id`, `name`, `step`, `curves`, and `constraints`. A curve has its `id` and `construction`,
+which is `true`, `false`, or `null` when the file doesn't state it, as in a flat sketch. Points are `[x, y, z]`
+in mm. Every curve is one of:
+
+| `kind` | Fields |
+|---|---|
+| `point` | `at`. |
+| `line` | `start` and `end`. |
+| `circle` | `center`, `axis` (length 1), `radius`, and `x_axis` when the file states where the circle starts. |
+| `arc` | `center`, `axis`, `x_axis`, `radius`, `from`, and `to`. They mean what they do for a flat arc, counterclockwise from `x_axis` around `axis`, in radians, with `from` below `to`. |
+| `spline` | As in a flat sketch, with three numbers in each pole. `from` and `to` are the values in `knots`. |
+| `unread` | A form we can't describe, with its `source_kind` and a `reason`. The other curves of the sketch stay. |
+
+A `roles` list on a curve says it is the `start`, `end`, or `center` of another curve (`curve`, `as`).
+`derived: "include"` says the curve was included from other geometry. Its own shape is what we hand over,
+not where it came from.
+
+`constraints` has every constraint and dimension of the sketch, and one we can't describe is `unread` with
+a `source_kind`. `on` lists the curves it acts on. A `length` is the length of one line and a `distance` the
+distance between two points, each with its `value` (a size) and `drives`. `parallel_to_direction` has a
+`direction` of length 1. `coincident`, `parallel`, `perpendicular`, `collinear`, and `tangent` have two curves.
+`active: false` marks a constraint that is switched off.
+
+`notes` doesn't say that construction is unstated, because `null` says it.
+
 ### Where a piece of a curve begins and ends
 
 `from` and `to` measure along the curve, in sketches and on edges in the model alike:
@@ -547,7 +581,8 @@ These stay in the list as `unread`:
 - the drafts, walls, and changing radii named under [Walls and changing radii](#walls-and-changing-radii) and [Draft](#draft)
 - hems, contour flanges, corners, unfolds, and refolds of sheet metal
 - tapered holes
-- 3D sketches
+- ellipses and other curves in a 3D sketch that the design layer doesn't read yet, and 3D sketches that
+  are profiles, paths, or tools
 - splits of faces, and scales of bodies
 - the patterns named under [Pattern and mirror](#pattern-and-mirror)
 

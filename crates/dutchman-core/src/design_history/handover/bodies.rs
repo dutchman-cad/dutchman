@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 
 use super::super::json::{kind, payload, text, vector};
-use super::{picks, steps, Source};
+use super::{picks, spatial, steps, Source};
 
 /// The bodies a selection of the design names, with the ids `bodies_before` and `effect.bodies`
 /// use. Not stated, stated but not readable, and listed stay apart.
@@ -67,6 +67,7 @@ pub(super) fn split_body(
             let sketch = payload(tool)
                 .as_str()
                 .ok_or("its splitting sketch is not resolved")?;
+            spatial::refuse(source, Some(sketch), "a splitting tool")?;
             json!({"kind": "sketch", "sketch": sketch})
         }
         _ => {

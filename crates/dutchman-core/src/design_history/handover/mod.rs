@@ -16,6 +16,7 @@ mod loops;
 mod picks;
 mod repeat;
 mod sheet;
+mod spatial;
 mod steps;
 
 use std::collections::BTreeMap;
@@ -130,6 +131,7 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
                 sketch_rows(&BTreeMap::new(), &design, &values, &rows),
             );
             out.insert("steps".into(), json!([]));
+            insert_3d(&mut out, &[], &design, &values, &rows);
             out.insert("notes".into(), notes(&[], &[read, &report]));
             out.insert("bodies".into(), body_rows(ir, &BTreeMap::new()));
             return Value::Object(out);
@@ -172,10 +174,25 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
         "sketches".into(),
         sketch_rows(&plan.sketch_features, &design, &values, &rows),
     );
+    insert_3d(&mut out, &steps, &design, &values, &rows);
     out.insert("notes".into(), notes(&steps, &[read, &report]));
     out.insert("steps".into(), json!(steps));
     out.insert("bodies".into(), body_rows(ir, &makers));
     Value::Object(out)
+}
+
+/// The 3D sketches, left out when the design has none.
+fn insert_3d(
+    out: &mut Map<String, Value>,
+    steps: &[Value],
+    design: &Value,
+    values: &Values<'_>,
+    rows_: &Value,
+) {
+    let sketches = spatial::sketch_rows(steps, design, values, rows_);
+    if !sketches.is_empty() {
+        out.insert("sketches_3d".into(), json!(sketches));
+    }
 }
 
 /// The most notes handed over.
@@ -210,7 +227,12 @@ fn notes(steps: &[Value], reports: &[&Report]) -> Value {
         // warning about them can also concern the components of one part.
         if matches!(
             loss.code.as_deref(),
-            Some(super::CODE_PROJECTED | super::CODE_FEATURE | super::CODE_CONSTRUCTION)
+            Some(
+                super::CODE_PROJECTED
+                    | super::CODE_FEATURE
+                    | super::CODE_CONSTRUCTION
+                    | super::CODE_SPATIAL_CONSTRUCTION
+            )
         ) || (loss.subject == "part positions" && matches!(loss.severity, Severity::Info))
         {
             continue;

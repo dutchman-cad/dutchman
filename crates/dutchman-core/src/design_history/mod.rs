@@ -188,6 +188,9 @@ pub const CODE_DECLINED: &str = "design-history/not-projected";
 pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 /// The loss code of a sketch whose entities the design does not state as construction or not.
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
+/// The loss code of a 3D sketch entity that no feature picks and the design does not state as
+/// construction or not: the projection carries it as construction.
+pub const CODE_SPATIAL_CONSTRUCTION: &str = "design-history/spatial-construction-assumed";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 
@@ -1021,7 +1024,12 @@ impl Plan {
                         .and_then(|v| v.as_array().cloned())
                     {
                         for note in notes.iter().filter_map(Value::as_str) {
-                            report.push(Severity::Info, &header.name, note);
+                            report.push_coded(
+                                Severity::Info,
+                                &header.name,
+                                CODE_SPATIAL_CONSTRUCTION,
+                                note,
+                            );
                         }
                     }
                     if let Some(profiles) = payload(operation)

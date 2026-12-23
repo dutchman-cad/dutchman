@@ -24,6 +24,7 @@
     "reason": {"type": "string", "description": "Why there are no steps. Only with state `none`."},
     "parameters": {"type": "array", "items": {"$ref": "#/$defs/parameter"}},
     "sketches": {"type": "array", "items": {"$ref": "#/$defs/sketch"}},
+    "sketches_3d": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/sketch_3d"}, "description": "The 3D sketches. Left out when the design has none."},
     "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
     "bodies": {"type": "array", "items": {"$ref": "#/$defs/body"}},
     "notes": {"type": "array", "items": {"$ref": "#/$defs/note"}}
@@ -128,6 +129,55 @@
         "constraints": {"type": "array", "items": {"$ref": "#/$defs/constraint"}}
       }
     },
+    "sketch_3d": {
+      "type": "object",
+      "required": ["id", "curves", "constraints"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string"},
+        "step": {"$ref": "#/$defs/id"},
+        "curves": {"type": "array", "items": {"$ref": "#/$defs/sketch_curve_3d"}},
+        "constraints": {"type": "array", "items": {"$ref": "#/$defs/constraint_3d"}}
+      }
+    },
+    "sketch_curve_3d": {
+      "type": "object",
+      "required": ["id", "construction", "kind"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "construction": {"type": ["boolean", "null"]},
+        "kind": {"type": "string"},
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "object", "required": ["curve", "as"], "properties": {"curve": {"$ref": "#/$defs/id"}, "as": {"enum": ["start", "end", "center"]}}}
+        },
+        "derived": {"const": "include"}
+      },
+      "oneOf": [
+        {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["at"]},
+        {"properties": {"kind": {"const": "line"}, "start": {"$ref": "#/$defs/vec3"}, "end": {"$ref": "#/$defs/vec3"}}, "required": ["start", "end"]},
+        {"properties": {"kind": {"const": "circle"}, "center": {"$ref": "#/$defs/vec3"}, "axis": {"$ref": "#/$defs/vec3"}, "x_axis": {"$ref": "#/$defs/vec3"}, "radius": {"type": "number"}}, "required": ["center", "axis", "radius"]},
+        {"properties": {"kind": {"const": "arc"}, "center": {"$ref": "#/$defs/vec3"}, "axis": {"$ref": "#/$defs/vec3"}, "x_axis": {"$ref": "#/$defs/vec3"}, "radius": {"type": "number"}, "from": {"type": "number"}, "to": {"type": "number"}}, "required": ["center", "axis", "x_axis", "radius", "from", "to"]},
+        {"allOf": [{"$ref": "#/$defs/spline"}, {"properties": {"poles": {"items": {"$ref": "#/$defs/vec3"}}}}]},
+        {"properties": {"kind": {"const": "unread"}, "source_kind": {"type": "string"}, "reason": {"type": "string"}}, "required": ["kind", "source_kind", "reason"]}
+      ]
+    },
+    "constraint_3d": {
+      "type": "object",
+      "required": ["id", "kind", "on"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string"},
+        "kind": {"enum": ["coincident", "parallel", "perpendicular", "collinear", "tangent", "length", "distance", "parallel_to_direction", "unread"]},
+        "on": {"type": "array", "items": {"type": "object", "required": ["curve"], "properties": {"curve": {"$ref": "#/$defs/id"}}}},
+        "direction": {"$ref": "#/$defs/vec3"},
+        "value": {"$ref": "#/$defs/dimension"},
+        "drives": {"type": "boolean"},
+        "active": {"const": false},
+        "source_kind": {"type": "string"}
+      }
+    },
     "sketch_curve": {
       "type": "object",
       "required": ["id", "construction", "kind"],
@@ -204,6 +254,7 @@
       "required": ["kind"],
       "oneOf": [
         {"properties": {"kind": {"const": "sketch"}, "sketch": {"$ref": "#/$defs/id"}}, "required": ["sketch"]},
+        {"properties": {"kind": {"const": "sketch_3d"}, "sketch": {"$ref": "#/$defs/id"}}, "required": ["sketch"]},
         {
           "properties": {
             "kind": {"const": "extrude"},

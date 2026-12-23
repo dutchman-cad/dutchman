@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::geometry::{self, field3, number, P3};
-use super::{bodies, coil, dress, loft, loops, picks, sheet, Source, Values};
+use super::{bodies, coil, dress, loft, loops, picks, sheet, spatial, Source, Values};
 
 /// Every step of the timeline. A step the projection writes no row for is still listed.
 pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
@@ -148,6 +148,7 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
             .pointer("/sketch/sketch")
             .map(|sketch| json!({"kind": "sketch", "sketch": sketch}))
             .ok_or_else(|| "its sketch is not resolved".to_owned()),
+        Some("spatial_sketch") => spatial::step(source, value),
         // A wall about the profile is its own kind: a reader of the plain `extrude` or `revolve`
         // would build a solid.
         Some("extrude") if dress::is_thin(raw) => dress::thin_extrude(source, id, value, raw),
@@ -257,6 +258,7 @@ pub(super) fn profile_sketch(profile: &Value) -> Option<&str> {
 }
 
 pub(super) fn profile(source: &Source<'_>, id: &str, row: &Value) -> Result<Value, String> {
+    spatial::refuse(source, profile_sketch(row), "a profile")?;
     let value = payload(row);
     let each = |rings: Vec<&Value>, hole: bool| -> Result<Vec<Value>, String> {
         rings

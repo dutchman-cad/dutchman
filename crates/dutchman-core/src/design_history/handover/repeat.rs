@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::super::ops;
-use super::{picks, Source};
+use super::{picks, spatial, Source};
 
 /// A pattern or a mirror. `row` is the projected pattern, `raw` the design's operation.
 pub(super) fn step(
@@ -385,6 +385,11 @@ fn path(source: &Source<'_>, pattern: &Value, layout: &Value) -> Result<Value, S
             .get("curves")
             .and_then(Value::as_array)
             .is_some_and(|curves| curves.len() > 1);
+    let sketch = match kind(along) {
+        Some("sketch") => payload(along).as_str(),
+        _ => text(payload(along), "sketch"),
+    };
+    spatial::refuse(source, sketch, "a path")?;
     let along = match kind(along) {
         Some("sketch") => {
             json!({"kind": "sketch", "sketch": payload(along)})
