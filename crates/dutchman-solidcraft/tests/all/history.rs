@@ -10820,7 +10820,7 @@ fn point_pattern(points: &[[f64; 2]], reference: [f64; 3]) -> Model {
             "definition": {"kind": "free", "value": {"kind": "point", "value": {"u": u, "v": v}}},
             "roles": [], "native_options": {}, "source_settings": {}}));
     }
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 
