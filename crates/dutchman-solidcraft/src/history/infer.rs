@@ -507,19 +507,23 @@ fn shell_direction(
         fields.remove("direction_unstated");
         *candidate.get_mut("definition").ok_or(UNRESOLVED)? =
             json!({"kind": "operation", "value": {"kind": "shell", "value": definition}});
-        let trial =
-            Trial::map(&candidate, None, ctx, history, params, &mut None).ok_or(UNRESOLVED)?;
+        // A shell that does not map either way keeps its own reason, not the direction's.
+        let mut failure = None;
+        let Some(trial) = Trial::map(&candidate, None, ctx, history, params, &mut failure) else {
+            return Err(failure.unwrap_or_else(|| UNRESOLVED.to_owned()));
+        };
         match check.fit_bounded(
             &trial.prefix,
             stored.as_deref(),
             final_state,
             MEASURE_BUDGET,
         ) {
-            Fit::Matches(measure) => {
+            // Equal volume, area, and box do not make equal shapes: a compared surface must agree.
+            Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 matches += 1;
                 winner = Some((trial, measure));
             }
-            Fit::Differs(_) => {}
+            Fit::Matches(_) | Fit::Differs(_) => {}
             Fit::Unknown | Fit::Exhausted(_) => return Err(UNRESOLVED.to_owned()),
         }
     }

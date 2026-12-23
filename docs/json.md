@@ -680,6 +680,15 @@ value without it. The rest of the design's history is kept.
 components have their geometry written alone because their history could not be separated from the
 design, names up to three of them, and gives the first reason.
 
+`history/shell-direction-inferred` has level `Degraded` and names the shell in
+`subject`. The file does not state whether the shell grows inward or outward;
+for SolidCraft 0.69 or newer, Dutchman builds both and keeps the only one that
+matches the stored body or, at the final body-building step, the original shape.
+The step's `inferred.selection` is `shell_direction`. When both or neither
+match, or one can't be measured, the shell is refused with `its shell direction
+is not resolved` and no such loss is reported. A shell that can't be built for
+another reason keeps that reason.
+
 `history/body-scope-confirmed` has level `Info`, names the extrude in `subject`,
 and says that the source body check confirmed its selected target bodies. It is
 emitted only for SolidCraft targets from 0.44, at the final body-building feature
