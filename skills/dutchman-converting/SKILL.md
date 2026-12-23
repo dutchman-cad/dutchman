@@ -851,7 +851,7 @@ endpoint tangency, curvature, point symmetry, regular polygon, and repeated dime
 now carry across. Static patterns keep point and radius associations, but driving count
 or span parameters still need a loss. Bounded parabolas and hyperbolas, elliptical arcs
 up to one turn, rational quadratic Béziers, equal-weight rational splines, and clamped
-polynomial splines map. Periodic splines are clamped exactly by endpoint knot insertion.
+polynomial splines map. Periodic and unclamped splines are clamped exactly by endpoint knot insertion.
 Nonuniform spacing and repeated interior knots become chains of exact spline pieces with
 shared endpoints, up to 200 pieces; already uniform splines stay one spline. Constraints
 that cannot apply to a chain are left out with an Info message. Unequal spline weights

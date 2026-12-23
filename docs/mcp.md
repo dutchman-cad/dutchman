@@ -1177,7 +1177,7 @@ JSON, logs, the journal, the key, and the salt private. Do not attach design fil
 
 Sketch history uses the same conic and constraint mappings as the CLI. Bounded parabolas,
 hyperbolas, elliptical arcs up to one turn, and rational quadratic Béziers retain editable
-geometry. Periodic sketch B-splines retain their exact shape through endpoint knot insertion.
+geometry. Periodic and unclamped sketch B-splines retain their exact shape through endpoint knot insertion.
 Clamped uniform splines stay one spline; other spacing and repeated interior knots become
 chains of exact spline pieces with shared endpoints (up to 200 pieces). Unequal weights
 remain unsupported except for the rational quadratic Béziers above. Constraints that cannot
