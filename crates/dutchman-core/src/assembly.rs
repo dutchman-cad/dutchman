@@ -1381,6 +1381,7 @@ fn local_components_in_document(
         some_owned: !owned.is_empty(),
         unattributed: Vec::new(),
         suppressed: Vec::new(),
+        component_names: BTreeMap::new(),
         model,
         slices: &slices,
         definitions,
@@ -1416,10 +1417,6 @@ fn local_components_in_document(
         );
     }
     note_suppressed(&tree.suppressed, report);
-    note_refused_histories(
-        slices.refused.lock().map(|r| r.clone()).unwrap_or_default(),
-        report,
-    );
     if tree.placed != occurrences.len() {
         return Err(
             "some components are placed inside components the design does not place".to_owned(),
@@ -1511,6 +1508,12 @@ fn local_components_in_document(
     } else {
         None
     };
+    // After the last slice: the design's own bodies are sliced just above.
+    note_refused_histories(
+        slices.refused.lock().map(|r| r.clone()).unwrap_or_default(),
+        &tree.component_names,
+        report,
+    );
     // A design's root component is held by what holds the design: the document, or the
     // occurrence that inserts it. cadmpeg names its occurrence `root-…`.
     let mut held: Vec<Vec<usize>> = occurrences
@@ -3851,6 +3854,8 @@ struct Tree<'a> {
     unattributed: Vec<String>,
     /// The occurrences placed hidden because the source suppresses them, by name or id.
     suppressed: Vec<String>,
+    /// What each component is called, by definition id: the name it was first built under.
+    component_names: BTreeMap<&'a str, String>,
 }
 
 impl<'a> Tree<'a> {
@@ -4034,6 +4039,9 @@ impl<'a> Tree<'a> {
             .or_else(|| name_of(row))
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{} component {}", self.model.name, self.parts.len() + 1));
+        self.component_names
+            .entry(definition)
+            .or_insert_with(|| name.clone());
         // A component whose occurrences hold different layouts is one definition per layout,
         // the first as the component is named and the others numbered.
         let seen = self.variants.entry(definition).or_default();
@@ -4205,9 +4213,28 @@ fn inserted_designs<'a>(occurrences: &[&'a Value]) -> BTreeMap<&'a str, &'a str>
     out
 }
 
-/// Says which components came across as geometry alone because their history could not be
-/// sliced out of the design, and why: a component's history is never left out silently.
-fn note_refused_histories(mut refused: Vec<slicing::Refused>, report: &mut Report) {
+/// Says which components of a design's own file came across as geometry alone because their
+/// history could not be sliced out of the design, and why. Components are named from `names`,
+/// by definition id, so the note does not depend on which thread sliced them first; a slice
+/// the design does not use has no name and is not counted. Parts selected through [`only`]
+/// (Onshape and FreeCAD links) are not covered.
+fn note_refused_histories(
+    mut refused: Vec<slicing::Refused>,
+    names: &BTreeMap<&str, String>,
+    report: &mut Report,
+) {
+    refused.retain_mut(|r| {
+        if r.id.is_empty() {
+            return true;
+        }
+        match names.get(r.id.as_str()) {
+            Some(name) => {
+                r.name.clone_from(name);
+                true
+            }
+            None => false,
+        }
+    });
     if refused.is_empty() {
         return;
     }
@@ -4261,6 +4288,8 @@ fn historical_component(
     Ok(None)
 }
 
+/// One part of `document`. A history that cannot be sliced out leaves the part its geometry
+/// alone, and no note says so.
 pub(crate) fn only(
     model: &Model,
     document: &Value,
@@ -4282,17 +4311,15 @@ fn only_indexed(
     match slice(model, slices, bodies, owner, name.clone(), true) {
         Ok(part) => Ok(part),
         Err(why) => {
-            let (id, shown) = match owner {
-                HistoryOwner::Definition(id) => (id.to_owned(), name.clone()),
-                HistoryOwner::Root => (String::new(), "the design's own bodies".to_owned()),
-                HistoryOwner::Unknown => (name.clone(), name.clone()),
+            // A definition is named by `note_refused_histories`: a job on another thread does
+            // not have the name yet. An unknown owner is the empty slice, or `only`.
+            let refusal = match owner {
+                HistoryOwner::Definition(id) => Some((id.to_owned(), String::new())),
+                HistoryOwner::Root => Some((String::new(), "the design's own bodies".to_owned())),
+                HistoryOwner::Unknown => None,
             };
-            if let Ok(mut refused) = slices.refused.lock() {
-                refused.push(slicing::Refused {
-                    name: shown,
-                    id,
-                    why,
-                });
+            if let (Some((id, name)), Ok(mut refused)) = (refusal, slices.refused.lock()) {
+                refused.push(slicing::Refused { name, id, why });
             }
             slice(model, slices, bodies, owner, name, false)
         }
@@ -6350,6 +6377,94 @@ mod tests {
             .find(|part| part.name == "Block")
             .unwrap();
         assert!(!feature_ids(block).contains(&builder));
+    }
+
+    /// [`with_layout_sketch`], with `Layout`'s sketch attached to a datum plane of `Layout`'s
+    /// and no frame of its own stored. It reads as placed, but has no frame to move into
+    /// another component's coordinates, so a slice that carries it is refused.
+    fn with_attached_layout_sketch() -> Model {
+        use crate::design_history::tests as design;
+        let plane = design::datum(
+            3,
+            "Plane",
+            "plane",
+            json!({"inputs": [{
+                "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+                "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+                    "picks": {"kind": "named", "value": [{"target": {"kind": "principal",
+                        "value": {"entity": "xy_plane"}}}]}}}
+            }], "after": [], "resolved_in": {}}),
+        );
+        let (mut sketch, entities) = design::square_sketch(2, 2);
+        sketch["plane"].as_object_mut().unwrap().remove("resolved");
+        sketch["plane"]["inputs"] = json!([{
+            "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [{"target": {"kind": "datum",
+                    "value": {"feature": design::feature_id(3)}}}]}}}
+        }]);
+        let extrude = |n, name, depth| {
+            design::feature(
+                n,
+                name,
+                design::extrude(2, Some(design::blind(depth)), design::new_body()),
+            )
+        };
+        component_histories(
+            design::two_scopes(
+                vec![extrude(1, "Block", 5.0), plane, extrude(2, "Layout", 1.0)],
+                vec![(sketch, entities)],
+                &[3, 2],
+            ),
+            "layout",
+            false,
+            0,
+        )
+    }
+
+    #[test]
+    fn a_refused_component_history_is_named_the_same_on_any_number_of_threads() {
+        // `Block` carries `Layout`'s sketch.
+        let block = with_attached_layout_sketch();
+
+        // The same sketch carried by the design's own bodies: feature 1 belongs to the
+        // document's root, `Block` owns no body, and so the first body is loose.
+        let model = with_attached_layout_sketch();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["design"]["scopes"][0]["definition"] = json!("synthetic:fixture:definition#file");
+        let definitions = &mut wire["model"]["product_definitions"];
+        definitions[0]["bodies"] = json!([]);
+        definitions[1]["bodies"] = json!(["synthetic:copy:body#copy"]);
+        let own = Model {
+            ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+            ..model
+        };
+
+        for (model, name) in [(block, "Block"), (own, "the design's own bodies")] {
+            let expected = format!(
+                "the history of 1 component is left out and their geometry is written alone \
+                 ({name}): a carried sketch's plane is malformed"
+            );
+            for threads in [1, 4] {
+                let mut report = Report::default();
+                local_components_with_threads(
+                    &model,
+                    &BTreeMap::new(),
+                    threads,
+                    crate::PartPositions::LastShown,
+                    &mut report,
+                )
+                .unwrap()
+                .unwrap();
+                let notes: Vec<&str> = report
+                    .losses()
+                    .iter()
+                    .filter(|loss| loss.code.as_deref() == Some("history/component-slice-refused"))
+                    .map(|loss| loss.detail.as_str())
+                    .collect();
+                assert_eq!(notes, [expected.as_str()], "{threads} threads");
+            }
+        }
     }
 
     /// Hand-written CADIR: a root rectangle at x = 10 and a vertex-bounded part.
