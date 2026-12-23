@@ -311,7 +311,7 @@ fn origin_on_a_construction_plane(starts_at: Option<&str>) -> Value {
         .as_array_mut()
         .unwrap()
         .insert(0, json!({"kind": "feature", "value": feature_id(4)}));
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model.ir.source = source;
     let mut bytes = Cursor::new(Vec::new());
     SolidCraftWriter::new()
