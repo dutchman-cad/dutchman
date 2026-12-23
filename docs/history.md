@@ -1023,3 +1023,25 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
+including a parameter resolved to zero. The report records the parameter binding;
+later changes to that taper parameter do not carry over. Non-zero taper, unread
+angles and growth taper remain unsupported.
+
+Flat spirals that state pitch and turns map to an editable equation-curve sweep on
+SolidCraft 0.60 and newer. Pitch and turns retain their feature parameter bindings. The
+section must lie in a plane through the axis and be drawn with lines, arcs and circles.
+Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
+axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
+0.01 mm. The point count is fixed when the file is written, so a large later increase of
+turns or pitch loosens the curve. The sweep keeps its section normal to the path rather than
+radial. Geometry verification uses the existing tolerances; without source geometry, the
+estimated wall thickness error must fit the existing length tolerance.
+
+Inventor's flat start and end options must be off and its flat and transition angles zero;
+options of other namespaces stay unread. A join with unread input targets joins the one body
+that a stored input state holds. It can make a new body only when its scope has no earlier
+possible body-producing step and no stored input state holds a body. Earlier unread steps or
+imported bodies keep the refusal, as do cut and intersect with unread targets. Replay and
+geometry verification still apply.

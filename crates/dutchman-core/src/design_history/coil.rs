@@ -150,7 +150,7 @@ pub(super) fn project(
     {
         return Err("this coil result form is not supported yet".into());
     }
-    let result = match super::ops::extrude_op(output, feature, plan)? {
+    let result = match super::ops::coil_op(output, feature, plan)? {
         "new_body" => json!({"kind": "new_body"}),
         "join" | "cut" | "intersect" if profile.get("inner_diameter").is_some() => {
             return Err(

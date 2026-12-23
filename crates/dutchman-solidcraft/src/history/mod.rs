@@ -53,7 +53,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dutchman_core::{FeatureOutcome, FeatureStatus, Model, Report, Severity};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 /// Accepted document versions. In-memory models use cadmpeg's current v11 serializer;
 /// topology homes and enum payloads are read in that serializer's wire layout.
@@ -659,6 +659,36 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
     }
 }
 
+/// Renames the parameters a sketch's equation curves name. `t` is the curve's own variable,
+/// which hides a parameter of that name.
+fn rename_equations(feature: &mut Map<String, Value>, renamed: &BTreeMap<String, String>) {
+    let mut renamed = renamed.clone();
+    renamed.remove("t");
+    let Some(equations) = feature
+        .get_mut("sketch")
+        .and_then(|sketch| sketch.get_mut("equations"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for record in equations {
+        // A curve in the degrees convention is saved inside a `degrees` record.
+        let record = if record.get("degrees").is_some() {
+            record.get_mut("degrees")
+        } else {
+            Some(record)
+        };
+        let Some(record) = record else {
+            continue;
+        };
+        for key in ["x", "y", "start", "end"] {
+            if let Some(Value::String(expr)) = record.get_mut(key) {
+                *expr = params::rename_in(expr, &renamed);
+            }
+        }
+    }
+}
+
 impl History {
     /// The timeline marker to write: the rollback position when features of the history lie
     /// past it, `None` when the marker would sit at the end.
@@ -979,11 +1009,14 @@ impl History {
                 }
             }
             fields.insert("component".to_owned(), Value::from(component));
+            rename_equations(fields, &renamed);
             // Feature distances and angles that name a parameter follow its renaming.
             for (parent, key) in [
                 ("extent", "distance"),
                 ("extent", "distance2"),
                 ("", "angle"),
+                ("", "pitch"),
+                ("", "turns"),
             ] {
                 let slot = if parent.is_empty() {
                     fields.get_mut(key)
@@ -5537,6 +5570,37 @@ mod tests {
             "Part_rise"
         );
         assert_eq!(history.features[0]["id"], 11);
+    }
+
+    #[test]
+    fn equation_and_coil_parameters_follow_assembly_renaming() {
+        let mut history = History {
+            params: vec![
+                json!({"name":"pitch", "expr":"3 mm", "unit":"mm"}),
+                json!({"name":"t", "expr":"2 mm", "unit":"mm"}),
+            ],
+            features: vec![
+                json!({"id":1, "type":"sketch", "sketch": {"equations": [
+                    {"degrees":{"curve":"s1","start":"0","end":"2 * pi * (pitch / 1 mm)",
+                        "x":"(pitch) * t","y":"(t) * pitch"}},
+                    {"curve":"s2","start":"0","end":"1","y":"pitch"}]}}),
+                json!({"id":2, "type":"coil", "pitch":"pitch", "turns":"pitch / 1 mm"}),
+            ],
+            ..History::default()
+        };
+        let mut taken = ["pitch".to_owned(), "t".to_owned()].into_iter().collect();
+        history.relocate(10, 2, "Part", &mut taken);
+        let equations = &history.features[0]["sketch"]["equations"];
+        assert_eq!(
+            equations[0]["degrees"]["end"],
+            "2 * pi * (Part_pitch / 1 mm)"
+        );
+        // The curve's variable is not the parameter of the same name.
+        assert_eq!(equations[0]["degrees"]["x"], "(Part_pitch) * t");
+        assert_eq!(equations[0]["degrees"]["y"], "(t) * Part_pitch");
+        assert_eq!(equations[1]["y"], "Part_pitch");
+        assert_eq!(history.features[1]["pitch"], "Part_pitch");
+        assert_eq!(history.features[1]["turns"], "Part_pitch / 1 mm");
     }
 
     #[test]

@@ -643,6 +643,29 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
         "picks":{"kind":"unread"}}}})
 }
 
+/// The operation of a helical sweep. A join with unread targets follows the extrusion rule:
+/// it joins the one body a stored input state holds, and it makes a new body only when the
+/// timeline has no earlier possible body producer and no stored input state holds a body. A source without stored states has no empty state to show.
+pub(super) fn scoped_op(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<&'static str, String> {
+    let boolean = output.get("boolean").unwrap_or(&Value::Null);
+    if boolean.get("targets").is_none() {
+        return required_op(output);
+    }
+    if boolean.get("op").and_then(kind) != Some("join") {
+        return Err("its helix target bodies are not supported yet for cut or intersect".into());
+    }
+    coil_op(output, feature, plan)
+}
+
+/// The extrusion rule for a coil, which finds its input states through the plan's index.
+pub(super) fn coil_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
+    target_op(output, feature, plan, || plan.input_states(feature))
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -650,6 +673,20 @@ pub(super) fn extrude_op(
     output: &Value,
     feature: &str,
     plan: &Plan,
+) -> Result<&'static str, String> {
+    target_op(output, feature, plan, || {
+        plan.input_topologies
+            .iter()
+            .filter(move |state| text(state, "input_of") == Some(feature))
+    })
+}
+
+/// `states` yields every stored input state of `feature`.
+fn target_op<'a, I: Iterator<Item = &'a Value>>(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+    states: impl Fn() -> I,
 ) -> Result<&'static str, String> {
     let Some(boolean) = output.get("boolean") else {
         return required_op(output);
@@ -676,10 +713,7 @@ pub(super) fn extrude_op(
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
-                let mut inputs = plan
-                    .input_topologies
-                    .iter()
-                    .filter(|state| text(state, "input_of") == Some(feature));
+                let mut inputs = states();
                 if let (Some(input), None) = (inputs.next(), inputs.next()) {
                     if input
                         .get("bodies")
@@ -723,12 +757,11 @@ pub(super) fn extrude_op(
                 Some("sketch" | "datum")
             )
     });
-    let cached_body = plan.input_topologies.iter().any(|state| {
-        state.get("input_of").and_then(Value::as_str) == Some(feature)
-            && state
-                .get("bodies")
-                .and_then(Value::as_array)
-                .is_some_and(|b| !b.is_empty())
+    let cached_body = states().any(|state| {
+        state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .is_some_and(|b| !b.is_empty())
     });
     if earlier_body || cached_body {
         return Err(refusal.into());
