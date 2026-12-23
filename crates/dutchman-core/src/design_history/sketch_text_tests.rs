@@ -352,3 +352,21 @@ fn a_history_keeps_an_extruded_text_and_stops_at_one_without_a_font() {
         .iter()
         .all(|loss| !loss.detail.contains("text")));
 }
+
+#[test]
+fn a_fusion_text_the_reader_did_not_state_whole_is_listed_and_has_no_row() {
+    let unread = entity(
+        TEXT,
+        json!({"kind": "defined", "value": {"form": {"kind": "native", "value": "f3d:text"}}}),
+    );
+    let listed = |entities: Vec<Value>| {
+        let design = design(entities);
+        assert!(text_rows(&design).is_empty());
+        let (row, ..) = Sketches::new(&design).build(&sketch_id(1)).unwrap();
+        row.get("unread_texts").cloned()
+    };
+    assert_eq!(listed(vec![unread.clone()]), Some(json!([TEXT])));
+    let mut other = unread;
+    other["definition"]["value"]["form"]["value"] = json!("f3d:other");
+    assert_eq!(listed(vec![other]), None);
+}

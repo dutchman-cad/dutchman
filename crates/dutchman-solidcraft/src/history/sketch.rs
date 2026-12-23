@@ -28,6 +28,9 @@ pub(crate) type P2 = [f64; 2];
 /// A 3D vector.
 pub(crate) type V3 = [f64; 3];
 
+/// Why a profile is refused when an entity it picks has no curve and nothing more is known.
+pub(crate) const NOT_CARRIED: &str = "its profile uses a curve the sketch does not carry";
+
 /// A mapped sketch, as later features refer to it.
 #[derive(Clone)]
 pub(crate) struct Mapped {
@@ -98,7 +101,7 @@ impl Mapped {
             Some(Shape::Collapsed(_)) => {
                 "its profile uses a sketch curve with zero length, which was left out; give the curve a length or remove it before converting"
             }
-            _ => "its profile uses a curve the sketch does not carry",
+            _ => NOT_CARRIED,
         }
     }
 }

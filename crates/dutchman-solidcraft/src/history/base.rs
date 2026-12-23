@@ -354,6 +354,43 @@ fn named_loss(feature: &Value, losses: &[dutchman_core::Loss], suffix: &str) -> 
     })
 }
 
+/// Why a profile that picks a sketch text the reader could not state whole is refused.
+pub(super) const UNREAD_LETTERS: &str =
+    "its profile takes the letters of a sketch text that could not be read completely, so the \
+     letters can't be set; this is not supported yet. Exploding the text into curves in Fusion \
+     before exporting may keep this step";
+
+/// `reason`, or [`UNREAD_LETTERS`] when the curve it misses is a text of the feature's sketch
+/// that the reader found but could not state whole.
+pub(super) fn name_unread_letters(reason: String, feature: &Value, ctx: &Context) -> String {
+    fn names(value: &Value, unread: &BTreeSet<&str>) -> bool {
+        match value {
+            Value::String(id) => unread.contains(id.as_str()),
+            Value::Array(items) => items.iter().any(|item| names(item, unread)),
+            Value::Object(fields) => fields.values().any(|item| names(item, unread)),
+            _ => false,
+        }
+    }
+    if reason != super::sketch::NOT_CARRIED {
+        return reason;
+    }
+    let unread: BTreeSet<&str> = ctx
+        .arena("sketches")
+        .iter()
+        .filter_map(|sketch| sketch.get("unread_texts")?.as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let picked = super::operation(feature)
+        .get("profile")
+        .is_some_and(|profile| names(profile, &unread));
+    if picked {
+        UNREAD_LETTERS.to_owned()
+    } else {
+        reason
+    }
+}
+
 /// Whether CADIR or a loss attributed to this feature proves a required input absent.
 /// Native selections and unresolved carriers alone do not prove an external design.
 pub(super) fn missing_input(
@@ -2220,6 +2257,24 @@ mod tests {
             )
             .is_none());
         }
+    }
+
+    #[test]
+    fn a_picked_text_that_was_not_read_whole_is_named_as_the_reason() {
+        let picks = |entity: &str| {
+            json!({"definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+                "profile": {"kind": "planar", "value": {"kind": "sketch_regions", "value": {
+                    "regions": [{"outer": [{"entity": entity, "reversed": false}]}]}}}}}}})
+        };
+        let model = json!({"sketches": [{"id": "s", "unread_texts": ["letters"]}, {"id": "t"}]});
+        let ctx = Context::testing(&model);
+        let named = |reason: &str, entity: &str| {
+            name_unread_letters(reason.to_owned(), &picks(entity), &ctx)
+        };
+        let missing = super::super::sketch::NOT_CARRIED;
+        assert_eq!(named(missing, "letters"), UNREAD_LETTERS);
+        assert_eq!(named(missing, "side"), missing);
+        assert_eq!(named("it has no profile", "letters"), "it has no profile");
     }
 
     #[test]

@@ -877,6 +877,11 @@ Where a design's own history doesn't state the place of a text, the text is left
 sketch with a degraded note that names what is missing, and the other curves stay. A step that
 takes the letters is not converted. An extrude of a region picked beside the text still is.
 
+A text whose record could not be read completely has no letters in the converted sketch either. A
+step that picks it is not converted, and its reason says that the profile takes the letters of a
+sketch text that could not be read completely. Exploding the text into curves in Fusion before
+exporting may keep that step.
+
 ## Sketches without a timeline row
 
 Fusion keeps some sketches with no Sketch step in the timeline; cadmpeg then lists the sketch
