@@ -902,7 +902,7 @@ fn import_history_body(
         .geometry
         .regions
         .iter()
-        .filter(|region| region.body.as_str() == nest.id && !region.shells.is_empty())
+        .filter(|region| region.body.as_str() == nest.id && region.stated_shells().next().is_some())
         .count();
     if whole
         && (step::opened_or_left_out(&text, &losses)
