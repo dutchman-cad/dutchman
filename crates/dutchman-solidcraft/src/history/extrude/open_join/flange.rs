@@ -91,6 +91,7 @@ fn section(points: &[P], right: bool, thickness: f64, radius: f64) -> Option<Vec
     };
     let add = |a: P, b: P| [a[0] + b[0], a[1] + b[1]];
     let along = |a: P, d: P, t: f64| [a[0] + d[0] * t, a[1] + d[1] * t];
+    let same = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]) <= TOLERANCE;
     let line = |a: P, b: P| {
         json!({"geometry":{"kind":"line",
             "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
