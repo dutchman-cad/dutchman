@@ -29,6 +29,8 @@ use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
 pub(crate) mod carried;
+mod patch;
+pub(super) use patch::Patch;
 
 /// Most faces one profile may select, and edges all of them may have.
 const FACES: usize = 64;
@@ -1871,7 +1873,13 @@ pub(super) fn cylinder_end(
         scale(radial, cylinder.radius),
     );
     face.area = 2.0 * std::f64::consts::PI * cylinder.radius * (cylinder.high - cylinder.low);
-    ctx.terminal_faces.push(Proof {
+    ctx.terminal_faces.push(cylinder_terminal(point, faces));
+    Ok(point)
+}
+
+/// The proof that the cylinder an extrude ends on, picked at `point`, is on the replayed input.
+fn cylinder_terminal(point: V3, faces: Vec<Boundary>) -> Proof {
+    Proof {
         sketch: 0,
         name: String::new(),
         origin: point,
@@ -1890,8 +1898,7 @@ pub(super) fn cylinder_end(
         inferred_point_side: false,
         datum_entry: false,
         carried: None,
-    });
-    Ok(point)
+    }
 }
 
 /// Reduce only an axial end whose own stored cap identifies one rim plane.
@@ -2715,7 +2722,10 @@ fn prove_selected(
                         })
                         .collect();
                     let mut rims = face.clone();
-                    rims.edges.retain(|edge| !matches!(edge, Edge::Line { .. }));
+                    // The straight sides of a part of a cylinder are edges of the body.
+                    if source.curved.iter().any(|c| c.3) {
+                        rims.edges.retain(|edge| !matches!(edge, Edge::Line { .. }));
+                    }
                     bounds(&rims, &physical)
                 } else {
                     bounds(face, &named)

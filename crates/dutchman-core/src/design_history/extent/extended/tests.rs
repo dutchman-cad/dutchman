@@ -37,7 +37,7 @@ fn end(state: &Value, pick: Value, extend: bool) -> Result<Value, String> {
         &span,
         &Binder::new(&design),
         |selection| input_faces(selection, "f", states),
-        |selection| plane_in(selection, "f", states),
+        |selection| surface_in(selection, "f", states),
     )?;
     Ok(extent["side"]["termination"].clone())
 }
@@ -90,4 +90,23 @@ fn an_extended_end_without_proof_keeps_its_reason() {
     let mut other = state();
     other["input_of"] = json!("g");
     refused(&other, pick("base", 4.0), true, "input topology is missing");
+}
+
+#[test]
+fn an_extended_end_on_a_round_face_keeps_the_face() {
+    let surface = json!({"kind":"cylinder","radius":9.0});
+    let patch = json!({"low":0.0,"high":26.0,"turn":3.0});
+    let mut round = state();
+    round["unsampled_faces"][1] = json!({"face":"wall","surface":surface,"patch":patch});
+    assert_eq!(
+        end(&round, pick("wall", 4.0), true).unwrap(),
+        json!({"kind":"to_round_face","face":"wall","surface":surface,"patch":patch})
+    );
+    let mut recorded = pick("wall", 4.0);
+    recorded["witness"]["surface"] = json!({"kind":"cylinder","radius":8.0});
+    let reason = end(&round, recorded, true).unwrap_err();
+    assert!(reason.contains("not on the cylinder"), "{reason}");
+    // Without the extension the bounds of the face count, and those are not read.
+    let reason = end(&round, pick("wall", 4.0), false).unwrap_err();
+    assert!(reason.contains("records no surface"), "{reason}");
 }

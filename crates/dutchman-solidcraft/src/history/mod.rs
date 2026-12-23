@@ -7097,7 +7097,7 @@ pub(crate) fn variant(feature: &Value) -> Option<String> {
     let end = |termination: Option<&str>| match termination {
         Some("blind") => "blind",
         Some("through_all") => "through all",
-        Some("to_face") => "to a face",
+        Some("to_face" | "to_round_face") => "to a face",
         Some("to_plane") => "to a plane",
         Some("to_vertex") => "to a vertex",
         Some("to_first") => "to the first face",

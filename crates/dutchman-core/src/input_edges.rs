@@ -14,6 +14,13 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
     sample_in(&Records::new(&ir.geometry), id, body)
 }
 
+/// An edge without samples: its two ends, where it states any, and its curve.
+#[derive(Clone, Debug)]
+pub(crate) struct Bare {
+    pub(crate) ends: Option<([f64; 3], [f64; 3])>,
+    pub(crate) curve: Value,
+}
+
 /// The records of a stored state that sampling reads, by id. The first record of a repeated id
 /// counts, as in a search from the start.
 pub(crate) struct Records<'a> {
@@ -40,6 +47,25 @@ impl<'a> Records<'a> {
         self.bodies.get(body).map(|row| {
             row.transform
                 .unwrap_or_else(cadmpeg_ir::transform::Transform::identity)
+        })
+    }
+
+    /// The curve and the ends of an edge as its body states them, before the body is placed.
+    pub(crate) fn bare(&self, id: &str) -> Option<Bare> {
+        let edge = self.edges.get(id)?;
+        let curve = self.curves.get(edge.curve()?.as_str())?;
+        let at = |vertex: &cadmpeg_ir::ids::VertexId| {
+            let point = self.position(vertex)?.get();
+            Some([point.x, point.y, point.z])
+        };
+        let ends = match (edge.start(), edge.end()) {
+            (Some(start), Some(end)) => Some((at(start)?, at(end)?)),
+            (None, None) => None,
+            _ => return None,
+        };
+        Some(Bare {
+            ends,
+            curve: serde_json::to_value(curve.geometry.solved()?).ok()?,
         })
     }
 

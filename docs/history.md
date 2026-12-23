@@ -1215,6 +1215,17 @@ later edit that moves the face does not move the end. Any other target
 with the same replay checks, and keeps a named stop where that end is not supported. An Onshape target that cadmpeg states only as a native pick, without a resolved
 face or its surface, also still stops.
 
+A round face is the exception: an end that runs on past the bounds of a whole cylinder in an Onshape
+file, or of a part of a cylinder between two circular rims and two straight sides, becomes a SolidCraft
+To Object end on that face, on SolidCraft 0.69 or newer. The end follows the face. The extrude has to
+run square to the cylinder's axis, and its whole profile has to end on the face or, past a rim, on the
+same cylinder farther along. In that second case the result has to match the stored one, or the
+original geometry stays. The report names the part of the profile that misses the face when it passes
+a straight side, lies beside the cylinder, or starts partly inside it. An offset, a draft, a thin
+wall, the far side of a cylinder, and cones, spheres and other curved faces are not supported yet
+for such an end. The profile is measured by the box around all curves of its sketch, so a sketch with
+other curves in it can stop too.
+
 Stepped targets whose profile rays end on multiple faces keep a named stop: SolidCraft has no extent for this yet (tangency-labs/solidcraft#24404).
 The one-sided reduction currently requires resolved historical planar target boundaries, a sampled
 planar sketch profile, no draft, and a profile-plane start (optionally offset). Native or

@@ -1106,3 +1106,133 @@ fn an_extrude_ends_on_a_flat_face_whose_rim_is_a_whole_circle() {
         "{losses}"
     );
 }
+
+/// The end of the extrude in `bytes`, whose target is the round face `side`.
+fn end_on_side(bytes: &[u8]) -> (Value, String) {
+    let bytes = changed(bytes, |path, value| {
+        if path.ends_with("features.json") {
+            value["features"][2]["parameters"][4]["queries"][0]["deterministicIds"] =
+                json!(["side"]);
+        }
+    });
+    let mut report = Report::default();
+    let model = dutchman_core::read_onshape_codec(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let row = wire["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"].as_str().unwrap().ends_with("#toFace"))
+        .unwrap();
+    let end = row["definition"]["value"]["value"]["extent"]["side"]["termination"].clone();
+    (end, format!("{:?}", report.losses()))
+}
+
+#[test]
+fn an_extrude_that_ends_on_a_round_face_keeps_the_face() {
+    let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    let flat = json!({"type": "PLANE", "origin": at(0.0, 0.0, 0.013), "normal": at(0.0, 0.0, 1.0)});
+    let disc = to_round_face(&flat);
+    let (end, losses) = end_on_side(&disc);
+    assert_eq!(end["kind"], "to_round_face", "{losses}");
+    assert_eq!(end["patch"]["turn"], std::f64::consts::TAU);
+    assert_eq!(end["patch"]["high"], 13.0);
+    assert!(
+        !losses.contains("design-history/plane-limit-fixed"),
+        "{losses}"
+    );
+    // Half of the disc, on the side of positive Y: its rims are arcs between four corners.
+    let corner = |id: &str, x: f64, z: f64| json!({"id": id, "point": at(x, 0.0, z)});
+    let arc = |id: &str, ends: [&str; 2], z: f64| {
+        json!({"id": id, "vertices": ends,
+            "curve": {"type": "CIRCLE", "origin": at(0.0, 0.0, z), "radius": 0.007,
+                "normal": at(0.0, 0.0, 1.0)},
+            "geometry": {"startPoint": at(0.007, 0.0, z), "endPoint": at(-0.007, 0.0, z),
+                "midPoint": at(0.0, 0.007, z), "arcSweep": std::f64::consts::PI}})
+    };
+    let line = |id: &str, ends: [&str; 2], from: [f64; 2], to: [f64; 2]| {
+        let way = [to[0] - from[0], to[1] - from[1]];
+        let length = way[0].hypot(way[1]);
+        json!({"id": id, "vertices": ends,
+            "curve": {"type": "LINE", "origin": at(from[0], 0.0, from[1]),
+                "direction": at(way[0] / length, 0.0, way[1] / length)},
+            "geometry": {"startPoint": at(from[0], 0.0, from[1]),
+                "endPoint": at(to[0], 0.0, to[1]),
+                "midPoint": at((from[0] + to[0]) / 2.0, 0.0, (from[1] + to[1]) / 2.0)}})
+    };
+    let face = |id: &str, surface: Value, ring: &[(&str, bool)]| {
+        let coedges: Vec<Value> = ring
+            .iter()
+            .map(|(edge, along)| json!({"edgeId": edge, "orientation": along}))
+            .collect();
+        json!({"id": id, "orientation": true, "surface": surface,
+            "loops": [{"isOuter": true, "coedges": coedges}]})
+    };
+    let plane =
+        |origin: Value, normal: Value| json!({"type": "PLANE", "origin": origin, "normal": normal});
+    let half = changed(&disc, |path, value| {
+        if !path.ends_with("bodydetails/2.json") {
+            return;
+        }
+        let (r, h) = (0.007, 0.013);
+        let body = &mut value["bodies"][0];
+        body["vertices"] = json!([
+            corner("a", r, 0.0),
+            corner("b", -r, 0.0),
+            corner("c", r, h),
+            corner("d", -r, h)
+        ]);
+        body["edges"] = json!([
+            arc("low", ["a", "b"], 0.0),
+            arc("high", ["c", "d"], h),
+            line("left", ["d", "b"], [-r, h], [-r, 0.0]),
+            line("right", ["c", "a"], [r, h], [r, 0.0]),
+            line("under", ["b", "a"], [-r, 0.0], [r, 0.0]),
+            line("over", ["d", "c"], [-r, h], [r, h])
+        ]);
+        body["faces"] = json!([
+            face(
+                "bottom",
+                plane(at(0.0, 0.0, 0.0), at(0.0, 0.0, -1.0)),
+                &[("low", false), ("under", false)]
+            ),
+            face(
+                "top",
+                plane(at(0.0, 0.0, h), at(0.0, 0.0, 1.0)),
+                &[("high", true), ("over", true)]
+            ),
+            face(
+                "back",
+                plane(at(0.0, 0.0, 0.0), at(0.0, -1.0, 0.0)),
+                &[
+                    ("under", true),
+                    ("right", false),
+                    ("over", false),
+                    ("left", true)
+                ]
+            ),
+            face(
+                "side",
+                json!({"type": "CYLINDER", "origin": at(0.0, 0.0, h),
+                    "axis": at(0.0, 0.0, -1.0), "radius": r}),
+                &[
+                    ("low", true),
+                    ("left", false),
+                    ("high", false),
+                    ("right", true)
+                ]
+            )
+        ]);
+    });
+    let (end, losses) = end_on_side(&half);
+    assert_eq!(end["kind"], "to_round_face", "{losses}");
+    let (turn, from) = (&end["patch"]["turn"], &end["patch"]["from"]["x"]);
+    assert!((turn.as_f64().unwrap() - std::f64::consts::PI).abs() < 1e-9);
+    // The axis points down, so the half that lies at positive Y starts at the left side.
+    assert!((from.as_f64().unwrap() + 1.0).abs() < 1e-9);
+}

@@ -387,6 +387,12 @@ fn end(
             }
             out
         }
+        Some("to_round_face") => {
+            return Err(
+                "it ends on a round face whose edges the file states only in part, which dutchman.history/1 has no description for yet"
+                    .to_owned(),
+            )
+        }
         _ => return Err("where it ends is not known".to_owned()),
     };
     if let (Some(angle), Some(fields)) = (number(side, "draft"), out.as_object_mut()) {

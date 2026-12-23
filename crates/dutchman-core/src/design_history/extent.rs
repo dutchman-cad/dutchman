@@ -10,6 +10,9 @@ use super::parameters::Binder;
 /// plane of the face, since the face need not exist where the feature is built.
 pub(super) const PINNED_PLANE: &str = "pinned_plane";
 
+/// The kind of [`extended_surface`]'s answer for a round face, which the end keeps following.
+const ROUND_FACE: &str = "round_face";
+
 // Two statements of one plane, within the bounds of the SolidCraft writer's face proof.
 const PLANE_POSITION_MM: f64 = 1e-5;
 const PLANE_DIRECTION: f64 = 1e-5;
@@ -17,7 +20,7 @@ const PLANE_DIRECTION: f64 = 1e-5;
 mod extended;
 mod fixed;
 mod placed;
-pub(super) use extended::stored_plane as extended_plane;
+pub(super) use extended::stored_surface as extended_surface;
 pub(super) use fixed::fix_ends;
 pub(super) use placed::{place_planes, starts_at_a_constructed_plane, Profile};
 
@@ -1379,6 +1382,15 @@ pub(super) fn extrude_between(
                 }
             }
             return Ok(json!({"termination":termination}));
+        }
+        if kind(&face) == Some(ROUND_FACE) {
+            if offset != 0.0 {
+                return Err("an extrude that ends at an offset from an extended curved (cylinder) surface is not supported yet".into());
+            }
+            return Ok(
+                json!({"termination":{"kind":"to_round_face", "face":face.get("face"),
+                "surface":face.get("surface"), "patch":face.get("patch")}}),
+            );
         }
         if body.get("offset").is_none() && !extend {
             Ok(json!({"termination":{"kind":"to_shape","target":face}}))

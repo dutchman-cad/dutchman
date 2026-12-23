@@ -6,13 +6,15 @@
 
 use serde_json::{json, Value};
 
-use super::{at_input, input_state, kind, payload, state_input_after, StatedPlane, PINNED_PLANE};
+use super::{
+    at_input, input_state, kind, payload, state_input_after, StatedPlane, PINNED_PLANE, ROUND_FACE,
+};
 use crate::design_history::{json::rows, ops, Plan};
 
-/// The stored plane of the one face `selection` names by its id, where the input state of
-/// `feature` holds that face but leaves it out of the faces with readable bounds. `None` for any
-/// other selection, whose own reason then stands.
-pub(in crate::design_history) fn stored_plane(
+/// The stored plane of the one face `selection` names by its id, or the round face itself, where
+/// the input state of `feature` holds that face but leaves it out of the faces with readable
+/// bounds. `None` for any other selection, whose own reason then stands.
+pub(in crate::design_history) fn stored_surface(
     selection: &Value,
     feature: &str,
     plan: &Plan,
@@ -27,10 +29,10 @@ pub(in crate::design_history) fn stored_plane(
         .filter_map(|index| plan.input_topologies.get(*index))
         .map(|state| plan.whole(state).into_owned())
         .collect();
-    plane_in(selection, feature, &states)
+    surface_in(selection, feature, &states)
 }
 
-fn plane_in(selection: &Value, feature: &str, states: &[Value]) -> Option<Result<Value, String>> {
+fn surface_in(selection: &Value, feature: &str, states: &[Value]) -> Option<Result<Value, String>> {
     ops::refuse_stated(selection, &["at", "picks"], &[]).ok()?;
     let at = selection.get("at")?;
     let picks = selection.get("picks")?;
@@ -60,10 +62,40 @@ fn plane_in(selection: &Value, feature: &str, states: &[Value]) -> Option<Result
     let surface = row.get("surface")?;
     match kind(surface)? {
         "plane" => Some(agreeing_plane(surface, pick.get("witness"))),
-        curved => Some(Err(format!(
-            "an extrude extended to a curved ({curved}) surface is not supported yet"
-        ))),
+        curved => Some(match row.get("patch") {
+            Some(patch) => round_face(id, surface, patch, pick.get("witness")),
+            None if curved == "cylinder" => Err(
+                "an extrude extended to a curved (cylinder) surface is not supported yet where \
+                 the stored boundary of its face is not two circles, or two arcs and two straight \
+                 sides"
+                    .into(),
+            ),
+            None => Err(format!(
+                "an extrude extended to a curved ({curved}) surface is not supported yet"
+            )),
+        }),
     }
+}
+
+/// The round face `id` itself, with the part of its cylinder that it covers. Its end follows the
+/// face, so the writer has to find the face again. A point or direction the pick records says
+/// nothing of a round face that its id does not.
+fn round_face(
+    id: &Value,
+    surface: &Value,
+    patch: &Value,
+    witness: Option<&Value>,
+) -> Result<Value, String> {
+    if let Some(witness) = witness.filter(|v| !v.is_null()) {
+        ops::refuse_stated(witness, &["surface", "point", "direction"], &[])?;
+        if witness
+            .get("surface")
+            .is_some_and(|recorded| !recorded.is_null() && recorded != surface)
+        {
+            return Err("its extent face is not on the cylinder its pick records".into());
+        }
+    }
+    Ok(json!({"kind": ROUND_FACE, "face": id, "surface": surface, "patch": patch}))
 }
 
 /// Whether the state holds the face `id` exactly once, outside the faces with readable bounds, on

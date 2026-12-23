@@ -33,6 +33,7 @@ use super::omitted::OmittedBodies;
 mod chains;
 mod hole_change;
 pub mod measures;
+mod patch;
 mod qualified;
 pub mod solid;
 
@@ -3037,7 +3038,9 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     let loops = by_id(&records.loops, |mut row| {
         Some(row.pointer_mut("/boundary/coedges").map(Value::take))
     })?;
-    let coedges = by_id(&records.coedges, |row| Some(text(&row, "edge")))?;
+    let coedges = by_id(&records.coedges, |row| {
+        Some((text(&row, "edge"), text(&row, "sense")))
+    })?;
     let shells = by_id(&records.shells, |row| Some(text(&row, "region")))?;
     let regions = by_id(&records.regions, |row| Some(text(&row, "body")))?;
     let bodies: BTreeSet<&str> = records.bodies.iter().map(|body| body.id.as_str()).collect();
@@ -3056,19 +3059,10 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     let mut edge_faces: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (face, row) in &faces {
         let face = face.as_str();
-        let loop_ids: Vec<&Value> = match &row.loops {
-            Some(set) if set.get("kind").and_then(Value::as_str) == Some("classified") => {
-                let mut ids = vec![set.get("outer")?];
-                ids.extend(set.get("inner")?.as_array()?);
-                ids
-            }
-            Some(set) => set.get("loops")?.as_array()?.iter().collect(),
-            None => return None,
-        };
-        for id in loop_ids {
+        for id in loop_ids(row.loops.as_ref()?)? {
             let ring = loops.get(id.as_str()?)?;
             for coedge in ring.as_ref()?.as_array()? {
-                let edge = coedges.get(coedge.as_str()?)?.clone()?;
+                let edge = coedges.get(coedge.as_str()?)?.0.clone()?;
                 edge_faces.entry(edge).or_default().push(face);
             }
         }
@@ -3172,7 +3166,45 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         };
         // Left out of the members, but its surface still makes a witness of it ambiguous.
         if unsampled.contains(face) {
-            unsampled_faces.push(object([("face", json!(face)), ("surface", surface)]));
+            // What a round face covers can still be told from its straight sides.
+            let covered = || {
+                if surface.get("kind").and_then(Value::as_str) != Some("cylinder") {
+                    return None;
+                }
+                let reversed = match row.sense.as_ref()?.as_str()? {
+                    "forward" => false,
+                    "reversed" => true,
+                    _ => return None,
+                };
+                let ids = loop_ids(row.loops.as_ref()?)?;
+                if ids.len() > 2 {
+                    return None;
+                }
+                let mut rings = Vec::new();
+                for id in ids {
+                    let ring = loops.get(id.as_str()?)?.as_ref()?.as_array()?;
+                    if ring.len() > 4 {
+                        return None;
+                    }
+                    let sides = ring.iter().map(|coedge| {
+                        let (edge, sense) = coedges.get(coedge.as_str()?)?;
+                        let back = match sense.as_deref()? {
+                            "forward" => false,
+                            "reversed" => true,
+                            _ => return None,
+                        };
+                        Some((lookup.bare(edge.as_deref()?)?, back))
+                    });
+                    rings.push(sides.collect::<Option<Vec<_>>>()?);
+                }
+                patch::of(&surface, reversed, &rings)
+            };
+            let covered = covered();
+            let mut left_out = object([("face", json!(face)), ("surface", surface)]);
+            if let (Some(covered), Some(fields)) = (covered, left_out.as_object_mut()) {
+                fields.insert("patch".to_owned(), covered);
+            }
+            unsampled_faces.push(left_out);
             continue;
         }
         let reversed = match row.sense.as_ref().and_then(Value::as_str) {
@@ -3220,6 +3252,16 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         ("body_writers", json!([])),
         ("vertices", json!([])),
     ]))
+}
+
+/// The loops of a face, its outer one first where the state tells them apart.
+fn loop_ids(set: &Value) -> Option<Vec<&Value>> {
+    if set.get("kind").and_then(Value::as_str) == Some("classified") {
+        let mut ids = vec![set.get("outer")?];
+        ids.extend(set.get("inner")?.as_array()?);
+        return Some(ids);
+    }
+    Some(set.get("loops")?.as_array()?.iter().collect())
 }
 
 /// The fields of a face that sampling reads.

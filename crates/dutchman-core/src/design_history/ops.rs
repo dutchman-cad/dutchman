@@ -2719,9 +2719,11 @@ pub(super) fn extrude(
                     .unwrap_or_else(|| extent::faces(Some(selection), feature, plan))
             },
             |selection| {
-                let plane = extent::extended_plane(selection, feature, plan);
-                stored_plane.set(stored_plane.get() || matches!(plane, Some(Ok(_))));
-                plane
+                let surface = extent::extended_surface(selection, feature, plan);
+                let plane = matches!(&surface, Some(Ok(face))
+                    if kind(face) == Some(extent::PINNED_PLANE));
+                stored_plane.set(stored_plane.get() || plane);
+                surface
             },
         )?;
         if stored_plane.get() {

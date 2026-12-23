@@ -3,12 +3,13 @@
 use serde_json::{json, Map, Value};
 
 use super::profile::profile;
-use super::sketch::{dot, number, unit, v3, V3};
+use super::sketch::{along, dot, number, unit, v3, V3};
 use super::{name, Context};
 
 mod offset_end;
 pub(super) mod open_join;
 mod planes;
+mod round_end;
 
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
@@ -473,6 +474,65 @@ fn map_ends(
                 }
             }
         }
+    }
+    for side in SIDES {
+        let path = format!("/extent/{side}/termination");
+        let Some(face) = definition
+            .pointer(&path)
+            .and_then(|end| round_end::face(feature, end, ctx))
+        else {
+            continue;
+        };
+        let unfit = if surface || thin.is_some() || face_profile || spatial_profile {
+            Some("for a surface, thin wall, face, or spatial profile")
+        } else if cuts_a_region(definition) {
+            Some("for a cut or join that reaches past its profile")
+        } else if !matches!(
+            definition.pointer("/start/kind").and_then(Value::as_str),
+            None | Some("profile_plane" | "offset_profile_plane")
+        ) {
+            Some("with a start at another face or plane")
+        } else if number(definition.pointer(&format!("/extent/{side}/draft")))
+            .is_some_and(|draft| draft != 0.0)
+        {
+            Some("with a draft")
+        } else {
+            None
+        };
+        let start = start_offset(definition.get("start"))?.unwrap_or(0.0);
+        let travel = if forward == (side != "second") {
+            sketch.normal
+        } else {
+            sketch.normal.map(|v| -v)
+        };
+        let settled = face.and_then(|face| {
+            if let Some(unfit) = unfit {
+                return Err(format!(
+                    "an extrude that ends on a part of a cylinder is not supported yet {unfit}"
+                ));
+            }
+            if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+                return Err(
+                    "an extrude that ends on a part of a cylinder needs SolidCraft 0.69 or newer as the target"
+                        .to_owned(),
+                );
+            }
+            let corners: Vec<V3> = super::profile::sweep_enclosure(reference, ctx)
+                .ok_or("an extrude that ends on a round face needs a profile of lines, arcs, circles, or ellipses with known positions")?
+                .into_iter()
+                .map(|corner| along(corner, start, sketch.normal))
+                .collect();
+            let met = round_end::meet(&face, &corners, travel)?;
+            Ok((face, met))
+        });
+        // A new body that ends there can still be the stored one.
+        let (face, met) = settled.inspect_err(|_| ctx.curved_end = true)?;
+        ctx.terminal_faces.push(face.proof(met.point));
+        if let Some(end) = reduced_definition.pointer_mut(&path) {
+            *end = round_end::settled(met.point);
+        }
+        // Past a rim only the stored result shows that the source ends on the same cylinder.
+        reduced |= met.past_a_rim;
     }
     let through_next = definition
         .pointer("/extent/side/termination/kind")
@@ -2469,6 +2529,9 @@ fn side(
             // ToShape carries only a face selection in CADIR; it has no offset or flip.
             // Keep the same face proof and replay checks as a ToFace termination.
             Ok(Side::ToObject(point, number(termination.get("offset"))))
+        }
+        Some(round_end::SETTLED) => {
+            round_end::pick(termination).map(|point| Side::ToObject(point, None))
         }
         Some("to_offset_surface") => offset_end::side(termination, ctx, travel)
             .map(|(point, offset)| Side::ToObject(point, Some(offset)))
