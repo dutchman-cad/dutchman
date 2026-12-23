@@ -1420,7 +1420,11 @@ explicit analytic source faces. Otherwise the counts must match exactly. Thus a
 body with free-form faces still cannot lose explicit cylindrical hole faces silently. A mismatch rejects
 the final replay and retains the imported final shape, even when volume and area pass.
 Available counts retain `source` and `written`
-integers. Failures retain compared evidence. Continuous measurements also
+integers. When the rebuilt design splits faces, SolidCraft keeps the pieces of a split face
+apart in these merged counts but can join them on the imported original. Both checks then pass
+when the raw face, edge, and shell counts are equal, no surface kind lost a face, and the
+replay's extra faces are pieces the original has too; `split_face_pieces` gives their number.
+Failures retain compared evidence. Continuous measurements also
 record absolute `difference` and inclusive `tolerance`.
 Unavailable checks carry `reason`.
 An unmatched source body has `written_index: null`, `status: not_checked`, a reason and
