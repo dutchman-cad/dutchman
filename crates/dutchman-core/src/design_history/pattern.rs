@@ -72,8 +72,16 @@ pub(super) fn project(
 }
 
 /// Whether an Onshape diagnostic only says that the reader's replay of stored geometry has no
-/// pattern, mirror or split, about a feature whose design operation reads it completely.
+/// pattern, mirror, split or variable fillet, about a feature whose design operation reads it
+/// completely.
 pub(crate) fn restates_note(detail: &str, feature: &Value) -> bool {
+    if detail.starts_with("isVariable is not supported yet; kept ") {
+        // A setting the reader did not read, such as a partial fillet's, leaves the row unstated.
+        return feature.get("unstated").is_none()
+            && feature
+                .pointer("/definition/operation")
+                .is_some_and(super::ops::states_variable_fillet);
+    }
     let unread_replay = |names: &[&str]| {
         names.iter().any(|name| {
             detail
@@ -1510,6 +1518,41 @@ mod tests {
         first["direction"]["resolved"] = xyz([1.0, 0.0, 0.0]);
         let result = project(json!({"kind": "linear", "value": {"first": first}})).unwrap();
         assert_eq!(result["pattern"]["direction"], xyz([1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn only_a_completely_read_variable_fillet_outlives_its_note() {
+        let note = "isVariable is not supported yet; kept the final STEP geometry; subject: Round";
+        let end = |fraction: f64, radius: f64| {
+            json!({"at": {"kind": "parameter", "value": {"along": {"kind": "chain"},
+                "fraction": {"kind": "literal", "value": fraction}}},
+                "value": {"kind": "literal", "value": radius}})
+        };
+        let constant = json!({"kind": "radius", "value": {"kind": "literal", "value": 2.0}});
+        let variable = json!({"kind": "variable", "value": {
+            "points": [end(0.0, 2.0), end(1.0, 4.0)], "law": {"kind": "linear"}}});
+        let row = |sizes: &[&Value]| {
+            let sets: Vec<_> = sizes
+                .iter()
+                .map(|size| json!({"kind": "edges", "section": {"size": size}}))
+                .collect();
+            json!({"definition": {"operation": {"kind": "fillet", "value": {"sets": sets}}}})
+        };
+        let whole = row(&[&variable, &constant]);
+        assert!(super::restates_note(note, &whole));
+        let other = "isPartial is not supported yet; kept the final STEP geometry; subject: Round";
+        assert!(!super::restates_note(other, &whole));
+        // One radius everywhere never stands in for the radii at the ends.
+        assert!(!super::restates_note(note, &row(&[&constant])));
+        assert!(!super::restates_note(note, &row(&[])));
+        for field in ["/value/law", "/value/points/1/value", "/value/points/1/at"] {
+            let mut part = variable.clone();
+            *part.pointer_mut(field).unwrap() = json!(null);
+            assert!(!super::restates_note(note, &row(&[&part])), "{field}");
+        }
+        let mut unread = whole.clone();
+        unread["unstated"] = json!("members");
+        assert!(!super::restates_note(note, &unread));
     }
 
     #[test]

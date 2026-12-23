@@ -757,6 +757,135 @@ fn a_cut_history_stops_there_on_the_codec_route() {
     );
 }
 
+/// The plate with its corner fillet variable: radii of 0.5 mm at the edge's first vertex and
+/// 1.5 mm at its second. `edit` changes the fillet record.
+fn variable_fillet(smooth: bool, edit: impl Fn(&mut Value)) -> Vec<u8> {
+    let vertex = |id: &str, radius: &str| {
+        json!({"parameters": [
+            {"parameterId": "vertex", "queries": [{"deterministicIds": [id]}]},
+            {"parameterId": "vertexRadius", "expression": radius},
+            {"parameterId": "vertexFlipAsymmetric", "value": false}]})
+    };
+    changed(&fixture("plate-fillet"), |path, value| {
+        if path.ends_with("/bodydetails/2.json") {
+            let body = &mut value["bodies"][0];
+            body["vertices"] = json!([
+                {"id": "low", "point": {"x": 0.0, "y": 0.0, "z": 0.0}},
+                {"id": "high", "point": {"x": 0.0, "y": 0.0, "z": 0.002}}]);
+            body["edges"][0]["vertices"] = json!(["low", "high"]);
+        }
+        if path.ends_with("/features.json") {
+            let fillet = &mut value["features"][2];
+            fillet["parameters"].as_array_mut().unwrap().extend([
+                json!({"parameterId": "isVariable", "value": true}),
+                json!({"parameterId": "blendControlType", "value": "RADIUS"}),
+                json!({"parameterId": "smoothTransition", "value": smooth}),
+                json!({"parameterId": "tangentPropagation", "value": false}),
+                // Listed against the edge's direction: the vertices decide, not the order.
+                json!({"parameterId": "vertexSettings",
+                    "items": [vertex("high", "1.5 mm"), vertex("low", "0.5 mm")]}),
+            ]);
+            edit(fillet);
+        }
+    })
+}
+
+/// The projected history row called `name`, and whether a note still says that variable
+/// fillets are not supported.
+fn projected_row(bytes: &[u8], name: &str) -> (Value, bool) {
+    let (model, mut report) = read(bytes);
+    let model = model.unwrap();
+    let (rows, _) = dutchman_core::design_history::project(&model.ir, &mut report).unwrap();
+    let row = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == name)
+        .unwrap()
+        .clone();
+    let noted = report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("isVariable is not supported yet"));
+    (row, noted)
+}
+
+#[test]
+fn a_variable_fillet_keeps_its_radius_at_each_end_and_its_law() {
+    for (smooth, law) in [(false, "linear"), (true, "smooth")] {
+        let (row, noted) = projected_row(&variable_fillet(smooth, |_| {}), "Corner round");
+        assert!(!noted, "{row}");
+        let definition = &row["definition"]["value"];
+        assert_eq!(definition["kind"], "fillet", "{row}");
+        let groups = definition["value"]["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["radius"]["kind"], "variable");
+        let stations = &groups[0]["radius"]["stations"];
+        assert_eq!(stations["law"]["kind"], law);
+        assert!(
+            stations["chain_start"]["vertex"]
+                .as_str()
+                .is_some_and(|vertex| vertex.ends_with("low")),
+            "{stations}"
+        );
+        let ends: Vec<_> = stations["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|point| {
+                assert_eq!(point["at"]["value"]["along"], json!({"kind": "chain"}));
+                (
+                    point["at"]["value"]["fraction"].as_f64().unwrap(),
+                    point["value"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(ends, [(0.0, 0.5), (1.0, 1.5)]);
+    }
+}
+
+#[test]
+fn a_variable_fillet_with_an_unread_setting_stays_a_stop() {
+    let set = |key: &'static str, value: Value| {
+        move |fillet: &mut Value| {
+            let rows = fillet["parameters"].as_array_mut().unwrap();
+            rows.retain(|row| row["parameterId"] != key);
+            rows.push(json!({"parameterId": key, "value": value}));
+        }
+    };
+    for bytes in [
+        variable_fillet(false, set("isPartial", json!(true))),
+        variable_fillet(false, set("isAsymmetric", json!(true))),
+        variable_fillet(false, set("tangentPropagation", json!(true))),
+        variable_fillet(false, set("crossSection", json!("CONIC"))),
+        // No vertex states a radius, so nothing shows that the radius changes.
+        variable_fillet(false, set("vertexSettings", Value::Null)),
+    ] {
+        let (row, _) = projected_row(&bytes, "Corner round");
+        assert_eq!(row["definition"]["value"]["kind"], "native", "{row}");
+    }
+}
+
+#[test]
+fn a_suppressed_variable_fillet_stays_suppressed_and_stops_nothing() {
+    let bytes = changed(
+        &variable_fillet(false, |fillet| fillet["suppressed"] = json!(true)),
+        |path, value| {
+            if path.ends_with("/features.json") {
+                let features = value["features"].as_array_mut().unwrap();
+                let mut later = features[0].clone();
+                later["featureId"] = json!("Later sketch");
+                later["name"] = json!("Later sketch");
+                features.push(later);
+            }
+        },
+    );
+    let (row, _) = projected_row(&bytes, "Corner round");
+    assert_eq!(row["suppressed"], true, "{row}");
+    let (later, _) = projected_row(&bytes, "Later sketch");
+    assert_eq!(later["definition"]["value"]["kind"], "sketch", "{later}");
+}
+
 /// The plate alone: no step picks edges or faces, so the bundle needs no rollback states and the
 /// codec reads its whole history.
 fn plate(domain: &str) -> Vec<u8> {

@@ -3953,9 +3953,9 @@ fn refuse_steps(
     Ok(candidate)
 }
 
-/// Take back the reader's replay note about a split whose design operation is read completely:
-/// the history keeps or refuses that split on its own.
-fn withdraw_read_split_notes(rows: &[serde_json::Value], report: &mut Report) {
+/// Take back the reader's note about a split or variable fillet whose design operation is read
+/// completely: the history keeps or refuses that step on its own.
+fn withdraw_read_notes(rows: &[serde_json::Value], report: &mut Report) {
     let read: Vec<_> = report
         .losses()
         .iter()
@@ -3972,10 +3972,11 @@ fn withdraw_read_split_notes(rows: &[serde_json::Value], report: &mut Report) {
                 .peekable();
             named.peek().is_some()
                 && named.all(|row| {
-                    row.pointer("/definition/operation/kind")
-                        .and_then(serde_json::Value::as_str)
-                        == Some("split")
-                        && crate::design_history::restates_note(&loss.detail, row)
+                    matches!(
+                        row.pointer("/definition/operation/kind")
+                            .and_then(serde_json::Value::as_str),
+                        Some("split" | "fillet")
+                    ) && crate::design_history::restates_note(&loss.detail, row)
                 })
         })
         .map(|loss| (loss.subject.clone(), loss.detail.clone()))
@@ -4161,7 +4162,7 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
             }
         }
         mark_consumed_split_tools(rows, report);
-        withdraw_read_split_notes(rows, report);
+        withdraw_read_notes(rows, report);
     }
     ir.design.features = serde_json::from_value(features)
         .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;

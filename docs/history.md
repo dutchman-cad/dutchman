@@ -1410,12 +1410,12 @@ We keep the 0.18.2 floor and every writer gate.
 No command we write changed.
 
 A variable-radius fillet set whose source states its chain start becomes a SolidCraft variable
-fillet (0.60 or newer). None of the source readers records a chain start yet, so converted files
-keep their source geometry until one does. One edge of the chain is written, with `radius` at
-the stated start, `radius2` at the other end, `start` at the start vertex, and `mid` for the
-stations between, at positions from 0 to 1 along the whole chain. A smooth radius law sets
-`smooth`; a linear law leaves it out. One end radius may be 0, where the round closes to the
-corner. The selected edges are ordered from the start by their ends and tangents, whatever
+fillet (0.60 or newer). A set that picks one edge and places its stations along that edge, as an
+Onshape variable fillet does, starts where the edge itself starts. One edge of the chain is
+written, with `radius` at the stated start, `radius2` at the other end, `start` at the start
+vertex, and `mid` for the stations between, at positions from 0 to 1 along the whole chain. A
+smooth radius law sets `smooth`; a linear law leaves it out. One end radius may be 0, where the
+round closes to the corner. The selected edges are ordered from the start by their ends and tangents, whatever
 their stored directions, and SolidCraft's replay must show no other edge running on from them.
 
 We keep the original geometry and name the reason when:
@@ -1431,8 +1431,8 @@ We keep the original geometry and name the reason when:
 - the target is older than SolidCraft 0.60.
 
 A station's fraction of the whole chain is read as a fraction of the chain's length. Stations
-along single edges or at constructed points are not converted. Each radius set stays its own
-SolidCraft fillet.
+along one edge of a set with several edges, or at constructed points, are not converted. Each
+radius set stays its own SolidCraft fillet.
 
 SolidCraft 0.67.0 saves `solidcraft/95` and still opens our format 23 designs.
 We keep the 0.18.2 floor and every writer gate.

@@ -3769,6 +3769,38 @@ fn between_flat_faces(sample: &Value, topology: &Value) -> bool {
         )
 }
 
+/// Whether a fillet states a radius for every edge set, at least one of them changing between
+/// two ends by a stated law. A fillet read with constant radii alone does not show that its
+/// variable radii were read.
+pub(super) fn states_variable_fillet(operation: &Value) -> bool {
+    let Some(sets) = operation.pointer("/value/sets").and_then(Value::as_array) else {
+        return false;
+    };
+    let size = |set: &Value| set.pointer("/section/size").cloned().unwrap_or_default();
+    let read = |size: &Value| match kind(size) {
+        Some("radius") => size.get("value").is_some_and(|radius| !radius.is_null()),
+        Some("variable") => {
+            size.pointer("/value/law/kind").is_some()
+                && size
+                    .pointer("/value/points")
+                    .and_then(Value::as_array)
+                    .is_some_and(|points| {
+                        points.len() >= 2
+                            && points.iter().all(|point| {
+                                point
+                                    .pointer("/at/value/fraction")
+                                    .is_some_and(|v| !v.is_null())
+                                    && point.get("value").is_some_and(|v| !v.is_null())
+                            })
+                    })
+        }
+        _ => false,
+    };
+    kind(operation) == Some("fillet")
+        && sets.iter().all(|set| read(&size(set)))
+        && sets.iter().any(|set| kind(&size(set)) == Some("variable"))
+}
+
 fn section_weight(set: &Value, binder: &Binder<'_>) -> Result<Option<f64>, String> {
     set.pointer("/section/weight")
         .map(|weight| binder.plain(weight))
