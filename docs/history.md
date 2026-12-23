@@ -674,6 +674,11 @@ are not carried; each is reported with the sketch, and a curve that cannot be wr
 out only that curve. A sweep path or guide rail picked from the sketch's curves resolves to
 its wires; one given by native selection records is reported and keeps the original geometry.
 
+A sketch line whose two ends lie within 1e-4 mm of each other bounds nothing. It is left out with a
+loss that names the sketch, its two ends become one point, and constraints and dimensions on the
+line itself are reported as not carried. A profile that names such a line is used without it when
+its other curves still close, and is refused when they do not.
+
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
 sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
 may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.69
