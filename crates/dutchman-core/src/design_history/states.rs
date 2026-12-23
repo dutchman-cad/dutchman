@@ -803,6 +803,25 @@ impl<'a> StateIndex<'a> {
         found
     }
 
+    /// The ids of the bodies `feature` made, and of their faces and edges, as far as the design
+    /// stores them.
+    pub(super) fn entities_made_by(&self, feature: &str) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        for body in self.made_by(feature) {
+            if let Some(evaluation) = self.evaluations.ids.get(body.evaluation.as_str()) {
+                if let Some(state) = self.resolve(evaluation) {
+                    add_entities(state.state.records(), &body.id, &mut found);
+                }
+            }
+            found.insert(body.id);
+        }
+        for body in self.final_outputs(feature) {
+            add_entities(&self.ir.geometry, &body, &mut found);
+            found.insert(body);
+        }
+        found
+    }
+
     /// The bodies only a captured result of `feature`'s own tool holds: its complete result, as
     /// the producer stated it, rather than the state of the model where a later feature's input
     /// was sampled.
@@ -1790,6 +1809,25 @@ fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
         .filter(|face| shells.contains(face.shell.as_str()))
         .map(|face| face.id.as_str().to_owned())
         .collect()
+}
+
+/// Adds the ids of the faces and edges of `body` in `topology`.
+fn add_entities(topology: &Topology, body: &str, out: &mut BTreeSet<String>) {
+    let faces = faces(topology, body);
+    let loops: BTreeSet<&str> = topology
+        .loops
+        .iter()
+        .filter(|ring| faces.contains(ring.face.as_str()))
+        .map(|ring| ring.id.as_str())
+        .collect();
+    out.extend(
+        topology
+            .coedges
+            .iter()
+            .filter(|coedge| loops.contains(coedge.owner_loop.as_str()))
+            .map(|coedge| coedge.edge.as_str().to_owned()),
+    );
+    out.extend(faces);
 }
 
 /// The bodies the state after `feature` holds that the state before it does not, and the final

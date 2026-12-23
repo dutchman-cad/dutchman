@@ -37,6 +37,7 @@ mod boolean_scope;
 mod carrier;
 mod coil;
 pub(crate) mod configuration;
+mod construction;
 mod datum;
 mod dress_up;
 mod extent;
@@ -68,6 +69,7 @@ mod spatial_profiles;
 pub mod states;
 mod sweep;
 pub(crate) mod timeline;
+mod whole_sketches;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -192,6 +194,8 @@ pub(crate) fn replay_only_diagnostic(detail: &str) -> bool {
     detail.starts_with("sheet-metal stored geometry replay is unresolved")
 }
 
+/// An extrude ends at a constructed plane, whose stored position replaces its construction.
+pub const CODE_PLANE_LIMIT_FIXED: &str = "design-history/plane-limit-fixed";
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
 /// A step whose body the source does not settle, tried on the only body there is.
@@ -212,6 +216,8 @@ pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// A datum plane nothing refers to was left out because its position was not read.
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
+/// The loss code of a step left out because it makes construction geometry only.
+pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 /// What the report says of a joint or rigid group that the design reader could not decode.
@@ -730,6 +736,17 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         })
         .cloned()
         .collect();
+    let construction::Constructions { steps, refusals } = construction::find(&plan, &outputs_index);
+    plan.constructions = steps;
+    plan.after_possible_body = after_possible_body(
+        &plan.order.members,
+        &plan.owners,
+        &plan.features,
+        &plan.constructions,
+    );
+    for (id, reason) in refusals {
+        plan.order.refusals.entry(id).or_insert(reason);
+    }
     let mut out = Rows::default();
     plan.result_topologies = plan
         .order
@@ -1036,6 +1053,8 @@ struct Plan<'a> {
     final_body_count: Option<usize>,
     /// The source saves a sheet body.
     saves_sheet: bool,
+    /// Steps that make construction geometry only, left out of the history.
+    constructions: BTreeSet<String>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -1334,20 +1353,9 @@ impl<'a> Plan<'a> {
             .enumerate()
             .map(|(position, id)| (id.clone(), position))
             .collect();
-        let mut after_possible_body = BTreeSet::new();
-        let mut producing = BTreeSet::new();
-        for id in &order.members {
-            let owner = owners.get(id).cloned();
-            if producing.contains(&owner) {
-                after_possible_body.insert(id.clone());
-            }
-            let operation = features
-                .get(id)
-                .and_then(|feature| feature.pointer("/definition/operation"));
-            if !matches!(operation.and_then(kind), Some("sketch" | "datum")) {
-                producing.insert(owner);
-            }
-        }
+        // No step is known to make construction geometry only yet.
+        let after_possible_body =
+            after_possible_body(&order.members, &owners, &features, &BTreeSet::new());
         Ok(Self {
             imported: BTreeMap::new(),
             design,
@@ -1374,6 +1382,7 @@ impl<'a> Plan<'a> {
             split_out: false,
             final_body_count: None,
             saves_sheet: false,
+            constructions: BTreeSet::new(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -1681,6 +1690,24 @@ impl<'a> Plan<'a> {
             bound: Vec::new(),
             owner: self.owners.get(id).cloned().flatten(),
         };
+        if self.constructions.contains(id) {
+            let mut row = out.row(&header);
+            if let Some(properties) = row
+                .get_mut("source_properties")
+                .and_then(Value::as_object_mut)
+            {
+                properties.insert("construction_only".into(), json!("true"));
+            }
+            set_operation(&mut row, native_operation("construction geometry"));
+            report.push_coded(
+                Severity::Info,
+                &header.name,
+                CODE_CONSTRUCTION_STEP,
+                "the step was left out because it makes construction geometry only and changes no solid; the rebuilt part must match the original",
+            );
+            out.features.push(row);
+            return;
+        }
         // Assembly features do not change the part's body state. Their outcomes come
         // from the assembly mapper, including refusals, rather than stopping this history.
         // So is a joint the reader typed but could not decode. Its row is marked, so that the
@@ -1945,6 +1972,18 @@ impl<'a> Plan<'a> {
                 report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
                     "the plane keeps its stored position; the link to what the plane was made from isn't kept");
             }
+            if kind(operation) == Some("extrude")
+                && operation
+                    .pointer("/value/span")
+                    .is_some_and(extent::fixes_a_constructed_plane)
+            {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_PLANE_LIMIT_FIXED,
+                    "the plane it ends at keeps its stored position; the link to what the plane was made from isn't kept",
+                );
+            }
             for name in evaluated {
                 report.push_coded(
                     Severity::Info,
@@ -2159,6 +2198,32 @@ fn report_without_geometry(
 
 fn sketch_operation(sketch: &str) -> Value {
     json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}})
+}
+
+/// The features with an earlier step of their component that can have made a body.
+fn after_possible_body(
+    members: &[String],
+    owners: &BTreeMap<String, Option<String>>,
+    features: &BTreeMap<String, &Value>,
+    constructions: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut after = BTreeSet::new();
+    let mut producing = BTreeSet::new();
+    for id in members {
+        let owner = owners.get(id).cloned();
+        if producing.contains(&owner) {
+            after.insert(id.clone());
+        }
+        let operation = features
+            .get(id)
+            .and_then(|feature| feature.pointer("/definition/operation"));
+        if !constructions.contains(id)
+            && !matches!(operation.and_then(kind), Some("sketch" | "datum"))
+        {
+            producing.insert(owner);
+        }
+    }
+    after
 }
 
 /// The sketch a feature of the `sketch` operation names.
@@ -2436,8 +2501,22 @@ impl Rows {
                 {
                     report.push(Severity::Info, &header.name, "The source extrusion ended at a vertex; it is now a fixed length measured from the profile plane.");
                 }
+                // A plane made from other geometry has its own note already.
+                if definition.pointer("/value/source_plane_limit") == Some(&json!(true))
+                    && !operation
+                        .pointer("/value/span")
+                        .is_some_and(extent::fixes_a_constructed_plane)
+                {
+                    report.push_coded(
+                        Severity::Info,
+                        &header.name,
+                        CODE_PLANE_LIMIT_FIXED,
+                        "the plane it ends at keeps its stored position; the extrusion no longer follows the plane",
+                    );
+                }
                 if let Some(fields) = definition.get_mut("value").and_then(Value::as_object_mut) {
                     fields.remove("source_vertex_limit");
+                    fields.remove("source_plane_limit");
                 }
                 let unread_sheet_options = definition
                     .pointer("/value/unread_sheet_options")
