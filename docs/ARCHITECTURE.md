@@ -536,6 +536,7 @@ Sheet-metal edge flanges select only from their own input topology. Midpoints, t
 end vertices must match unique perimeter edges of an unchanged rectangular base sheet,
 reconstructed from the mapped sketch and thickness; other input bodies are refused. Fixed
 outer-face heights, full-edge widths, inside/outside placement, angles, and bend radii map.
+A plain FreeCAD pad under a wall is replaced by a base sheet only after the wall on it is proven.
 Hems are refused because their developed lengths cannot be passed as SolidCraft outer-face lengths,
 and rolled, teardrop, and unresolved hems have no SolidCraft form.
 

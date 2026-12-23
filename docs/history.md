@@ -755,9 +755,10 @@ Sheet-metal history includes base flanges (not of symmetric thickness) and full-
 on an unchanged rectangular base sheet. An edge flange needs its own CADIR input topology
 with edge midpoint, tangent, and end vertices; each midpoint must identify exactly one edge
 of the rebuilt base sheet. Fixed outer-face heights, angles between zero and 180 degrees,
-inside/outside bend placement, and positive bend radii map. Inner-face heights, partial widths,
-object-ended heights, adjacent/tangent bend placement, and picks on already modified sheets
-keep the geometry and report the reason. Final-body edges alone never select a flange.
+inside/outside bend placement, and positive bend radii map. For SolidCraft 0.60 and newer,
+heights measured from the inner faces, bends that start at the edge, and tangent bends of 90
+degrees or more map too. Partial widths (except the FreeCAD walls below), object-ended heights,
+and picks on already modified sheets keep the geometry and report the reason. Final-body edges alone never select a flange.
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
 stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's
@@ -781,6 +782,18 @@ own bend radius keeps it in place of its rule's. An edge flange whose rule state
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
 with SolidCraft's own bend radius in its rule.
+
+A wall FreeCAD's sheet metal add-on made stands on an ordinary pad. When cadmpeg states such a
+wall as a flange and the target is SolidCraft 0.60 or newer, the pad is written as a base flange
+with the same profile and thickness, and the wall as an edge flange on it. This happens only when
+the pad is the one body so far, a plain rectangle with a one-way fixed or parameter-driven depth,
+and the wall's edge is proven to lie between its cap and its side. A pad depth driven by a
+parameter keeps it. The rebuilt shape must match the original. A wall that stops short of its
+edge's ends keeps both gaps and its rectangular relief; round reliefs that are cut, gaps narrower
+than the relief, and gaps on several edges are not supported yet. Walls mitered at a corner map at
+90 degrees inside the sheet's edges. The K-factor, a cut relief, and the miter gap become fixed
+numbers in the sheet's rule, and the report says so.
+
 Centered,
 symmetric, two-sided, drafted, object-ended, oblique, and closed-profile contour flanges keep
 the source geometry and report the reason. Unfold/refold history and corner relief that

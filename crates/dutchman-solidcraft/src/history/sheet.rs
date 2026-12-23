@@ -1,6 +1,7 @@
 //! Sheet-metal base and contour flanges, and edge flanges on proven input-state edges. Hems are refused
 //! with the reason SolidCraft cannot express them.
 
+use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
 use super::profile::profile;
@@ -13,7 +14,8 @@ pub(super) fn typed(
     feature: &Value,
     definition: &Value,
     ctx: &mut Context,
-    preceding: &[Value],
+    preceding: &mut [Value],
+    report: &mut Report,
 ) -> Result<super::Mapped, String> {
     let kind = definition.pointer("/kind/kind").and_then(Value::as_str);
     let value = definition.pointer("/kind/value").unwrap_or(&Value::Null);
@@ -71,11 +73,19 @@ pub(super) fn typed(
             let position = match value.get("position").and_then(Value::as_str) {
                 Some("material_inside") => "inside",
                 Some("material_outside") => "outside",
+                Some("at_edge") => "at_edge",
+                Some("tangent_to_side") => "tangent_to_side",
                 _ => return Err("its flange bend position is not supported yet".into()),
             };
             fields.insert("bend_position".into(), json!(position));
-            if value.get("height_datum").and_then(Value::as_str) == Some("outer_sharp") {
-                fields.insert("height_datum".into(), json!("outer_faces"));
+            match value.get("height_datum").and_then(Value::as_str) {
+                Some("outer_sharp") => {
+                    fields.insert("height_datum".into(), json!("outer_faces"));
+                }
+                Some("inner_sharp") => {
+                    fields.insert("height_datum".into(), json!("inner_faces"));
+                }
+                _ => {}
             }
             let radius = number(value.pointer("/bend/radius"))
                 .or_else(|| defaults.as_ref().and_then(|v| v.1))
@@ -92,7 +102,7 @@ pub(super) fn typed(
                     fields.insert("neutral_factor".into(), json!(factor));
                 }
             }
-            edge_flange(feature, &legacy, ctx, preceding).map(super::Mapped::Feature)
+            edge_flange(feature, &legacy, ctx, preceding, report).map(super::Mapped::Feature)
         }
         _ => Err("this typed sheet-metal construction is not supported yet".into()),
     }
@@ -416,13 +426,162 @@ fn open_chain(sketch: &super::sketch::Mapped, entities: &[Value]) -> Result<Vec<
     Ok(ids)
 }
 
-/// A flange on a proven perimeter edge of the sole, unchanged rectangular base sheet.
-/// Selection reads only this feature's input state; the final B-rep is never consulted.
+/// A flange on a proven perimeter edge of the sole, unchanged rectangular base sheet, or of a
+/// FreeCAD pad that is such a sheet. Selection reads only this feature's input state; the final
+/// B-rep is never consulted.
 pub(super) fn edge_flange(
     feature: &Value,
     definition: &Value,
     ctx: &mut Context,
+    preceding: &mut [Value],
+    report: &mut Report,
+) -> Result<Value, String> {
+    let rules = ctx.sheet_rules.len();
+    let Some((index, sheet)) = pad_sheet(definition, ctx, preceding) else {
+        return wall(feature, definition, ctx, preceding, false, report);
+    };
+    let mut converted = preceding.to_vec();
+    if let Some(slot) = converted.get_mut(index) {
+        *slot = sheet.clone();
+    }
+    match wall(feature, definition, ctx, &converted, true, report) {
+        Ok(flange) => {
+            // The pad becomes a sheet only now that the wall on it is proven.
+            if let Some(slot) = preceding.get_mut(index) {
+                *slot = sheet;
+            }
+            ctx.topological_replay_required = true;
+            report.push(
+                Severity::Info,
+                super::describe(feature),
+                "the pad under this wall was written as a base flange with the same profile and thickness, because SolidCraft bends walls only from a sheet; the wall's K-factor and any relief it cuts are set in that sheet's rule as fixed numbers",
+            );
+            Ok(flange)
+        }
+        Err(reason) => {
+            ctx.sheet_rules.truncate(rules);
+            Err(reason)
+        }
+    }
+}
+
+/// The first body-building feature as a base sheet, with its place in `preceding`, when it is a
+/// plain blind pad and the wall states neither a rule nor a thickness: the pad's depth is then
+/// the thickness of a wall on an edge between its cap and its side. `wall` proves that edge.
+fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Option<(usize, Value)> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0
+        || definition.get("rule").is_some()
+        || definition.get("thickness").is_some()
+    {
+        return None;
+    }
+    let mut builders = preceding
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.get("type").and_then(Value::as_str) != Some("sketch"));
+    let (index, pad) = builders.next()?;
+    if builders.next().is_some() {
+        return None;
+    }
+    let fields = pad.as_object()?;
+    let plain = [
+        "id",
+        "name",
+        "type",
+        "suppressed",
+        "sketch",
+        "profiles",
+        "extent",
+        "operation",
+        "body_names",
+    ];
+    if fields.get("type").and_then(Value::as_str) != Some("extrude")
+        || fields.get("operation").and_then(Value::as_str) != Some("new_body")
+        || fields.get("suppressed").and_then(Value::as_bool) != Some(false)
+        || fields.keys().any(|key| !plain.contains(&key.as_str()))
+    {
+        return None;
+    }
+    let extent = fields.get("extent")?.as_object()?;
+    if extent
+        .keys()
+        .any(|key| !["direction", "distance"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    let flip = match extent.get("direction")?.as_str()? {
+        "positive" => false,
+        "negative" => true,
+        _ => return None,
+    };
+    // A depth a parameter drives keeps the parameter; the source row holds its value.
+    let distance = extent.get("distance")?;
+    let id = fields.get("id")?.as_u64()?;
+    let source = ctx
+        .feature_ids
+        .iter()
+        .find(|(_, output)| **output == id)
+        .map(|(source, _)| source.as_str())?;
+    let depth = number(
+        super::operation(ctx.row("features", source)?).pointer("/extent/side/termination/length"),
+    )
+    .filter(|depth| *depth > 0.0)?;
+    let expression = match millimetres(Some(distance)) {
+        Some(literal) if (literal - depth).abs() <= 1e-9 * depth.max(1.0) => None,
+        Some(_) => return None,
+        None => Some(distance.as_str()?.to_owned()),
+    };
+    let cut = definition.pointer("/width/kind").and_then(Value::as_str) == Some("from_ends");
+    let relief = |key: &str| {
+        number(definition.pointer(&format!("/relief/{key}"))).filter(|size| cut && *size > 0.0)
+    };
+    let mut rule = SheetRule {
+        thickness: depth,
+        thickness_expression: expression,
+        radius: bendable(number(definition.get("bend_radius"))),
+        k_factor: number(definition.get("neutral_factor")),
+        relief_width: relief("width"),
+        relief_depth: relief("depth"),
+        // FreeCAD holds each of two square walls its minimum gap back from the corner of their
+        // inner faces. SolidCraft's gap lies across the corner's diagonal.
+        gap: number(definition.get("miter_gap"))
+            .filter(|gap| *gap > 0.0)
+            .map(|gap| gap * std::f64::consts::SQRT_2),
+        tear_corner: false,
+        name: String::new(),
+    };
+    rule.name = rule.full_name();
+    let mut sheet = json!({
+        "id": id,
+        "name": fields.get("name")?,
+        "type": "sheet_base",
+        "suppressed": false,
+        "sketch": fields.get("sketch")?,
+        // `wall` proves the sketch is one rectangle, so this is the pad's own profile.
+        "profiles": {"type": "all"},
+        "rule": rule.name,
+    });
+    if let Some(out) = sheet.as_object_mut() {
+        if flip {
+            out.insert("flip".to_owned(), Value::Bool(true));
+        }
+        if let Some(names) = fields.get("body_names") {
+            out.insert("body_names".to_owned(), names.clone());
+        }
+    }
+    ctx.sheet_rules.push(rule);
+    Some((index, sheet))
+}
+
+/// The edge flange of `definition` on the base sheet in `preceding`; `pad` when that sheet was a
+/// pad, whose rule is then this wall's own.
+fn wall(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
     preceding: &[Value],
+    pad: bool,
+    report: &mut Report,
 ) -> Result<Value, String> {
     let selection = definition
         .get("edges")
@@ -431,8 +590,11 @@ pub(super) fn edge_flange(
     if definition.pointer("/height/kind").and_then(Value::as_str) != Some("distance") {
         return Err("a flange height ending at an object is not supported yet".to_owned());
     }
-    match definition.get("height_datum").and_then(Value::as_str) {
-        Some("outer_faces") => {}
+    // SolidCraft 0.60 is the oldest release these settings were measured on.
+    let measured = ctx.target_version >= crate::SolidCraftVersion::V0_60_0;
+    let inner = match definition.get("height_datum").and_then(Value::as_str) {
+        Some("outer_faces") => false,
+        Some("inner_faces") if measured => true,
         Some(_) => {
             return Err("a flange height measured from inner faces is not supported yet".to_owned())
         }
@@ -442,14 +604,15 @@ pub(super) fn edge_flange(
                     .to_owned(),
             )
         }
-    }
-    if definition.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
-        return Err("a flange spanning only part of its edge is not supported yet".to_owned());
-    }
-    let position = match definition.get("bend_position").and_then(Value::as_str) {
-        Some("inside") => "inside",
-        Some("outside") => "outside",
-        _ => return Err("this flange bend position is not supported yet".to_owned()),
+    };
+    let setbacks = match definition.pointer("/width/kind").and_then(Value::as_str) {
+        Some("full_edge") => None,
+        Some("from_ends") if pad => Some(
+            number(definition.pointer("/width/start"))
+                .zip(number(definition.pointer("/width/end")))
+                .ok_or("its flange states no distance from an end of its edge")?,
+        ),
+        _ => return Err("a flange spanning only part of its edge is not supported yet".to_owned()),
     };
     let height = number(definition.pointer("/height/value"))
         .filter(|v| *v > 0.0)
@@ -462,6 +625,18 @@ pub(super) fn edge_flange(
     let angle = number(definition.get("angle"))
         .filter(|v| *v > 0.0 && *v < std::f64::consts::PI)
         .ok_or("a flange angle outside zero to 180 degrees is not supported yet")?;
+    let right = std::f64::consts::FRAC_PI_2;
+    let position = match definition.get("bend_position").and_then(Value::as_str) {
+        Some("inside") => "inside",
+        // The inner faces meet at the edge.
+        Some("outside") if pad => "material_outside",
+        Some("outside") => "outside",
+        // The bend starts at the edge.
+        Some("at_edge") if measured => "outside",
+        // Below 90 degrees the source does not state where a tangent bend lies.
+        Some("tangent_to_side") if measured && angle >= right - 1e-9 => "tangent",
+        _ => return Err("this flange bend position is not supported yet".to_owned()),
+    };
     let radius = number(definition.get("bend_radius"))
         .filter(|v| *v >= 0.0)
         .ok_or("its flange bend radius is not given")?;
@@ -481,18 +656,139 @@ pub(super) fn edge_flange(
     }) {
         return Err("its flange rule K-factor differs from the base sheet's; this is not supported yet: SolidCraft's edge flange has no K-factor of its own".into());
     }
-    let picks: Vec<V3> = prove_picks(state, selected, &base)?
-        .into_iter()
-        .map(|pick| pick.point)
-        .collect();
-    let id = ctx.id();
-    Ok(json!({
-        "id": id,
-        "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Flange{id}")),
+    let picks = prove_picks(state, selected, &base)?;
+    let miter = definition.get("miter_gap").is_some();
+    if pad || miter {
+        check_corners(&picks, miter && pad, angle, position)?;
+    }
+    let length = |value: f64| {
+        ctx.bound_parameter(feature, value)
+            .unwrap_or_else(|| format!("{value} mm"))
+    };
+    let mut out = json!({
+        "id": 0,
+        "name": name(feature),
         "type": "sheet_flange", "suppressed": false,
-        "edges": picks, "height": ctx.bound_parameter(feature, height).unwrap_or_else(|| format!("{height} mm")),
+        "edges": picks.iter().map(|pick| pick.point).collect::<Vec<_>>(),
+        "height": length(height),
         "angle": ctx.bound_parameter(feature, angle).unwrap_or_else(|| format!("{} deg", angle.to_degrees())),
-        "radius": ctx.bound_parameter(feature, radius).unwrap_or_else(|| format!("{radius} mm")), "position": position,
+        "radius": length(radius), "position": position,
+    });
+    let relief = definition.get("relief");
+    if let Some(fields) = out.as_object_mut() {
+        if inner {
+            fields.insert("height_from".to_owned(), json!("inner"));
+        }
+        if let Some((start, end)) = setbacks_along(setbacks, &picks, relief, &base)? {
+            for (key, value) in [("start_setback", start), ("end_setback", end)] {
+                if value > 0.0 {
+                    fields.insert(key.to_owned(), json!(length(value)));
+                }
+            }
+            fields.insert("bend_relief_shape".to_owned(), json!("rectangular"));
+        } else if relief.is_some() {
+            report.push(
+                Severity::Info,
+                super::describe(feature),
+                "its bend relief settings were left out: the wall is as long as its edge, so no relief is cut",
+            );
+        }
+    }
+    if miter && corners(&picks) {
+        report.push(
+            Severity::Info,
+            super::describe(feature),
+            "the minimum gap of its mitered corner was written as the sheet rule's gap, which SolidCraft measures across the corner's diagonal (the source's gap times the square root of 2); it is a fixed number and does not follow a source parameter",
+        );
+    }
+    let id = ctx.id();
+    if let Some(fields) = out.as_object_mut() {
+        fields.insert("id".to_owned(), json!(id));
+        if name(feature).is_none() {
+            fields.insert("name".to_owned(), json!(format!("Flange{id}")));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether two picked edges end at one point, where their walls meet.
+fn corners(picks: &[Pick]) -> bool {
+    picks.iter().enumerate().any(|(index, pick)| {
+        let (a, b) = pick.ends;
+        picks.iter().skip(index + 1).any(|other| {
+            let (c, d) = other.ends;
+            near(a, c) || near(a, d) || near(b, c) || near(b, d)
+        })
+    })
+}
+
+/// Refuses walls meeting at a corner unless their miter was measured in SolidCraft: walls at 90
+/// degrees with their outer faces on the sheet's edges.
+fn check_corners(picks: &[Pick], miter: bool, angle: f64, position: &str) -> Result<(), String> {
+    if !corners(picks) {
+        return Ok(());
+    }
+    if !miter {
+        return Err(
+            "walls that meet at a corner without a stated miter gap are not supported yet"
+                .to_owned(),
+        );
+    }
+    if (angle - std::f64::consts::FRAC_PI_2).abs() > 1e-9
+        || !matches!(position, "inside" | "tangent")
+    {
+        return Err("walls mitered at a corner are not supported yet unless they stand at 90 degrees inside the sheet's edges".to_owned());
+    }
+    Ok(())
+}
+
+/// The setbacks of a wall from the start and end of its edge as SolidCraft walks it (with the
+/// sheet on its left, seen from the side the sheet grows to), or `None` for a wall as long as
+/// its edge. A wall that stops short cuts its relief, so the relief must be stated.
+fn setbacks_along(
+    setbacks: Option<(f64, f64)>,
+    picks: &[Pick],
+    relief: Option<&Value>,
+    base: &Base,
+) -> Result<Option<(f64, f64)>, String> {
+    let Some((first, second)) = setbacks.filter(|(first, second)| *first > 0.0 || *second > 0.0)
+    else {
+        return Ok(None);
+    };
+    let [pick] = picks else {
+        return Err(
+            "several walls that stop short of their edges' ends are not supported yet".to_owned(),
+        );
+    };
+    let relief = relief.ok_or("its wall stops short of its edge and states no bend relief")?;
+    match relief.get("shape").and_then(Value::as_str) {
+        Some("rectangle") => {}
+        Some("round") => return Err(
+            "a round bend relief that is cut is not supported yet: how deep it runs is not known"
+                .to_owned(),
+        ),
+        _ => return Err("its bend relief shape is not supported yet".to_owned()),
+    }
+    let size = |key: &str| number(relief.get(key)).filter(|size| *size > 0.0);
+    let (Some(width), Some(_)) = (size("width"), size("depth")) else {
+        return Err("its bend relief states no width or depth".to_owned());
+    };
+    if [first, second].iter().any(|gap| *gap > 0.0 && *gap < width) {
+        return Err(
+            "a wall closer to its edge's end than its bend relief is wide is not supported yet"
+                .to_owned(),
+        );
+    }
+    let (start, end) = pick.ends;
+    let along = difference(end, start);
+    if first + second >= dot(along, along).sqrt() {
+        return Err("its wall's gaps leave none of its edge".to_owned());
+    }
+    let forward = dot(along, cross(base.growth, pick.outward)) > 0.0;
+    Ok(Some(if forward {
+        (first, second)
+    } else {
+        (second, first)
     }))
 }
 
@@ -801,6 +1097,12 @@ fn tip_edges(
     for flange in preceding
         .iter()
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_flange"))
+        // The far edge of a wall measured or placed otherwise is not derived here.
+        .filter(|f| {
+            ["height_from", "start_setback", "end_setback"]
+                .iter()
+                .all(|key| f.get(*key).is_none())
+        })
     {
         let Some(height) = millimetres(flange.get("height")) else {
             continue;
@@ -1246,10 +1548,14 @@ pub(super) fn bend_refusal() -> String {
 #[derive(Clone)]
 pub(super) struct SheetRule {
     pub(super) thickness: f64,
+    /// The parameter expression that drives the thickness, where the source has one.
+    pub(super) thickness_expression: Option<String>,
     pub(super) radius: Option<f64>,
     pub(super) k_factor: Option<f64>,
     /// The source sheet's bend-relief width and gap in mm, where the source gives them.
     pub(super) relief_width: Option<f64>,
+    /// The bend relief's depth past the bend in mm; SolidCraft's own where not given.
+    pub(super) relief_depth: Option<f64>,
     pub(super) gap: Option<f64>,
     /// Set only for a corner whose stored relief form is proved to be a tear. An untouched
     /// Inventor corner stores the style default, which is not a decoded tear, so it stays a notch.
@@ -1260,7 +1566,7 @@ pub(super) struct SheetRule {
 impl SheetRule {
     /// The SolidCraft rule.
     pub(super) fn value(&self) -> Value {
-        rule(
+        let mut value = rule(
             &self.name,
             self.thickness,
             self.radius,
@@ -1268,7 +1574,38 @@ impl SheetRule {
             self.relief_width,
             self.gap,
             self.tear_corner,
-        )
+        );
+        if let Some(fields) = value.as_object_mut() {
+            if let Some(expression) = &self.thickness_expression {
+                fields.insert("thickness".to_owned(), json!(expression));
+            }
+            if let Some(depth) = self.relief_depth {
+                fields.insert("relief_depth".to_owned(), json!(format!("{depth} mm")));
+            }
+        }
+        value
+    }
+
+    /// A name that tells apart every setting the rule was given, since the parts of an assembly
+    /// share rules by name.
+    fn full_name(&self) -> String {
+        let mut name = format!("Sheet {} mm", self.thickness);
+        if let Some(radius) = self.radius {
+            name.push_str(&format!(" R{radius}"));
+        }
+        if let Some(k_factor) = self.k_factor {
+            name.push_str(&format!(" K{k_factor}"));
+        }
+        if let (Some(width), Some(depth)) = (self.relief_width, self.relief_depth) {
+            name.push_str(&format!(" relief {width} x {depth} mm"));
+        }
+        if let Some(gap) = self.gap {
+            name.push_str(&format!(" gap {} mm", super::helpers::clean(gap)));
+        }
+        if let Some(expression) = &self.thickness_expression {
+            name.push_str(&format!(" ({expression})"));
+        }
+        name
     }
 }
 
@@ -1560,7 +1897,8 @@ mod typed_tests {
                 &json!({}),
                 &json!({"kind": {"kind": "apply_rule", "value": {"rule": "r"}}}),
                 &mut ctx,
-                &[]
+                &mut [],
+                &mut Report::default()
             ),
             Ok(super::super::Mapped::Nothing)
         ));
@@ -1574,7 +1912,8 @@ mod typed_tests {
                 &json!({}),
                 &json!({"kind": {"kind": "apply_rule", "value": {"rule": "r"}}}),
                 &mut ctx,
-                &[]
+                &mut [],
+                &mut Report::default()
             ),
             Ok(super::super::Mapped::Nothing)
         ));
