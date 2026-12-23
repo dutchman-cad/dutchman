@@ -5591,6 +5591,7 @@ struct Taken {
 
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
 /// slice makes, and the document's other fields whole. Native records are left out.
+#[allow(clippy::too_many_arguments)]
 fn typed_part(
     model: &Model,
     slices: &slicing::Index<'_>,

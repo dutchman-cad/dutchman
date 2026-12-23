@@ -87,7 +87,8 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| a[i] - b[i])
+    let ([ax, ay, az], [bx, by, bz]) = (a, b);
+    [ax - bx, ay - by, az - bz]
 }
 
 fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
@@ -157,7 +158,7 @@ fn offset_of(copy: &Surface, source: &Surface, distance: f64) -> bool {
         ) => {
             let between = minus(*origin, *from);
             let height = dot(between, *from_axis);
-            let foot: [f64; 3] = std::array::from_fn(|i| from[i] + height * from_axis[i]);
+            let foot = minus(*from, from_axis.map(|part| -height * part));
             along(*axis, *from_axis) && together(*origin, foot) && apart(*radius, *from_radius)
         }
         (
