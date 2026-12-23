@@ -490,12 +490,17 @@ curves retain a named refusal; older targets keep the original geometry. Equal t
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve, or of one beside a curve,
 on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
-map on straight edges when the source's final body still has the chamfer's face: the face order
+map on straight edges when the source shows the chamfer's face: the face order
 that puts it there, between that face's own boundary edges along the input edge, is taken. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the
-chamfer's edges on circles of the source's final body. A selection on several
+chamfer's edges on circles of the source's body. A Fusion design that stores its bodies right
+after the chamfer shows this with the faces the chamfer made, whatever later features do to
+them. The stored state compared with is that of the step directly before the chamfer. Where
+those faces show neither order, the final body must still have them, unless a face the chamfer
+made stands elsewhere on the edge, which refuses it. Only those faces also settle an edge
+that ends at an inside corner, where its ends alone do not say which way a face runs. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
-face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
+face (the one facing up most) would put the cut elsewhere on that body. A chamfer face neither shows, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
 cutting it elsewhere either way round are refused, saying which. Variable fillets lack a proven
 chain direction. Final-body edge selections never stand in for input geometry.

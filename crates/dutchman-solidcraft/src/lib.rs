@@ -3773,6 +3773,10 @@ impl history::infer::Host for Measuring<'_, '_> {
             .unwrap_or(fit)
     }
 
+    fn chamfered(&mut self, feature: &str) -> Option<serde_json::Value> {
+        self.stored.chamfered(self.model, feature)
+    }
+
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
         use history::infer::{Fit, Measure};
         let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {

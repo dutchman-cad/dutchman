@@ -1175,8 +1175,10 @@ Older targets report `blends on closed input circles need SolidCraft 0.44 patch 
 and keep the original geometry. The existing history status and reason fields report refusals.
 
 Chamfers with unequal distances or a distance and an angle other than 45 degrees keep
-editable history when the source's final body proves which face takes the distance.
-Straight edges need a retained planar chamfer face; closed circles need a plane and a
+editable history when the source proves which face takes the distance. A Fusion design that
+stores its bodies right after the chamfer proves it there, even when a later feature cuts the
+chamfer away or changes it; otherwise the source's final body must still show the chamfer.
+Straight edges need a planar chamfer face; closed circles need a plane and a
 coaxial cylinder in the replay and both resulting circles in the source. Each body's
 chamfer is replayed in both face orders when needed and kept only where its cut matches.
 Missing evidence keeps the original geometry with a specific history reason. Existing
