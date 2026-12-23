@@ -66,6 +66,8 @@ impl SolidCraftWriter {
                 progress,
                 stored,
                 search: None,
+                rejected: None,
+                choices: Default::default(),
             },
             progress,
             source_losses,

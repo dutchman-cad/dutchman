@@ -1069,6 +1069,8 @@ fn a_flange_search_evaluates_the_original_once() {
         progress: None,
         stored: &stored,
         search: None,
+        rejected: None,
+        choices: Default::default(),
     };
     assert!(measuring.start_search(Duration::from_secs(60)));
     measuring.search_fit(&history);

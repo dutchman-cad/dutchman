@@ -628,8 +628,13 @@ history stays unverified there.
 
 A feature whose source profile is the whole of a sketch with more than one profile is kept only
 when SolidCraft confirms it: the full history matches the original, or, in a partial history, the
-replay holds the bodies the source stores at that point. Otherwise the history stops before it,
-saying its profile is the whole of a sketch with several profiles. Onshape's whole sketch takes every
+replay holds the bodies the source stores at that point. When an extrude is not confirmed,
+Dutchman measures which of the sketch's profiles it takes. Exactly one matching solid keeps it
+`mapped`, with an `inferred` object (`selection: "profile_region"`) and a loss with code
+`history/sketch-profiles-measured` and level `Info`, which names the feature in `subject` and says
+which sketch it uses and how many of its profiles were taken. `matches` is above 1 when several
+choices of profiles make that same solid. Otherwise the history stops before it, saying its profile
+is the whole of a sketch with several profiles. Onshape's whole sketch takes every
 region, so a sketch whose outlines all lie apart needs no confirmation there.
 
 A helical sweep whose profile sketch is on a plane across the coil's axis is rewritten on a plane
