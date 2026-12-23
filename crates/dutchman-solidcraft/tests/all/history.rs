@@ -19839,7 +19839,11 @@ fn fixed_curves_hold_the_radius_and_ellipse_radius_dimensions_use_the_minor_radi
 fn bounded_conic_history(geometry: Value, start: [f64; 2], end: [f64; 2]) -> Model {
     let mut model = cube_with_history(10.0, whole_sketch(), None);
     let mut wire = unshared_value(&model.ir).unwrap();
-    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    // The curve and its closing line, stated as the sketch's one loop.
+    wire["model"]["sketches"][0]["profiles"] = json!([[
+        {"entity": "f3d:model:sketch-entity#1", "reversed": false},
+        {"entity": "f3d:model:sketch-entity#2", "reversed": false}
+    ]]);
     wire["model"]["sketch_constraints"] = json!([]);
     wire["model"]["sketch_entities"] = json!([entity(1, geometry), line(2, end, start)]);
     *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
