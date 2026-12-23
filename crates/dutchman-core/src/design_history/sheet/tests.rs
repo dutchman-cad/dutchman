@@ -254,19 +254,33 @@ fn referenced_rule_keeps_neutral_factor_and_checks_conflicts() {
     let plan = Plan::new(&d).unwrap();
     let data = json!({"rule":"test:design:sheet-metal-rule#1"});
     let mut operands = json!({"thickness":2.0,"bend_radius":2.0});
-    rule(&data, &mut operands, &plan, &Binder::new(&d)).unwrap();
+    rule(
+        &data,
+        &feature_id(2),
+        &mut operands,
+        &plan,
+        &Binder::new(&d),
+    )
+    .unwrap();
     assert_eq!(operands["neutral_factor"], 0.4);
     // The operation's own radius is used in place of the rule's.
     let mut own = json!({"thickness":2.0,"bend_radius":5.0});
-    rule(&data, &mut own, &plan, &Binder::new(&d)).unwrap();
+    rule(&data, &feature_id(2), &mut own, &plan, &Binder::new(&d)).unwrap();
     assert_eq!(own["bend_radius"], 5.0);
     assert_eq!(own["neutral_factor"], 0.4);
     operands["thickness"] = json!(3.0);
-    assert!(rule(&data, &mut operands, &plan, &Binder::new(&d))
-        .unwrap_err()
-        .contains("conflicts"));
+    assert!(rule(
+        &data,
+        &feature_id(2),
+        &mut operands,
+        &plan,
+        &Binder::new(&d)
+    )
+    .unwrap_err()
+    .contains("conflicts"));
     assert!(rule(
         &json!({"rule":"test:design:sheet-metal-rule#missing"}),
+        &feature_id(2),
         &mut json!({}),
         &plan,
         &Binder::new(&d)
@@ -276,6 +290,7 @@ fn referenced_rule_keeps_neutral_factor_and_checks_conflicts() {
     d["sheet_metal_rules"][0]["allowance"]["kind"] = json!("bend_table");
     assert!(rule(
         &data,
+        &feature_id(2),
         &mut json!({}),
         &Plan::new(&d).unwrap(),
         &Binder::new(&d)
@@ -581,6 +596,7 @@ fn sheet_rule_resolves_bound_dimensions_and_names_missing_values() {
         let mut row = json!({});
         let result = rule(
             &json!({"rule":{"thickness":{"kind":"parameter","value":"size"}}}),
+            &feature_id(2),
             &mut row,
             &plan,
             &binder,
@@ -671,6 +687,7 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     let mut operands = json!({});
     rule(
         &data,
+        &feature_id(2),
         &mut operands,
         &Plan::new(&d).unwrap(),
         &Binder::new(&d),
@@ -694,6 +711,7 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
         refused["sheet_metal_rules"][0][field] = replacement;
         assert!(rule(
             &data,
+            &feature_id(2),
             &mut json!({}),
             &Plan::new(&refused).unwrap(),
             &Binder::new(&refused)
@@ -703,6 +721,7 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     }
     assert!(rule(
         &data,
+        &feature_id(2),
         &mut json!({"thickness":3.0}),
         &Plan::new(&d).unwrap(),
         &Binder::new(&d)
@@ -897,6 +916,7 @@ fn wall_inherits_only_one_preceding_rule_in_its_scope() {
     let mut operands = json!({});
     rule(
         &resolved["kind"]["value"],
+        &feature_id(2),
         &mut operands,
         &plan,
         &Binder::new(&d),
