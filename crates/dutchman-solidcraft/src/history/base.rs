@@ -1453,6 +1453,10 @@ pub(super) fn stored(
     Ok(mapped)
 }
 
+/// Why stored geometry none of whose bodies is in the finished design is not imported.
+const ONLY_IN_HISTORY: &str = "none of its bodies is a body of the finished design under the same \
+    identity, and importing its shape from a state inside the history is not supported yet";
+
 fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
     if ids.is_empty() {
         return Err("it holds no bodies".to_owned());
@@ -1467,8 +1471,14 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = dutchman_core::with_bodies(model, ids, name.clone())
         .map_err(|why| format!("base feature \"{name}\": {why}"))?;
-    let text = step::restate(&part, &mut Report::default())
-        .map_err(|err| format!("base feature \"{name}\": {err}"))?;
+    let text = step::restate(&part, &mut Report::default()).map_err(|err| {
+        let mut finished = model.ir.geometry.bodies.iter();
+        if finished.any(|body| ids.contains(&body.id.as_str())) {
+            format!("base feature \"{name}\": {err}")
+        } else {
+            format!("base feature \"{name}\": {ONLY_IN_HISTORY}")
+        }
+    })?;
     let names = super::faces::import_names(ctx, ids, Some(&text));
     let mut mapped = json!({
         "id": id,
@@ -1742,6 +1752,22 @@ mod tests {
         assert_eq!(mapped["type"], "import");
         assert!(mapped["_step"].as_str().unwrap().contains("ISO-10303-21"));
         assert_eq!(ctx.named_bodies.len(), 1);
+    }
+
+    #[test]
+    fn stored_geometry_that_the_finished_design_does_not_hold_says_so() {
+        let source = crate::testing::cube();
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        let why = import(
+            &json!({"id":"insert","name":"Insert"}),
+            &["test:body#absent"],
+            &mut ctx,
+        )
+        .unwrap_err();
+        assert_eq!(why, format!("base feature \"Insert\": {ONLY_IN_HISTORY}"));
+        assert!(ctx.named_bodies.is_empty());
     }
 
     fn base(ordinal: u64) -> Value {
