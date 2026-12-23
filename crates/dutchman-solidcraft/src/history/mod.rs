@@ -1793,8 +1793,11 @@ impl<'a> Context<'a> {
     /// extrude or a sweep can add or remove material, so its effect stays unknown.
     fn growth_of(&self, feature: &Value) -> Growth {
         match growth_of(feature) {
-            Growth::Builds if self.refused_reference(feature) => Growth::Inert,
-            Growth::Builds if matches!(self.refused_kind(feature), Some("fillet" | "chamfer")) => {
+            // The row of a refused sketch or datum names no operation that builds.
+            Growth::Builds | Growth::Displaces if self.refused_reference(feature) => Growth::Inert,
+            Growth::Builds | Growth::Displaces
+                if matches!(self.refused_kind(feature), Some("fillet" | "chamfer")) =>
+            {
                 Growth::Rounds
             }
             growth => growth,
@@ -6981,7 +6984,9 @@ fn is_sheet_metal(feature: &Value) -> bool {
         Some("native") => operation(feature).get("kind").and_then(Value::as_str),
         kind => kind,
     };
-    name.is_some_and(|name| name.starts_with("sheet_metal"))
+    // An unread step's kind can start with its format, as in `sldprt:sheet_metal_bend`.
+    name.and_then(|name| name.rsplit(':').next())
+        .is_some_and(|name| name.starts_with("sheet_metal"))
 }
 
 /// The CADIR operation name of a feature (`extrude`, `fillet`, …).
@@ -7359,26 +7364,28 @@ mod tests {
     fn a_refused_feature_is_classed_only_when_its_kind_alone_settles_it() {
         let model = json!({});
         let mut ctx = Context::testing(&model);
-        for (kind, growth) in [
-            ("sketch", Growth::Inert),
-            ("spatial_sketch", Growth::Inert),
-            ("datum", Growth::Inert),
-            ("fillet", Growth::Rounds),
-            ("chamfer", Growth::Rounds),
+        // Each kind, what its row alone says, and what it says with the stated kind.
+        for (kind, unstated, growth) in [
+            ("sketch", Growth::Displaces, Growth::Inert),
+            ("spatial_sketch", Growth::Displaces, Growth::Inert),
+            ("datum", Growth::Displaces, Growth::Inert),
+            ("fillet", Growth::Builds, Growth::Rounds),
+            ("chamfer", Growth::Builds, Growth::Rounds),
             // These can add or remove material: the stated Boolean settles nothing here.
-            ("extrude", Growth::Builds),
-            ("revolve", Growth::Builds),
-            ("sweep", Growth::Builds),
-            ("loft", Growth::Builds),
-            ("hole", Growth::Builds),
-            ("shell", Growth::Builds),
-            ("draft", Growth::Builds),
-            ("pattern", Growth::Builds),
-            ("combine", Growth::Builds),
+            ("extrude", Growth::Builds, Growth::Builds),
+            ("revolve", Growth::Builds, Growth::Builds),
+            ("sweep", Growth::Builds, Growth::Builds),
+            ("loft", Growth::Builds, Growth::Builds),
+            // A hole only removes material.
+            ("hole", Growth::Removes, Growth::Removes),
+            ("shell", Growth::Builds, Growth::Builds),
+            ("draft", Growth::Builds, Growth::Builds),
+            ("pattern", Growth::Builds, Growth::Builds),
+            // A combine consumes bodies.
+            ("combine", Growth::Displaces, Growth::Displaces),
         ] {
             let (row, stated) = refused(kind);
-            // With nothing stated the effect is unknown.
-            assert_eq!(ctx.growth_of(&row), Growth::Builds, "{kind}");
+            assert_eq!(ctx.growth_of(&row), unstated, "{kind}");
             ctx.stated.insert(kind.to_owned(), stated);
             assert_eq!(ctx.growth_of(&row), growth, "{kind}");
             assert_eq!(ctx.refused_reference(&row), growth == Growth::Inert);
@@ -8362,19 +8369,22 @@ mod tests {
     }
 
     #[test]
-    fn an_extruded_body_a_later_feature_changes_is_still_numbered() {
+    fn an_extruded_body_a_later_feature_changes_keeps_its_name_or_is_numbered() {
         // The final model holds the body with other faces, so the extrude has no outputs. The
-        // source's name for it is only for a split that maps.
-        let model = json!({"features": [], "bodies": [{"id": "1", "name": "Base"}],
-            "feature_result_topologies": [
-                {"id": "r", "output_of": "f:extrude", "members": [{"kind": "body", "id": "1"}]}]});
-        let mut ctx = Context::testing(&model);
-        let extrude = json!({"id": "f:extrude", "outputs": []});
-        assert_eq!(
-            extrude::body_names(&extrude, &mut ctx, "new_body"),
-            Some(vec!["Body 1".to_owned()])
-        );
-        assert!(ctx.split_names.is_empty());
+        // body keeps the name the final model gives it, and a number without one.
+        for (stored, written) in [(json!("Base"), "Base"), (json!(null), "Body 1")] {
+            let model = json!({"features": [], "bodies": [{"id": "1", "name": stored}],
+                "feature_result_topologies": [
+                    {"id": "r", "output_of": "f:extrude",
+                        "members": [{"kind": "body", "id": "1"}]}]});
+            let mut ctx = Context::testing(&model);
+            let extrude = json!({"id": "f:extrude", "outputs": []});
+            assert_eq!(
+                extrude::body_names(&extrude, &mut ctx, "new_body"),
+                Some(vec![written.to_owned()])
+            );
+            assert!(ctx.split_names.is_empty());
+        }
     }
 
     #[test]
