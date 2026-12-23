@@ -1462,13 +1462,21 @@ fn blend(
         let mut groups = Vec::new();
         let mut flip = None;
         for set in sets {
+            // A set between faces has no edge list, so it is named before one is asked for.
+            if kind == "fillet" {
+                match super::json::kind(set) {
+                    Some("edges") => {}
+                    Some("faces") => return Err("face fillets are not supported yet".into()),
+                    Some("full_round") => {
+                        return Err("full round fillets are not supported yet".into())
+                    }
+                    _ => return Err("face blends are not supported yet".into()),
+                }
+            }
             let mut row =
                 json!({"edges": set.get("edges").ok_or("its input edges are not given")?});
             let size = if kind == "fillet" {
                 refuse_blend_stated(kind, set, &["kind", "edges", "section", "hold"], &[])?;
-                if super::json::kind(set) != Some("edges") {
-                    return Err("face blends are not supported yet".into());
-                }
                 if set
                     .get("hold")
                     .and_then(Value::as_array)
@@ -2311,6 +2319,26 @@ mod blend_tests {
                 refusal.contains("not a resolved complete edge list"),
                 "{refusal}"
             );
+        }
+    }
+
+    #[test]
+    fn a_fillet_between_faces_is_refused_by_its_own_name() {
+        for (kind, name) in [
+            ("faces", "face fillets"),
+            ("full_round", "full round fillets"),
+        ] {
+            let operation = json!({"sets":[{"kind":kind,"first":{},"second":{}}],"controls":{}});
+            let refusal = blend(
+                "fillet",
+                &operation,
+                "f",
+                &[],
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap_err();
+            assert!(refusal.contains(name), "{refusal}");
         }
     }
 
