@@ -3073,6 +3073,7 @@ mod prepare_tests {
             transform: IDENTITY,
         };
         let holding = |parts: Vec<Model>, placements| Assembly {
+            repeats: Vec::new(),
             parts: parts.into(),
             placements,
             own_part: None,

@@ -355,6 +355,7 @@ fn assembly(parts: Vec<Model>, placed: &[(usize, bool)]) -> Model {
         .collect();
     let mut model = named(cube(), "Synthetic assembly");
     model.assembly = Some(dutchman_core::Assembly {
+        repeats: Vec::new(),
         own_part: None,
         parts: parts.into(),
         definitions: Vec::new(),

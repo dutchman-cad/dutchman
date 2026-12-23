@@ -622,6 +622,7 @@ mod tests {
     /// The cube placed once at `transform`.
     fn placed(transform: [[f64; 4]; 3]) -> Assembly {
         Assembly {
+            repeats: Vec::new(),
             own_part: None,
             parts: vec![crate::testing::cube()].into(),
             definitions: Vec::new(),
