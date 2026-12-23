@@ -50,6 +50,10 @@ pub(crate) const NO_CAVITY_MM: f64 = 1e-3;
 /// Fillet and chamfer input-edge proof: how far apart two positions may be, in millimeters.
 pub(crate) const EDGE_POSITION_MM: f64 = 1e-6;
 
+/// Fillet and chamfer input-edge proof: the most, in millimeters, that the source's own position
+/// tolerance may add for the ends it stores of an edge whose middle is proven.
+pub(crate) const EDGE_STORED_END_MM: f64 = 1e-5;
+
 /// Fillet and chamfer input-edge proof: how far from square or parallel two unit directions
 /// may be.
 pub(crate) const EDGE_DIRECTION: f64 = 1e-6;
@@ -146,6 +150,7 @@ pub fn report() -> Value {
         "import": {"no_volume_mm3": NO_VOLUME_MM3, "no_cavity_mm": NO_CAVITY_MM},
         "edge_proof": {
             "position_mm": EDGE_POSITION_MM,
+            "stored_end_mm": EDGE_STORED_END_MM,
             "direction": EDGE_DIRECTION,
             "blame_distance_mm": EDGE_BLAME_MM,
         },
@@ -196,6 +201,7 @@ mod tests {
             (EDGE_POSITION_MM, EDGE_DIRECTION, EDGE_BLAME_MM),
             (1e-6, 1e-6, 0.01)
         );
+        assert_eq!(EDGE_STORED_END_MM, 1e-5);
         assert_eq!((FACE_POSITION_MM, FACE_DIRECTION), (1e-5, 1e-5));
         assert_eq!((FACE_AREA_STRAIGHT, FACE_AREA_CURVED), (1e-4, 0.02));
         assert_eq!((FACE_PLANE_MM, FACE_LINE_COVER), (1e-4, 1e-4));
