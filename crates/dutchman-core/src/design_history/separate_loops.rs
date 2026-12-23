@@ -72,15 +72,15 @@ fn chains(uses: &[(Value, P, P)]) -> Option<Vec<Vec<(usize, bool)>>> {
 }
 
 /// One curve of a loop: the used part of its carrier, and whether the loop runs it backwards.
-struct Piece<'a> {
+pub(super) struct Piece<'a> {
     row: Value,
-    curve: Curve<'a>,
-    back: bool,
-    low: P,
-    high: P,
+    pub(super) curve: Curve<'a>,
+    pub(super) back: bool,
+    pub(super) low: P,
+    pub(super) high: P,
 }
 impl<'a> Piece<'a> {
-    fn new(row: &Value, curve: Curve<'a>, walked_back: bool) -> Self {
+    pub(super) fn new(row: &Value, curve: Curve<'a>, walked_back: bool) -> Self {
         let (low, high) = match curve {
             Curve::Line(a, b) => ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1))),
             Curve::Round(c, r, ..)
@@ -105,13 +105,21 @@ impl<'a> Piece<'a> {
             high,
         }
     }
-    fn ends(&self) -> (P, P) {
+    pub(super) fn ends(&self) -> (P, P) {
         let (a, b) = self.curve.bounds();
         if self.back {
             (self.curve.at(b), self.curve.at(a))
         } else {
             (self.curve.at(a), self.curve.at(b))
         }
+    }
+    /// The row of this piece with the direction the boundary runs along it.
+    pub(super) fn boundary_row(&self) -> Value {
+        let mut row = self.row.clone();
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("reversed".into(), json!(self.back));
+        }
+        row
     }
     fn measurable(&self) -> bool {
         [self.low.0, self.low.1, self.high.0, self.high.1]
@@ -167,7 +175,7 @@ impl<'a> Piece<'a> {
         }
     }
     /// Twice the exact signed area between this piece and `origin`.
-    fn sweep(&self, origin: P) -> f64 {
+    pub(super) fn sweep(&self, origin: P) -> f64 {
         let (start, end) = self.ends();
         let chord = cross(sub(start, origin), sub(end, origin));
         let (a, b) = self.curve.bounds();
@@ -232,7 +240,7 @@ fn crossings(a: Curve, b: Curve) -> Option<Vec<P>> {
 }
 
 /// The distance from a point to a line or arc.
-fn distance(p: P, curve: Curve) -> f64 {
+pub(super) fn distance(p: P, curve: Curve) -> f64 {
     let to = |q: P| {
         let d = sub(p, q);
         d.0.hypot(d.1)
@@ -396,7 +404,7 @@ fn prove_separate(rings: &[Vec<Piece>]) -> Result<(), String> {
 }
 
 /// Whether `p`, which is not on the loop, is inside it: how often the loop turns around it.
-fn surrounds(ring: &[Piece], p: P) -> Option<bool> {
+pub(super) fn surrounds(ring: &[Piece], p: P) -> Option<bool> {
     let turns = ring.iter().map(|piece| piece.turn(p)).sum::<f64>() / TAU;
     let whole = turns.round();
     ((turns - whole).abs() <= 1e-3 && whole.abs() <= 1.).then_some(whole != 0.)

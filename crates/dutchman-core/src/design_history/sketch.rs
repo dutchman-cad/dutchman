@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 #[path = "fragments.rs"]
 mod fragments;
+pub(super) use fragments::cells;
 
 #[path = "native_regions.rs"]
 mod native_regions;
@@ -236,6 +237,33 @@ impl<'a> Sketches<'a> {
     /// Resolve a member-qualified sketch only when its local identity is unique.
     pub(super) fn resolve(&self, id: &str) -> Option<&'a str> {
         self.sketch_ids.find(id, true)
+    }
+
+    /// The origin, first axis and normal of a sketch's plane.
+    pub(super) fn frame(&self, id: &str) -> Option<[[f64; 3]; 3]> {
+        let placed = self.placement(self.sketches.get(id)?);
+        let axis = |key: &str| vector(placed.get("frame")?.get(key)?);
+        Some([axis("origin")?, axis("u_axis")?, axis("normal")?])
+    }
+
+    /// The curves of a sketch that can bound a region, by id, or `None` when one is not read.
+    pub(super) fn solid_curves(&self, sketch: &str) -> Option<BTreeMap<String, Value>> {
+        let mut out = BTreeMap::new();
+        for entity in self.entities.get(sketch)? {
+            if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let row = entity_row(entity, sketch).ok()??;
+            let geometry = row.get("geometry")?;
+            if kind(geometry) != Some("point")
+                && out
+                    .insert(text(entity, "id")?.to_owned(), geometry.clone())
+                    .is_some()
+            {
+                return None;
+            }
+        }
+        Some(out)
     }
 
     pub(super) fn origin(&self, id: &str) -> Option<[f64; 3]> {

@@ -2,6 +2,8 @@
 use super::{scalar, text};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::BTreeMap, f64::consts::TAU};
+#[path = "sketch_cells.rs"]
+pub(in crate::design_history) mod cells;
 #[path = "outlined.rs"]
 mod outlined;
 #[path = "separate_loops.rs"]

@@ -1477,6 +1477,57 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// The states stored right before and right after `feature`, each the only one there and
+    /// built on current states alone. No state before is stated as `None`, and only where
+    /// nothing earlier in the feature's scope can have made a body.
+    pub(super) fn around(
+        &self,
+        feature: &str,
+    ) -> Option<(Option<Rc<ResolvedState>>, Rc<ResolvedState>)> {
+        let place = self.outputs.places.get(feature)?;
+        if self.outputs.bodyless.contains(feature) || self.omits_around(place) {
+            return None;
+        }
+        let sole = |position: &Position| -> Option<Option<Rc<ResolvedState>>> {
+            let mut stored = self
+                .evaluations
+                .states_at(place.scope, position)
+                .filter(|evaluation| evaluation.content.is_some());
+            let Some(evaluation) = stored.next() else {
+                return Some(None);
+            };
+            if stored.next().is_some()
+                || self.evaluations.repeated.contains(evaluation.id.as_str())
+                || !self.current(evaluation)
+            {
+                return None;
+            }
+            Some(Some(self.resolved_state(evaluation)?))
+        };
+        let after = sole(&place.after)??;
+        if let Some(before) = sole(&place.before)? {
+            return Some((Some(before), after));
+        }
+        if let Some(input) = &place.input_after {
+            let position = Position::After(Member::Feature(input.clone()));
+            if self.omits_at(place.scope, &position) {
+                return None;
+            }
+            return Some((Some(sole(&position)??), after));
+        }
+        let rank = self.outputs.positions.get(&place.before)?;
+        let first = self.outputs.places.iter().all(|(id, other)| {
+            other.scope.definition != place.scope.definition
+                || self.outputs.bodyless.contains(id.as_str())
+                || self
+                    .outputs
+                    .positions
+                    .get(&other.before)
+                    .is_some_and(|other| other >= rank)
+        });
+        first.then_some((None, after))
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;

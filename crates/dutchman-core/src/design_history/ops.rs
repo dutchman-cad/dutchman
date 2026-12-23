@@ -2,7 +2,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::json::{kind, literal, payload, rows, text, vector, xyz};
+use super::json::{kind, literal, payload, text, vector, xyz};
 use super::parameters::Binder;
 use super::sketch::Sketches;
 use super::{extent, Plan};
@@ -2321,7 +2321,7 @@ pub(super) fn extrude(
         operation.get("profile"),
         operation.get("output").unwrap_or(&Value::Null),
     )?;
-    let operation = &with_sole_region(operation, sketches)?;
+    let operation = &with_sole_region(operation, sketches, plan.stored_regions.get(feature))?;
     let output = operation.get("output").unwrap_or(&Value::Null);
     // A profile the source did not read is an unresolved profile, as for a revolve: the
     // mapper names it, and may stand in the stored result when the source proves the sketch
@@ -2643,7 +2643,7 @@ pub(super) fn revolve(
         operation.get("profile"),
         operation.get("output").unwrap_or(&Value::Null),
     )?;
-    let operation = &with_sole_region(operation, sketches)?;
+    let operation = &with_sole_region(operation, sketches, None)?;
     let (selected, mut dependencies) = match operation.get("profile") {
         Some(profile)
             if profile.pointer("/picks/kind").and_then(Value::as_str) != Some("unread") =>
@@ -2939,61 +2939,45 @@ fn axis_curves<'a>(
     Ok((sketch.as_str(), carrier, curves))
 }
 
-/// Restates a profile that picks a part of a sketch without saying which region, where the
-/// sketch holds only one: the whole sketch is then the only thing the pick can mean.
-fn with_sole_region(operation: &Value, sketches: &Sketches<'_>) -> Result<Value, String> {
+/// Restates a profile that picks a part of a sketch without saying which region: as the whole
+/// sketch where it holds only one, since the pick can mean nothing else, or as the regions
+/// `stored` proves from the bodies around the step.
+fn with_sole_region(
+    operation: &Value,
+    sketches: &Sketches<'_>,
+    stored: Option<&Result<Vec<Value>, String>>,
+) -> Result<Value, String> {
     let mut restated = operation.clone();
-    let Some(selection) = operation.get("profile") else {
-        return Ok(restated);
-    };
     // A single bare named part already reaches the mapper as the source's own selection.
-    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || selection.get("native").is_some()
-        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
-        || native_profile(selection).is_some()
-    {
+    let Some(selection) = operation
+        .get("profile")
+        .filter(|selection| native_profile(selection).is_none())
+    else {
         return Ok(restated);
-    }
-    let mut named = std::collections::BTreeSet::new();
-    for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
-        let within = pick
-            .pointer("/target/value/within")
-            .filter(|_| pick.pointer("/target/kind").and_then(Value::as_str) == Some("native"))
-            .filter(|within| kind(within) == Some("sketch"))
-            .and_then(|within| payload(within).as_str());
-        let plain = pick.as_object().is_some_and(|fields| {
-            fields
-                .keys()
-                .all(|key| matches!(key.as_str(), "target" | "native" | "witness"))
-        });
-        match within {
-            Some(sketch) if plain => named.insert(sketch),
-            _ => return Ok(restated),
-        };
-    }
-    let mut named = named.into_iter();
-    let sketch = match (named.next(), named.next()) {
-        (Some(sketch), None) => sketch,
-        (Some(_), Some(_)) => {
-            return Err("its profile picks name parts of several sketches".to_owned())
-        }
-        (None, _) => return Ok(restated),
     };
-    if !sketches.has_one_region(sketch) {
+    let Some((sketch, parts)) = super::stored_profile::unnamed_parts(selection)? else {
+        return Ok(restated);
+    };
+    let picks = if sketches.has_one_region(sketch) {
+        json!([{"target":{"kind":"sketch","value":sketch}}])
+    } else if super::stored_profile::settled(sketch, &parts, sketches) {
         // The point a pick states can settle which of several regions it means.
-        let id = sketches.resolve(sketch).unwrap_or(sketch);
-        if rows(selection.get("picks").unwrap_or(&Value::Null), "value")
-            .all(|pick| sketches.native_region(id, pick.get("witness")).is_ok())
-        {
-            return Ok(restated);
-        }
-        return Err(
-            "it picks a part of a sketch without saying which region, and the sketch does not hold exactly one closed region"
-                .to_owned(),
-        );
-    }
-    if let Some(picks) = restated.pointer_mut("/profile/picks/value") {
-        *picks = json!([{"target":{"kind":"sketch","value":sketch}}]);
+        return Ok(restated);
+    } else {
+        let regions = stored.ok_or(
+            "it picks a part of a sketch without saying which region, and the sketch does not hold exactly one closed region",
+        )?;
+        regions
+            .as_ref()
+            .map_err(Clone::clone)?
+            .iter()
+            .map(|region| {
+                json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}})
+            })
+            .collect()
+    };
+    if let Some(stated) = restated.pointer_mut("/profile/picks/value") {
+        *stated = picks;
     }
     Ok(restated)
 }
