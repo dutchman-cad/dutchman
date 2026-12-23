@@ -105,7 +105,6 @@ impl Source {
             })
             .count();
         let specks = specks(geometry);
-        let sheet_shells = sheet_shells(geometry, &specks);
         Self {
             name: model.name.clone(),
             source_file: model.source_file.clone(),
@@ -114,11 +113,7 @@ impl Source {
                 .iter()
                 .filter(|face| !specks.contains(&face.shell))
                 .count() as u64,
-            sheet_faces: geometry
-                .faces
-                .iter()
-                .filter(|face| sheet_shells.contains(&face.shell))
-                .count() as u64,
+            sheet_faces: sheet_faces(geometry),
             unread_faces: geometry
                 .faces
                 .iter()
@@ -149,6 +144,23 @@ impl Source {
             ..MissingGeometry::default()
         }
     }
+}
+
+/// How many faces the surface bodies hold. Geometry without one costs a look at its bodies.
+fn sheet_faces(geometry: &Topology) -> u64 {
+    let any = geometry
+        .bodies
+        .iter()
+        .any(|body| matches!(body.kind, BodyKind::Sheet | BodyKind::General));
+    if !any {
+        return 0;
+    }
+    let shells = sheet_shells(geometry, &specks(geometry));
+    geometry
+        .faces
+        .iter()
+        .filter(|face| shells.contains(&face.shell))
+        .count() as u64
 }
 
 /// The shells of the surface bodies, without the `specks`.
@@ -571,6 +583,72 @@ fn lost_sheet_faces(model: &Model, source: &Source, opened: &Opened) -> Result<u
     let merged = mergeable_faces(&model.ir.geometry)
         .ok_or("the edges between them could not be followed")?;
     Ok(gone.saturating_sub(merged))
+}
+
+/// Which of an assembly's distinct `parts` to open by themselves for their surface faces, or why
+/// those faces can't be compared. `placed` says how often each part is written, and `opened` is
+/// the whole assembly. When the assembly's open surfaces hold fewer faces than the surface bodies
+/// of all placed parts, beyond what merging explains, every part with a surface body is marked:
+/// the sum can't tell which one lacks them. No part is marked otherwise.
+///
+/// Hidden bodies count, as SolidCraft opens them too. Unlike [`lost_sheet_faces`], it asks
+/// nothing of the solids: what it finds only says which parts to open.
+pub(crate) fn surfaces_in_doubt(
+    parts: &[&Model],
+    placed: &[usize],
+    opened: &Opened,
+) -> Result<Vec<bool>, &'static str> {
+    let faces: Vec<u64> = parts
+        .iter()
+        .zip(placed)
+        .map(|(part, &times)| match times {
+            0 => 0,
+            _ => sheet_faces(&part.ir.geometry),
+        })
+        .collect();
+    let all_placed = |each: u64, times: usize| each.saturating_mul(times as u64);
+    let held = faces
+        .iter()
+        .zip(placed)
+        .fold(0u64, |total, (&faces, &times)| {
+            total.saturating_add(all_placed(faces, times))
+        });
+    let none = vec![false; parts.len()];
+    if held == 0 {
+        return Ok(none);
+    }
+    let open = opened.open_faces.ok_or("SolidCraft didn't count them")?;
+    let gone = held.saturating_sub(open);
+    if gone == 0 {
+        return Ok(none);
+    }
+    let mut merged = 0u64;
+    for ((part, &faces), &times) in parts.iter().zip(&faces).zip(placed) {
+        if faces > 0 {
+            let each = mergeable_faces(&part.ir.geometry)
+                .ok_or("the edges between them could not be followed")?;
+            merged = merged.saturating_add(all_placed(each, times));
+        }
+    }
+    Ok(if gone > merged {
+        faces.iter().map(|&faces| faces > 0).collect()
+    } else {
+        none
+    })
+}
+
+/// Records, for the assembly as a whole, that the faces of surface bodies were not compared.
+pub(crate) fn surfaces_not_compared(report: &mut Report, why: &str) {
+    report.push_coded_at(
+        Stage::SolidCraft,
+        Severity::Info,
+        GEOMETRY,
+        FACES_NOT_COMPARED,
+        format!(
+            "the faces of the assembly's surface bodies could not be compared with the source \
+             files, so a missing surface face may go unnoticed: {why}"
+        ),
+    );
 }
 
 /// A record of `model` with nothing missing.
@@ -1408,5 +1486,180 @@ mod tests {
         assert!(same_surface(&first, &cone(at(1.0), z, 3.0, angle)));
         assert!(same_surface(&first, &cone(at(1.0), down, 3.0, -angle)));
         assert!(!same_surface(&first, &cone(at(1.0), down, 3.0, angle)));
+    }
+
+    /// An assembly that places each of `parts` as often as `times` says.
+    fn assembly_of(parts: Vec<(Model, usize)>) -> dutchman_core::Assembly {
+        let placements = parts
+            .iter()
+            .enumerate()
+            .flat_map(|(part, (_, times))| vec![part; *times])
+            .enumerate()
+            .map(|(index, part)| dutchman_core::Placement {
+                unproven: false,
+                hidden: false,
+                name: None,
+                part,
+                transform: [
+                    [1.0, 0.0, 0.0, 20.0 * index as f64],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                ],
+            })
+            .collect();
+        let parts: Vec<Model> = parts.into_iter().map(|(part, _)| part).collect();
+        dutchman_core::Assembly {
+            own_part: None,
+            parts: parts.into(),
+            definitions: Vec::new(),
+            identities: Vec::new(),
+            placements,
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+        }
+    }
+
+    /// A SolidCraft that opens every part by itself as one open surface of five faces.
+    #[derive(Debug, Default)]
+    struct FiveFaces(std::sync::Mutex<HashSet<Vec<u8>>>);
+
+    impl crate::SolidCraftEvaluator for FiveFaces {
+        fn evaluate(
+            &self,
+            design: &[u8],
+            _: std::time::Duration,
+            _: &str,
+        ) -> Result<Value, String> {
+            self.0.lock().unwrap().insert(design.to_vec());
+            Ok(json!({"bodies": [{
+                "name": "Body", "volume_mm3": 0.0, "area_mm2": 500.0, "closed": false,
+                "faces": 5, "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]},
+            }], "timeline": []}))
+        }
+
+        fn run(
+            &self,
+            _: &[u8],
+            _: &[Value],
+            _: std::time::Duration,
+            _: &str,
+        ) -> Result<Vec<Value>, String> {
+            Err("No commands expected".to_owned())
+        }
+    }
+
+    /// Checks the parts of `assembly`, opened whole as `found`, within `budget`: the report,
+    /// how many notes say that faces were not compared, and how many parts were opened.
+    fn parts_checked(
+        assembly: &dutchman_core::Assembly,
+        found: &Opened,
+        budget: std::time::Duration,
+    ) -> (Report, usize, usize) {
+        let host = std::sync::Arc::new(FiveFaces::default());
+        let cli: std::sync::Arc<dyn crate::SolidCraftEvaluator> = host.clone();
+        let writer = crate::SolidCraftWriter::new()
+            .import_only(true)
+            .target_version(Some(crate::SolidCraftVersion::default()))
+            .opening_timeout(budget);
+        let mut report = Report::default();
+        writer.check_parts(assembly, Some(found), &mut report, Some(&cli));
+        let notes = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some(FACES_NOT_COMPARED))
+            .count();
+        let opened = host.0.lock().unwrap().len();
+        (report, notes, opened)
+    }
+
+    const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// An assembly as SolidCraft opens it: `solids` closed bodies and `sheets` open ones,
+    /// which hold `open_faces` faces together.
+    fn whole_assembly(solids: u64, sheets: u64, open_faces: Option<u64>) -> Opened {
+        Opened {
+            bodies: solids + sheets,
+            with_volume: solids,
+            faces: open_faces.map(|faces| faces + 6 * solids),
+            open_faces,
+            volume: 1000.0 * solids as f64,
+            ..Opened::default()
+        }
+    }
+
+    #[test]
+    fn a_whole_surface_part_placed_twice_is_not_opened() {
+        let assembly = assembly_of(vec![(cube_as(BodyKind::Sheet), 2)]);
+        let (report, notes, opened) =
+            parts_checked(&assembly, &whole_assembly(0, 2, Some(12)), MINUTE);
+        assert_eq!((notes, opened), (0, 0));
+        assert_eq!(report.missing_geometry_message(), None);
+    }
+
+    #[test]
+    fn merged_faces_of_a_placed_surface_raise_no_doubt() {
+        let mut sheet = cube_as(BodyKind::Sheet);
+        flatten_a_neighbour(&mut sheet);
+        let assembly = assembly_of(vec![(sheet, 2)]);
+        let (report, notes, opened) =
+            parts_checked(&assembly, &whole_assembly(0, 2, Some(10)), MINUTE);
+        assert_eq!((notes, opened), (0, 0));
+        assert_eq!(report.missing_geometry_message(), None);
+    }
+
+    #[test]
+    fn a_surface_part_that_lost_a_face_in_an_assembly_is_named() {
+        let mut block = cube_as(BodyKind::Solid);
+        block.name = "Block".to_owned();
+        let assembly = assembly_of(vec![(cube_as(BodyKind::Sheet), 2), (block, 1)]);
+        let found = whole_assembly(1, 2, Some(10));
+        let (report, notes, opened) = parts_checked(&assembly, &found, MINUTE);
+        // The solid part is not opened for it.
+        assert_eq!((notes, opened), (0, 1));
+        assert_eq!(
+            report.missing_geometry_message().as_deref(),
+            Some("1 of 6 faces is missing from \"Cover\".")
+        );
+    }
+
+    #[test]
+    fn solids_whose_faces_merge_are_left_alone() {
+        let assembly = assembly_of(vec![(cube_as(BodyKind::Solid), 2)]);
+        let merged = Opened {
+            faces: Some(10),
+            ..whole_assembly(2, 0, Some(0))
+        };
+        let uncounted = Opened {
+            faces: None,
+            ..whole_assembly(2, 0, None)
+        };
+        for found in [merged, uncounted] {
+            let (report, notes, opened) = parts_checked(&assembly, &found, MINUTE);
+            assert_eq!((notes, opened), (0, 0));
+            assert_eq!(report.missing_geometry_message(), None);
+        }
+    }
+
+    #[test]
+    fn surface_faces_of_an_assembly_that_cannot_be_compared_are_said_once() {
+        let mut other = cube_as(BodyKind::Sheet);
+        other.name = "Hood".to_owned();
+        let mut assembly = assembly_of(vec![(cube_as(BodyKind::Sheet), 2), (other, 1)]);
+        let (_, notes, opened) = parts_checked(&assembly, &whole_assembly(0, 3, None), MINUTE);
+        assert_eq!((notes, opened), (1, 0));
+        // Short of faces, with no time left to tell which part lacks them.
+        let short = whole_assembly(0, 3, Some(17));
+        let (_, notes, opened) = parts_checked(&assembly, &short, std::time::Duration::ZERO);
+        assert_eq!((notes, opened), (1, 0));
+        // Short of faces, with no edges to tell how many may have merged.
+        assembly = assembly_of(vec![(cube_as(BodyKind::Sheet), 2)]);
+        for part in assembly.parts.iter_mut() {
+            part.ir.geometry.coedges.clear();
+        }
+        let (_, notes, opened) = parts_checked(&assembly, &whole_assembly(0, 2, Some(10)), MINUTE);
+        assert_eq!((notes, opened), (1, 0));
     }
 }
