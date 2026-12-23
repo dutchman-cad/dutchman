@@ -105,7 +105,8 @@ On the cadmpeg route, an assembly bundle places each occurrence whose Part Studi
 is in the file. An occurrence whose Part Studio or document is not in the file is
 left out and listed with its reason; the other occurrences are placed as before.
 Each placed part keeps the STEP export of the Part Studio it comes from, and a part
-of another document keeps that document's embedded export.
+of another document keeps that document's embedded export. A part taken from a Part
+Studio with several parts keeps none, because that export holds the other parts too.
 
 A Part Studio with several parts converts as one design holding every part as a
 body, with one shared history, as in Onshape. Its STEP export lists each part as a
