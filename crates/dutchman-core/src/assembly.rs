@@ -1462,6 +1462,7 @@ fn local_components_in_document(
         &frame_paths,
         &frame_worlds,
         &inserted,
+        &Stated::read(&all.iter().collect::<Vec<_>>()),
     );
     // The design reader already traverses the scoped timeline. Sorting its rows by
     // identity here would undo that order (joint features have no model-view row).
@@ -1687,6 +1688,58 @@ fn with_joint_aliases<'a>(
     (frame_paths, frame_worlds)
 }
 
+/// Why a joint that names a component the design does not place is left out.
+const NOT_PLACED: &str = "it joins a component the design does not place";
+
+/// Where the design has its occurrences, with those that aren't written, such as a linked
+/// design whose file is missing.
+#[derive(Default)]
+struct Stated<'a> {
+    worlds: BTreeMap<&'a str, Placement3x4>,
+    parents: BTreeMap<&'a str, &'a str>,
+}
+
+impl<'a> Stated<'a> {
+    fn read(rows: &[&'a Value]) -> Self {
+        Self {
+            // A placement that doesn't read is refused where the parts are placed.
+            worlds: world_placements(rows).unwrap_or_default(),
+            parents: rows
+                .iter()
+                .filter_map(|row| {
+                    Some((
+                        row.get("id")?.as_str()?,
+                        row.pointer("/parent/occurrence")?.as_str()?,
+                    ))
+                })
+                .collect(),
+        }
+    }
+
+    /// The world placement of the occurrence `key` inside `holder`, when there is one.
+    fn inside(&self, holder: &str, key: &str) -> Option<Placement3x4> {
+        let within = |id: &str| {
+            let mut at = self.parents.get(id);
+            for _ in 0..=MAX_DEPTH {
+                match at {
+                    Some(parent) if *parent == holder => return true,
+                    Some(parent) => at = self.parents.get(parent),
+                    None => return false,
+                }
+            }
+            false
+        };
+        let mut found = self
+            .worlds
+            .iter()
+            .filter(|(id, _)| products::is_use_of(id, key) && within(id));
+        match (found.next(), found.next()) {
+            (Some((_, world)), None) => Some(*world),
+            _ => None,
+        }
+    }
+}
+
 /// The v11 Fusion legacy projection states nested connector frames in the referenced
 /// occurrence, while the assembly builder consumes them in the explicitly named container.
 /// Rebase only when decoded UUID bindings identify that occurrence in this insertion.
@@ -1696,6 +1749,7 @@ fn joint_container_frames(
     paths: &BTreeMap<&str, Located>,
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
+    stated: &Stated<'_>,
 ) -> Vec<Value> {
     let mut normalized = joints.to_vec();
     for joint in &mut normalized {
@@ -1713,15 +1767,11 @@ fn joint_container_frames(
                     .and_then(|path| path.last())
                     .and_then(Value::as_str);
                 let Some(key) = key else { continue };
-                let design_path = paths.contains_key(key);
-                if !design_path
-                    && !aliases
-                        .iter()
-                        .any(|(alias, _)| alias.rsplit('#').next() == Some(key))
-                {
-                    // An occurrence's own id, unlike a native key, says which part is meant. One
-                    // the design does not place must not stand for the component around it.
-                    unplaced |= key.contains('#');
+                let aliased = aliases
+                    .iter()
+                    .any(|(alias, _)| alias.rsplit('#').next() == Some(key));
+                // A native key alone can name an occurrence the file says no more about.
+                if !paths.contains_key(key) && !aliased && !key.contains('#') {
                     continue;
                 }
                 let frame = connector.get("frame").and_then(matrix);
@@ -1730,17 +1780,35 @@ fn joint_container_frames(
                     unresolved = true;
                     continue;
                 };
-                let bound = paths.get(key).is_some_and(|path| path.own == located.own)
+                let bound = paths
+                    .iter()
+                    .any(|(id, path)| path.own == located.own && products::is_use_of(id, key))
                     || aliases.iter().any(|(alias, actual)| {
                         alias.rsplit('#').next() == Some(key)
                             && paths
                                 .get(actual.as_str())
                                 .is_some_and(|path| path.own == located.own)
                     });
-                if !bound {
-                    unresolved = true;
-                    continue;
-                }
+                let leaf = if bound {
+                    leaf
+                } else {
+                    // The occurrence isn't written, but its holder is, and the design says where
+                    // in the holder it is: the joint then holds the holder there.
+                    let holder = operand
+                        .pointer("/container/occurrence")
+                        .and_then(Value::as_str);
+                    match holder.and_then(|holder| stated.inside(holder, key)) {
+                        Some(leaf) => leaf,
+                        None if aliased => {
+                            unresolved = true;
+                            continue;
+                        }
+                        None => {
+                            unplaced = true;
+                            continue;
+                        }
+                    }
+                };
                 let frame = compose(&compose(&inverse(&container), &leaf), &frame);
                 if !frame.iter().flatten().all(|value| value.is_finite()) {
                     unresolved = true;
@@ -1752,7 +1820,7 @@ fn joint_container_frames(
             }
         }
         let reason = if unplaced {
-            "it joins a component the design does not place"
+            NOT_PLACED
         } else if unresolved {
             "a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements"
         } else {
@@ -3614,18 +3682,26 @@ fn side_path(
                     .get_key_value(key)
                     .filter(|(_, located)| within(located))
                     .map(|(id, _)| *id);
-                let nested = exact.or_else(|| match (found.next(), found.next()) {
-                    (Some((nested, _)), None) => Some(*nested),
-                    (None, None) => prefixed,
+                // A component placed again holds its parts under ids made up from their own.
+                let mut uses = paths
+                    .iter()
+                    .filter(|(id, located)| products::is_use_of(id, key) && within(located));
+                let used = match (uses.next(), uses.next()) {
+                    (Some((id, _)), None) => Some(*id),
                     _ => None,
-                });
+                };
+                let nested = exact
+                    .or(used)
+                    .or_else(|| match (found.next(), found.next()) {
+                        (Some((nested, _)), None) => Some(*nested),
+                        (None, None) => prefixed,
+                        _ => None,
+                    });
                 if let Some(nested) = nested {
                     named = nested;
                 }
             }
-            let located = paths
-                .get(named)
-                .ok_or("it joins a component the design does not place")?;
+            let located = paths.get(named).ok_or(NOT_PLACED)?;
             let world = |id: &str| worlds.get(id).copied().unwrap_or(IDENTITY);
             Ok((located.clone(), world(id), world(named)))
         }
@@ -3650,9 +3726,7 @@ fn side_path(
                 })
                 .ok_or("it joins a component of another design")?;
             let holder = inserted.get(named).copied().unwrap_or(named);
-            let located = paths
-                .get(holder)
-                .ok_or("it joins a component the design does not place")?;
+            let located = paths.get(holder).ok_or(NOT_PLACED)?;
             let world = |id: &str| worlds.get(id).copied().unwrap_or(IDENTITY);
             Ok((located.clone(), world(named), world(holder)))
         }
@@ -4991,7 +5065,14 @@ mod tests {
             "frame":at([3.0,0.0,0.0],0.0)
         }]}}})];
         let aliases = vec![("leaf#native-key".to_owned(), "leaf".to_owned())];
-        let converted = joint_container_frames(&rows, &aliases, &paths, &worlds, &BTreeMap::new());
+        let converted = joint_container_frames(
+            &rows,
+            &aliases,
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
         assert_eq!(
             converted[0]["operands"]["value"]["connectors"][0]["frame"],
             json!(at([13.0, 0.0, 0.0], 0.0))
@@ -5000,7 +5081,14 @@ mod tests {
             converted[0]["operands"]["value"]["connectors"][0]["operand"],
             rows[0]["operands"]["value"]["connectors"][0]["operand"]
         );
-        let legacy = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        let legacy = joint_container_frames(
+            &rows,
+            &[],
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
         assert_eq!(legacy, rows);
     }
 
@@ -5032,7 +5120,14 @@ mod tests {
             "operand":{"container":{"kind":"occurrence","occurrence":"assembly#parent","occurrence_path":["assembly#child"]}},
             "frame":at([3.0,0.0,0.0],0.0)
         }]}}})];
-        let converted = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        let converted = joint_container_frames(
+            &rows,
+            &[],
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
         let connector = &converted[0]["operands"]["value"]["connectors"][0];
         let (located, container, leaf) =
             side_path(&connector["operand"], &paths, &worlds, &BTreeMap::new()).unwrap();
@@ -5059,11 +5154,70 @@ mod tests {
             "operand":{"container":{"kind":"occurrence","occurrence":"assembly#parent","occurrence_path":["assembly#child"]}},
             "frame":IDENTITY
         }]}}})];
-        let framed = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        let framed = joint_container_frames(
+            &rows,
+            &[],
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
         assert_eq!(
             super::joint(&framed[0], &paths, &worlds, &BTreeMap::new()).unwrap_err(),
             "it joins a component the design does not place"
         );
+    }
+
+    #[test]
+    fn a_nested_joint_names_the_part_of_its_own_copy_even_when_that_is_not_written() {
+        // The holder is placed twice and holds a part at x = 10, which carries a made-up id in
+        // the second copy. Written, the joint is on that part; if not (its file is missing), on
+        // the second holder, where the part is.
+        let again = "[\"assembly#child\",3]:child";
+        let row = |id: &str, parent: Option<&str>, x: f64| {
+            json!({"id": id, "transform": at([x, 0.0, 0.0], 0.0),
+                "parent": parent.map_or(json!({"kind": "root"}),
+                    |id| json!({"kind": "occurrence", "occurrence": id}))})
+        };
+        let occurrences = [
+            row("assembly#one", None, 100.0),
+            row("assembly#child", Some("assembly#one"), 10.0),
+            row("assembly#two", None, 200.0),
+            row(again, Some("assembly#two"), 10.0),
+        ];
+        let occurrences: Vec<&Value> = occurrences.iter().collect();
+        let stated = Stated::read(&occurrences);
+        let located = |own: &[usize]| Located {
+            path: own.to_vec(),
+            own: own.to_vec(),
+            shared: None,
+        };
+        let connector = |holder: &str, path: Value| {
+            json!({"operand": {"container": {"kind": "occurrence", "occurrence": holder,
+                "occurrence_path": path}}, "frame": at([3.0, 0.0, 0.0], 0.0)})
+        };
+        let rows = vec![
+            json!({"operands": {"kind": "pair", "value": {"connectors": [
+            connector("assembly#two", json!(["assembly#child"]))]}}}),
+        ];
+        for written in [true, false] {
+            let mut paths = BTreeMap::from([
+                ("assembly#one", located(&[0])),
+                ("assembly#two", located(&[1])),
+            ]);
+            if written {
+                paths.insert("assembly#child", located(&[0, 0]));
+                paths.insert(again, located(&[1, 0]));
+            }
+            let worlds = world_placements(&occurrences).unwrap();
+            let none = BTreeMap::new();
+            let framed = joint_container_frames(&rows, &[], &paths, &worlds, &none, &stated);
+            assert!(framed[0].get("frame_projection_error").is_none());
+            let connector = &framed[0]["operands"]["value"]["connectors"][0];
+            assert_eq!(connector["frame"], json!(at([13.0, 0.0, 0.0], 0.0)));
+            let (side, ..) = side_path(&connector["operand"], &paths, &worlds, &none).unwrap();
+            assert_eq!(side.own, if written { vec![1, 0] } else { vec![1] });
+        }
     }
 
     #[test]
