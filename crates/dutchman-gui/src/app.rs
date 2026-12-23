@@ -45,6 +45,9 @@ pub fn sync_helper_program(app: &Path, search: Option<&std::ffi::OsStr>) -> Opti
     candidates.into_iter().find(|path| path.is_file())
 }
 
+/// A product name, the same in every language.
+const FUSION_NAME: &str = "Fusion";
+
 /// Launches through the helper's single-instance entry point.
 fn activate_sync(
     app: &Path,
@@ -1129,6 +1132,16 @@ impl App {
         outcomes: Vec<(dutchman::addins::Program, crate::addins_panel::Outcome)>,
     ) {
         self.updater.addins = crate::addins_panel::Panel::preview(states, running, outcomes);
+        self.updater.combined.locale = crate::i18n::current_locale();
+        self.updater.open_settings_for_test();
+    }
+
+    /// Opens Settings with the Community modules section open on invented modules in a fixed
+    /// state (UI tests and screenshots only). Nothing is read, fetched, or installed.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_modules(&mut self, scene: crate::modules_panel::Scene) {
+        self.updater.modules = crate::modules_panel::Panel::preview(scene);
         self.updater.combined.locale = crate::i18n::current_locale();
         self.updater.open_settings_for_test();
     }
@@ -4902,6 +4915,8 @@ impl App {
                 dutchman::OutputFormat::Solidworks => {
                     crate::i18n::current_text(crate::i18n::Text::SolidWorksMacroNotSupportedYet)
                 }
+                // Not offered in the list below while the writer is off.
+                dutchman::OutputFormat::Fusion => FUSION_NAME,
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(

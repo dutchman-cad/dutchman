@@ -9,7 +9,7 @@ use std::f64::consts::TAU;
 
 use serde_json::{json, Value};
 
-use super::extrude::{body_names, operation};
+use super::extrude::{body_names, first_body, operation};
 use super::profile::profile;
 use super::sketch::{cross, dot, number, p2, unit, v3, Mapped};
 use super::{name, Context};
@@ -27,6 +27,7 @@ const IN_PLANE: f64 = 1e-6;
 
 /// Maps a revolve feature whose operation is `definition`.
 pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let scoped_targets = super::extrude::boolean_targets(feature, definition, ctx)?;
     let construction = definition.get("construction").unwrap_or(&Value::Null);
     if construction.get("kind").and_then(Value::as_str) != Some("resolved") {
         let missing = construction
@@ -149,7 +150,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let operation = if surface {
         "new_body"
     } else {
-        operation(definition.get("op"))?
+        first_body(operation(definition.get("op"))?, ctx)
     };
     let body_names = body_names(feature, ctx, operation);
 
@@ -187,6 +188,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         if let Some(names) = body_names {
             fields.insert("body_names".to_owned(), json!(names));
+        }
+    }
+    if let Some(targets) = scoped_targets {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("targets".into(), json!(targets));
         }
     }
     Ok(out)
@@ -444,7 +450,7 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
                 "to-shape revolves are not supported yet (SolidCraft cannot terminate a revolve at the first face of a target body)"
                     .to_owned(),
             ),
-            Some(kind @ ("through_all" | "through_next" | "to_first" | "to_last")) => Err(format!(
+            Some(kind @ ("through_next" | "to_first" | "to_last")) => Err(format!(
                 "{kind} revolve ends are not supported yet (SolidCraft has no material-search termination option)"
             )),
             Some("unresolved") => Err("its revolve termination is not resolved".to_owned()),
@@ -452,6 +458,19 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
             None => Err("its extent is malformed".to_owned()),
         }
     };
+    // CADIR states a through-all revolve end as a full turn.
+    let through_all = |key: &str| {
+        extent
+            .pointer(&format!("/{key}/kind"))
+            .and_then(Value::as_str)
+            == Some("through_all")
+    };
+    if ["termination", "first", "second"]
+        .into_iter()
+        .any(through_all)
+    {
+        return Ok((TAU, false));
+    }
     match extent.get("kind").and_then(Value::as_str) {
         Some("symmetric") => Ok((angle(extent.get("termination"))?.abs(), true)),
         Some("one_sided") => {
@@ -515,6 +534,25 @@ mod tests {
         assert_eq!(sweep(Some(&symmetric)), Ok((PI / 2.0, true)));
         let full = json!({"kind": "one_sided", "termination": angle(TAU)});
         assert_eq!(sweep(Some(&full)), Ok((TAU, false)));
+    }
+
+    #[test]
+    fn through_all_ends_map_to_a_full_turn() {
+        let through_all = json!({"kind": "through_all"});
+        for extent in [
+            json!({"kind": "one_sided", "termination": through_all}),
+            json!({"kind": "symmetric", "termination": through_all}),
+            json!({"kind": "two_sided", "first": through_all, "second": through_all}),
+            json!({"kind": "two_sided", "first": angle(1.0), "second": through_all}),
+        ] {
+            assert_eq!(sweep(Some(&extent)), Ok((TAU, false)), "{extent}");
+        }
+        for kind in ["through_next", "to_first", "to_last"] {
+            let extent = json!({"kind": "one_sided", "termination": {"kind": kind}});
+            assert!(sweep(Some(&extent))
+                .unwrap_err()
+                .contains("no material-search termination option"));
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::sketch::{number, P2};
 
@@ -1314,7 +1314,7 @@ pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -
     best.map(|(_, point)| point)
 }
 
-fn distance_to_edge(p: P2, a: P2, b: P2) -> f64 {
+pub(super) fn distance_to_edge(p: P2, a: P2, b: P2) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let length = dx * dx + dy * dy;
     if length <= 0.0 {
@@ -1358,7 +1358,7 @@ fn on_boundary(p: P2, polygon: &[P2], tolerance: f64) -> bool {
 }
 
 /// Whether `p` is inside the polygon, by the even-odd rule.
-fn inside(p: P2, polygon: &[P2]) -> bool {
+pub(super) fn inside(p: P2, polygon: &[P2]) -> bool {
     edges(polygon)
         .filter(|(a, b)| {
             (a[1] > p[1]) != (b[1] > p[1])
@@ -1376,6 +1376,10 @@ const MAX_SELECTION_DEPTH: usize = 64;
 const MAX_EDGES: usize = 16_384;
 const MAX_POINTS: usize = 2048;
 const EPS: f64 = 1e-8;
+
+/// How far from both of its ends, as a share of its length, a line must be met to be crossed
+/// there: nearer, the two only touch.
+const BETWEEN_ENDS: f64 = 1e-6;
 
 struct Segment<'a> {
     id: &'a str,
@@ -1483,6 +1487,370 @@ pub(super) fn sampled_loop_ring(
 /// Whether a source loop has intersections beyond adjacent endpoints.
 pub(super) fn crossed_loop(members: &[Value], entities: &[&Value]) -> bool {
     polygon(members, entities).is_some_and(|ring| self_crossing(&ring))
+}
+
+/// How cadmpeg's SolidWorks reader names the curves of an outline it joins itself, point after
+/// point in the order the file stores the points. Curves the file states with their own ends
+/// are named otherwise.
+const JOINED_IN_STORED_ORDER: &str = ":sketch-entity#compact:";
+
+fn joined_in_stored_order(entity: &Value) -> bool {
+    entity
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.contains(JOINED_IN_STORED_ORDER))
+}
+
+/// Whether lines the reader joined in stored order cross between their ends. A file can store
+/// the corners of a rectangle in another order than its outline runs, which turns the rectangle
+/// into a bow tie. Lines that only touch, an end on another line included, are left alone, and
+/// so are crossing lines whose ends the file states: those were drawn that way. Construction
+/// counts too: a side joined to the wrong corner is wrong whatever it is drawn as.
+pub(super) fn corners_out_of_order(entities: &[&Value]) -> bool {
+    let lines: Vec<(P2, P2)> = entities
+        .iter()
+        .filter(|entity| joined_in_stored_order(entity))
+        .filter_map(|entity| {
+            let geometry = entity.get("geometry")?;
+            (geometry.get("kind")?.as_str()? == "line").then_some(())?;
+            Some((
+                super::sketch::p2(geometry.get("start"))?,
+                super::sketch::p2(geometry.get("end"))?,
+            ))
+        })
+        .take(MAX_EDGES)
+        .collect();
+    let between_ends = |t: f64| (BETWEEN_ENDS..=1.0 - BETWEEN_ENDS).contains(&t);
+    lines.iter().enumerate().any(|(index, &(a, b))| {
+        lines.iter().skip(index + 1).any(|&(c, d)| {
+            matches!(intersection(a, b, c, d), Ok(Some((t, s))) if between_ends(t) && between_ends(s))
+        })
+    })
+}
+
+/// The native kinds of SolidWorks relations that hold one line horizontal or vertical.
+const HORIZONTAL: &str = "sldprt:sketch-relation:4";
+const VERTICAL: &str = "sldprt:sketch-relation:5";
+
+/// A direction along a sketch axis, as a typed relation and as the reader's own kind names it.
+#[derive(Clone, Copy)]
+struct Direction {
+    typed: &'static str,
+    native: &'static str,
+}
+
+const ALONG_U: Direction = Direction {
+    typed: "horizontal",
+    native: HORIZONTAL,
+};
+const ALONG_V: Direction = Direction {
+    typed: "vertical",
+    native: VERTICAL,
+};
+
+/// A rectangle joined in stored order: which of its lines get other ends, and which side its
+/// loop then runs backwards.
+struct Restored {
+    sketch: String,
+    name: String,
+    moved: [(String, P2, P2); 2],
+    /// The only relation that may name a diagonal: the direction both diagonals get.
+    diagonals: Direction,
+    backwards: String,
+    /// The loop to state, for a sketch that states none.
+    unstated: Option<Vec<Value>>,
+}
+
+/// Puts the corners of rectangles the reader joined in stored order (see
+/// [`corners_out_of_order`]) back in the order their outline runs, and names those sketches.
+/// Nothing is guessed: the sketch must be one loop of exactly four such lines, two of them sides
+/// of one rectangle along the sketch axes and the other two its diagonals, and the file must
+/// hold exactly two lines horizontal and two vertical.
+///
+/// The two sides keep their names and ends, so whatever refers to them still means the same
+/// line. Which of the other two sides a diagonal's name belongs to is not known, so nothing may
+/// refer to a diagonal. Any other crossed outline is left as it is, and refused later.
+pub(super) fn restore_rectangles(document: &mut Value) -> Vec<String> {
+    let Some(model) = document.get("model") else {
+        return Vec::new();
+    };
+    let restored: Vec<Restored> = rows(model, "sketches")
+        .filter_map(|sketch| restored_rectangle(sketch, model))
+        .filter(|found| {
+            !found.moved.iter().any(|(id, ..)| {
+                ["model", "design", "geometry"]
+                    .iter()
+                    .filter_map(|part| document.get(part))
+                    .any(|part| refers_to(part, id, found.diagonals))
+            })
+        })
+        .collect();
+    let Some(model) = document.get_mut("model") else {
+        return Vec::new();
+    };
+    let mut names = Vec::with_capacity(restored.len());
+    for found in restored {
+        for (id, start, end) in found.moved {
+            if let Some(entity) = row_mut(model, "sketch_entities", &id) {
+                entity.insert(
+                    "geometry".to_owned(),
+                    json!({"kind": "line", "start": {"u": start[0], "v": start[1]},
+                        "end": {"u": end[0], "v": end[1]}}),
+                );
+                // The points it named were the ends of the line as it was joined.
+                entity.remove("endpoint_refs");
+            }
+        }
+        if let Some(sketch) = row_mut(model, "sketches", &found.sketch) {
+            if let Some(ring) = found.unstated {
+                sketch.insert("profiles".to_owned(), json!([ring]));
+            }
+            if let Some(profiles) = sketch.get_mut("profiles") {
+                run_backwards(profiles, &found.backwards);
+            }
+        }
+        names.push(found.name);
+    }
+    names
+}
+
+fn rows<'a>(model: &'a Value, arena: &str) -> impl Iterator<Item = &'a Value> {
+    model
+        .get(arena)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+fn row_mut<'a>(
+    model: &'a mut Value,
+    arena: &str,
+    id: &str,
+) -> Option<&'a mut serde_json::Map<String, Value>> {
+    model
+        .get_mut(arena)?
+        .as_array_mut()?
+        .iter_mut()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
+        .as_object_mut()
+}
+
+/// Reverses the use of `entity` in a profile loop.
+fn run_backwards(profiles: &mut Value, entity: &str) {
+    match profiles {
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| run_backwards(item, entity)),
+        Value::Object(fields) => {
+            if fields.get("entity").and_then(Value::as_str) == Some(entity) {
+                fields.insert("reversed".to_owned(), Value::Bool(true));
+            } else {
+                fields
+                    .values_mut()
+                    .for_each(|item| run_backwards(item, entity));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the constraint `row` states no more about the line `id` than that it runs `along`:
+/// typed or in the reader's own kind, as a model row (`definition`) or a design row (`relation`).
+fn states_direction(row: &Value, id: &str, along: Direction) -> bool {
+    let text = |at: &str| row.pointer(at).and_then(Value::as_str);
+    text("/definition/native_kind") == Some(along.native)
+        || text("/relation/value/kind") == Some(along.native)
+        || text("/definition/kind") == Some(along.typed) && text("/definition/entity") == Some(id)
+        // With a second operand it relates two points, not the line's own direction.
+        || text("/relation/kind") == Some(along.typed)
+            && text("/relation/value/a/value") == Some(id)
+            && row.pointer("/relation/value/b").is_none()
+}
+
+/// Whether anything in `part` names the sketch entity `id`, alone or inside a longer name, other
+/// than the entity's own row, the loops of the sketches, and a relation that only states the
+/// line runs `along`.
+fn refers_to(part: &Value, id: &str, along: Direction) -> bool {
+    let named = |text: &str| {
+        text.match_indices(id).any(|(at, _)| {
+            !text
+                .get(at + id.len()..)
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
+    };
+    fn any_text(value: &Value, named: &impl Fn(&str) -> bool) -> bool {
+        match value {
+            Value::String(text) => named(text),
+            Value::Array(items) => items.iter().any(|item| any_text(item, named)),
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(key, item)| named(key) || any_text(item, named)),
+            _ => false,
+        }
+    }
+    let Some(arenas) = part.as_object() else {
+        return any_text(part, &named);
+    };
+    arenas.iter().any(|(arena, rows)| {
+        let (Some(rows), "sketch_entities" | "sketches" | "sketch_constraints") =
+            (rows.as_array(), arena.as_str())
+        else {
+            return any_text(rows, &named);
+        };
+        rows.iter().any(|row| {
+            let Some(fields) = row.as_object() else {
+                return any_text(row, &named);
+            };
+            if arena == "sketch_entities" && fields.get("id").and_then(Value::as_str) == Some(id) {
+                return false;
+            }
+            if arena == "sketch_constraints" && states_direction(row, id, along) {
+                return false;
+            }
+            fields.iter().any(|(key, item)| {
+                !(arena == "sketches" && matches!(key.as_str(), "profiles" | "loops"))
+                    && any_text(item, &named)
+            })
+        })
+    })
+}
+
+fn restored_rectangle(sketch: &Value, model: &Value) -> Option<Restored> {
+    let id = sketch.get("id")?.as_str()?;
+    let of_sketch = |row: &&Value| row.get("sketch").and_then(Value::as_str) == Some(id);
+    let entities: Vec<&Value> = rows(model, "sketch_entities").filter(of_sketch).collect();
+    let stated = loops(sketch);
+    // A design states no loop for a sketch of lines alone: follow the joined lines end to start.
+    let recovered = if stated.is_empty() {
+        let joined: Vec<&Value> = entities
+            .iter()
+            .copied()
+            .filter(|entity| joined_in_stored_order(entity))
+            .collect();
+        super::infer::line_rings::recover(&joined)
+    } else {
+        None
+    };
+    let rings = match &recovered {
+        Some(found) => loops(found),
+        None => stated,
+    };
+    let [ring] = *rings.as_slice() else {
+        return None;
+    };
+    let members: [&str; 4] = ring
+        .iter()
+        .map(|member| {
+            let forward = member.get("reversed").and_then(Value::as_bool) != Some(true);
+            member
+                .get("entity")
+                .and_then(Value::as_str)
+                .filter(|_| forward)
+        })
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()?;
+    let joined: Vec<&Value> = members
+        .iter()
+        .map(|member| entity_named(&entities, member))
+        .collect::<Option<_>>()?;
+    let solid = |entity: &&&Value| {
+        joined_in_stored_order(entity)
+            && entity.get("construction").and_then(Value::as_bool) != Some(true)
+    };
+    // The loop is all the reader joined in this sketch, and every side of it is solid.
+    if joined.iter().filter(solid).count() != 4
+        || entities
+            .iter()
+            .filter(|entity| joined_in_stored_order(entity))
+            .count()
+            != 4
+        || !corners_out_of_order(&joined)
+    {
+        return None;
+    }
+    // A relation its line satisfies arrives typed; one a diagonal breaks keeps its source kind.
+    let held = |typed: &str, native: &str| {
+        rows(model, "sketch_constraints")
+            .filter(of_sketch)
+            .filter_map(|row| row.get("definition"))
+            .filter(|definition| {
+                let kind = definition.get("kind").and_then(Value::as_str);
+                kind == Some(typed) && definition.get("entity").is_some()
+                    || definition.get("native_kind").and_then(Value::as_str) == Some(native)
+            })
+            .count()
+    };
+    if held(ALONG_U.typed, ALONG_U.native) != 2 || held(ALONG_V.typed, ALONG_V.native) != 2 {
+        return None;
+    }
+    let lines: [(&str, P2, P2); 4] = members
+        .iter()
+        .zip(&joined)
+        .map(|(member, entity)| {
+            Some((
+                *member,
+                super::sketch::p2(entity.pointer("/geometry/start"))?,
+                super::sketch::p2(entity.pointer("/geometry/end"))?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()?;
+    // Sides and diagonals take turns: the loop starts with either.
+    let [a, b, c, d] = lines;
+    let (side, from, other, to) = [(a, b, c, d), (b, c, d, a)]
+        .into_iter()
+        .find(|(side, from, other, to)| sides_of_one_rectangle(*side, *from, *other, *to))?;
+    // The loop ran side, diagonal, side, diagonal. With the second side run backwards, each
+    // diagonal keeps the corner it shares with the first side and ends at the second's other one.
+    Some(Restored {
+        sketch: id.to_owned(),
+        name: sketch
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(id)
+            .to_owned(),
+        moved: [
+            (from.0.to_owned(), side.2, other.2),
+            (to.0.to_owned(), other.1, side.1),
+        ],
+        backwards: other.0.to_owned(),
+        // The diagonals become the sides across the two that stay.
+        diagonals: if (side.1[1] - side.2[1]).abs() <= EPS {
+            ALONG_V
+        } else {
+            ALONG_U
+        },
+        unstated: recovered.is_some().then(|| {
+            members
+                .iter()
+                .map(|member| json!({"entity": member, "reversed": false}))
+                .collect()
+        }),
+    })
+}
+
+/// Whether, in the loop `side`, `from`, `other`, `to`, the first and third lines are opposite
+/// sides of a rectangle along the sketch axes and the other two its diagonals.
+fn sides_of_one_rectangle(
+    side: (&str, P2, P2),
+    from: (&str, P2, P2),
+    other: (&str, P2, P2),
+    to: (&str, P2, P2),
+) -> bool {
+    let same = |p: P2, q: P2| super::sketch::distance(p, q) <= EPS;
+    let level = |p: f64, q: f64| (p - q).abs() <= EPS;
+    let ([u0, v0], [u1, v1]) = (side.1, side.2);
+    // The second side runs the same way as the first, straight across from it.
+    let ([u2, v2], [u3, v3]) = (other.1, other.2);
+    let across = level(u0, u2) && level(u1, u3) && level(v0, v1) && level(v2, v3)
+        || level(v0, v2) && level(v1, v3) && level(u0, u1) && level(u2, u3);
+    across
+        && same(side.2, from.1)
+        && same(from.2, other.1)
+        && same(other.2, to.1)
+        && same(to.2, side.1)
 }
 
 /// Whether two closed rings cross or run along each other: some edge of one meets an edge of
@@ -2242,6 +2610,68 @@ pub(super) fn loop_regions(sketch: &Value, entities: &[&Value]) -> Option<Vec<Ve
     Some(regions)
 }
 
+/// Resolve point picks only in a complete, separated loop arrangement. A point on
+/// or near a sampled boundary cannot prove which side of the curve was selected.
+pub(super) fn point_regions(
+    sketch: &Value,
+    entities: &[&Value],
+    points: &[P2],
+) -> Option<Vec<Vec<usize>>> {
+    if points.is_empty() || points.len() > MAX_LINES {
+        return None;
+    }
+    let members: BTreeSet<&str> = loops(sketch)
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member.get("entity").and_then(Value::as_str))
+        .collect();
+    if entities.iter().any(|entity| {
+        entity.get("construction").and_then(Value::as_bool) != Some(true)
+            && !matches!(
+                entity.pointer("/geometry/kind").and_then(Value::as_str),
+                Some("point" | "reference_line")
+            )
+            && !entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| members.contains(id))
+    }) {
+        return None;
+    }
+    let polygons = clear_loops(sketch, entities)?;
+    let regions = loop_regions(sketch, entities)?;
+    let mut selected: Vec<Vec<usize>> = Vec::new();
+    for &point in points {
+        if !point.iter().all(|v| v.is_finite())
+            || polygons
+                .iter()
+                .any(|ring| on_boundary(point, ring, tolerance(ring) * 10_000.0))
+        {
+            return None;
+        }
+        let matches = regions
+            .iter()
+            .filter(|region| {
+                region
+                    .first()
+                    .and_then(|i| polygons.get(*i))
+                    .is_some_and(|ring| inside(point, ring))
+                    && region
+                        .iter()
+                        .skip(1)
+                        .all(|i| polygons.get(*i).is_some_and(|ring| !inside(point, ring)))
+            })
+            .collect::<Vec<_>>();
+        let [region] = matches.as_slice() else {
+            return None;
+        };
+        if !selected.contains(region) {
+            selected.push((**region).clone());
+        }
+    }
+    Some(selected)
+}
+
 /// The area (mm squared) of the region the source loops `wanted` (indices into the sketch's
 /// profile table) bound under even-odd nesting: material minus the holes inside it. Arcs and
 /// circles are followed as fine polygons. `None` when a loop cannot be followed, crosses itself,
@@ -2401,18 +2831,11 @@ fn nesting_boundary(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, 
     (ring.len() >= 3).then_some((ring, error + 2.0 * EPS, false))
 }
 
-/// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
-/// table) under even-odd nesting: a selected loop inside an odd number of other selected
-/// loops is a hole of the nearest one around it, one inside an even number is material. `None`
-/// when no selected loop lies inside another (nothing to nest), or when the loops touch,
-/// cross or cannot be followed, so no unique nesting tree exists.
-pub(super) fn nesting(
-    sketch: &Value,
-    entities: &[&Value],
-    wanted: &[usize],
-) -> Option<Vec<(usize, Vec<usize>)>> {
+/// For each of the loops `wanted`, the other wanted loops around it. `None` when the loops
+/// touch, cross or cannot be followed, so no unique nesting tree exists.
+fn containment(sketch: &Value, entities: &[&Value], wanted: &[usize]) -> Option<Vec<Vec<usize>>> {
     let loops = loops(sketch);
-    if wanted.len() < 2 || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
+    if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
         return None;
     }
     let boundaries = wanted
@@ -2461,6 +2884,30 @@ pub(super) fn nesting(
                 .collect()
         })
         .collect();
+    Some(around)
+}
+
+/// Whether the sketch has profile loops and none of them lies inside, touches or crosses
+/// another.
+pub(super) fn apart(sketch: &Value, entities: &[&Value]) -> bool {
+    let wanted: Vec<usize> = (0..loops(sketch).len()).collect();
+    containment(sketch, entities, &wanted).is_some_and(|around| around.iter().all(Vec::is_empty))
+}
+
+/// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
+/// table) under even-odd nesting: a selected loop inside an odd number of other selected
+/// loops is a hole of the nearest one around it, one inside an even number is material. `None`
+/// when no selected loop lies inside another (nothing to nest), or when the loops touch,
+/// cross or cannot be followed, so no unique nesting tree exists.
+pub(super) fn nesting(
+    sketch: &Value,
+    entities: &[&Value],
+    wanted: &[usize],
+) -> Option<Vec<(usize, Vec<usize>)>> {
+    if wanted.len() < 2 {
+        return None;
+    }
+    let around = containment(sketch, entities, wanted)?;
     if around.iter().all(Vec::is_empty) {
         return None;
     }
@@ -2491,6 +2938,92 @@ mod tests {
         sampled_trimmed_rings(&[uses], entities, false, &[])?
             .0
             .pop()
+    }
+
+    #[test]
+    fn a_rectangle_of_unequal_sides_gets_its_corners_back_and_keeps_its_two_sides() {
+        let id = |key: usize| format!("sldprt:model:sketch-entity#compact:9:1:{key}");
+        // Joined in stored order: 1 and 3 are diagonals, 2 is the top side and 4 the bottom one.
+        let corners = [[0.0, 0.0], [20.0, 30.0], [0.0, 30.0], [20.0, 0.0]];
+        let entities: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(row, (a, b))| {
+                json!({"id": id(row + 1), "sketch": "s", "construction": false, "geometry": {
+                    "kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+            })
+            .collect();
+        let relations: Vec<Value> = [HORIZONTAL, VERTICAL, VERTICAL, HORIZONTAL]
+            .iter()
+            .map(|kind| json!({"sketch": "s", "definition": {"native_kind": kind}}))
+            .collect();
+        let ring: Vec<Value> = (1..=4)
+            .map(|key| json!({"entity": id(key), "reversed": false}))
+            .collect();
+        // A sketch of lines alone arrives from the design with no loop stated.
+        for profiles in [json!([ring.clone()]), json!([])] {
+            let mut document = json!({"model": {
+                "sketches": [{"id": "s", "name": "Base", "profiles": profiles}],
+                "sketch_entities": entities.clone(), "sketch_constraints": relations.clone()}});
+            assert_eq!(restore_rectangles(&mut document), ["Base"]);
+            let model = &document["model"];
+            let ends = |row: usize| {
+                ["start", "end"].map(|end| {
+                    let at = &model["sketch_entities"][row]["geometry"][end];
+                    [&at["u"], &at["v"]].map(|value| value.as_f64().unwrap())
+                })
+            };
+            assert_eq!(ends(1), [[20.0, 30.0], [0.0, 30.0]]);
+            assert_eq!(ends(3), [[20.0, 0.0], [0.0, 0.0]]);
+            // One loop again: each line, run as the loop runs it, ends where the next one starts.
+            let run: Vec<[[f64; 2]; 2]> = (0..4)
+                .map(|row| {
+                    let [start, end] = ends(row);
+                    let used = &model["sketches"][0]["profiles"][0][row];
+                    if used["reversed"] == json!(true) {
+                        [end, start]
+                    } else {
+                        [start, end]
+                    }
+                })
+                .collect();
+            for (line, next) in run.iter().zip(run.iter().cycle().skip(1)) {
+                assert_eq!(line[1], next[0], "{run:?}");
+                assert!((line[0][0] == line[1][0]) != (line[0][1] == line[1][1]));
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_relation_in_its_new_direction_may_name_a_diagonal() {
+        let diagonal = "sldprt:model:sketch-entity#compact:9:1:1";
+        let model = |row: Value| json!({"sketch_constraints": [row]});
+        let rows = |along: Direction| {
+            [
+                json!({"definition": {"kind": along.typed, "entity": diagonal}}),
+                json!({"definition": {"native_kind": along.native, "operands": [diagonal]}}),
+                json!({"relation": {"kind": along.typed,
+                    "value": {"a": {"kind": "entity", "value": diagonal}}}}),
+                json!({"relation": {"kind": "native",
+                    "value": {"kind": along.native, "operands": [diagonal]}}}),
+            ]
+        };
+        for (fits, against) in [(ALONG_U, ALONG_V), (ALONG_V, ALONG_U)] {
+            for row in rows(fits) {
+                assert!(!refers_to(&model(row.clone()), diagonal, fits), "{row}");
+            }
+            for row in rows(against) {
+                assert!(refers_to(&model(row.clone()), diagonal, fits), "{row}");
+            }
+        }
+        let dimension = json!({"definition": {"kind": "distance", "entities": [diagonal]}});
+        assert!(refers_to(&model(dimension), diagonal, ALONG_V));
+        // A later step that names the edge the line made.
+        let step = json!({"features": [{"local_id": format!("sketch-entity:{diagonal}:role:10")}]});
+        assert!(refers_to(&step, diagonal, ALONG_V));
+        let other = "sldprt:model:sketch-entity#compact:9:1:2";
+        assert!(!refers_to(&step, other, ALONG_V));
     }
 
     #[test]

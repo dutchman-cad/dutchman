@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 #[cfg(test)]
 use crate::Format;
 use crate::{Error, Model, Progress, Report, Severity};
-pub(crate) use archive::failure as bundle_failure;
 use archive::Bundle;
+pub(crate) use archive::{failure as bundle_failure, is_assembly};
 
 type Mapping<T> = Result<T, String>;
 const ROWS: usize = 10_000;
@@ -450,6 +450,21 @@ fn admit_history(
     Ok(())
 }
 
+/// The first option stated by a feature that cadmpeg's history would leave out of its step.
+pub(crate) fn option_dropped_by_codec(
+    ctx: &cadmpeg_core::decode::DecodeContext<'_>,
+    bytes: &[u8],
+) -> Result<Option<&'static str>, Error> {
+    let bundle = Bundle::open(ctx, bytes)?;
+    let dropped = bundle
+        .feature_lists()
+        .filter_map(|response| rows(response, "features").ok())
+        .flatten()
+        .filter(|feature| suppression(feature) != Ok(true))
+        .find_map(features::dropped_by_codec);
+    Ok(dropped)
+}
+
 pub(super) fn read(
     ctx: &cadmpeg_core::decode::DecodeContext<'_>,
     path: &std::path::Path,
@@ -598,6 +613,7 @@ fn read_studio(
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
     };

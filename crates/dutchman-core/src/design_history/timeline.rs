@@ -107,7 +107,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                 // projection and the mapper validate the plane and its sketch consumers.
                 let plane_features = features
                     .iter()
-                    .map(|(id, row)| ((*id).to_owned(), (*row).clone()))
+                    .map(|(id, row)| ((*id).to_owned(), *row))
                     .collect();
                 let plane_binders: BTreeSet<&str> = features
                     .iter()
@@ -248,7 +248,11 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
 
 // Names are structured IR data, never native bytes. An entry naming a producer
 // associates its entity identities with that producer for dependency checks.
-fn collect_named_identities(value: &Value, members: &[String], out: &mut BTreeSet<String>) {
+pub(super) fn collect_named_identities(
+    value: &Value,
+    members: &[String],
+    out: &mut BTreeSet<String>,
+) {
     match value {
         Value::Array(values) => {
             let producers = members.iter().cloned().collect();

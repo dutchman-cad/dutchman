@@ -2153,8 +2153,8 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
     }
 }
 
-/// The public route tries cadmpeg's codec first and takes the established reader for these
-/// studios' incomplete rollback evidence. The assembly must come out the same either way.
+/// The public route sends an assembly to the reader that places its Part Studios. The assembly
+/// must come out the same either way.
 #[test]
 fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instance() {
     let bytes = assembly_bundle(false);
@@ -2299,6 +2299,36 @@ fn incomplete_bundles_name_missing_data_and_keep_present_parts() {
         assert!(
             diagnostics.contains("download the bundle again with CAD Lifeboat"),
             "{diagnostics}"
+        );
+    }
+}
+
+#[test]
+fn a_start_offset_before_an_unread_step_stops_the_extrude_with_its_reason() {
+    for offset in [false, true] {
+        let bytes = changed(&fixture("plate-fillet"), |path, response| {
+            if !path.ends_with("features.json") {
+                return;
+            }
+            let features = response["features"].as_array_mut().unwrap();
+            features[1]["parameters"].as_array_mut().unwrap().extend([
+                json!({"parameterId":"startOffset","value":offset}),
+                json!({"parameterId":"startOffsetBound","value":"BLIND"}),
+                json!({"parameterId":"startOffsetDistance","expression":"2 mm"}),
+                json!({"parameterId":"startOffsetOppositeDirection","value":true}),
+            ]);
+            features[2]["featureType"] = json!("syntheticUnknown");
+        });
+        let (model, report) = read(&bytes).unwrap();
+        assert_eq!(kinds(&model).contains(&"extrude".into()), !offset);
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("startOffset is not supported yet")),
+            offset,
+            "{:?}",
+            report.losses()
         );
     }
 }

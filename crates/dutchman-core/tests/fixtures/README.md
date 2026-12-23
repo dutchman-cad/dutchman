@@ -1,7 +1,8 @@
 # Test fixtures
 
 Every file here is a synthetic test input from cadmpeg (<https://github.com/cadmpeg/cadmpeg>,
-Apache-2.0; its donated FreeCAD corpus is CC0-1.0), or a CC0 CAD Fixture Recipes model.
+Apache-2.0; its donated FreeCAD corpus is CC0-1.0), a CC0 CAD Fixture Recipes model, or a CC0
+model made for these tests, as its row says.
 None is a real design.
 
 The CLI test `oversized_input_reports_size_cap_and_next_step` creates a sparse,
@@ -18,6 +19,14 @@ geometry. It uses no external design or fixture file.
 | `container_metadata_only.f3d` | A Fusion archive with container metadata and no geometry. | Copied unchanged from cadmpeg `main` at `5f01055eb1fd`, same folder. |
 | `design_sketch_constraints.f3d` | A Fusion design whose history is one sketch on XY: an arc, points, dimensions and two parameters. | Copied unchanged from cadmpeg `main` at `5d345a29ccd6`, same folder. |
 | `design_copy_paste.f3d` | A Fusion design placing one component twice (a copy and paste), whose component does not list its bodies. | Copied unchanged from cadmpeg `main` at `5d345a29ccd6`, same folder as the other Fusion files. |
+| `fusion_split_body_plane.f3d` | A Fusion design of a 40 x 30 x 10 mm box split into two bodies (4500 and 7500 mm³) by a construction plane 15 mm from YZ, with "Extend Splitting Tool" on. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitbody_plane_on.f3d`, and dedicated CC0-1.0 (SHA-256 `9d6da1a8…958de025`). |
+| `fusion_split_face_plane.f3d` | The same box with its top face split by the same plane: one body of 12000 mm³ and seven faces. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitface_plane_on.f3d`, and dedicated CC0-1.0 (SHA-256 `483f3379…5e454825`). |
+| `fusion_split_body_origin.f3d` | A Fusion design of two boxes, one of them split by the YZ origin plane: three bodies of 8000 mm³. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitbody_origin.f3d`, and dedicated CC0-1.0 (SHA-256 `5e2672f4…5d9190e4`). |
+| `fusion_split_extended_reaches.f3d` | A Fusion design of a 40 x 30 x 10 mm box split at 15 mm from YZ by the flat face of a second box that reaches past it, with "Extend Splitting Tool" on: pieces of 4500 and 7500 mm³ beside the tool box. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `a523a9f6…ed414d09`). |
+| `fusion_split_extended_short.f3d` | The same with a tool face that covers only 20 of the box's 30 mm, with "Extend Splitting Tool" on: the same two pieces. Fusion refuses this split with the setting off. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `6d0c63e2…401896bc`). |
+| `fusion_split_extended_two_posts.f3d` | A Fusion design of a plate with two posts, split by a flat face that covers one post only, with "Extend Splitting Tool" on: both posts are cut off, pieces of 1000, 1000, and 14000 mm³ beside the tool box. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `8c0947c9…2520ba91`). |
+| `fusion_sketch_3d_fixed.f3d` | A Fusion design of a 3D sketch of two lines, 30 mm up Z and then 20 mm along X, the first one fixed, and a 2 mm circle swept along them. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `b7f5d728…fdecb5c6`). |
+| `fusion_sketch_on_cylinder.f3d` | A Fusion design of a 40 mm cylinder 30 mm long with a line projected along Y onto its wall as two arcs, a pipe along one of them, and a 5 mm box. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `4507eb35…4e6842d2`). |
 | `extrude_two_sided_signs.f3d` | A Fusion design (CC0-1.0, by tommrazek) of seven two-sided extrudes, each with a stored state. | Copied unchanged from cadmpeg's corpus, `corpus/f3d/` at `main` `8763b86798` (SHA-256 `0678d40f…d49f25`). |
 | `joint_revolute_limits.f3d` | A Fusion design (CC0-1.0, by tommrazek) of two components with one extruded body each, joined by a revolute joint. | As above (SHA-256 `b8b10e17…7eb7a`). |
 | `synthetic_cube.ipt` | An Inventor part envelope holding one solid 10 mm cube (one body, six faces) as its ASM kernel stream. | Generated (see below). |
@@ -26,6 +35,7 @@ geometry. It uses no external design or fixture file.
 | `container_metadata.sldprt` | An authored SolidWorks native envelope with a synthetic metadata token and no geometry. | Generated with cadmpeg's test helpers at the same commit (see below). |
 | `core_design_product.FCStd` | A FreeCAD document: exact geometry (five bodies, 22 faces), persistent names, sketch constraints, design properties, a product link and a spreadsheet. | Copied unchanged from cadmpeg's corpus, `corpus/freecad_fcstd/fixtures/` at `main` `377eb82352dd`: authored in FreeCAD 1.1.1 by the cadmpeg project and dedicated CC0-1.0 (`corpus/manifest.toml`, SHA-256 `69c6aa00…989ba`). |
 | `design_history.FCStd` | A FreeCAD PartDesign Body with constrained sketches, an additive Pad, a subtractive Pocket and an edge Fillet. | As above (SHA-256 `c71da85e…ea0d7`). |
+| `spreadsheet_dimension.FCStd` | A FreeCAD 0.21.2 PartDesign Body with a sketch and a Pad, whose sketch width reads a cell of a spreadsheet that comes last in the document. | Copied unchanged from cadmpeg's corpus, `corpus/freecad_fcstd/fixtures/named_constraint_0.21.2_N11a.FCStd`, dedicated CC0-1.0 (`corpus/manifest.toml`, SHA-256 `73cd885c…7de61`). |
 | `product_assembly.FCStd` | A FreeCAD Assembly with groups, nested, array and external occurrences, grounding, and a limited revolute joint. | As above (SHA-256 `b8e0e92c…d8340`). |
 | `freecad_preexisting_error.FCStd` | A FreeCAD 1.1.4 PartDesign Body with a sketch, a Pad and a Fillet whose 500 mm radius fails to recompute: FreeCAD saved that Fillet (labelled "Edge rounding") as `Invalid="1"` with an `Error` message. | Authored for this project in FreeCAD 1.1.4 with a short script (a rectangle sketch, a 5 mm Pad, a 500 mm Fillet on two edges) and dedicated CC0-1.0 (SHA-256 `639895849738afbaf930972323b3c73151b6a9f265c1ecb4e29f9616d134a1b4`). |
 | `inventor_parameter_expressions.ipt` | An Inventor 2016 part: a 40 x 25 x 30 mm block with two through holes (6 and 12 mm; 25758.85 mm³, one body, eight faces), whose user parameters (`Width` = 40 mm, `Height` = Width / 2, `Hole` = 6 mm) and model parameters `d0` to `d6` carry expressions that read each other. | Purpose-made in Inventor Professional 2016 for CC0 CAD fixtures, with the author fields neutral and the file cleaned of builder names, and dedicated CC0-1.0 (SHA-256 `15c8e413…c53fe`). |
@@ -748,6 +758,11 @@ Document.xml strings authored for issue #919. They cover sketch references,
 spreadsheet aliases, expressions, and Assembly3/Assembly4 markers. No external
 CAD file supplies their contents.
 
+`tests/onshape_design.rs` builds assembly bundles in memory by duplicating the
+synthetic Part Studio members above and adding invented instances, references and
+occurrence transforms. These regressions originate in #1711; no captured CAD
+design or network response is used.
+
 The truncated-script tests in `src/openscad.rs` build synthetic OpenSCAD text inline:
 an unclosed module body, an unterminated string, and a call ending after an argument's
 equals sign. No external designs or files are used.
@@ -756,3 +771,13 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+The unread split option tests in `dutchman-solidcraft/tests/all/history.rs` build 10 mm boxes
+from `cadmpeg_ir::examples::unit_cube()`, halved in height by body transforms, with synthetic
+design operations and recorded states. No external CAD files are used or stored.
+
+Imported-base face-extrude checkpoint tests construct a generic cube and timeline in
+`crates/dutchman-solidcraft/tests/all/history.rs`, with a later extrude and an optional
+design evaluation after the earlier face extrude. Recorded evaluator responses are
+synthetic. Core after-state tests build empty topology records in code; no native
+files or private design data are used.

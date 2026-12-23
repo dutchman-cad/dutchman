@@ -1,0 +1,184 @@
+' Dutchman SolidWorks rebuild macro. Run it from Tools > Macro > Run.
+' It opens a new part and rebuilds 3 features from the converted design's history.
+Option Explicit
+
+Dim swApp As Object
+Dim Part As Object
+Dim Made(0 To 2) As Object
+Dim LastName As String
+
+Private Sub Fail(ByVal What As String)
+    MsgBox "Dutchman's rebuild stopped: " & What & ". The features before it are kept.", vbExclamation
+    End
+End Sub
+
+Private Sub StartPart()
+    Set swApp = Application.SldWorks
+    Set Part = swApp.NewPart
+    If Part Is Nothing Then Fail "SolidWorks did not open a new part; set a default part template in the system options"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.DisplayWhenAdded = False
+End Sub
+
+Private Sub FinishPart()
+    Part.SketchManager.AddToDB = False
+    Part.SketchManager.DisplayWhenAdded = True
+    Part.ClearSelection2 True
+    Part.ViewZoomtofit2
+End Sub
+
+' The part template's first reference plane, which is its Front plane (normal +Z).
+Private Function FrontPlane() As Object
+    Dim Feat As Object
+    Set Feat = Part.FirstFeature
+    Do While Not Feat Is Nothing
+        If Feat.GetTypeName2 = "RefPlane" Then
+            Set FrontPlane = Feat
+            Exit Function
+        End If
+        Set Feat = Feat.GetNextFeature
+    Loop
+    Fail "the new part has no reference plane to sketch on"
+End Function
+
+Private Sub OpenSketch()
+    Part.ClearSelection2 True
+    If Not FrontPlane().Select2(False, 0) Then Fail "the Front plane could not be selected"
+    Part.SketchManager.InsertSketch True
+End Sub
+
+Private Function CloseSketch(ByVal Title As String) As Object
+    Part.SketchManager.InsertSketch True
+    Dim Feat As Object
+    Set Feat = Part.FeatureByPositionReverse(0)
+    If Feat Is Nothing Then Fail "sketch " & Title & " was not created"
+    Feat.Name = Title
+    Set CloseSketch = Feat
+End Function
+
+Private Sub Placed(ByVal Seg As Object, ByVal Construction As Boolean)
+    If Seg Is Nothing Then Fail "a sketch curve could not be drawn"
+    If Construction Then Seg.ConstructionGeometry = True
+End Sub
+
+Private Sub AddLine(ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateLine(X1, Y1, 0, X2, Y2, 0), Construction
+End Sub
+
+Private Sub AddCircle(ByVal XC As Double, ByVal YC As Double, ByVal R As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateCircleByRadius(XC, YC, 0, R), Construction
+End Sub
+
+' A counterclockwise arc from the first point to the second around the center.
+Private Sub AddArc(ByVal XC As Double, ByVal YC As Double, ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateArc(XC, YC, 0, X1, Y1, 0, X2, Y2, 0, 1), Construction
+End Sub
+
+' A blind extrusion of every closed region of the sketch.
+Private Function Extrude(ByVal Sketch As Object, ByVal Title As String, ByVal Depth As Double, ByVal Reverse As Boolean, ByVal Merge As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureExtrusion2(True, False, Reverse, 0, 0, Depth, 0, False, False, False, False, 0, 0, False, False, False, False, Merge, True, True, 0, 0, False)
+    If Feat Is Nothing Then Fail "extrusion " & Title & " could not be created"
+    Feat.Name = Title
+    Set Extrude = Feat
+End Function
+
+' The feature just made, under the design's name.
+Private Function NewFeature(ByVal Title As String) As Object
+    Dim Feat As Object
+    Set Feat = Part.FeatureByPositionReverse(0)
+    If Feat Is Nothing Then Fail Title & " could not be created"
+    If Feat.Name = LastName Then Fail Title & " could not be created"
+    Feat.Name = Title
+    LastName = Title
+    Set NewFeature = Feat
+    Part.ClearSelection2 True
+End Function
+
+Private Sub PickSeed(ByVal Feat As Object, ByVal Mark As Long)
+    If Not Feat.Select2(True, Mark) Then Fail "a step to repeat could not be selected"
+End Sub
+
+Private Function Near(ByVal Entity As Object, ByVal X As Double, ByVal Y As Double, ByVal Z As Double) As Boolean
+    Dim Found As Variant
+    Found = Entity.GetClosestPointOn(X, Y, Z)
+    Near = Abs(Found(0) - X) + Abs(Found(1) - Y) + Abs(Found(2) - Z) < 0.0000003
+End Function
+
+Private Sub PickAt(ByVal Faces As Boolean, ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal Mark As Long)
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, False)
+    Dim Found As Object
+    Dim Count As Long
+    Dim I As Long
+    Dim J As Long
+    For I = 0 To UBound(Bodies)
+        Dim Entities As Variant
+        If Faces Then
+            Entities = Bodies(I).GetFaces()
+        Else
+            Entities = Bodies(I).GetEdges()
+        End If
+        For J = 0 To UBound(Entities)
+            If Near(Entities(J), X, Y, Z) Then
+                Set Found = Entities(J)
+                Count = Count + 1
+            End If
+        Next J
+    Next I
+    If Count <> 1 Then Fail "no single edge or face is where the design picks one"
+    Dim Data As Object
+    Set Data = Part.SelectionManager.CreateSelectData
+    Data.Mark = Mark
+    If Not Found.Select4(True, Data) Then Fail "an edge or face could not be selected"
+End Sub
+
+Private Sub PickEdge(ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal Mark As Long)
+    PickAt False, X, Y, Z, Mark
+End Sub
+
+Private Sub PickFace(ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal Mark As Long)
+    PickAt True, X, Y, Z, Mark
+End Sub
+
+' Opens the selected faces (mark 1), through IModelDoc2::InsertFeatureShell.
+Private Sub MakeShell(ByVal Title As String, ByVal Thickness As Double, ByVal Outward As Boolean)
+    Part.InsertFeatureShell Thickness, Outward
+    If Part.FeatureByPositionReverse(0).GetTypeName2 <> "Shell" Then Fail "shell " & Title & " could not be created"
+End Sub
+
+Sub main()
+    StartPart
+    Feature1
+    Feature2
+    Feature3
+    FinishPart
+End Sub
+
+Private Sub Feature1()
+    Dim Title As String
+    OpenSketch
+    AddLine 0, 0, 0.02, 0, False
+    AddLine 0.02, 0, 0.02, 0.01, False
+    AddLine 0.02, 0.01, 0, 0.01, False
+    AddLine 0, 0.01, 0, 0, False
+    Title = "Block sketch"
+    Set Made(0) = CloseSketch(Title)
+End Sub
+
+Private Sub Feature2()
+    Dim Title As String
+    Title = "Block"
+    Set Made(1) = Extrude(Made(0), Title, 0.005, False, False)
+End Sub
+
+Private Sub Feature3()
+    Dim Title As String
+    Part.ClearSelection2 True
+    PickFace 0.01, 0.005, 0.005, 1
+    Title = "Hollow"
+    MakeShell Title, 0.001, False
+    Set Made(2) = NewFeature(Title)
+End Sub

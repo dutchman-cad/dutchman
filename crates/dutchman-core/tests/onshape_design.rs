@@ -97,6 +97,28 @@ fn without_history(bytes: &[u8], drop: impl Fn(&str) -> bool) -> Vec<u8> {
 }
 
 /// The operation kinds of the design layer's features, in order.
+/// `geometry` as JSON with each identity's occurrence prefix (`<scope>@`) removed, so a
+/// part read inside an assembly compares with the same part read alone.
+fn unscoped_geometry(model: &Model) -> Value {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                if let Some((namespace, rest)) = text.split_once(':') {
+                    if let Some((_, local)) = rest.split_once('@') {
+                        *text = format!("{namespace}:{local}");
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            Value::Object(map) => map.values_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(&model.ir.geometry).unwrap();
+    strip(&mut value);
+    value
+}
+
 fn design_kinds(model: &Model) -> Vec<String> {
     serde_json::to_value(&model.ir.design.features)
         .unwrap()
@@ -108,6 +130,21 @@ fn design_kinds(model: &Model) -> Vec<String> {
                 .pointer("/definition/operation/kind")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// The history rows of a part the in-tree reader made, in timeline order.
+fn history_kinds(model: &Model) -> Vec<String> {
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut rows = wire["model"]["features"].as_array().unwrap().clone();
+    rows.sort_by_key(|row| row["ordinal"].as_u64());
+    rows.iter()
+        .map(|row| {
+            row["definition"]["value"]["kind"]
+                .as_str()
+                .unwrap()
+                .to_owned()
         })
         .collect()
 }
@@ -170,7 +207,7 @@ fn a_refused_feature_stays_a_native_row_in_the_design_layer() {
 }
 
 #[test]
-fn incomplete_history_keeps_typed_source_and_the_established_conversion_view() {
+fn incomplete_history_keeps_the_codec_conversion_view() {
     let bytes = fixture("unsupported");
     let mut codec_report = Report::default();
     let codec = dutchman_core::read_onshape_codec(
@@ -182,7 +219,7 @@ fn incomplete_history_keeps_typed_source_and_the_established_conversion_view() {
     let (model, _) = read(&bytes);
     let model = model.unwrap();
     assert_eq!(model.ir.design, codec.ir.design);
-    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(read_by_codec(&model));
     assert!(cadmpeg_ir::validate_neutral(&model.ir).unwrap().is_ok());
 }
 
@@ -206,8 +243,207 @@ fn a_malformed_bundle_is_not_a_refusal() {
     assert!(in_tree_note(&report).is_none());
 }
 
+fn changed(bytes: &[u8], mut edit: impl FnMut(&str, &mut Value)) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        if member.name().unwrap().ends_with(".json") {
+            let mut value = serde_json::from_slice(&data).unwrap();
+            edit(&member.name().unwrap(), &mut value);
+            data = serde_json::to_vec(&value).unwrap();
+        }
+        zip.start_file(
+            member.name().unwrap().as_ref(),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(&data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// Build an assembly entirely from the public synthetic Part Studio fixture.
+/// Each studio deliberately uses the same STEP bytes and history IDs: file scopes,
+/// rather than global body names, must distinguish them.
+fn assembly_bundle(missing: bool) -> Vec<u8> {
+    let source = fixture("plate-fillet");
+    let mut archive = zip::ZipArchive::new(Cursor::new(&source)).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut put = |name: &str, data: &[u8]| {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    };
+    let (single, _) = read(&source);
+    let single = single.unwrap();
+    let body_name = single.ir.geometry.bodies[0].name.clone().unwrap();
+    let mut manifest = Value::Null;
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes).unwrap();
+        if name == "manifest.json" {
+            manifest = serde_json::from_slice(&bytes).unwrap();
+        } else if let Some(tail) = name.strip_prefix("partstudios/studio/") {
+            for eid in ["first", "second"] {
+                put(&format!("partstudios/{eid}/{tail}"), &bytes);
+            }
+        }
+    }
+    manifest["root_element"] = json!("assembly");
+    manifest["elements"] = json!([
+        {"id":"first", "type":"PARTSTUDIO"},
+        {"id":"second", "type":"PARTSTUDIO"},
+        {"id":"assembly", "type":"ASSEMBLY"}
+    ]);
+    put("manifest.json", &serde_json::to_vec(&manifest).unwrap());
+    let instance = |id: &str, eid: &str| json!({"id":id, "type":"Part", "elementId":eid, "partId":"part", "name":id});
+    let mut instances = vec![
+        instance("one", "first"),
+        instance("two", "first"),
+        instance("three", "second"),
+    ];
+    let mut occurrences = vec![
+        json!({"path":["one"],"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}),
+        json!({"path":["two"],"transform":[0,-1,0,0.04,1,0,0,0.02,0,0,1,0.003,0,0,0,1]}),
+        json!({"path":["three"],"transform":[1,0,0,-0.01,0,1,0,0,0,0,1,0,0,0,0,1]}),
+    ];
+    if missing {
+        instances.push(instance("absent", "not-captured"));
+        occurrences.push(json!({"path":["absent"],"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}));
+    }
+    let definition = json!({
+        "rootAssembly":{"elementId":"assembly", "instances":instances, "occurrences":occurrences},
+        "subAssemblies":[],
+        "parts":[{"elementId":"first","partId":"part","name":body_name},
+            {"elementId":"second","partId":"part","name":body_name}]
+    });
+    put(
+        "assemblies/assembly/definition.json",
+        &serde_json::to_vec(&definition).unwrap(),
+    );
+    zip.finish().unwrap().into_inner()
+}
+
 #[test]
-fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
+fn assembly_instances_keep_studio_history_and_saved_transforms() {
+    // An assembly's parts are read by the in-tree reader, so compare with a studio it read.
+    let single = dutchman_core::read_onshape_in_tree(
+        std::path::Path::new("test.onshape-bundle"),
+        &fixture("plate-fillet"),
+        &mut Report::default(),
+    )
+    .unwrap();
+    let (model, report) = read(&assembly_bundle(false));
+    let model = model.unwrap();
+    assert!(in_tree_note(&report).is_some(), "{:?}", report.losses());
+    let assembly = model.assembly.as_ref().unwrap();
+    assert_eq!(assembly.parts.len(), 2, "{:?}", report.losses());
+    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
+    assert_eq!(assembly.placements[0].part, assembly.placements[1].part);
+    assert_ne!(assembly.placements[0].part, assembly.placements[2].part);
+    assert_eq!(
+        assembly.placements[1].transform,
+        [[0., -1., 0., 40.], [1., 0., 0., 20.], [0., 0., 1., 3.]]
+    );
+    assert_eq!(assembly.placements[2].transform[0][3], -10.);
+    assert!(assembly.joints.is_empty());
+    for part in &assembly.parts {
+        assert_eq!(unscoped_geometry(part), unscoped_geometry(&single));
+        assert_eq!(history_kinds(part), ["sketch", "extrude", "fillet"]);
+        assert_eq!(history_kinds(part), history_kinds(&single));
+        assert_eq!(part.source_step, single.source_step);
+    }
+}
+
+#[test]
+fn assembly_missing_studio_keeps_the_other_instances_and_reports_loss() {
+    let (model, report) = read(&assembly_bundle(true));
+    let model = model.unwrap();
+    assert!(in_tree_note(&report).is_some(), "{:?}", report.losses());
+    let assembly = model.assembly.as_ref().unwrap();
+    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
+    assert_eq!(assembly.left_out.len(), 1);
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("onshape/assembly.reference-unresolved")),
+        "{:?}",
+        report.losses()
+    );
+}
+
+#[test]
+fn assembly_unavailable_external_document_keeps_captured_instances() {
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path == "assemblies/assembly/definition.json" {
+            value["rootAssembly"]["instances"][0]["documentId"] = json!("not-captured-document");
+        }
+    });
+    let (model, report) = read(&bytes);
+    let model = model.unwrap();
+    assert!(in_tree_note(&report).is_some(), "{:?}", report.losses());
+    let assembly = model.assembly.as_ref().unwrap();
+    assert_eq!(assembly.placements.len(), 2, "{:?}", report.losses());
+    assert_eq!(assembly.left_out.len(), 1);
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("onshape/assembly.reference-unresolved")));
+}
+
+#[test]
+fn assembly_subassembly_placements_keep_saved_world_positions() {
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path != "assemblies/assembly/definition.json" {
+            return;
+        }
+        let instances = value["rootAssembly"]["instances"]
+            .as_array()
+            .unwrap()
+            .clone();
+        value["subAssemblies"] =
+            json!([{"elementId":"inner", "instances":[instances[0], instances[1]]}]);
+        value["rootAssembly"]["instances"] = json!([
+            {"id":"sub", "type":"Assembly", "elementId":"inner"}, instances[2]
+        ]);
+        let occurrences = value["rootAssembly"]["occurrences"].as_array_mut().unwrap();
+        occurrences[0]["path"] = json!(["sub", "one"]);
+        occurrences[1]["path"] = json!(["sub", "two"]);
+        occurrences.push(json!({"path":["sub"], "transform":[0,-1,0,0.1,1,0,0,0,0,0,1,0,0,0,0,1]}));
+    });
+    let (model, report) = read(&bytes);
+    let model = model.unwrap();
+    assert!(in_tree_note(&report).is_some(), "{:?}", report.losses());
+    let assembly = model.assembly.as_ref().unwrap();
+    // The in-tree reader flattens the subassembly into the world poses of its parts.
+    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
+    assert!(assembly.parts.iter().all(|part| part.assembly.is_none()));
+    assert_eq!(
+        assembly.placements[0].transform,
+        dutchman_core::placement::IDENTITY
+    );
+    let rotated = assembly.placements[1].transform;
+    assert_eq!(
+        [rotated[0][0], rotated[0][1], rotated[1][0], rotated[1][1]],
+        [0., -1., 1., 0.]
+    );
+    for (actual, expected) in [rotated[0][3], rotated[1][3], rotated[2][3]]
+        .into_iter()
+        .zip([40., 20., 3.])
+    {
+        assert!((actual - expected).abs() < 1e-9, "{rotated:?}");
+    }
+    assert_eq!(assembly.placements[2].transform[0][3], -10.);
+}
+
+#[test]
+fn onshape_partial_boundary_keeps_codec_history_and_reasons_once() {
     let bytes = fixture("plate-fillet");
     let path = std::path::Path::new("synthetic.onshape-bundle");
     let mut codec_report = Report::default();
@@ -220,12 +456,15 @@ fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
         .iter()
         .any(|loss| { loss.code.as_deref() == Some("onshape/history.rollback-unread") }));
     let (result, report) = read(&bytes);
-    result.unwrap();
-    for loss in codec_report
-        .losses()
-        .iter()
-        .filter(|loss| loss.code.as_deref() == Some("onshape/history.rollback-unread"))
-    {
+    let model = result.unwrap();
+    assert!(!model.ir.design.features.is_empty());
+    assert!(read_by_codec(&model));
+    assert!(in_tree_note(&report).is_none());
+    for loss in codec_report.losses().iter().filter(|loss| {
+        loss.code.as_deref().is_some_and(|code| {
+            code.starts_with("onshape/history.") && code != "onshape/history.not-supported"
+        })
+    }) {
         assert_eq!(
             report
                 .losses()
@@ -241,8 +480,12 @@ fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
 
 /// The features a conversion maps, by name: the model rows of the JSON view.
 fn mapped_features(model: &Model) -> Vec<String> {
-    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let mut rows = wire["model"]["features"].as_array().unwrap().clone();
+    let mut report = Report::default();
+    let Some((projection, _)) = dutchman_core::design_history::project(&model.ir, &mut report)
+    else {
+        return Vec::new();
+    };
+    let mut rows = projection["features"].as_array().unwrap().clone();
     rows.sort_by_key(|row| row["ordinal"].as_u64());
     rows.iter()
         .map(|row| row["name"].as_str().unwrap().to_owned())
@@ -250,11 +493,11 @@ fn mapped_features(model: &Model) -> Vec<String> {
 }
 
 #[test]
-fn a_cut_history_stops_there_when_dutchmans_own_onshape_reader_made_it() {
+fn a_cut_history_stops_there_on_the_codec_route() {
     use dutchman_core::parts;
     let (result, _) = read(&fixture("plate-fillet"));
     let model = result.unwrap();
-    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(read_by_codec(&model));
     let whole = mapped_features(&model);
     assert_eq!(whole.len(), 3, "{whole:?}");
     assert_eq!(parts::history_length(&model), whole.len());
@@ -271,4 +514,60 @@ fn a_cut_history_stops_there_when_dutchmans_own_onshape_reader_made_it() {
             refused: None,
         }
     );
+}
+
+/// The plate alone: no step picks edges or faces, so the bundle needs no rollback states and the
+/// codec reads its whole history.
+fn plate(domain: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(fixture("plate-fillet"))).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().to_string();
+        if name.ends_with("/bodydetails/2.json") {
+            continue;
+        }
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        if name.ends_with("/bodydetails/index.json") {
+            data = b"[]".to_vec();
+        }
+        if name.ends_with("/features.json") {
+            let mut value: Value = serde_json::from_slice(&data).unwrap();
+            let features = value["features"].as_array_mut().unwrap();
+            features.truncate(2);
+            features[1]["parameters"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"parameterId": "domain", "value": domain}));
+            data = serde_json::to_vec(&value).unwrap();
+        }
+        zip.start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn an_option_the_codec_leaves_out_sends_its_history_to_the_in_tree_reader() {
+    let (model, report) = read(&plate("MODEL"));
+    let model = model.unwrap();
+    assert!(read_by_codec(&model), "{:?}", report.losses());
+    let (model, report) = read(&plate("FLAT"));
+    let model = model.unwrap();
+    assert!(!read_by_codec(&model), "{:?}", report.losses());
+    for reason in [
+        "leaves out the option domain",
+        "domain FLAT is not supported yet",
+    ] {
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(reason)),
+            "{reason}: {:?}",
+            report.losses()
+        );
+    }
 }

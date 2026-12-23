@@ -5,11 +5,22 @@ use super::parameters::Binder;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+/// The extrude that made the body a shell meets.
+pub(super) struct Producer<'p> {
+    pub(super) id: &'p str,
+    /// What the fillets and chamfers after it can have trimmed from each of its faces (mm),
+    /// and whether that holds only where its faces meet at right angles. `None` when one of
+    /// their sizes is not read.
+    pub(super) trim: Option<(f64, bool)>,
+}
+
 pub(super) fn project(
     family: &str,
     op: &Value,
     feature: &str,
     topologies: &[Value],
+    unevaluated: bool,
+    sole_extrude: Option<&Producer<'_>>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
     let faces = match family {
@@ -28,22 +39,77 @@ pub(super) fn project(
     }
     let mut states = topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
-    let state = states.next().ok_or_else(|| match family {
+        .filter(|state| super::implicit_input_of(state, feature));
+    // A design that stores no state may still state each face's plane, for the writer to find
+    // the face by. A draft also needs its neutral face's outward side, which only a state gives.
+    let carried = |selection: Option<&Value>| super::carrier::faces(selection?);
+    // A face the extrude before it made can also be found by its surface, curved or plane.
+    let by_producer = || {
+        sole_extrude
+            .zip(op.get("removed"))
+            .is_some_and(|(producer, removed)| produced_faces(removed, producer).is_ok())
+    };
+    let by_plane = unevaluated
+        && match family {
+            // The plane of a face on the rebuilt body decides first. Where the planes cannot
+            // say which face is meant, the extrude that made it still can.
+            "shell" => {
+                carried(op.get("removed")).is_some_and(|faces| faces.is_ok() || !by_producer())
+            }
+            "offset" => carried(op.pointer("/sets/0/faces")).is_some(),
+            _ => false,
+        };
+    let state = states.next();
+    // A shell without a stored input state can still name its faces by their producer.
+    let producer = sole_extrude.filter(|_| family == "shell" && state.is_none() && !by_plane);
+    let missing_state = || match family {
         "draft" => "a draft requires faces from its own input topology".to_owned(),
         "shell" => "shell requires faces from its own input topology".to_owned(),
         _ => "its dress-up input state is missing".to_owned(),
-    })?;
+    };
+    let unread = state.is_none() && !by_plane && producer.is_none();
+    // An offset keeps its type, with the selection the source states.
+    if unread && family != "offset" {
+        return Err(missing_state());
+    }
     if states.next().is_some() {
         return Err("its historical input topology is ambiguous".into());
     }
     let select = |selection: Option<&Value>| {
-        selection_ids(
-            selection.ok_or("its input faces are not given")?,
-            "face",
-            state,
-            feature,
-        )
+        if let Some(faces) = by_plane.then(|| carried(selection)).flatten() {
+            return faces;
+        }
+        if family == "shell"
+            && producer.is_none()
+            && selection.is_some_and(|s| {
+                s.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+                    && s.pointer("/picks/value")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                    && s.get("at").is_some_and(|at| {
+                        at_input(at, state_input_after(state.unwrap_or(&Value::Null)))
+                    })
+            })
+        {
+            refuse_stated(
+                selection.ok_or("its input faces are not given")?,
+                &["at", "picks"],
+                &[],
+            )?;
+            return Ok(
+                json!({"kind":"historical","value":{"state":format!("{feature}:design-input"),"faces":[],"native":"design input faces"}}),
+            );
+        }
+        let selection = selection.ok_or("its input faces are not given")?;
+        if unread {
+            return Ok(json!({"kind":"unresolved","value":{
+                "operand":"faces", "reason":missing_state(), "source":selection
+            }}));
+        }
+        match (state, producer) {
+            (None, Some(producer)) => produced_faces(selection, producer),
+            (state, _) => selection_ids(selection, "face", state.unwrap_or(&Value::Null), feature),
+        }
     };
     let row = match family {
         "shell" => {
@@ -61,13 +127,6 @@ pub(super) fn project(
                 ],
                 &[],
             )?;
-            if op
-                .get("faces")
-                .and_then(Value::as_array)
-                .is_some_and(|v| !v.is_empty())
-            {
-                return Err("variable shell thickness is not supported yet".into());
-            }
             if op.get("face_meeting").is_some() {
                 return Err("this shell offset mode is not supported yet".into());
             }
@@ -81,14 +140,53 @@ pub(super) fn project(
                 Some("one_side") => {
                     let thickness = payload(thickness);
                     let outward = match thickness.get("side").and_then(kind) {
-                        Some("inside") => false,
-                        Some("outside") => true,
-                        _ => return Err("its shell direction is not resolved".into()),
+                        Some("inside") => json!(false),
+                        Some("outside") => json!(true),
+                        None | Some("native") => match shell_side(
+                            state.unwrap_or(&Value::Null),
+                            &select(op.get("removed"))?,
+                            binder.number(
+                                thickness
+                                    .get("value")
+                                    .ok_or("its shell thickness is not resolved")?,
+                            )?,
+                        ) {
+                            Ok(side) => json!(side),
+                            // SolidWorks states no side; the writer tries both against the shape.
+                            Err(_) if feature.starts_with("sldprt:") => Value::Null,
+                            Err(why) => return Err(why),
+                        },
+                        _ => return Err("this shell side rule is not supported yet".into()),
                     };
-                    json!({"removed_faces": select(op.get("removed"))?, "thickness": binder.number(thickness.get("value").ok_or("its shell thickness is not resolved")?)?, "outward": outward})
+                    let mut row = json!({"removed_faces": select(op.get("removed"))?, "thickness": binder.number(thickness.get("value").ok_or("its shell thickness is not resolved")?)?, "outward": outward});
+                    if outward.is_null() {
+                        if let Some(fields) = row.as_object_mut() {
+                            fields.insert("direction_unstated".into(), json!(true));
+                        }
+                    }
+                    row
                 }
                 _ => return Err("this shell offset mode is not supported yet".into()),
             };
+            // Equal overrides state the same wall as the default. Still prove
+            // their selections; an unresolved face must not disappear here.
+            if let Some(overrides) = op.get("faces") {
+                let overrides = overrides
+                    .as_array()
+                    .filter(|faces| faces.len() <= 10_000)
+                    .ok_or("its shell face thicknesses are not resolved")?;
+                for face in overrides {
+                    refuse_stated(face, &["faces", "thickness"], &[])?;
+                    select(face.get("faces"))?;
+                    let value = binder.number(
+                        face.get("thickness")
+                            .ok_or("its face shell thickness is not resolved")?,
+                    )?;
+                    if row.get("thickness").and_then(Value::as_f64) != Some(value) {
+                        return Err("variable shell thickness is not supported yet".into());
+                    }
+                }
+            }
             if let Some(join) = op.get("join") {
                 if kind(join) != Some("sharp") {
                     return Err("this shell corner continuation is not supported yet".into());
@@ -98,6 +196,7 @@ pub(super) fn project(
                     .insert("join".into(), json!("intersection"));
             }
             if let Some(bodies) = op.get("bodies") {
+                let state = state.ok_or("its shell target body is not in a stored input state")?;
                 row.as_object_mut().ok_or("its shell is malformed")?.insert(
                     "bodies".into(),
                     selection_ids(bodies, "body", state, feature)?,
@@ -172,6 +271,7 @@ pub(super) fn project(
                     "a neutral plane named by more than one face is not supported yet".into(),
                 );
             };
+            let state = state.ok_or("a draft requires faces from its own input topology")?;
             let geometry = state
                 .get("face_geometry")
                 .and_then(Value::as_array)
@@ -256,14 +356,86 @@ pub(super) fn project(
     };
     Ok((
         json!({"kind": if family == "offset" { "move_face" } else { family }, "value": row}),
-        Vec::new(),
+        producer.map(|p| p.id.to_owned()).into_iter().collect(),
     ))
+}
+
+/// Faces that the source names only by the extrude that made them. The name states no cap or
+/// side, so each pick carries the surface the source states for it. The writer matches that
+/// surface against the faces of the rebuilt extrude.
+fn produced_faces(selection: &Value, producer: &Producer<'_>) -> Result<Value, String> {
+    const UNNAMED: &str = "shell requires faces from its own input topology";
+    super::ops::refuse_stated(selection, &["at", "picks", "native"], &[])?;
+    let picks = selection
+        .get("picks")
+        .filter(|picks| {
+            selection.get("at").is_some_and(|at| at_input(at, None)) && kind(picks) == Some("named")
+        })
+        .and_then(|picks| payload(picks).as_array())
+        .filter(|picks| !picks.is_empty() && picks.len() <= 16)
+        .ok_or(UNNAMED)?;
+    let mut surfaces = Vec::new();
+    for pick in picks {
+        super::ops::refuse_stated(pick, &["target", "native", "witness"], &[])?;
+        let name = pick
+            .get("target")
+            .filter(|target| kind(target) == Some("entity"))
+            .map(payload)
+            .filter(|name| kind(name) == Some("generated"))
+            .map(payload)
+            .ok_or(UNNAMED)?;
+        // A role or an index would pick one face in a way this does not read.
+        if name.as_object().is_none_or(|fields| {
+            fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), "kind" | "feature"))
+        }) || kind(name) != Some("face")
+        {
+            return Err(UNNAMED.into());
+        }
+        if name.get("feature").and_then(Value::as_str) != Some(producer.id) {
+            return Err("its removed face was not made by the extrude before it".into());
+        }
+        let surface = pick
+            .pointer("/witness/surface")
+            .filter(|surface| matches!(kind(surface), Some("plane" | "cylinder")))
+            .ok_or(
+                "its removed face has no stated plane or cylinder to tell it from the other faces \
+                 of its extrude",
+            )?;
+        surfaces.push(surface.clone());
+    }
+    let (reach, square_only) = producer.trim.ok_or(
+        "a fillet or chamfer between its extrude and it has a size that is not read, so its \
+         removed face cannot be found by its surface",
+    )?;
+    Ok(
+        json!({"kind":"produced","value":{"feature":producer.id,"surfaces":surfaces,
+        "reach":reach,"square_only":square_only}}),
+    )
 }
 fn single_set(op: &Value) -> Result<&Value, String> {
     match op.get("sets").and_then(Value::as_array).map(Vec::as_slice) {
         Some([set]) => Ok(set),
         _ => Err("several dress-up sets are not supported yet".into()),
     }
+}
+
+/// The input face of one pick that states its source record or a surface witness.
+fn recorded_face(
+    pick: &Value,
+    selection: &Value,
+    topology: &Value,
+    feature: &str,
+) -> Result<String, String> {
+    let single = json!({"at": selection.get("at"), "picks": {"kind": "named", "value": [pick]}});
+    super::extent::input_faces(&single, feature, std::slice::from_ref(topology))
+        .ok()
+        .and_then(|faces| Some(faces.pointer("/value/faces/0")?.as_str()?.to_owned()))
+        .ok_or_else(|| {
+            "its face pick has neither a resolved input face nor a surface that only one input face has"
+                .to_owned()
+        })
 }
 
 /// Preserve selection order; reject instances, partial rules and picks at another state.
@@ -285,9 +457,16 @@ fn selection_ids(
     let picks = selection
         .get("picks")
         .ok_or("its dress-up picks are missing")?;
+    let seeds;
     let picks = match kind(picks) {
         Some("named") => payload(picks).as_array(),
-        Some("rule") => payload(picks).get("resolved").and_then(Value::as_array),
+        Some("rule") => match payload(picks).get("resolved").and_then(Value::as_array) {
+            Some(resolved) => Some(resolved),
+            None => {
+                seeds = explicit_seeds(payload(picks));
+                seeds.as_ref()
+            }
+        },
         _ => None,
     }
     .filter(|p| !p.is_empty() && p.len() <= 10_000)
@@ -304,8 +483,49 @@ fn selection_ids(
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        if let Some(resolved) =
+            super::native_picks::resolve_members(pick, topology, Some(target_kind), true)
+        {
+            for identity in &resolved {
+                let id = payload(identity)
+                    .as_str()
+                    .ok_or("its dress-up target has no id")?;
+                if !seen.insert(id.to_owned()) {
+                    return Err(
+                        "its dress-up picks are not unique members of its input topology".into(),
+                    );
+                }
+                ids.push(id.to_owned());
+            }
+            continue;
+        }
+
+        super::ops::refuse_stated(pick, super::pick::WITH_RESOLVED, &[])?;
         let target = pick.get("target").ok_or("its dress-up target is missing")?;
+        // The source record is provenance. The resolved face or the unique surface witness,
+        // both at the input state, identify the operand.
+        if target_kind == "face"
+            && (kind(target) == Some("native")
+                || ["witness", "native"]
+                    .iter()
+                    .any(|key| pick.get(*key).is_some_and(super::ops::stated)))
+        {
+            // A point and a direction state the surface of the face; a stated surface
+            // must match an input surface exactly.
+            let id = if pick.pointer("/witness/point").is_some() {
+                witnessed_face(pick, topology)?.to_owned()
+            } else {
+                recorded_face(pick, selection, topology, feature)?
+            };
+            let id = members
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|member| *member == id)
+                .filter(|id| seen.insert((*id).to_owned()))
+                .ok_or("its dress-up picks are not unique members of its input topology")?;
+            ids.push(id.to_owned());
+            continue;
+        }
         let identity = if let Some(resolved) = pick.get("resolved") {
             let [identity] = resolved
                 .as_array()
@@ -314,7 +534,8 @@ fn selection_ids(
             else {
                 return Err("its dress-up selection needs one identity per pick".into());
             };
-            if !super::body::topology_target(target, target_kind) {
+            if kind(target) != Some("native") && !super::body::topology_target(target, target_kind)
+            {
                 return Err("its dress-up selection is not a feature result".into());
             }
             identity
@@ -326,11 +547,11 @@ fn selection_ids(
             .ok_or("its dress-up target has no id")?;
         if kind(identity) != Some(target_kind)
             || !members.iter().any(|member| member.as_str() == Some(id))
-            || !seen.insert(id)
+            || !seen.insert(id.to_owned())
         {
             return Err("its dress-up picks are not unique members of its input topology".into());
         }
-        ids.push(id);
+        ids.push(id.to_owned());
     }
     if target_kind == "body" {
         Ok(json!({"kind":"bodies","value":ids}))
@@ -339,6 +560,112 @@ fn selection_ids(
             json!({"kind":"historical","value":{"state":format!("{feature}:design-input"),"faces":ids,"native":"design input faces"}}),
         )
     }
+}
+
+/// The seed picks of a rule that lists its seeds and takes nothing else: every term is an explicit
+/// list with no propagation (or propagation off), and nothing is excluded. Such a rule selects
+/// exactly its seeds, in order.
+fn explicit_seeds(rule: &Value) -> Option<Vec<Value>> {
+    if rule
+        .get("excluded")
+        .is_some_and(|e| e.as_array().is_none_or(|e| !e.is_empty()))
+    {
+        return None;
+    }
+    let mut seeds = Vec::new();
+    for term in rule.get("terms")?.as_array()? {
+        if term.get("rule").and_then(kind) != Some("explicit")
+            || term
+                .get("propagation")
+                .is_some_and(|p| kind(p) != Some("off"))
+        {
+            return None;
+        }
+        seeds.extend(term.get("seeds")?.as_array()?.iter().cloned());
+    }
+    Some(seeds)
+}
+
+/// The input face of a pick that the source names only by its own identity. The pick's witness
+/// states a point and a direction of the face's surface: a plane and its normal, or a
+/// cylinder's axis. Exactly one input face must lie on that plane or axis.
+fn witnessed_face<'a>(pick: &Value, topology: &'a Value) -> Result<&'a str, String> {
+    super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
+    let (point, direction) = pick
+        .get("witness")
+        .and_then(|witness| {
+            Some((
+                super::json::vector(witness.get("point")?)?,
+                unit(super::json::vector(witness.get("direction")?)?)?,
+            ))
+        })
+        .ok_or("its face pick states no resolved input face or surface witness")?;
+    let members = topology
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or("its input topology is missing")?;
+    let geometry = topology
+        .get("face_geometry")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or("its input face geometry is missing")?;
+    let mut matches = geometry
+        .iter()
+        .filter(|row| {
+            row.get("surface")
+                .is_some_and(|surface| on_surface(surface, point, direction))
+        })
+        .filter_map(|row| row.get("face").and_then(Value::as_str))
+        .filter(|id| members.iter().any(|member| member.as_str() == Some(id)));
+    let id = matches
+        .next()
+        .ok_or("its face witness matches no face of its input topology")?;
+    if matches.next().is_some() {
+        return Err("its face witness matches more than one input face".into());
+    }
+    Ok(id)
+}
+
+/// Whether `point` and the unit `direction` describe the plane or the cylinder axis of `surface`.
+fn on_surface(surface: &Value, point: [f64; 3], direction: [f64; 3]) -> bool {
+    let vector = |key: &str| surface.get(key).and_then(super::json::vector);
+    let axis = match kind(surface) {
+        Some("plane") => vector("normal"),
+        Some("cylinder") => vector("axis"),
+        _ => None,
+    };
+    let (Some(origin), Some(axis)) = (vector("origin"), axis.and_then(unit)) else {
+        return false;
+    };
+    if dot(axis, direction).abs() < 1.0 - 1e-9 {
+        return false;
+    }
+    let between = [
+        point[0] - origin[0],
+        point[1] - origin[1],
+        point[2] - origin[2],
+    ];
+    let along = dot(between, axis);
+    if kind(surface) == Some("plane") {
+        along.abs() <= 1e-6
+    } else {
+        let off = [
+            between[0] - along * axis[0],
+            between[1] - along * axis[1],
+            between[2] - along * axis[2],
+        ];
+        dot(off, off).sqrt() <= 1e-6
+    }
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = dot(v, v).sqrt();
+    (length.is_finite() && length > 1e-9).then(|| v.map(|c| c / length))
 }
 
 #[cfg(test)]
@@ -411,4 +738,244 @@ pub(super) fn thin_operands(
             json!({"kind":"planar","value":{"kind":"sketch_entities","value":{"sketch":sketch,"entities":ids}}}),
         ),
     ))
+}
+
+/// Every retained surface needs both an unchanged wall and an oppositely
+/// oriented offset wall. Analytic surfaces only; volume is no evidence.
+fn shell_side(state: &Value, removed: &Value, thickness: f64) -> Result<bool, String> {
+    if state.get("shell_complete").and_then(Value::as_bool) != Some(true) {
+        return Err("its shell input surfaces are incomplete".into());
+    }
+    let result = state
+        .get("shell_result")
+        .ok_or("its shell direction is not resolved: no complete stored result at this step")?;
+    let read = |s: &Value| -> Result<Vec<Value>, String> {
+        let faces = s
+            .get("faces")
+            .and_then(Value::as_array)
+            .ok_or("its shell face inventory is missing")?;
+        let geometry = s
+            .get("face_geometry")
+            .and_then(Value::as_array)
+            .ok_or("its shell surfaces are missing")?;
+        if faces.is_empty()
+            || faces.len() > 2000
+            || geometry.len() != faces.len()
+            || s.get("bodies").and_then(Value::as_array).map(Vec::len) != Some(1)
+        {
+            return Err("its shell needs complete geometry for one body".into());
+        }
+        for face in faces {
+            if geometry
+                .iter()
+                .filter(|g| g.get("face") == Some(face))
+                .count()
+                != 1
+            {
+                return Err("its shell face surfaces are missing or ambiguous".into());
+            }
+        }
+        Ok(geometry.clone())
+    };
+    let before = read(state)?;
+    let after = read(result)?;
+    let removed = removed
+        .pointer("/value/faces")
+        .and_then(Value::as_array)
+        .ok_or("its removed shell faces are missing")?;
+    if !thickness.is_finite() || thickness <= 0.0 {
+        return Err("its shell needs a positive finite thickness to prove its side".into());
+    }
+    let retained: Vec<_> = before
+        .iter()
+        .filter(|g| !removed.contains(g.get("face").unwrap_or(&Value::Null)))
+        .collect();
+    if retained.is_empty() {
+        return Err("its shell has no retained faces to prove its side".into());
+    }
+    // Thinner than this, both walls of a face are the same surface to the comparison below.
+    if thickness < 1e3 * WALL_TOLERANCE {
+        return Err("its shell is too thin to prove its side".into());
+    }
+    let walls: Vec<Option<Wall>> = after.iter().map(Wall::read).collect();
+    let fits = |outward: bool| -> bool {
+        let mut used = BTreeSet::new();
+        let mut offsets = 0;
+        for face in &retained {
+            let Some(wall) = Wall::read(face) else {
+                return false;
+            };
+            let mut find = |wanted: &Wall| {
+                let found: Vec<usize> = walls
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, g)| g.as_ref().is_some_and(|g| g.matches(wanted)))
+                    .map(|(index, _)| index)
+                    .collect();
+                used.extend(found.iter().copied());
+                !found.is_empty()
+            };
+            // The stated face is the outer wall of an inside shell and the inner wall, facing
+            // the hollow, of an outside one.
+            if !find(&if outward { wall.flipped() } else { wall }) {
+                return false;
+            }
+            // A rounding no larger than the wall has no second wall: its corner is sharp.
+            if let Some(moved) = wall.moved(if outward { thickness } else { -thickness }) {
+                if !find(&if outward { moved } else { moved.flipped() }) {
+                    return false;
+                }
+                offsets += 1;
+            }
+        }
+        // Remaining walls can only be the planar rims at removed faces.
+        offsets > 0
+            && walls.iter().enumerate().all(|(i, wall)| {
+                used.contains(&i)
+                    || wall.as_ref().is_some_and(|wall| {
+                        matches!(wall.shape, Shape::Plane)
+                            && before
+                                .iter()
+                                .filter(|old| {
+                                    removed.contains(old.get("face").unwrap_or(&Value::Null))
+                                })
+                                .filter_map(Wall::read)
+                                .any(|old| old.matches(wall))
+                    })
+            })
+    };
+    match (fits(false), fits(true)) {
+        (true, false) => Ok(false),
+        (false, true) => Ok(true),
+        (false, false) => Err("its shell direction is not resolved: retained surfaces and offset wall sides do not prove either side".into()),
+        (true, true) => Err("its shell direction is not resolved: both wall sides fit the stored geometry".into()),
+    }
+}
+
+/// Millimeters two stored walls may differ by and still be one surface. Rounding in the source
+/// stays far below it.
+const WALL_TOLERANCE: f64 = 1e-6;
+
+#[derive(Clone, Copy)]
+enum Shape {
+    Plane,
+    Cylinder,
+    Sphere,
+    /// With its major radius.
+    Torus(f64),
+}
+
+/// An analytic face as geometry, without the way its source happens to state it.
+#[derive(Clone, Copy)]
+struct Wall {
+    shape: Shape,
+    /// A point of a plane, a point of a cylinder's axis, or a center.
+    point: [f64; 3],
+    /// A plane's normal out of the material, or an axis, of length one.
+    direction: [f64; 3],
+    /// The radius of a cylinder, a sphere, or a torus's tube.
+    radius: f64,
+    /// Whether the material lies inside that radius.
+    convex: bool,
+}
+
+impl Wall {
+    fn read(face: &Value) -> Option<Self> {
+        let reversed = face.get("reversed")?.as_bool()?;
+        let surface = face.get("surface")?;
+        // An offset wall can be stated by its construction with its solved form beside it.
+        let surface = surface.get("cache").unwrap_or(surface);
+        let vector = |key: &str| super::json::vector(surface.get(key)?);
+        let unit = |key: &str| {
+            let v = vector(key)?;
+            let length = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            ((length - 1.0).abs() < 1e-6).then(|| v.map(|x| x / length))
+        };
+        let number = |key: &str| surface.get(key)?.as_f64().filter(|r| r.is_finite());
+        let radius = |key: &str| number(key).filter(|r| *r > 0.0);
+        let (shape, point, direction, radius) = match kind(surface)? {
+            "plane" => {
+                let normal = unit("normal")?;
+                let out = if reversed { normal.map(|x| -x) } else { normal };
+                (Shape::Plane, vector("origin")?, out, 0.0)
+            }
+            "cylinder" => (
+                Shape::Cylinder,
+                vector("origin")?,
+                unit("axis")?,
+                radius("radius")?,
+            ),
+            "sphere" => (
+                Shape::Sphere,
+                vector("center")?,
+                [0.0; 3],
+                radius("radius")?,
+            ),
+            "torus" => {
+                let (major, minor) = (radius("major_radius")?, radius("minor_radius")?);
+                if minor >= major {
+                    return None;
+                }
+                (Shape::Torus(major), vector("center")?, unit("axis")?, minor)
+            }
+            _ => return None,
+        };
+        point.iter().all(|x| x.is_finite()).then_some(Self {
+            shape,
+            point,
+            direction,
+            radius,
+            convex: !reversed,
+        })
+    }
+
+    /// The same surface with the material on its other side.
+    fn flipped(mut self) -> Self {
+        match self.shape {
+            Shape::Plane => self.direction = self.direction.map(|x| -x),
+            _ => self.convex = !self.convex,
+        }
+        self
+    }
+
+    /// The surface `distance` further out of the material, or `None` where none is left.
+    fn moved(mut self, distance: f64) -> Option<Self> {
+        if matches!(self.shape, Shape::Plane) {
+            for (at, along) in self.point.iter_mut().zip(self.direction) {
+                *at += along * distance;
+            }
+            return Some(self);
+        }
+        self.radius += if self.convex { distance } else { -distance };
+        (self.radius > WALL_TOLERANCE).then_some(self)
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let near = |a: f64, b: f64| (a - b).abs() <= WALL_TOLERANCE;
+        let mut between = other.point;
+        for (to, from) in between.iter_mut().zip(self.point) {
+            *to -= from;
+        }
+        let along = dot(between, self.direction);
+        let apart = dot(between, between).sqrt();
+        let across = (dot(between, between) - along * along).max(0.0).sqrt();
+        // How far the two directions lean apart, whichever way an axis is stated.
+        let cosine = dot(self.direction, other.direction);
+        let mut lean = other.direction;
+        for (to, from) in lean.iter_mut().zip(self.direction) {
+            *to -= from * cosine;
+        }
+        let parallel = dot(lean, lean).sqrt() <= 1e-9;
+        let round = self.convex == other.convex && near(self.radius, other.radius);
+        match (self.shape, other.shape) {
+            (Shape::Plane, Shape::Plane) => parallel && cosine > 0.0 && near(along, 0.0),
+            (Shape::Cylinder, Shape::Cylinder) => round && parallel && near(across, 0.0),
+            (Shape::Sphere, Shape::Sphere) => round && near(apart, 0.0),
+            (Shape::Torus(a), Shape::Torus(b)) => {
+                round && parallel && near(apart, 0.0) && near(a, b)
+            }
+            _ => false,
+        }
+    }
 }
