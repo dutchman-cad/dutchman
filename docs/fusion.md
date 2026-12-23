@@ -1643,6 +1643,11 @@ SolidCraft 0.69 or newer: sweeps and coils keep it as their target bodies, and p
 keep it as the feature's participants. A body that is unknown, already used up, or ambiguous
 stops the history with a reason; the step never changes other bodies instead.
 
+A sweep whose profile is not square to the start of its path stops the history when the path has a
+sharp corner. After such a corner SolidCraft builds the walls and the end face at another angle
+than Fusion does. Drawing the profile square to the path, or rounding the corner in the path,
+keeps the step editable.
+
 Design-history projection indexes stored evaluations once per projection and resolves states
 only when needed for input topology or body bindings. Tool evaluations whose result is not
 used are no longer resolved in a discarded preliminary pass. These performance changes keep

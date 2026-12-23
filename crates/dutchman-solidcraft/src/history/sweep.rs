@@ -3,7 +3,8 @@
 //! A solid or surface sweep of one sketch profile along planar sketch curves maps with
 //! rotation-minimizing, fixed or fixed-binormal orientation, optional twist and end scale,
 //! or one guide rail. A circular section stated by its diameter is drawn in a helper sketch
-//! at an end of its open path. A whole-sketch path or rail maps when it has one curve. A solid
+//! at an end of its open path. A profile that follows a path with a sharp corner is mapped when it
+//! is square to the path's start. A whole-sketch path or rail maps when it has one curve. A solid
 //! sweep's path may join the curves of several planar sketches into one open chain. Taper, explicit
 //! corner transitions, several sections, partial paths, tangent extension, simplification
 //! and other orientation or profile interpolation laws are not mapped.
@@ -51,6 +52,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         );
     }
     // A section the source states by size alone is drawn once the path places it.
+    let mut profile_plane = None;
     let drawn = if generated {
         None
     } else {
@@ -59,12 +61,12 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             let reference = section.get("value").map(super::profile::planar);
             super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
         }
-        let sketch = ctx
+        let mapped = ctx
             .sketches
             .get(&sketch_id)
-            .ok_or("its sketch is not an earlier mapped sketch")?
-            .feature;
-        Some((sketch, profiles))
+            .ok_or("its sketch is not an earlier mapped sketch")?;
+        profile_plane = Some((mapped.origin, mapped.normal));
+        Some((mapped.feature, profiles))
     };
 
     let topological =
@@ -141,8 +143,12 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     {
         None | Some("corrected_frenet") => {}
         // Along a path in one plane, keeping the section's angle to the path tangent is the
-        // rotation-minimizing sweep.
-        Some("follow_path") if planar_path(definition.get("path")) => {}
+        // rotation-minimizing sweep, up to a sharp corner the section does not meet squarely.
+        Some("follow_path") if planar_path(definition.get("path")) => {
+            if let Some(plane) = profile_plane {
+                super::path_corner::check(definition.get("path"), plane, ctx)?;
+            }
+        }
         Some("follow_path") => {
             return Err(
                 "sweeps that follow a path not drawn in one plane sketch are not \
