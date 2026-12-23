@@ -221,7 +221,7 @@ to keep the default window’s controls in view. Estimates below 0.1 GB show **u
 and times below 60 seconds show **under a minute**, just as in the CLI. **M GB of memory free** appears
 once when the machine's free memory can be read. On a Mac this counts memory the system can give back
 (not in use by apps, system or compression), not only the few pages it keeps empty. These are estimates, not limits or promises; an unavailable estimate
-leaves no label. An estimate of five minutes or more, or of more than half the free memory
+leaves no label. For SolidWorks files with feature history on, the sentence ends with **The design history can need much more memory.** An estimate of five minutes or more, or of more than half the free memory
 (8 GB when that is unknown), is shown in the warning color. Planning and estimation run in the
 background.
 
@@ -245,6 +245,13 @@ When a Fusion Base Feature holds its body as the design ends and later joins or 
 the card counts those features apart ("43 of 235 features rebuilt, 76 kept and re-applied to the
 final body") and says "Base Feature 1 holds the body as the design ends. The features after it are
 kept but re-apply to that body, so editing them may not change the shape."
+
+When a history stops early and the source doesn't store its bodies at that point, the card counts
+the features it couldn't check and names up to five of them: "The position and shape of 2 rebuilt
+features (Extrude 1 and Hole 2) couldn't be checked against the original. The finished shape is the
+original; compare those features with it before you edit them." The middle sentence is left out when
+geometry, linked files, or placements are missing, or when features were re-applied to the final
+body. The JSON report marks each such feature with `body_unchecked`.
 
 A result card ends with how many rebuilt extrudes may use the wrong sketch region, such as "2
 rebuilt extrudes may use the wrong sketch region; it couldn't be checked against the source."

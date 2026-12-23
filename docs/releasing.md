@@ -4,7 +4,7 @@ Releases ship the files built by their final release candidate. A candidate is a
 `vX.Y.Z-rc.N` on a `main` commit; it runs the full release build. When one is good, the release
 tag `vX.Y.Z` on the same commit promotes those files into a draft in about five minutes.
 Candidate tags run the full release build; stable tags promote without recompiling. PRs
-run fast Linux checks; full CI on the exact commit remains a release prerequisite.
+run the quick checks, and the merge queue the slow ones; full CI on the exact commit remains a release prerequisite.
 
 ## Pause scheduled runs during a release
 
@@ -58,6 +58,19 @@ A minor release, `0.X.0`, carries any of:
 
 Release notes get a "Breaking changes" section whenever there is a breaking change. Version
 1.0.0 is when Dutchman promises stability; until then the rule above applies.
+
+A patch release can come from its own branch, such as `release-0.6.x`. The next minor release comes
+from `main`, so a fix that only reaches the release branch would be lost there. Every pull request
+into a `release-*` branch therefore has one of these lines in its description:
+
+- `On main: #1234`, the open or merged pull request that brings the fix to `main`, or, until there
+  is one, an open issue with the next release's blocker label, such as `0.7-blocker`;
+- `Not needed on main: <reason>`, when `main` can't have the fault, or the change belongs to this
+  release only (a version bump, for example).
+
+CI checks the line with `scripts/check-release-line.py`. After editing the description, run the
+`release-notes` job again. Before the final release, go through the branch's commits since the last
+tag and check that each named pull request has merged or its issue still blocks the next release.
 
 Run `python3 scripts/check-version-claims.py` after changing SolidCraft versions or version
 claims. The release-notes CI job checks the README, format guides, installed skills, and
@@ -192,8 +205,8 @@ builds, since it publishes nothing.
 | Tag `v0.0.0-rc.dryrun*` | The same, without the version check (for measuring) |
 | Release tag `vX.Y.Z` | Promotion only, without release builds; the release waits only for green CI on the exact release commit (`scripts/require-green-ci.py`, described below), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
-| Pull request (including packaging changes and labels) | Linux checks in `ci.yml`, including the same SolidCraft round trips as the merge queue; docs-only changes use focused docs tests. The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg`, or `.icns`, or a `target_os = "macos"` line) |
-| Merge queue group | The Linux set, required by `ci-result`: tests, lints, and SolidCraft round trips in 0.18.2 and the newest release, and the `wasm` builds of the core and the plugin, for every code change; the two small placement checks when conversion code or the cadmpeg pin changed; the plugin size and host checks when the plugin, its packaging, or the pin changed. The full matrix runs on every push to main |
+| Pull request (including packaging changes and labels) | The quick checks in `ci.yml`: formatting, Clippy, the Linux tests, and the release notes and version gates; docs-only changes use focused docs tests. The slow checks wait for the merge queue, except on a release branch, when CI or Cargo files change, or with the `ci-full` label (see [Merge queue](merge-queue.md)). The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg`, or `.icns`, or a `target_os = "macos"` line) |
+| Merge queue group | Required by `ci-result`: the Linux tests, lints, and SolidCraft round trips in 0.18.2 and the newest release, and the `wasm` builds of the core and the plugin, for every code change; the two small placement checks when conversion code or the cadmpeg pin changed; the pin corpus comparison when the pin changed; the plugin size and host checks when the plugin, its packaging, or the pin changed; the Windows tests when platform code changed; the Rust 1.89 build when a Cargo file changed. The full matrix runs on every push to main |
 | Push to `main` | `ci.yml` only, one run at a time, and the newest commit's run waits next. Jobs the merge queue passed on the same commit (formatting, Clippy, the Linux tests, the SolidCraft round trips, the `wasm` builds) are not repeated (`scripts/queue-passed.py`), except that Clippy and the Linux tests run when the Cargo files changed since the last finished main run; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
@@ -202,7 +215,7 @@ builds, since it publishes nothing.
 The release gate accepts a commit in two ways, so the release need not wait for CI to run again on the tag:
 
 - `ci-result` passed in a push run on that commit, on main or on the tag. That is the full matrix.
-- `ci-result` passed in the merge queue's run on that commit, which is the Linux set, and the Windows, macOS, and ARM tests each passed. Main runs one CI run at a time, so a newer commit's run can replace a waiting one. For each system, the oldest result on the release commit, or on a newer main commit that contains it, decides: green passes, red blocks, and a canceled or skipped job leaves it to the next run. A later green doesn't make up for an earlier red, because the fix may be in the later commit. If the red was a flaky test, rerun that job.
+- `ci-result` passed in the merge queue's run on that commit, which is the Linux set (and Windows for some changes), and the Windows, macOS, and ARM tests each passed. Main runs one CI run at a time, so a newer commit's run can replace a waiting one. For each system, the oldest result on the release commit, or on a newer main commit that contains it, decides: green passes, red blocks, and a canceled or skipped job leaves it to the next run. A later green doesn't make up for an earlier red, because the fix may be in the later commit. If the red was a flaky test, rerun that job.
 
 A pull request's own run never counts.
 
@@ -239,9 +252,10 @@ request. See [the plugin notes](plugin.md).
 The draft release uploads `dutchman-plugin.zip` first, so it is the release's first `.zip`: community plugin catalogs offer a release's first `.zip` as the plugin download. `release.yml` checks that the plugin ZIPs hold `plugin.json` at their root and the app ZIP does not, and that the first `.zip` on the draft is `dutchman-plugin.zip`; `site-version.yml` checks the same on the published release.
 
 CI's `plugin-size` job builds and packages the shipping plugin for every push to
-main, and for pull requests and queue groups that change the plugin, its packaging, or
-the cadmpeg pin. A pull request can also carry the `plugin-size` label (it counts from the next push; adding a
-label does not start a run). Other changes skip it before merging.
+main, and for queue groups that change the plugin, its packaging, or the cadmpeg pin. A pull request
+runs it only when it runs the slow checks itself (see [Merge queue](merge-queue.md)). To ask for it
+there on any code change, add the `plugin-size` label and then the `ci-full` label, which starts the run.
+Other changes skip it before merging.
 The nightly workflow repeats the check before publishing, providing a daily backstop,
 using the same `scripts/build-shipping-plugin.sh` commands as the release job. It warns
 at 58 MiB (60,817,408 bytes) and fails above the package budget (67,000,000 bytes by
@@ -573,10 +587,10 @@ thirty days. Warm dependency caches are required for the latency target; splitti
 increases cold-cache runner work. Measure job/step timings and cache hits in a green full
 candidate dry run before merging workflow changes.
 
-Windows tests run on every push to `main` and before every release tag. Pull requests
-select Windows from added and removed platform cfg, process, and path or file handling
-lines, changes to the listed platform modules or Windows installer files, or a `windows`
-label. Python, workflows, docs, and test-only changes do not select it on their own;
+Windows tests run on every push to `main` and before every release tag. The merge queue, and
+pull requests that run the slow checks themselves, select Windows from added and removed platform cfg, process, and path or file handling
+lines, changes to the listed platform modules or Windows installer files. On those pull
+requests the `windows` label selects it too. Python, workflows, docs, and test-only changes do not select it on their own;
 manifest and lock changes select it only for platform-specific dependencies. An unreadable
 diff selects Windows. The required `ci-result` and runner assignment use the same `platform` output.
 

@@ -357,6 +357,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .cloned()
         .collect();
     plan.collect_join_proofs(&outputs_index);
+    plan.collect_target_producers(&outputs_index);
     // The faces and edges a pick can only name in the state just before its feature.
     plan.input_topologies = plan
         .order
@@ -690,6 +691,8 @@ struct Plan {
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     proven_joins: BTreeMap<String, String>,
+    /// The bodies each feature made, for the features a Boolean or hole target names.
+    target_producers: BTreeMap<String, Vec<String>>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     final_body_count: Option<usize>,
@@ -728,6 +731,28 @@ impl Plan {
             .collect();
     }
 
+    /// Reads the stored result of every feature that a Boolean or hole target names.
+    fn collect_target_producers(&mut self, index: &states::StateIndex<'_>) {
+        let named: BTreeSet<&str> = self
+            .features
+            .values()
+            .flat_map(|feature| {
+                [
+                    "/definition/operation/value/output/boolean/targets/picks/value",
+                    "/definition/operation/value/targets/picks/value",
+                ]
+                .into_iter()
+                .filter_map(|path| feature.pointer(path)?.as_array())
+            })
+            .flatten()
+            .filter_map(body::named_feature)
+            .collect();
+        self.target_producers = named
+            .into_iter()
+            .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
+            .collect();
+    }
+
     fn new(design: &Value) -> Result<Self, String> {
         let mut order = timeline::order(design)?;
         let features: BTreeMap<String, Value> = json::rows(design, "features")
@@ -740,6 +765,31 @@ impl Plan {
                 ));
             }
         }
+        // Linked documents carry their own scopes for companion conversion. Their
+        // features must not also run in the host before the Insert Design.
+        let linked: BTreeSet<&str> = features
+            .values()
+            .filter_map(|feature| {
+                let origin = feature.pointer("/definition/operation/value/origin")?;
+                (text(origin, "kind") == Some("linked"))
+                    .then(|| {
+                        origin
+                            .pointer("/document/definition")
+                            .and_then(Value::as_str)
+                    })
+                    .flatten()
+            })
+            .collect();
+        let source_members: BTreeSet<String> = order
+            .scopes
+            .iter()
+            .filter(|scope| linked.contains(scope.definition.as_str()))
+            .flat_map(|scope| scope.members.iter().cloned())
+            .collect();
+        order
+            .scopes
+            .retain(|scope| !linked.contains(scope.definition.as_str()));
+        order.members.retain(|id| !source_members.contains(id));
         sort_scopes(design, &features, &mut order)?;
         let several = order.scopes.len() > 1;
         let mut owners = BTreeMap::new();
@@ -798,6 +848,7 @@ impl Plan {
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             proven_joins: BTreeMap::new(),
+            target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             references: BTreeMap::new(),

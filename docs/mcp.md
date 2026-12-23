@@ -456,7 +456,7 @@ Use `convert` with `dry_run: true` for a quick estimate without decoding or writ
 {"name":"convert","arguments":{"input":"/models/assembly.f3z","preset":"standard","dry_run":true}}
 ```
 
-The result contains `ok: true`, `estimate: {peak_bytes, seconds, seconds_exact, band, memory_band, time_band}`,
+The result contains `ok: true`, `estimate: {peak_bytes, seconds, seconds_exact, band, memory_band, time_band, history_memory_uncertain}`,
 `choices: {preset, history, sketches, joints}`, and `fits` (boolean, or `null` when
 memory or the estimate is unknown). `estimate` itself can be `null`. ZIP directory
 reads are bounded and no design is decoded. Memory includes fixed process overhead and independent measured read, conversion, and checking costs where calibrated. A pre-read cannot confirm archive assembly structure,
@@ -934,10 +934,12 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history.rebuilt` | Rebuilt feature count. |
 | `history.needing` | Features needing mapping. |
 | `history.reapplied` | Reapplied feature count. |
+| `history.unchecked` | Rebuilt features whose body was not confirmed against the original. |
 | `history.rest_imported_from` | Optional first feature retained as imported geometry. |
 | `history.features` | Source feature outcomes. |
 | `history.features[].selected_face_ids` | Optional selected source face identifiers. |
 | `history.features[].profile_unverified` | Whether the selected profile lacks independent verification. |
+| `history.features[].body_unchecked` | Whether the body this feature leaves was not confirmed against the original. |
 | `history.features[].reapplied` | Whether this feature was reapplied. |
 | `history.features[].final_body` | Whether this feature represents the final body. |
 | `history.features[].source` | Project that refused the feature. |
@@ -993,6 +995,7 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `estimate.band` | Overall estimate band. |
 | `estimate.memory_band` | Memory estimate band. |
 | `estimate.time_band` | Duration estimate band. |
+| `estimate.history_memory_uncertain` | Whether the kept history can need far more memory than `peak_bytes`. |
 | `choices` | Effective conversion choices. |
 | `choices.preset` | Selected preset. |
 | `choices.history` | Whether history is retained. |
