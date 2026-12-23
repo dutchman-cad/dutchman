@@ -122,6 +122,8 @@ impl Source {
             })
             .count();
         let specks = specks(geometry);
+        // Faces the reader left out of the geometry: the source holds them, and nothing opens.
+        let unstated = model.ir.unstated_faces();
         Self {
             name: model.name.clone(),
             source_file: model.source_file.clone(),
@@ -129,13 +131,15 @@ impl Source {
                 .faces
                 .iter()
                 .filter(|face| !specks.contains(&face.shell))
-                .count() as u64,
+                .count() as u64
+                + unstated,
             sheet_faces: sheet_faces(geometry),
             unread_faces: geometry
                 .faces
                 .iter()
                 .filter(|face| unread_surfaces.contains(&face.surface))
-                .count() as u64,
+                .count() as u64
+                + unstated,
             unread_edges: geometry
                 .edges
                 .iter()
@@ -1334,6 +1338,42 @@ mod tests {
             body.kind = kind;
         }
         model
+    }
+
+    #[test]
+    fn faces_the_reader_left_out_are_missing_although_everything_stated_opens() {
+        // SolidCraft opens every face that is stated.
+        let opens_all = |unstated| {
+            let mut model = cube_as(BodyKind::General);
+            let stated = model.ir.geometry.faces.len() as u64;
+            model.ir.set_unstated_faces(unstated);
+            (reported(&model, &surface(Some(stated))).0, stated, model)
+        };
+        let (said, stated, _) = opens_all(0);
+        assert_eq!(said, None);
+        let (said, _, model) = opens_all(4);
+        assert_eq!(
+            said,
+            Some(format!(
+                "4 of {} faces are missing from \"Cover\".",
+                stated + 4
+            ))
+        );
+        assert!(!whole(&model, &surface(Some(stated))));
+        // Every face opens after all, as in a part built from its history.
+        assert_eq!(reported(&model, &surface(Some(stated + 4))).0, None);
+        // The number stays with a copy and with a changed document.
+        let mut copy = model.clone();
+        copy.ir.model.declared_measures.clear();
+        assert_eq!(copy.ir.unstated_faces(), 4);
+        // Without a check, the faces are missing too.
+        let mut report = Report::default();
+        written(&model, 0, &mut report);
+        assert!(report.incomplete_message().is_some());
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("geometry/faces-not-read")));
     }
 
     /// Puts a neighbor of the first face on the same plane, stated from another origin with
