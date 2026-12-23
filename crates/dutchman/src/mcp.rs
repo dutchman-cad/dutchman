@@ -37,7 +37,7 @@ pub fn serve(input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
 fn serve_with(
     mut input: impl BufRead,
     mut output: impl Write + Send,
-    handle: impl Fn(&str, &AtomicBool) -> Option<Value> + Send,
+    handle: impl Fn(&str, &Arc<AtomicBool>) -> Option<Value> + Send,
 ) -> io::Result<()> {
     // Keep reading notifications while the sequential executor waits for a converter.
     // Register before enqueueing so cancellation also reaches a queued request.
@@ -136,10 +136,10 @@ fn skip_line(input: &mut impl BufRead) -> io::Result<()> {
 
 /// The reply to one message, or `None` for a notification.
 pub fn handle(message: &str) -> Option<Value> {
-    handle_with_cancel(message, &AtomicBool::new(false))
+    handle_with_cancel(message, &Arc::new(AtomicBool::new(false)))
 }
 
-fn handle_with_cancel(message: &str, cancelled: &AtomicBool) -> Option<Value> {
+fn handle_with_cancel(message: &str, cancelled: &Arc<AtomicBool>) -> Option<Value> {
     if message.len() > MAX_MESSAGE && !message.ends_with('\n') {
         return Some(error(
             Value::Null,
@@ -185,7 +185,11 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value, (i64, String)> {
+fn answer(
+    method: &str,
+    params: &Value,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<Value, (i64, String)> {
     match method {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str);
@@ -259,7 +263,7 @@ fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value,
                     "dutchman.history/1",
                 ),
                 "module_write" => (
-                    module_tools::module_write(arguments),
+                    module_tools::module_write(arguments, cancelled),
                     crate::modules::WRITE_SCHEMA,
                 ),
 

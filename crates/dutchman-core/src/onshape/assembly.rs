@@ -127,11 +127,12 @@ pub(super) fn read(
         report,
         ..
     } = adapter;
-    let mates = mates::read(&ir, &roots, &sites);
+    let design = mates::records(&ir);
+    let mates = mates::read(&ir, &design, &roots, &sites);
     mates.report_left_out(report);
     assembly.joints = mates.joints;
     assembly.joint_notes = mates.notes;
-    assembly.recorded_joints = mates::handover::stated(&ir, &roots, &sites);
+    assembly.recorded_joints = mates::handover::stated(&ir, &design, &roots, &sites);
     assembly.recorded_joints.extend(unmapped);
     let mut model = template;
     // The holder must not write cadmpeg's geometry/history a second time.

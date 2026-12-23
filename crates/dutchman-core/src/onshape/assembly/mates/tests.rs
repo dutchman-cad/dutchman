@@ -397,7 +397,7 @@ fn a_part_fixed_inside_a_sub_assembly_is_not_held_to_the_design() {
                 (id.to_owned(), Some(Site { path, world }))
             })
             .collect();
-        let mates = read(&ir, &[ROOT], &sites);
+        let mates = read(&ir, &records(&ir), &[ROOT], &sites);
         let held: Vec<_> = mates.joints.iter().filter(|j| j.a.is_empty()).collect();
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].b, [0]);
@@ -450,7 +450,7 @@ fn handed(ir: &CadIr, b: Placement3x4) -> Vec<crate::assembly::RecordedJoint> {
             (id.to_owned(), Some(Site { path, world }))
         })
         .collect();
-    handover::stated(ir, &[ROOT], &sites)
+    handover::stated(ir, &records(ir), &[ROOT], &sites)
 }
 
 #[test]

@@ -591,7 +591,8 @@ also ends the programs the module started. There is no warning first, so a modul
 On Linux and macOS the module and its programs are one process group, and a program that moves to
 another group or session is not ended. On Windows they are in one job object. A program that is
 still running after the module ended normally, and that no longer holds the module's output open,
-is left alone. The electronics module is stopped the same way.
+is left alone. The electronics module stays in Dutchman's own process group, and only its own process
+is stopped.
 
 ### What the module gets
 

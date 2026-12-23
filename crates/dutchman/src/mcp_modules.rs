@@ -5,7 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
+use dutchman_core::module_host::WriteLimits;
 use serde_json::{json, Value};
 
 use super::{count, flag, only, path, Arguments, MAX_MESSAGE};
@@ -378,7 +381,9 @@ fn summarize(history: &Value) -> Value {
 // ---------------------------------------------------------------------------------------------
 // module_write
 
-pub fn module_write(arguments: &Arguments) -> Result<Value, String> {
+/// `cancelled` is set when the client takes the request back: the module is stopped, and nothing is
+/// kept.
+pub fn module_write(arguments: &Arguments, cancelled: &Arc<AtomicBool>) -> Result<Value, String> {
     only(arguments, &["input", "with", "output", "overwrite"])?;
     let input = path(arguments, "input")?;
     let output = path(arguments, "output")?;
@@ -394,13 +399,18 @@ pub fn module_write(arguments: &Arguments) -> Result<Value, String> {
         Some(folder) => crate::modules::installed_in(folder, name).map(|_| ()),
         None => Err("the module's folder is not known".to_owned()),
     };
-    let mut report = crate::modules::write_installed(&input, &program, &output, force, &verify)
-        .map_err(|message| {
-            message
-                .chars()
-                .filter(|c| !unsafe_char(*c))
-                .collect::<String>()
-        })?;
+    let limits = WriteLimits {
+        cancel: Some(Arc::clone(cancelled)),
+        ..WriteLimits::default()
+    };
+    let mut report =
+        crate::modules::write_installed(&input, &program, &output, force, &limits, &verify)
+            .map_err(|message| {
+                message
+                    .chars()
+                    .filter(|c| !unsafe_char(*c))
+                    .collect::<String>()
+            })?;
     // Step names come from the design file, reasons and notes from the module.
     scrub(&mut report);
     if let Some(fields) = report.as_object_mut() {
@@ -810,8 +820,10 @@ mod tests {
         )
         .unwrap();
         let output = dir.path().join("out.txt");
+        let limits = WriteLimits::default();
         let report =
-            crate::modules::write_installed(&input, &program, &output, false, &|| Ok(())).unwrap();
+            crate::modules::write_installed(&input, &program, &output, false, &limits, &|| Ok(()))
+                .unwrap();
         assert_eq!(report["schema"], "dutchman.module-write/1");
         assert_eq!(report["ok"], true);
         assert_eq!(
@@ -829,27 +841,49 @@ mod tests {
 
         // A file that is there is kept unless the caller says otherwise.
         std::fs::write(&output, "mine").unwrap();
-        let error = crate::modules::write_installed(&input, &program, &output, false, &|| Ok(()))
-            .unwrap_err();
+        let error =
+            crate::modules::write_installed(&input, &program, &output, false, &limits, &|| Ok(()))
+                .unwrap_err();
         assert!(error.contains("already exists"), "{error}");
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "mine");
-        crate::modules::write_installed(&input, &program, &output, true, &|| Ok(())).unwrap();
+        crate::modules::write_installed(&input, &program, &output, true, &limits, &|| Ok(()))
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "done\n");
 
         // A program that changed after the check is not started, and nothing is written.
         let after = dir.path().join("after.txt");
-        let error = crate::modules::write_installed(&input, &program, &after, false, &|| {
-            Err("changed".to_owned())
-        })
-        .unwrap_err();
+        let error =
+            crate::modules::write_installed(&input, &program, &after, false, &limits, &|| {
+                Err("changed".to_owned())
+            })
+            .unwrap_err();
         assert_eq!(error, "changed");
         assert!(!after.exists());
 
         // The extension must be one the module writes.
         let wrong = dir.path().join("out.bin");
-        let error = crate::modules::write_installed(&input, &program, &wrong, false, &|| Ok(()))
-            .unwrap_err();
+        let error =
+            crate::modules::write_installed(&input, &program, &wrong, false, &limits, &|| Ok(()))
+                .unwrap_err();
         assert!(error.contains(".txt"), "{error}");
         assert!(!wrong.exists());
+
+        // A request the client took back keeps nothing.
+        let canceled = WriteLimits {
+            cancel: Some(Arc::new(AtomicBool::new(true))),
+            ..WriteLimits::default()
+        };
+        let taken_back = dir.path().join("taken-back.txt");
+        let error = crate::modules::write_installed(
+            &input,
+            &program,
+            &taken_back,
+            false,
+            &canceled,
+            &|| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(error, dutchman_core::module_host::WRITE_CANCELED);
+        assert!(!taken_back.exists());
     }
 }

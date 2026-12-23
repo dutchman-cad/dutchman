@@ -4,6 +4,9 @@
 //! On Unix the module leads a process group of its own. A Ctrl+C in the terminal goes to
 //! Dutchman's group only, so the Ctrl+C handler calls [`stop_modules`]. On Windows the module is
 //! in a job object, which ends its programs when Dutchman stops the module or ends itself.
+//!
+//! The electronics module is not kept apart: it stays in Dutchman's process group, so what a
+//! terminal sends to the group (Ctrl+Z, Ctrl+\) reaches it, and only its own process is stopped.
 
 use std::collections::BTreeSet;
 use std::process::{Command, ExitStatus};
@@ -54,18 +57,33 @@ fn stop_group(leader: u32) {
 
 /// A running module. On Linux and macOS its process is collected only by [`Tree::stop`] or
 /// [`Tree::leave`], after the module is off the list: until then no other program can get its
-/// id, so a stop never signals a group that is not the module's. Dropping it stops the module and what it started, unless
-/// [`Tree::leave`] was called.
+/// id, so a stop never signals a group that is not the module's. Dropping it stops the module and
+/// what it started, unless [`Tree::leave`] was called.
 pub(crate) struct Tree {
     pub process: Process,
     done: bool,
+    /// Whether it has a process group (on Windows, a job) of its own.
+    apart: bool,
     #[cfg(windows)]
     job: Option<dutchman_launcher::job::Job>,
 }
 
 impl Tree {
-    /// Starts `command` to do `purpose`.
-    pub(crate) fn spawn(command: &mut Command, purpose: &str) -> std::io::Result<Self> {
+    /// Starts `command` to do `purpose`. With `apart`, a stop reaches the programs it starts too.
+    pub(crate) fn spawn(
+        command: &mut Command,
+        purpose: &str,
+        apart: bool,
+    ) -> std::io::Result<Self> {
+        if !apart {
+            return Ok(Self {
+                #[cfg(windows)]
+                job: None,
+                process: crate::activity::spawn(command, purpose)?,
+                done: false,
+                apart,
+            });
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -83,6 +101,7 @@ impl Tree {
             job: dutchman_launcher::job::Job::holding(&process).ok(),
             process,
             done: false,
+            apart,
         })
     }
 
@@ -101,12 +120,13 @@ impl Tree {
         }
     }
 
-    /// Stops the module and every program it started, also when the module itself has ended.
+    /// Stops the module and, when it is kept apart, every program it started, also when the module
+    /// itself has ended.
     /// Returns how the module's process ended.
     pub(crate) fn stop(&mut self) -> Option<ExitStatus> {
         self.done = true;
         let ended = matches!(self.ended(), Ok(true));
-        {
+        if self.apart {
             let mut running = running();
             stop_group(self.process.id());
             running.modules.remove(&self.process.id());
@@ -115,7 +135,7 @@ impl Tree {
         match self.job.take() {
             Some(job) => drop(job),
             // No job could be made: end what Windows still lists under the module.
-            None => {
+            None if self.apart => {
                 let _ = crate::background_command("taskkill")
                     .args(["/PID", &self.process.id().to_string(), "/T", "/F"])
                     .stdin(std::process::Stdio::null())
@@ -123,6 +143,7 @@ impl Tree {
                     .stderr(std::process::Stdio::null())
                     .status();
             }
+            None => {}
         }
         if !ended {
             let _ = self.process.kill();
@@ -133,7 +154,9 @@ impl Tree {
     /// The module ended by itself: a program it left behind goes on. Returns how it ended.
     pub(crate) fn leave(mut self) -> std::io::Result<ExitStatus> {
         self.done = true;
-        running().modules.remove(&self.process.id());
+        if self.apart {
+            running().modules.remove(&self.process.id());
+        }
         #[cfg(windows)]
         if let Some(job) = self.job.take() {
             let _ = job.release();
@@ -159,7 +182,7 @@ mod tests {
     fn an_ended_module_keeps_its_id_until_it_is_let_go() {
         let mut command = crate::background_command("/bin/sh");
         command.args(["-c", "exit 3"]);
-        let mut tree = Tree::spawn(&mut command, "test").unwrap();
+        let mut tree = Tree::spawn(&mut command, "test", true).unwrap();
         let pid = tree.process.id();
         while !tree.ended().unwrap() {
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -174,6 +197,25 @@ mod tests {
         assert!(running().modules.contains(&pid));
         assert_eq!(tree.leave().unwrap().code(), Some(3));
         assert!(!running().modules.contains(&pid));
+    }
+
+    #[test]
+    fn only_a_module_kept_apart_leaves_our_process_group() {
+        let group = |pid: u32| {
+            let pid = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap());
+            rustix::process::getpgid(pid).unwrap()
+        };
+        let ours = group(std::process::id());
+        for apart in [false, true] {
+            let mut command = crate::background_command("sleep");
+            command.arg("600");
+            let mut tree = Tree::spawn(&mut command, "test", apart).unwrap();
+            let pid = tree.process.id();
+            assert_eq!(group(pid) != ours, apart);
+            assert_eq!(running().modules.contains(&pid), apart);
+            tree.stop();
+            assert!(!running().modules.contains(&pid));
+        }
     }
 }
 
@@ -222,7 +264,7 @@ mod windows_tests {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut tree = Tree::spawn(&mut command, "test").unwrap();
+        let mut tree = Tree::spawn(&mut command, "test", true).unwrap();
         // Without a job, `stop` would fall back to taskkill and this would test that instead.
         assert!(tree.job.is_some());
         let child = tree.process.id();

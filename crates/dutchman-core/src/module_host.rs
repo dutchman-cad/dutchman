@@ -251,6 +251,7 @@ pub fn info_answer(program: &Path, name: &str) -> Result<Value, (InfoStop, Strin
             dir: folder.path(),
             bytes: INFO_SCRATCH_BYTES,
         }),
+        apart: true,
         cancel: None,
     };
     let run = run_with(
@@ -855,6 +856,7 @@ impl Attempt {
                 dir: folder.path(),
                 bytes: limits.output_bytes,
             }),
+            apart: true,
             cancel: limits.cancel.clone(),
         };
         if asked_to_stop(limits) {
@@ -1412,6 +1414,7 @@ pub fn read(
             dir: folder.path(),
             bytes: limits.output_bytes,
         }),
+        apart: true,
         cancel: None,
     };
     let run = run_with(

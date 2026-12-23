@@ -18,10 +18,14 @@ use crate::placement::IDENTITY;
 const SYMMETRIC: f64 = 1e-9;
 
 /// Every mate cadmpeg reads as a joint, then every part or sub-assembly the design fixes.
-/// `roots` are the root assemblies' definitions.
-pub(crate) fn stated(ir: &CadIr, roots: &[&str], sites: &Sites) -> Vec<RecordedJoint> {
-    let design = serde_json::to_value(&ir.design).unwrap_or(Value::Null);
-    let mut out: Vec<RecordedJoint> = crate::design_history::with_numbers(&design, |number| {
+/// `design` holds its [`records`](super::records), and `roots` are the root assemblies' definitions.
+pub(crate) fn stated(
+    ir: &CadIr,
+    design: &Value,
+    roots: &[&str],
+    sites: &Sites,
+) -> Vec<RecordedJoint> {
+    let mut out: Vec<RecordedJoint> = crate::design_history::with_numbers(design, |number| {
         ir.design
             .features
             .iter()

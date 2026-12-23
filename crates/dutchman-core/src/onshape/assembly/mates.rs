@@ -70,9 +70,24 @@ impl Mates {
 /// Reads a dimension's number: a literal, or the value of the parameter it binds.
 type Numbers<'a> = &'a dyn Fn(&Value) -> Result<f64, String>;
 
+/// The design's records, to read a mate's bound numbers from. Nothing when it has no mates.
+pub(crate) fn records(ir: &CadIr) -> Value {
+    let mated = ir
+        .design
+        .features
+        .iter()
+        .any(|feature| matches!(feature.definition.operation, FeatureOperation::Joint(_)));
+    if !mated {
+        return Value::Null;
+    }
+    // Without the design's records only a bound limit is unreadable, and it says so.
+    serde_json::to_value(&ir.design).unwrap_or(Value::Null)
+}
+
 /// Every mate of `ir` as a joint where its parts are saved, with a note for each that is left
-/// out or loses something. `roots` are the root assemblies' definitions.
-pub(crate) fn read(ir: &CadIr, roots: &[&str], sites: &Sites) -> Mates {
+/// out or loses something. `design` holds its [`records`], and `roots` are the root assemblies'
+/// definitions.
+pub(crate) fn read(ir: &CadIr, design: &Value, roots: &[&str], sites: &Sites) -> Mates {
     let mut out = Mates::default();
     let mates: Vec<&Feature> = ir
         .design
@@ -84,9 +99,7 @@ pub(crate) fn read(ir: &CadIr, roots: &[&str], sites: &Sites) -> Mates {
     if mates.is_empty() {
         return out;
     }
-    // Without the design's records only a bound limit is unreadable, and it says so.
-    let design = serde_json::to_value(&ir.design).unwrap_or(Value::Null);
-    crate::design_history::with_numbers(&design, |number| {
+    crate::design_history::with_numbers(design, |number| {
         for (index, feature) in mates.into_iter().enumerate() {
             let mut note = |text: &str| {
                 out.notes.push(JointNote {

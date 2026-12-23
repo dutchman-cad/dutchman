@@ -1889,7 +1889,18 @@ fn local_components_in_document(
             })
             .map(|definition| definition.id.as_str())
             .collect();
-        let mates = crate::onshape::assembly::mates::read(&model.ir, &roots, &sites);
+        let design = crate::onshape::assembly::mates::records(&model.ir);
+        let mates = crate::onshape::assembly::mates::read(&model.ir, &design, &roots, &sites);
+        // The general rows would hand over limits whose direction isn't proven for Onshape.
+        assembly.recorded_joints =
+            crate::onshape::assembly::mates::handover::stated(&model.ir, &design, &roots, &sites);
+        assembly
+            .recorded_joints
+            .extend(crate::onshape::assembly::mates::handover::unmapped(
+                report.losses().iter().filter_map(|loss| {
+                    Some((loss.code.as_ref()?.to_string(), loss.detail.as_str()))
+                }),
+            ));
         mates.report_left_out(report);
         assembly.joints = mates.joints;
         left_out = mates.notes;

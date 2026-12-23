@@ -49,6 +49,9 @@ pub(crate) struct Options<'a> {
     pub cwd: Option<&'a Path>,
     /// A folder whose size stops the program when it grows past its limit.
     pub watch: Option<Watch<'a>>,
+    /// Whether the program gets a process group (on Windows, a job) of its own, so that a stop
+    /// reaches the programs it started too.
+    pub apart: bool,
     /// Set by the caller to stop the program: it is killed with the programs it
     /// started, and [`Run::canceled`] is set.
     pub cancel: Option<Arc<AtomicBool>>,
@@ -63,6 +66,7 @@ impl<'a> Options<'a> {
             scrub_env: false,
             cwd: None,
             watch: None,
+            apart: false,
             cancel: None,
         }
     }
@@ -196,7 +200,7 @@ pub(crate) fn run_with(
             }
         }
     }
-    let mut tree = Tree::spawn(&mut command, purpose)?;
+    let mut tree = Tree::spawn(&mut command, purpose, options.apart)?;
     let cut = Arc::new(AtomicBool::new(false));
     let stdout = tree.process.stdout.take().map(|p| {
         drain(
@@ -426,6 +430,7 @@ mod tests {
         let options = Options {
             stdout_cap: 10,
             strict_stdout: true,
+            apart: true,
             cancel: Some(Arc::clone(&flag)),
             ..Options::plain()
         };
@@ -509,7 +514,11 @@ mod tests {
     fn what_a_finished_module_leaves_behind_goes_on() {
         let script = "sleep 120 >/dev/null 2>&1 & echo $!";
         let args = ["-c", script].map(OsStr::new);
-        let run = run(Path::new("/bin/sh"), &args, LONG, "test").unwrap();
+        let options = Options {
+            apart: true,
+            ..Options::plain()
+        };
+        let run = run_with(Path::new("/bin/sh"), &args, LONG, "test", &options).unwrap();
         assert!(run.status.is_some_and(|status| status.success()));
         let pid = lossy(&run.stdout).trim().to_owned();
         let left = runs(&pid);

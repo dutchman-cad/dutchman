@@ -1871,6 +1871,9 @@ number type). Dutchman stops the conversion worker and returns a tool error with
 output name; an existing output is preserved. The server continues serving requests.
 Cancellation arriving after a conversion completes does not undo its output.
 
+The same notification stops a `module_write` call: the module and the programs it started are ended,
+nothing is kept, and the tool error says that the write was canceled.
+
 When running the CLI as a process, exit code `3` means **converted with unplaced
 parts**. Keep the output and report the part names and counts in
 `completeness.unplaced`. Codes `0` and `3` both produce a design; see the

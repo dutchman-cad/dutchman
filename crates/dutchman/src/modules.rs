@@ -423,6 +423,7 @@ pub fn write_installed(
     program: &Path,
     out: &Path,
     force: bool,
+    limits: &module_host::WriteLimits,
     verify: &dyn Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
     let mut chosen = Chosen::default();
@@ -432,7 +433,7 @@ pub fn write_installed(
         Some(out),
         force,
         &mut chosen,
-        &module_host::WriteLimits::default(),
+        limits,
         verify,
     )?;
     Ok(write_report(input, &chosen, &written))
