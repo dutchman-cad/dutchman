@@ -471,9 +471,9 @@ enum Stored {
 /// body. None for a base feature of several bodies, or when the source keeps none or more
 /// than one.
 fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
-    let [body] = ids else {
+    if ids.len() != 1 {
         return None;
-    };
+    }
     match stored_bodies(feature, ids, ctx).pop() {
         Some(Stored::Proven(nest)) => Some(nest),
         _ => None,
