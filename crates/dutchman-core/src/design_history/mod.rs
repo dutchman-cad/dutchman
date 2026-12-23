@@ -1748,6 +1748,7 @@ impl<'a> Plan<'a> {
                             | "extrude"
                             | "sweep"
                             | "helical_sweep"
+                            | "primitive"
                             | "loft"
                             | "revolve"
                             | "hole"
