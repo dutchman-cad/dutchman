@@ -297,6 +297,7 @@ pub(super) fn project(
     // A Solid Edge hole of fixed depth to both sides states placed positions at one end and
     // the whole length from there. Without an entry form it is one hole from that end.
     let one_length = both_sides
+        && extent.as_ref().and_then(kind) == Some("blind")
         && feature.starts_with("solidedge:")
         && kind(positions) == Some("placed")
         && bore

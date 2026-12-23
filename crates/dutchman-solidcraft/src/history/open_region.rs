@@ -378,10 +378,62 @@ pub(super) struct Enclosure {
     pub(super) gap: Vec<P>,
     /// Whether an extension follows the circle of an arc.
     pub(super) round: bool,
+    /// Whether the body's size decides where an end arc turns straight.
+    pub(super) sized: bool,
 }
 
 /// How far past the material an arc runs on along its circle before it turns straight.
 const CLEAR: f64 = 0.5;
+/// The box an end arc has to leave, along `along` and across it, in sketch units.
+#[derive(Clone, Copy)]
+pub(super) struct Clear {
+    along: P,
+    low: P,
+    high: P,
+    /// Where across `along` the profile's half plane ends. An arc stops there.
+    edge: Option<f64>,
+}
+
+impl Clear {
+    /// A box along the sketch axes.
+    pub(super) fn boxed([low, high]: [P; 2]) -> Self {
+        Self {
+            along: [1.0, 0.0],
+            low,
+            high,
+            edge: None,
+        }
+    }
+
+    /// The box around `points` in the half plane beside the line through `on` along `along`.
+    pub(super) fn beside(on: P, along: P, points: &[P]) -> Self {
+        let mut clear = Self {
+            along,
+            low: [f64::INFINITY; 2],
+            high: [f64::NEG_INFINITY; 2],
+            edge: None,
+        };
+        for p in points {
+            let [t, r] = clear.turned(*p);
+            clear.low = [clear.low[0].min(t), clear.low[1].min(r)];
+            clear.high = [clear.high[0].max(t), clear.high[1].max(r)];
+        }
+        let edge = clear.turned(on)[1];
+        // The edge clears nothing: the other side of it is no outside.
+        if (clear.high[1] - edge).abs() > (clear.low[1] - edge).abs() {
+            clear.low[1] = f64::NEG_INFINITY;
+        } else {
+            clear.high[1] = f64::INFINITY;
+        }
+        clear.edge = Some(edge);
+        clear
+    }
+
+    fn turned(&self, p: P) -> P {
+        [dot(p, self.along), cross(self.along, p)]
+    }
+}
+
 pub(super) const NEVER_LEAVES: &str =
     "the circle of an open profile's end arc, continued, never leaves the part; not supported yet";
 
@@ -390,11 +442,12 @@ fn on_circle(c: P, r: f64, angle: f64) -> P {
 }
 
 /// The angle an arc's end at `from` runs on, turning `turn` (1 or -1), until its circle is
-/// clear of the `material` box. `None` when it does not get there within `gap`.
-fn run_out((c, r): (P, f64), from: f64, turn: f64, gap: f64, material: [P; 2]) -> Option<f64> {
-    let [low, high] = material;
-    let [left, bottom] = sub(low, [CLEAR, CLEAR]);
-    let [right, top] = add(high, [CLEAR, CLEAR]);
+/// clear of the `material` box or at its edge. `None` when it does not get there within `gap`.
+fn run_out((c, r): (P, f64), from: f64, turn: f64, gap: f64, material: Clear) -> Option<f64> {
+    let [left, bottom] = sub(material.low, [CLEAR, CLEAR]);
+    let [right, top] = add(material.high, [CLEAR, CLEAR]);
+    let c = material.turned(c);
+    let from = from - material.along[1].atan2(material.along[0]);
     let [x, y] = on_circle(c, r, from);
     if x <= left || x >= right || y <= bottom || y >= top {
         return Some(0.0);
@@ -405,9 +458,10 @@ fn run_out((c, r): (P, f64), from: f64, turn: f64, gap: f64, material: [P; 2]) -
         .into_iter()
         .filter(|cos| cos.abs() <= 1.0)
         .flat_map(|cos| [cos.acos(), -cos.acos()]);
-    let up = [bottom, top]
-        .map(|side| (side - v) / r)
+    let up = [Some(bottom), Some(top), material.edge]
         .into_iter()
+        .flatten()
+        .map(|side| (side - v) / r)
         .filter(|sin| sin.abs() <= 1.0)
         .flat_map(|sin| [sin.asin(), std::f64::consts::PI - sin.asin()]);
     across
@@ -417,10 +471,11 @@ fn run_out((c, r): (P, f64), from: f64, turn: f64, gap: f64, material: [P; 2]) -
         .min_by(f64::total_cmp)
 }
 
-/// The sketch axis direction that leads from `p` away from the `material` box.
-fn away([x, y]: P, [low, high]: [P; 2]) -> P {
-    let ([left, bottom], [right, top]) = (low, high);
-    [
+/// The direction along a side of the `material` box that leads from `p` away from it.
+fn away(p: P, material: Clear) -> P {
+    let [x, y] = material.turned(p);
+    let ([left, bottom], [right, top]) = (material.low, material.high);
+    let [u, v] = [
         (x - right, [1.0, 0.0]),
         (left - x, [-1.0, 0.0]),
         (y - top, [0.0, 1.0]),
@@ -428,7 +483,9 @@ fn away([x, y]: P, [low, high]: [P; 2]) -> P {
     ]
     .into_iter()
     .max_by(|a, b| a.0.total_cmp(&b.0))
-    .map_or([1.0, 0.0], |(_, direction)| direction)
+    .map_or([1.0, 0.0], |(_, direction)| direction);
+    let [a, b] = material.along;
+    [u * a - v * b, u * b + v * a]
 }
 
 /// The ends of the arc from `start` to `end` and its points farthest along each axis.
@@ -711,11 +768,11 @@ fn profile_curves(entities: &[Value]) -> Result<Vec<Curve>, String> {
 
 /// Closes one open chain of a cut with its extensions and a helper rectangle. A line or a
 /// spline runs on straight. An arc runs on along its circle until it is clear of the
-/// `material` box, and straight from there.
+/// `material` box, and straight from there. Without a box it runs on straight.
 pub(super) fn enclose(
     entities: &[Value],
     corners: [P; 4],
-    material: [P; 2],
+    material: Option<Clear>,
     side: Option<&str>,
 ) -> Result<Enclosure, String> {
     let left = match side {
@@ -745,7 +802,7 @@ pub(super) fn enclose(
     let [before, after] = extended;
     // Each arc end that needs an extension: how far it runs on, and whether it gets clear.
     let run = |curve: &Curve, at_end: bool| {
-        curve.arc.map(|(c, r, s, e)| {
+        curve.arc.zip(material).map(|((c, r, s, e), material)| {
             let turn = (e - s).signum();
             let (angle, turn) = if at_end { (e, turn) } else { (s, -turn) };
             let gap = std::f64::consts::TAU - (e - s).abs();
@@ -754,6 +811,7 @@ pub(super) fn enclose(
     };
     let head = before.then(|| run(first, false)).flatten();
     let tail = after.then(|| run(last, true)).flatten();
+    let sized = (before && first.arc.is_some()) || (after && last.arc.is_some());
     let mut gap = Vec::new();
     let round = [head, tail]
         .iter()
@@ -761,7 +819,7 @@ pub(super) fn enclose(
     if let (1, Some((c, r, s, e))) = (path.len(), first.arc) {
         let turn = (e - s).signum();
         let rest = std::f64::consts::TAU - (e - s).abs();
-        if before || after {
+        if material.is_some() && (before || after) {
             gap = outermost(c, r, e, e + turn * rest);
         }
         // Both ends are one circle. When they meet before either is clear of the material,
@@ -778,6 +836,7 @@ pub(super) fn enclose(
                 extensions: Vec::new(),
                 gap,
                 round: true,
+                sized,
             });
         }
     } else if head == Some(None) || tail == Some(None) {
@@ -795,8 +854,8 @@ pub(super) fn enclose(
             path.first_mut()
         }
         .ok_or("an open profile has no curves")?;
-        let tip = match (curve.arc, run.flatten()) {
-            (Some((c, r, s, e)), Some(angle)) => {
+        let tip = match (curve.arc, run.flatten(), material) {
+            (Some((c, r, s, e)), Some(angle), Some(material)) => {
                 if angle > 0.0 {
                     let turn = (e - s).signum();
                     *curve = if at_end {
@@ -949,6 +1008,7 @@ pub(super) fn enclose(
             extensions: extensions(&chain),
             gap,
             round,
+            sized,
         });
     }
     // The rectangle runs from the end of the chain to its start for its left side.
@@ -1018,6 +1078,7 @@ pub(super) fn enclose(
         extensions: extensions(&chain),
         gap,
         round,
+        sized,
     })
 }
 

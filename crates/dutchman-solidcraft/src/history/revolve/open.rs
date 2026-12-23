@@ -264,31 +264,24 @@ pub(super) fn applies(reference: Option<&Value>, ctx: &Context) -> Result<bool, 
     }
 }
 
-/// The rows of the region that a cut removes beside its open profile.
+/// The region that a cut removes beside its open profile, inside the rectangle `size`. An end
+/// arc runs on until it leaves `body` or meets the axis, and straight without a `body`.
 fn enclose(
     entities: &[Value],
     meridian: &Meridian,
     size: Size,
+    body: Option<Size>,
     side: Option<&str>,
-) -> Result<Vec<Value>, String> {
-    let corners = meridian.corners(size);
-    // An arc runs on until it is clear of the box around the whole envelope.
-    let material = corners.iter().fold(
-        [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
-        |[low, high], &[u, v]| {
-            [
-                [low[0].min(u), low[1].min(v)],
-                [high[0].max(u), high[1].max(v)],
-            ]
-        },
-    );
-    let closed = open_region::enclose(entities, corners, material, side)?;
+) -> Result<open_region::Enclosure, String> {
+    let clear = body
+        .map(|body| open_region::Clear::beside(meridian.a, meridian.d, &meridian.corners(body)));
+    let closed = open_region::enclose(entities, meridian.corners(size), clear, side)?;
     if closed.meeting.is_some() {
         return Err(
             "the two extensions of its open profile cross each other; not supported yet".to_owned(),
         );
     }
-    Ok(closed.rows)
+    Ok(closed)
 }
 
 /// Maps a solid revolve of an open profile with the stated material `side`.
@@ -348,13 +341,21 @@ pub(super) fn map(
 
     let side = side.as_str();
     let (rows, bounds, removed) = if op == "cut" {
-        let size = estimate(feature, &meridian, line, frame, &entities, ctx)?;
-        let rows = enclose(&entities, &meridian, size, side)?;
-        (
-            rows,
-            Some(region_bounds(frame, line, size, &entities, side)),
-            false,
-        )
+        let (body, size) = estimate(feature, &meridian, line, frame, &entities, ctx)?;
+        // The estimate can be far larger than the body. It does not decide that an arc stays
+        // inside.
+        let closed = enclose(&entities, &meridian, size, Some(body), side).or_else(|why| {
+            if why == open_region::NEVER_LEAVES {
+                enclose(&entities, &meridian, size, None, side).map_err(|_| why)
+            } else {
+                Err(why)
+            }
+        })?;
+        let mut bounds = region_bounds(frame, line, size, &entities, side);
+        if let Some(fields) = bounds.as_object_mut().filter(|_| closed.sized) {
+            fields.insert(extrude::UNMEASURED.to_owned(), json!(true));
+        }
+        (closed.rows, Some(bounds), false)
     } else {
         let stored = [origin, x, y, normal];
         let turned = Turn {
@@ -418,7 +419,8 @@ pub(super) fn map(
     Ok(out)
 }
 
-/// The size around the axis of everything the source states before the cut. The replay of the
+/// The size around the axis of everything the source states before the cut, and the rectangle
+/// that also holds the profile. The replay of the
 /// history measures the body itself and rebuilds a region that is too small.
 fn estimate(
     feature: &Value,
@@ -427,7 +429,7 @@ fn estimate(
     frame: (V, V, V),
     entities: &[Value],
     ctx: &Context,
-) -> Result<Size, String> {
+) -> Result<(Size, Size), String> {
     let refused = "its body has no bounded size around the axis";
     let mut points: Vec<V> = Vec::new();
     let positions = |records: &Value| -> Vec<V> {
@@ -483,6 +485,7 @@ fn estimate(
         size.include(t - length, r + length);
         size.include(t + length, r + length);
     }
+    let body = size;
     let (origin, x, y) = frame;
     for [u, v] in samples(entities, meridian) {
         let point: V = std::array::from_fn(|i| {
@@ -493,7 +496,7 @@ fn estimate(
         let (t, r) = line.measure(point);
         size.include(t, r);
     }
-    size.padded(0.25)
+    Ok((body, size.padded(0.25)?))
 }
 
 fn region_bounds(
@@ -560,6 +563,52 @@ pub(crate) fn contains(axis: &Value, bodies: &[crate::verify::Placed]) -> Option
     }))
 }
 
+/// The largest distance from `line` that the boxes of `bodies` prove. The corners of a box can
+/// be empty, the middle of a face line cannot. `None` for an axis across the box directions.
+fn proven_radius(line: Line, bodies: &[crate::verify::Placed]) -> Option<f64> {
+    let along = line.direction.iter().position(|v| v.abs() > 1.0 - 1e-12)?;
+    let mut radius: f64 = 0.0;
+    for body in bodies {
+        let (center, lengths) = (body.center?, body.lengths?);
+        for (i, ((c, o), length)) in center.iter().zip(line.origin).zip(lengths).enumerate() {
+            if i != along {
+                radius = radius.max((c - o).abs() + length / 2.0);
+            }
+        }
+    }
+    Some(radius)
+}
+
+/// Marks a region whose arcs leave the body only when the corners of its box are empty.
+const EMPTY_CORNERS: &str = "empty_corners";
+
+/// Whether the region of `cut` needs the source's own result to agree.
+pub(crate) fn needs_result(cut: &Value) -> bool {
+    cut.get(extrude::OUTSIDE_BOUNDS)
+        .is_some_and(|bounds| bounds.get(EMPTY_CORNERS).is_some())
+}
+
+/// The region in `size` whose arcs leave `body`. An arc whose circle stays inside is refused.
+fn leaving(
+    entities: &[Value],
+    meridian: &Meridian,
+    size: Size,
+    body: Size,
+    side: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    let closed = enclose(entities, meridian, size, Some(body), side)?;
+    let inside = |p: &P| {
+        let (t, r) = (meridian.t(*p), meridian.r(*p));
+        t >= body.low - FACE_POSITION_MM
+            && t <= body.high + FACE_POSITION_MM
+            && r <= body.radius + FACE_POSITION_MM
+    };
+    if !closed.gap.is_empty() && closed.gap.iter().all(inside) {
+        return Err(crate::verify::CIRCLE_INSIDE.to_owned());
+    }
+    Ok(closed.rows)
+}
+
 /// The region sketch of the cut with `bounds`, sized to the measured `bodies`.
 pub(crate) fn rebuilt(
     sketch: u64,
@@ -577,6 +626,7 @@ pub(crate) fn rebuilt(
         let (t, r) = line.measure(corner);
         size.include(t, r);
     }
+    let body = size;
     let (origin, x, y) = frame;
     for [u, v] in samples(entities, &meridian) {
         let point: V = std::array::from_fn(|i| {
@@ -588,12 +638,24 @@ pub(crate) fn rebuilt(
         size.include(t, r);
     }
     let size = size.padded(0.01)?;
-    let rows = enclose(entities, &meridian, size, side)?;
+    let mut bounds = region_bounds(frame, line, size, entities, side);
+    let rows = leaving(entities, &meridian, size, body, side).or_else(|why| {
+        if why != open_region::NEVER_LEAVES && why != crate::verify::CIRCLE_INSIDE {
+            return Err(why);
+        }
+        // A round body does not fill the corners of its box.
+        let radius = proven_radius(line, bodies).ok_or_else(|| why.clone())?;
+        let round = Size { radius, ..body };
+        let rows = leaving(entities, &meridian, size, round, side).map_err(|_| why)?;
+        if let Some(fields) = bounds.as_object_mut() {
+            fields.insert(EMPTY_CORNERS.to_owned(), json!(true));
+        }
+        Ok(rows)
+    })?;
     let (mut copy, _) = synthesized(sketch, "Open revolve region", frame, &rows)?;
-    copy.as_object_mut().ok_or(refused)?.insert(
-        extrude::OUTSIDE_BOUNDS.to_owned(),
-        region_bounds(frame, line, size, entities, side),
-    );
+    copy.as_object_mut()
+        .ok_or(refused)?
+        .insert(extrude::OUTSIDE_BOUNDS.to_owned(), bounds);
     Ok(copy)
 }
 

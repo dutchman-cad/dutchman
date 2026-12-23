@@ -945,6 +945,10 @@ impl SolidCraftWriter {
                 }
                 Ok(fit)
             };
+            // The measured body decides where an end arc of an open profile turns straight.
+            if outside {
+                self.measure_region(model, history, id, step, cli.clone(), &containment)?;
+            }
             // The stored boxes and centers can fit a body that keeps material beyond a
             // revolved region, so its size is always proven on the replay.
             if outside
@@ -954,9 +958,16 @@ impl SolidCraftWriter {
                 })
             {
                 let fit = contained(history)?;
-                if !matches!(fit, Fit::Matches(_))
-                    || (!final_state && !history.stored_bodies.contains_key(&id))
-                {
+                let compared = final_state || history.stored_bodies.contains_key(&id);
+                if matches!(fit, Fit::Matches(_)) && !compared && needs_result(history, id) {
+                    let prefix = through_last(history, &[id]);
+                    let prefix = prefix.as_ref().unwrap_or(history);
+                    let agrees = history.stored_results.get(&id).map(|stored| {
+                        self.agrees_with_result(model, prefix, step, cli.as_ref(), stored)
+                    });
+                    return result_proof(agrees, false, || Ok(fit));
+                }
+                if !matches!(fit, Fit::Matches(_)) || !compared {
                     return Ok(fit);
                 }
             }
@@ -1879,6 +1890,39 @@ impl SolidCraftWriter {
         })
     }
 
+    /// Builds the region of the open profile cut `id` again from the bodies before it, measured
+    /// on SolidCraft's replay, when their size decides its outline.
+    fn measure_region(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        id: u64,
+        step: &str,
+        cli: std::sync::Arc<dyn evaluator::SolidCraftEvaluator>,
+        work: &work::Budget,
+    ) -> Result<(), String> {
+        let Some(at) = history.features.iter().position(|feature| {
+            feature.get("id").and_then(Value::as_u64) == Some(id) && history::is_unmeasured(feature)
+        }) else {
+            return Ok(());
+        };
+        let mut prefix = history.clone();
+        prefix.features.truncate(at);
+        let design = self
+            .history_design(model, &prefix, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let cli = evaluator::Counted {
+            evaluator: cli.as_ref(),
+            work,
+        };
+        let (outcome, bodies, _) = verify::replay_named(&cli, self.timeout, &design);
+        if let verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) = outcome {
+            return Err(why);
+        }
+        let bodies = bodies.ok_or("the outside cut has no measured input body")?;
+        history::rebuild_outside(history, at, &bodies)
+    }
+
     /// Proves an estimated outside-cut region without a recorded result: the bodies before the
     /// cut, measured on SolidCraft's replay, lie inside the region, so nothing is left outside it.
     fn outside_contained(
@@ -2280,6 +2324,17 @@ impl SolidCraftWriter {
             ),
             n => format!(
                 "{message}; {n} sheet-metal corners were read as changing no shape, and their \
+                 bodies could not be compared with the original"
+            ),
+        };
+        let message = match history::mark_unchecked_closed_corners(mapping, &compared.confirmed) {
+            0 => message,
+            1 => format!(
+                "{message}; 1 closed corner was written with its flanges, and its body could \
+                 not be compared with the original"
+            ),
+            n => format!(
+                "{message}; {n} closed corners were written with their flanges, and their \
                  bodies could not be compared with the original"
             ),
         };
@@ -4955,6 +5010,14 @@ fn result_proof(
         Some(Err(why)) => Err(why),
         None => Err("no recorded result body at this step".to_owned()),
     }
+}
+
+/// Whether the region of feature `id` stands only when the source's own result agrees.
+fn needs_result(history: &history::History, id: u64) -> bool {
+    history.features.iter().any(|feature| {
+        feature.get("id").and_then(Value::as_u64) == Some(id)
+            && history::region_needs_result(feature)
+    })
 }
 
 /// The name of the feature with this id, for a reason.

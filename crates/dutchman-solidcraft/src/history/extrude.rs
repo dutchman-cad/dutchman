@@ -4197,15 +4197,29 @@ fn enclose_outside(
         entities.retain(|entity| entity.get("id").is_some_and(|id| chain.contains(id)));
     }
     let id = ctx.id();
-    let copy = enclosed_sketch_side(
-        id,
-        (sketch.origin, sketch.x_dir, sketch.y_dir),
-        entities,
-        points,
-        margin,
-        source.as_ref(),
-        profiles.get("open_side"),
-    )?;
+    let frame = (sketch.origin, sketch.x_dir, sketch.y_dir);
+    let side = profiles.get("open_side");
+    let region = |known: bool| {
+        let (entities, points) = (entities.clone(), points.clone());
+        enclosed_sketch_box(
+            id,
+            frame,
+            entities,
+            points,
+            margin,
+            source.as_ref(),
+            side,
+            known,
+        )
+    };
+    // The estimate can be far larger than the body. It does not decide that an arc stays inside.
+    let copy = region(true).or_else(|why| {
+        if why == super::open_region::NEVER_LEAVES {
+            region(false).map_err(|_| why)
+        } else {
+            Err(why)
+        }
+    })?;
     if matches!(
         profiles.get("type").and_then(Value::as_str),
         Some("whole_boundaries" | "points")
@@ -4258,6 +4272,23 @@ fn enclosed_sketch_side(
     margin: f64,
     source: Option<&Value>,
     open_side: Option<&Value>,
+) -> Result<Value, String> {
+    enclosed_sketch_box(id, frame, entities, points, margin, source, open_side, true)
+}
+
+/// The region sketch inside a rectangle around `points`. The end arcs of an open profile run
+/// on until they are clear of `points`, or straight when `known` says they are no measure of
+/// the body.
+#[allow(clippy::too_many_arguments)]
+fn enclosed_sketch_box(
+    id: u64,
+    frame: ([f64; 3], [f64; 3], [f64; 3]),
+    entities: Vec<Value>,
+    points: Vec<[f64; 3]>,
+    margin: f64,
+    source: Option<&Value>,
+    open_side: Option<&Value>,
+    known: bool,
 ) -> Result<Value, String> {
     let refused =
         "an outside cut has no finite bounds inside SolidCraft size limits; not supported yet";
@@ -4318,7 +4349,7 @@ fn enclosed_sketch_side(
         [high_u + pad, high_v + pad],
         [low_u - pad, high_v + pad],
     ];
-    let open = open_side.map(|side| (side, material));
+    let open = open_side.map(|side| (side, known.then_some(material)));
     enclosed_in(id, frame, entities, corners, margin, source, open)
 }
 
@@ -4330,7 +4361,7 @@ fn enclosed_in(
     corners: [[f64; 2]; 4],
     margin: f64,
     source: Option<&Value>,
-    open: Option<(&Value, [[f64; 2]; 2])>,
+    open: Option<(&Value, Option<[[f64; 2]; 2]>)>,
 ) -> Result<Value, String> {
     let refused =
         "an outside cut has no finite bounds inside SolidCraft size limits; not supported yet";
@@ -4342,8 +4373,11 @@ fn enclosed_in(
     let mut extensions = Vec::new();
     let mut gap = Vec::new();
     let mut round = false;
+    let mut sized = false;
     if let Some((side, material)) = open {
-        let closed = super::open_region::enclose(&entities, corners, material, side.as_str())?;
+        let clear = material.map(super::open_region::Clear::boxed);
+        let closed = super::open_region::enclose(&entities, corners, clear, side.as_str())?;
+        sized = closed.sized;
         (entities, meeting, extensions) = (closed.rows, closed.meeting, closed.extensions);
         (gap, round) = (closed.gap, closed.round);
     } else {
@@ -4409,12 +4443,23 @@ fn enclosed_in(
             if round {
                 bounds.insert("round".to_owned(), json!(true));
             }
+            if sized {
+                bounds.insert(UNMEASURED.to_owned(), json!(true));
+            }
             if let Some(meeting) = meeting {
                 bounds.insert("meeting".to_owned(), json!(meeting));
             }
         }
     }
     Ok(copy)
+}
+
+/// Marks a region whose end arcs were continued before the body was measured.
+pub(crate) const UNMEASURED: &str = "unmeasured";
+
+/// The box the end arcs of an open region left, or nothing before the body was measured.
+fn cleared(bounds: &Value) -> Option<Option<[[f64; 2]; 2]>> {
+    serde_json::from_value(bounds.get("material")?.clone()).ok()
 }
 
 /// Points around the region an open cut is closed to, from the record of its helper rectangle.
@@ -4425,7 +4470,7 @@ fn enclosed_outline(bounds: &Value) -> Option<Vec<[f64; 3]>> {
     let [left, bottom] = corner("low")?;
     let [right, top] = corner("high")?;
     let entities = bounds.get("entities")?.as_array()?;
-    let material: [[f64; 2]; 2] = serde_json::from_value(bounds.get("material")?.clone()).ok()?;
+    let material = cleared(bounds)?.map(super::open_region::Clear::boxed);
     let closed = super::open_region::enclose(
         entities,
         [[left, bottom], [right, bottom], [right, top], [left, top]],
@@ -4446,7 +4491,7 @@ pub(crate) fn open_region_edges(bounds: &Value) -> Option<Vec<[[f64; 2]; 2]>> {
         |key: &str| -> Option<[f64; 2]> { serde_json::from_value(bounds.get(key)?.clone()).ok() };
     let [left, bottom] = pair("low")?;
     let [right, top] = pair("high")?;
-    let material: [[f64; 2]; 2] = serde_json::from_value(bounds.get("material")?.clone()).ok()?;
+    let material = cleared(bounds)?.map(super::open_region::Clear::boxed);
     let closed = super::open_region::enclose(
         bounds.get("entities")?.as_array()?,
         [[left, bottom], [right, bottom], [right, top], [left, top]],
@@ -4661,7 +4706,7 @@ pub(crate) fn rebuild_outside(
             }
         }
     }
-    let copy = enclosed_sketch_side(
+    let mut copy = enclosed_sketch_side(
         sketch,
         frame,
         entities,
@@ -4670,7 +4715,20 @@ pub(crate) fn rebuild_outside(
         None,
         bounds.get("open_side"),
     )?;
+    measured(&mut copy);
     replace_region(history, at, sketch, copy)
+}
+
+/// Whether the region of `cut` has to be built again from the measured bodies.
+pub(crate) fn is_unmeasured(cut: &Value) -> bool {
+    cut.get(OUTSIDE_BOUNDS)
+        .is_some_and(|bounds| bounds.get(UNMEASURED).is_some())
+}
+
+fn measured(copy: &mut Value) {
+    if let Some(bounds) = copy.get_mut(OUTSIDE_BOUNDS).and_then(Value::as_object_mut) {
+        bounds.remove(UNMEASURED);
+    }
 }
 
 /// Whether the feature cuts with a region closed around an open profile.
@@ -4719,9 +4777,7 @@ pub(crate) fn stop_at_first_exit(
         &profile,
     )
     .ok_or(refused)?;
-    let material: [[f64; 2]; 2] =
-        serde_json::from_value(bounds.get("material").cloned().ok_or(refused)?)
-            .map_err(|_| refused.to_owned())?;
+    let material = cleared(bounds).ok_or(refused)?;
     let open = bounds.get("open_side").map(|side| (side, material));
     let copy = enclosed_in(sketch, frame, entities, corners, margin, None, open)?;
     replace_region(history, at, sketch, copy)
@@ -5189,6 +5245,60 @@ mod open_cut_tests {
             ctx,
             &[seed],
         )
+    }
+
+    /// The estimate around all sketches and lengths is no measure of the body: it neither
+    /// refuses an arc at an end nor decides where it turns straight.
+    #[test]
+    fn an_arc_end_is_decided_on_the_measured_body() {
+        let mut model = open_cut_model();
+        model["sketch_entities"][0]["geometry"]["end"] = json!({"u":0.0,"v":0.0});
+        model["sketch_entities"][1] = json!({"id":"arc","sketch":"profile","geometry":{
+            "kind":"arc","center":{"u":0.0,"v":1.5},"radius":1.5,
+            "start_angle":-std::f64::consts::FRAC_PI_2,"end_angle":0.0}});
+        // A step of unknown bounds leaves only the estimate, 50 larger than the block.
+        model["features"].as_array_mut().unwrap().push(
+            json!({"id":"more","ordinal":0,"definition":{"kind":"operation","value":{
+                "kind":"hole","value":{"extent":{"kind":"one_sided","side":{
+                    "termination":{"kind":"blind","length":50.0}}}}}}}),
+        );
+        let mut ctx = Context::testing(&model);
+        let extent = json!({"kind":"one_sided",
+            "side":{"termination":{"kind":"blind","length":1.0},"draft":0.0}});
+        let cut = mapped_open_cut(&mut ctx, &model, extent).unwrap();
+        assert!(is_unmeasured(&cut));
+        assert!(cut[OUTSIDE_BOUNDS]["material"].is_null());
+        let region = ctx
+            .extra
+            .iter()
+            .find(|row| row["id"] == cut["sketch"])
+            .unwrap()
+            .clone();
+        let body = |side: f64| crate::verify::Placed {
+            center: Some([0.0; 3]),
+            lengths: Some([side; 3]),
+            size: None,
+            volume: None,
+            faces: None,
+        };
+        let mut history = super::super::History {
+            features: vec![region, cut],
+            ..Default::default()
+        };
+        // The circle reaches 3 up, past the block's 2 and not past 5.
+        let large = rebuild_outside(&mut history.clone(), 1, &[body(10.0)]);
+        assert_eq!(
+            large.unwrap_err(),
+            super::super::open_region::NEVER_LEAVES.to_owned()
+        );
+        rebuild_outside(&mut history, 1, &[body(4.0)]).unwrap();
+        let cut = &history.features[1];
+        assert!(!is_unmeasured(cut));
+        assert_eq!(cut[OUTSIDE_BOUNDS]["round"], true);
+        assert_eq!(
+            cut[OUTSIDE_BOUNDS]["material"],
+            json!([[-2.0, -2.0], [2.0, 2.0]])
+        );
     }
 
     /// An extent ending at the plane `z = height + slope * x`.

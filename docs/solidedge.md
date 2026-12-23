@@ -155,8 +155,9 @@ rather than guessed to mean through all, and the bore diameter must be positive.
 A hole that drills to both sides of its sketch plane carries the option `solidedge:hole-side`
 with the text `both`. Dutchman writes it as two holes; see
 [Holes and open profiles](history.md#holes-and-open-profiles). Any other value of this option
-is refused, and so is a fixed depth to both sides, because the file does not settle how the
-depth divides.
+is refused. A plain hole of a fixed depth whose positions the file states at one end is one hole
+from there; any other fixed depth to both sides is refused, because the file does not settle how
+the depth divides.
 
 Native hole tables are not interpreted by Dutchman. Design-only hole operations
 still require projection into shared model history; these tests do not establish
