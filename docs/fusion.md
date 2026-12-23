@@ -409,6 +409,16 @@ available only as final geometry also require a captured pre-move body: a pasted
 that a later move shifts is imported as the source stored it right before that move. Older
 targets keep the original final geometry with a named version refusal.
 
+A Combine that puts its result into a new component converts as the same Boolean, with the result
+kept in the component of its target; the report says so.
+
+A Paste of one whole body becomes a copying move that moves nothing, on SolidCraft 0.45 or newer,
+when cadmpeg resolves the body it copies and the stored state before the step holds that body. A
+Paste whose source is not resolved, one that copies faces, edges, or several bodies, and one that
+reverses the copy are blockers. So is a Paste in a design where several components build bodies
+and an occurrence places a component away from the design's origin, because the source does not
+state where the copy goes.
+
 A face extrusion on an imported base needs a matching source result as well as a
 proved input face. Matching a boundary and its outward side cannot establish that
 the historical base and the final body use the same frame. The writer checks a

@@ -444,6 +444,7 @@ pub(super) fn project(
             }
             json!({"kind":"move_body","value":row})
         }
+        "extract" => extracted(value, feature, plan)?,
         "move_faces" => {
             super::ops::refuse_stated(
                 value,
@@ -507,6 +508,57 @@ pub(super) fn project(
     dependencies.dedup();
     Ok((row, dependencies))
 }
+/// A copy of one body, which is a copying move that moves nothing.
+fn extracted(value: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    const UNRESOLVED: &str = "what it copies is not resolved in the source";
+    super::ops::refuse_stated(value, &["source", "reversed"], &[])?;
+    if value.get("reversed").and_then(Value::as_bool) == Some(true) {
+        return Err("a copy with reversed faces is not supported yet".into());
+    }
+    let source = value.get("source").ok_or("what it copies is not given")?;
+    let picks = source
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| !picks.is_empty())
+        .ok_or(UNRESOLVED)?;
+    for pick in picks {
+        if pick.get("resolved").is_none() {
+            return Err(UNRESOLVED.into());
+        }
+        match selection_kind(pick).and_then(Value::as_str) {
+            Some("body") => {}
+            Some("face") => {
+                return Err("copying faces into a new surface body is not supported yet".into())
+            }
+            Some("edge" | "curve" | "sketch_entity") => {
+                return Err("copying edges or curves into a wire body is not supported yet".into())
+            }
+            _ => return Err("copying anything but a body is not supported yet".into()),
+        }
+    }
+    if source.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+        return Err("what it copies is not selected at its input".into());
+    }
+    // A copy between components that stand at different places has to move, and the source
+    // states no motion for it.
+    if plan.placed_components && !super::ops::one_component_builds(plan) {
+        return Err("it may copy a body into a component that stands elsewhere, and the source does not state where the copy goes; this is not supported yet".into());
+    }
+    // The body has to be in the step's own input, so that the copy stands where it does.
+    let bodies = input_bodies(source, feature, plan)?;
+    if bodies.len() != 1 {
+        return Err("copying several bodies in one step is not supported yet".into());
+    }
+    let state = plan
+        .input_topologies
+        .iter()
+        .find(|state| super::implicit_input_of(state, feature))
+        .ok_or("what it copies has no resolved input state")?;
+    Ok(json!({"kind":"move_body","value":{
+        "bodies":{"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}},
+        "copies":1,"translation":xyz([0.0; 3])}}))
+}
+
 pub(super) fn historical(
     selection: Option<&Value>,
     feature: &str,
@@ -2083,6 +2135,20 @@ fn projected_split_line(
     ))
 }
 
+/// What the report says of a Boolean whose result the source puts into a new component.
+///
+/// The bodies and the Boolean are the same either way; the flag states no more of the
+/// component than that the feature makes one, so the history keeps the result where its
+/// target is.
+pub(super) fn new_component_note(operation: &Value) -> Option<&'static str> {
+    let flag = payload(operation)
+        .get("native_options")?
+        .get("f3d:combine_new_component")?;
+    (kind(operation) == Some("combine")
+        && flag == &json!({"kind":"bool","value":{"kind":"literal","value":true}}))
+    .then_some("the source puts its result into a new component that it makes; the history keeps the result in the component of its target")
+}
+
 fn normalize(operation: &Value) -> Result<Value, String> {
     let inventor = payload(operation)
         .pointer("/native_options/inventor:property_6_boolean")
@@ -2094,16 +2160,20 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     // Keep opaque options refused even when their values look like typed facts.
     let by_plane = kind(&operation) == Some("split")
         && value.pointer("/mode/tools/kind").and_then(Value::as_str) == Some("plane");
+    let combine = kind(&operation) == Some("combine");
+    // The one native option a Boolean may state: its new component, which the report names.
+    let new_component = new_component_note(&operation).is_some();
     for key in ["native_options", "source_settings"] {
+        let what = if combine { "its Boolean" } else { "split" };
         let options = value
             .get(key)
             .and_then(Value::as_object)
-            .ok_or_else(|| format!("split {key} is not supported yet"))?;
+            .ok_or_else(|| format!("{what} {key} is not supported yet"))?;
         // A split takes a setting only when its meaning is known. A Boolean's other source
         // settings have no design effect, so whatever they hold is ignored.
         if let Some((name, _)) = options.iter().find(|(name, option)| {
             if key == "native_options" {
-                return true;
+                return !(new_component && name.as_str() == "f3d:combine_new_component");
             }
             if name.as_str() == EXTEND_TOOL {
                 return !(by_plane && extends_plane(name, option));
@@ -2118,10 +2188,10 @@ fn normalize(operation: &Value) -> Result<Value, String> {
                 }
                 .into());
             }
-            return Err(format!("split {key} is not supported yet: {name}"));
+            return Err(format!("{what} {key} is not supported yet: {name}"));
         }
     }
-    if kind(&operation) == Some("combine") {
+    if combine {
         if value.get("new_component").is_some() {
             return Err("a Boolean destination is not supported yet".into());
         }

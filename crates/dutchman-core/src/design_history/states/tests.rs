@@ -3912,3 +3912,95 @@ fn a_missing_or_unchanged_result_shows_no_pieces() {
         .unwrap_err();
     assert!(why.contains("not in the state before"), "{why}");
 }
+
+#[test]
+fn a_paste_of_an_input_body_projects_as_a_copying_move_with_the_copy_as_its_output() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &both(earlier))]);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"extract","value":{
+        "source":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[7]}},
+                "resolved":[{"kind":"body","value":"synthetic:earlier:body#0"}]}]}},
+        "native_options":{},"source_settings":{}}});
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let paste = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row.pointer("/definition/value/kind") == Some(&json!("move_body")))
+        .unwrap_or_else(|| panic!("{rows}{report:?}"));
+    let input = rows["feature_input_topologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|state| state["input_of"] == json!(feature_id(2)))
+        .unwrap();
+    assert_eq!(input["bodies"], json!(["synthetic:earlier:body#0"]));
+    assert_eq!(
+        paste.pointer("/definition/value/value/bodies"),
+        Some(&json!({"kind":"historical",
+            "value":{"state":input["id"],"bodies":["synthetic:earlier:body#0"]}}))
+    );
+    // The copy is the one output, which the writer names it by.
+    assert_eq!(paste["outputs"], json!(["synthetic:twin:body#0"]));
+}
+
+#[test]
+fn a_combine_into_a_new_component_is_projected_and_reported() {
+    let pick = |feature: u32, body: &str| {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"feature_result","value":feature_id(feature)},
+                "resolved":[{"kind":"body","value":body}]}]}})
+    };
+    let ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Second", extrude(2, Some(blind(5.0)), new_body())),
+            feature(
+                3,
+                "Mix",
+                json!({"kind":"combine","value":{
+                    "target":pick(1, "synthetic:earlier:body#0"),
+                    "tools":pick(2, "synthetic:twin:body#0"),
+                    "op":{"kind":"join"},"tools_after":"consumed",
+                    "native_options":{"f3d:combine_new_component":
+                        {"kind":"bool","value":{"kind":"literal","value":true}}},
+                    "source_settings":{}}}),
+            ),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let earlier = elsewhere(&ir);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([
+        state(1, 1, &earlier),
+        state(2, 2, &both(&earlier)),
+        state(3, 3, &earlier)
+    ]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    assert!(
+        rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row.pointer("/definition/value/kind") == Some(&json!("combine"))),
+        "{rows}{report:?}"
+    );
+    let noted: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.ends_with("design-history/combine-new-component"))
+        })
+        .collect();
+    assert_eq!(noted.len(), 1, "{report:?}");
+    assert_eq!(noted[0].subject, "Mix");
+}
