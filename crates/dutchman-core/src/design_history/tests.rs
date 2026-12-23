@@ -3492,6 +3492,19 @@ fn an_onshape_taper_that_omits_inner_loops_leaves_the_proof_to_the_writer() {
 }
 
 #[test]
+fn a_freecad_pads_taper_runs_from_the_drawn_profile() {
+    let draft = |end: f64| json!({"end":lit(json!(end)),"holes":{"kind":"with_outer"}});
+    for end in [-0.1, 0.1] {
+        let pad = tapered_row("fcstd:design:feature#Pad", draft(end));
+        assert_eq!(pad["kind"], "extrude", "{pad}");
+        assert_eq!(pad["value"]["extent"]["side"]["draft"], -end);
+        // Another format that leaves the neutral plane out proves nothing about it.
+        let other = tapered_row("onshape:model:feature#Tapered", draft(end));
+        assert_eq!(other["kind"], "native");
+    }
+}
+
+#[test]
 fn each_remaining_taper_refusal_names_what_is_missing() {
     for (draft, reason) in [
         (

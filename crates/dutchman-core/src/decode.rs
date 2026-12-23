@@ -2771,6 +2771,24 @@ impl DesignIndex {
                 .flatten()
                 .filter_map(|row| Some((row.get("id")?.as_str()?.to_owned(), row)))
         };
+        // A repeated identity is a fault of the whole document: a finding that names it says
+        // nothing about which record failed.
+        for arena in [
+            "features",
+            "sketches",
+            "sketch_entities",
+            "sketch_constraints",
+            "spatial_sketches",
+            "spatial_sketch_entities",
+            "spatial_sketch_constraints",
+            "parameters",
+            "evaluations",
+        ] {
+            let mut seen = std::collections::BTreeSet::new();
+            if !rows(arena).all(|(id, _)| seen.insert(id)) {
+                return None;
+            }
+        }
         let mut index = Self {
             features: Default::default(),
             references: Vec::new(),

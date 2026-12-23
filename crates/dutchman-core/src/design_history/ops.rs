@@ -2276,8 +2276,20 @@ fn extrude(
     if let Some(draft) = operation.get("draft") {
         // Onshape states one angle for the whole profile and nothing about inner loops.
         let may_omit_holes = feature.starts_with("onshape:");
+        // A FreeCAD pad's taper starts at the drawn profile: the format has no other neutral
+        // plane, and the reader leaves it unstated. A pocket's is not proven.
+        let from_profile = feature.starts_with("fcstd:")
+            && draft.get("neutral").is_none_or(Value::is_null)
+            && operation
+                .pointer("/output/boolean/op/kind")
+                .and_then(Value::as_str)
+                != Some("cut");
+        let mut draft = draft.clone();
+        if let Some(fields) = draft.as_object_mut().filter(|_| from_profile) {
+            fields.insert("neutral".to_owned(), json!("origin"));
+        }
         extrude_draft(
-            draft,
+            &draft,
             operation.get("span"),
             &mut row,
             binder,
