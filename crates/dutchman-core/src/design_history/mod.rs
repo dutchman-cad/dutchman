@@ -40,6 +40,7 @@ pub(crate) mod configuration;
 mod datum;
 mod dress_up;
 mod extent;
+pub mod handover;
 mod helix;
 pub mod hidden;
 mod hole;
@@ -372,8 +373,19 @@ const PINNED_SAMPLES: usize = 3;
 
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+    project_planned(ir, design, report).map(|(rows, projected, _)| (rows, projected))
+}
+
+/// [`project_design`], with the plan the rows were built from. A design saved without history
+/// has rows for its sketches and no plan. The plan's input topologies are in the rows.
+fn project_planned<'a>(
+    ir: &CadIr,
+    design: &'a Value,
+    report: &mut Report,
+) -> Option<(Value, Projected, Option<Plan<'a>>)> {
     if states_no_history(design) {
-        return project_without_history(design, report);
+        return project_without_history(design, report)
+            .map(|(rows, projected)| (rows, projected, None));
     }
     if ir.design.features.is_empty() {
         return None;
@@ -848,7 +860,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     }
     // The last read of the stored states: free them before the rows are assembled.
     drop(outputs_index);
-    out.finish(report, plan)
+    let (rows, projected) = out.finish(report, &mut plan)?;
+    Some((rows, projected, Some(plan)))
 }
 
 /// The history the design states, ahead of any row.
@@ -2334,8 +2347,9 @@ impl Rows {
         self.features.push(row);
     }
 
-    /// Assembles the rows. They are moved: `json!` would copy every one of them.
-    fn finish(self, report: &mut Report, plan: Plan<'_>) -> Option<(Value, Projected)> {
+    /// Assembles the rows. They are moved: `json!` would copy every one of them. The plan loses
+    /// its input and result topologies to the rows.
+    fn finish(self, report: &mut Report, plan: &mut Plan<'_>) -> Option<(Value, Projected)> {
         if self.features.is_empty() {
             return None;
         }
@@ -2344,7 +2358,6 @@ impl Rows {
             sketches: self.sketches.len(),
             unprojected: self.unprojected,
         };
-        let mut plan = plan;
         // What a shell's side was proved from isn't part of the written design.
         for fields in plan
             .input_topologies
@@ -2360,11 +2373,11 @@ impl Rows {
             ("sketch_constraints", Value::from(constraints)),
             (
                 "feature_input_topologies",
-                Value::from(plan.input_topologies),
+                Value::from(std::mem::take(&mut plan.input_topologies)),
             ),
             (
                 "feature_result_topologies",
-                Value::from(plan.result_topologies),
+                Value::from(std::mem::take(&mut plan.result_topologies)),
             ),
             ("features", Value::from(self.features)),
             ("sketches", Value::from(self.sketches)),

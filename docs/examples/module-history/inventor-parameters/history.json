@@ -1,0 +1,896 @@
+{
+  "bodies": [
+    {
+      "id": "inventor:brep:entity#1",
+      "kind": "solid",
+      "name": "Solid1"
+    }
+  ],
+  "notes": [
+    {
+      "code": "inventor/rse.auxiliary-section-untyped",
+      "message": "Retained metadata section 6 as exact bytes with unresolved item semantics.",
+      "severity": "degraded"
+    },
+    {
+      "code": "inventor/rse.segment-pair-untyped",
+      "message": "Retained 8 structurally paired RSe segments without record semantics.",
+      "severity": "degraded"
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-13"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-14"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-15"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-16"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-17"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-18"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-19"
+      ]
+    },
+    {
+      "about": "design history",
+      "code": "design-history/parts-unbound",
+      "message": "1 final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colors are not bound to those rows",
+      "severity": "degraded"
+    }
+  ],
+  "parameters": [
+    {
+      "expression": "0 deg",
+      "id": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-102",
+      "name": "d6",
+      "unit": "rad",
+      "value": 0.0
+    },
+    {
+      "expression": "40 mm",
+      "id": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-20",
+      "name": "Width",
+      "unit": "mm",
+      "value": 40.0
+    },
+    {
+      "expression": "Width / 2",
+      "id": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-21",
+      "name": "Height",
+      "reads": [
+        "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-20"
+      ],
+      "unit": "mm",
+      "value": 20.0
+    },
+    {
+      "expression": "6 mm",
+      "id": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-24",
+      "name": "Hole",
+      "unit": "mm",
+      "value": 6.000000000000001
+    },
+    {
+      "expression": "Width",
+      "id": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-56",
+      "name": "d0",
+      "reads": [
+        "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-20"
+      ],
+      "unit": "mm",
+      "value": 40.0
+    },
+    {
+      "expression": "Width / 2 + 5 mm",
+      "id": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-61",
+      "name": "d1",
+      "reads": [
+        "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-20"
+      ],
+      "unit": "mm",
+      "value": 25.0
+    },
+    {
+      "expression": "Height",
+      "id": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-66",
+      "name": "d2",
+      "reads": [
+        "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-21"
+      ],
+      "unit": "mm",
+      "value": 20.0
+    },
+    {
+      "expression": "Hole",
+      "id": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-72",
+      "name": "d3",
+      "reads": [
+        "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-24"
+      ],
+      "unit": "mm",
+      "value": 6.000000000000001
+    },
+    {
+      "expression": "d3 * 2",
+      "id": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-77",
+      "name": "d4",
+      "reads": [
+        "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-72"
+      ],
+      "unit": "mm",
+      "value": 12.000000000000002
+    },
+    {
+      "expression": "Height * 1.5000000000000002",
+      "id": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-99",
+      "name": "d5",
+      "reads": [
+        "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-21"
+      ],
+      "unit": "mm",
+      "value": 30.000000000000004
+    }
+  ],
+  "schema": "dutchman.history/1",
+  "sketches": [
+    {
+      "constraints": [
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-37",
+          "kind": "coincident",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-33"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-29"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-38",
+          "kind": "coincident",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-33"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-31"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-39",
+          "kind": "coincident",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-34"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-31"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-40",
+          "kind": "coincident",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-34"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-30"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-41",
+          "kind": "coincident",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-35"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-30"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-42",
+          "kind": "coincident",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-35"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-32"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-43",
+          "kind": "coincident",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-36"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-32"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-44",
+          "kind": "coincident",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-36"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-29"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-45",
+          "kind": "perpendicular",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-33"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-34"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-46",
+          "kind": "parallel",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-33"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-35"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-47",
+          "kind": "parallel",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-34"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-36"
+            }
+          ]
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-48",
+          "kind": "horizontal",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-33"
+            }
+          ]
+        },
+        {
+          "drives": true,
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-57",
+          "kind": "horizontal_distance",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-29"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-31"
+            }
+          ],
+          "value": {
+            "parameter": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-56",
+            "unit": "mm",
+            "value": 40.0
+          }
+        },
+        {
+          "drives": true,
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-62",
+          "kind": "vertical_distance",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-31"
+            },
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-30"
+            }
+          ],
+          "value": {
+            "parameter": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-61",
+            "unit": "mm",
+            "value": 25.0
+          }
+        },
+        {
+          "drives": true,
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-67",
+          "kind": "horizontal_distance",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-29"
+            },
+            {
+              "at": "center",
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-50"
+            }
+          ],
+          "value": {
+            "parameter": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-66",
+            "unit": "mm",
+            "value": 20.0
+          }
+        },
+        {
+          "drives": true,
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-73",
+          "kind": "diameter",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-50"
+            }
+          ],
+          "value": {
+            "parameter": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-72",
+            "unit": "mm",
+            "value": 6.000000000000001
+          }
+        },
+        {
+          "drives": true,
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-78",
+          "kind": "diameter",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-53"
+            }
+          ],
+          "value": {
+            "parameter": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-77",
+            "unit": "mm",
+            "value": 12.000000000000002
+          }
+        },
+        {
+          "id": "inventor:design:sketch-constraint#tsf3cygpsuyub1e5vf5s1wd2nk-82",
+          "kind": "fixed",
+          "on": [
+            {
+              "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-29"
+            }
+          ]
+        }
+      ],
+      "curves": [
+        {
+          "at": [
+            0.0,
+            0.0
+          ],
+          "construction": null,
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-29",
+          "kind": "point"
+        },
+        {
+          "at": [
+            40.0,
+            25.0
+          ],
+          "construction": null,
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-30",
+          "kind": "point"
+        },
+        {
+          "at": [
+            40.0,
+            0.0
+          ],
+          "construction": null,
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-31",
+          "kind": "point"
+        },
+        {
+          "at": [
+            0.0,
+            25.0
+          ],
+          "construction": null,
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-32",
+          "kind": "point"
+        },
+        {
+          "construction": false,
+          "end": [
+            40.0,
+            0.0
+          ],
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-33",
+          "kind": "line",
+          "start": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "construction": false,
+          "end": [
+            40.0,
+            25.0
+          ],
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-34",
+          "kind": "line",
+          "start": [
+            40.0,
+            0.0
+          ]
+        },
+        {
+          "construction": false,
+          "end": [
+            0.0,
+            25.0
+          ],
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-35",
+          "kind": "line",
+          "start": [
+            40.0,
+            25.0
+          ]
+        },
+        {
+          "construction": false,
+          "end": [
+            0.0,
+            0.0
+          ],
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-36",
+          "kind": "line",
+          "start": [
+            0.0,
+            25.0
+          ]
+        },
+        {
+          "at": [
+            20.0,
+            12.5
+          ],
+          "construction": null,
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-49",
+          "kind": "point"
+        },
+        {
+          "center": [
+            20.0,
+            12.5
+          ],
+          "construction": null,
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-50",
+          "kind": "circle",
+          "radius": 2.9999999999999982
+        },
+        {
+          "at": [
+            32.0,
+            12.5
+          ],
+          "construction": null,
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-52",
+          "kind": "point"
+        },
+        {
+          "center": [
+            32.0,
+            12.5
+          ],
+          "construction": null,
+          "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-53",
+          "kind": "circle",
+          "radius": 6.000000000000001
+        }
+      ],
+      "id": "inventor:design:sketch#tsf3cygpsuyub1e5vf5s1wd2nk-26",
+      "plane": {
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "x_axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "y_axis": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "step": "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-26"
+    }
+  ],
+  "source": {
+    "format": "inventor_part",
+    "name": "inventor_parameter_expressions"
+  },
+  "state": "read",
+  "steps": [
+    {
+      "id": "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-13",
+      "name": "YZ Plane",
+      "operation": {
+        "kind": "plane",
+        "plane": {
+          "normal": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "x_axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "y_axis": [
+            0.0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "rolled_back": false,
+      "suppressed": false
+    },
+    {
+      "id": "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-14",
+      "name": "XZ Plane",
+      "operation": {
+        "kind": "plane",
+        "plane": {
+          "normal": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "x_axis": [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          "y_axis": [
+            0.0,
+            -0.0,
+            1.0
+          ]
+        }
+      },
+      "rolled_back": false,
+      "suppressed": false
+    },
+    {
+      "id": "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-15",
+      "name": "XY Plane",
+      "operation": {
+        "kind": "plane",
+        "plane": {
+          "normal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "x_axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "y_axis": [
+            0.0,
+            1.0,
+            0.0
+          ]
+        }
+      },
+      "rolled_back": false,
+      "suppressed": false
+    },
+    {
+      "id": "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-16",
+      "name": "X Axis",
+      "operation": {
+        "axis": {
+          "direction": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "through": [
+            -10.0,
+            0.0,
+            0.0
+          ]
+        },
+        "kind": "axis"
+      },
+      "rolled_back": false,
+      "suppressed": false
+    },
+    {
+      "id": "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-17",
+      "name": "Y Axis",
+      "operation": {
+        "axis": {
+          "direction": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "through": [
+            0.0,
+            -10.0,
+            0.0
+          ]
+        },
+        "kind": "axis"
+      },
+      "rolled_back": false,
+      "suppressed": false
+    },
+    {
+      "id": "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-18",
+      "name": "Z Axis",
+      "operation": {
+        "axis": {
+          "direction": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "through": [
+            0.0,
+            0.0,
+            -10.0
+          ]
+        },
+        "kind": "axis"
+      },
+      "rolled_back": false,
+      "suppressed": false
+    },
+    {
+      "id": "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-19",
+      "name": "Center Point",
+      "operation": {
+        "at": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "kind": "point"
+      },
+      "rolled_back": false,
+      "suppressed": false
+    },
+    {
+      "id": "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-26",
+      "name": "Sketch1",
+      "operation": {
+        "kind": "sketch",
+        "sketch": "inventor:design:sketch#tsf3cygpsuyub1e5vf5s1wd2nk-26"
+      },
+      "rolled_back": false,
+      "suppressed": false
+    },
+    {
+      "id": "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-11",
+      "name": "Block",
+      "operation": {
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "effect": {
+          "result": "new_body"
+        },
+        "first": {
+          "distance": {
+            "parameter": "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-99",
+            "unit": "mm",
+            "value": 30.000000000000004
+          },
+          "kind": "distance"
+        },
+        "kind": "extrude",
+        "profile": {
+          "areas": [
+            {
+              "holes": [
+                [
+                  {
+                    "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-50",
+                    "end": [
+                      23.0,
+                      12.5
+                    ],
+                    "from": 0.0,
+                    "reversed": true,
+                    "start": [
+                      23.0,
+                      12.5
+                    ],
+                    "to": 6.283185307179586
+                  }
+                ],
+                [
+                  {
+                    "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-53",
+                    "end": [
+                      38.0,
+                      12.5
+                    ],
+                    "from": 0.0,
+                    "reversed": true,
+                    "start": [
+                      38.0,
+                      12.499999999999998
+                    ],
+                    "to": 6.283185307179586
+                  }
+                ]
+              ],
+              "outer": [
+                {
+                  "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-33",
+                  "end": [
+                    40.0,
+                    0.0
+                  ],
+                  "from": 0.0,
+                  "reversed": false,
+                  "start": [
+                    0.0,
+                    0.0
+                  ],
+                  "to": 1.0
+                },
+                {
+                  "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-34",
+                  "end": [
+                    40.0,
+                    25.0
+                  ],
+                  "from": 0.0,
+                  "reversed": false,
+                  "start": [
+                    40.0,
+                    0.0
+                  ],
+                  "to": 1.0
+                },
+                {
+                  "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-35",
+                  "end": [
+                    0.0,
+                    25.0
+                  ],
+                  "from": 0.0,
+                  "reversed": false,
+                  "start": [
+                    40.0,
+                    25.0
+                  ],
+                  "to": 1.0
+                },
+                {
+                  "curve": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-36",
+                  "end": [
+                    0.0,
+                    0.0
+                  ],
+                  "from": 0.0,
+                  "reversed": false,
+                  "start": [
+                    0.0,
+                    25.0
+                  ],
+                  "to": 1.0
+                }
+              ]
+            }
+          ],
+          "kind": "areas",
+          "sketch": "inventor:design:sketch#tsf3cygpsuyub1e5vf5s1wd2nk-26"
+        },
+        "solid": true,
+        "start": {
+          "kind": "profile"
+        }
+      },
+      "rolled_back": false,
+      "suppressed": false,
+      "uses": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-26"
+      ],
+      "uses_parameters": [
+        "inventor:design:parameter#tsf3cygpsuyub1e5vf5s1wd2nk-99"
+      ]
+    }
+  ],
+  "units": {
+    "angle": "rad",
+    "length": "mm"
+  }
+}

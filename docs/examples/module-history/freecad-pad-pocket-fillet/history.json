@@ -1,0 +1,816 @@
+{
+  "bodies": [
+    {
+      "id": "fcstd:model:body#Body:Shape:Body.Shape.brp:52%40location1",
+      "kind": "solid"
+    }
+  ],
+  "notes": [
+    {
+      "about": "Body",
+      "code": "freecad/expression-binding",
+      "message": "Body: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "CorpusMetadata",
+      "code": "freecad/expression-binding",
+      "message": "CorpusMetadata: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "code": "freecad/expression-binding",
+      "message": "Fillet: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#Fillet"
+      ]
+    },
+    {
+      "about": "Origin",
+      "code": "freecad/expression-binding",
+      "message": "Origin: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "Origin001",
+      "code": "freecad/expression-binding",
+      "message": "Origin001: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "code": "freecad/expression-binding",
+      "message": "Pad: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#Pad"
+      ]
+    },
+    {
+      "code": "freecad/expression-binding",
+      "message": "PadSketch: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#PadSketch"
+      ]
+    },
+    {
+      "code": "freecad/sketch-reference",
+      "message": "PadSketch: associative sketch reference (external geometry or carbon copy) left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#PadSketch"
+      ]
+    },
+    {
+      "code": "freecad/expression-binding",
+      "message": "Pocket: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#Pocket"
+      ]
+    },
+    {
+      "code": "freecad/expression-binding",
+      "message": "PocketSketch: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#PocketSketch"
+      ]
+    },
+    {
+      "code": "freecad/sketch-reference",
+      "message": "PocketSketch: associative sketch reference (external geometry or carbon copy) left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#PocketSketch"
+      ]
+    },
+    {
+      "about": "XY_Plane",
+      "code": "freecad/expression-binding",
+      "message": "XY_Plane: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "XZ_Plane",
+      "code": "freecad/expression-binding",
+      "message": "XZ_Plane: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "X_Axis",
+      "code": "freecad/expression-binding",
+      "message": "X_Axis: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "YZ_Plane",
+      "code": "freecad/expression-binding",
+      "message": "YZ_Plane: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "Y_Axis",
+      "code": "freecad/expression-binding",
+      "message": "Y_Axis: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "Z_Axis",
+      "code": "freecad/expression-binding",
+      "message": "Z_Axis: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "design history",
+      "code": "design-history/parts-unbound",
+      "message": "1 final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colors are not bound to those rows",
+      "severity": "degraded"
+    }
+  ],
+  "parameters": [
+    {
+      "expression": "1 mm",
+      "id": "fcstd:design:parameter#Fillet:Radius",
+      "name": "Radius",
+      "step": "fcstd:design:feature#Fillet",
+      "unit": "mm",
+      "value": 1.0
+    },
+    {
+      "expression": "10 mm",
+      "id": "fcstd:design:parameter#Pad:Length",
+      "name": "Length",
+      "step": "fcstd:design:feature#Pad",
+      "unit": "mm",
+      "value": 10.0
+    },
+    {
+      "expression": "10 mm",
+      "id": "fcstd:design:parameter#Pad:Length2",
+      "name": "Length2",
+      "step": "fcstd:design:feature#Pad",
+      "unit": "mm",
+      "value": 10.0
+    },
+    {
+      "expression": "0 mm",
+      "id": "fcstd:design:parameter#Pad:Offset",
+      "name": "Offset",
+      "step": "fcstd:design:feature#Pad",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "expression": "0 mm",
+      "id": "fcstd:design:parameter#Pad:Offset2",
+      "name": "Offset2",
+      "step": "fcstd:design:feature#Pad",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "expression": "0 deg",
+      "id": "fcstd:design:parameter#Pad:TaperAngle",
+      "name": "TaperAngle",
+      "step": "fcstd:design:feature#Pad",
+      "unit": "rad",
+      "value": 0.0
+    },
+    {
+      "expression": "0 deg",
+      "id": "fcstd:design:parameter#Pad:TaperAngle2",
+      "name": "TaperAngle2",
+      "step": "fcstd:design:feature#Pad",
+      "unit": "rad",
+      "value": 0.0
+    },
+    {
+      "expression": "24 mm",
+      "id": "fcstd:design:parameter#PadSketch:constraint:3",
+      "name": "Constraint3",
+      "step": "fcstd:design:feature#PadSketch",
+      "unit": "mm",
+      "value": 24.0
+    },
+    {
+      "expression": "16 mm",
+      "id": "fcstd:design:parameter#PadSketch:constraint:4",
+      "name": "Constraint4",
+      "step": "fcstd:design:feature#PadSketch",
+      "unit": "mm",
+      "value": 16.0
+    },
+    {
+      "expression": "6 mm",
+      "id": "fcstd:design:parameter#Pocket:Length",
+      "name": "Length",
+      "step": "fcstd:design:feature#Pocket",
+      "unit": "mm",
+      "value": 6.0
+    },
+    {
+      "expression": "5 mm",
+      "id": "fcstd:design:parameter#Pocket:Length2",
+      "name": "Length2",
+      "step": "fcstd:design:feature#Pocket",
+      "unit": "mm",
+      "value": 5.0
+    },
+    {
+      "expression": "0 mm",
+      "id": "fcstd:design:parameter#Pocket:Offset",
+      "name": "Offset",
+      "step": "fcstd:design:feature#Pocket",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "expression": "0 mm",
+      "id": "fcstd:design:parameter#Pocket:Offset2",
+      "name": "Offset2",
+      "step": "fcstd:design:feature#Pocket",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "expression": "0 deg",
+      "id": "fcstd:design:parameter#Pocket:TaperAngle",
+      "name": "TaperAngle",
+      "step": "fcstd:design:feature#Pocket",
+      "unit": "rad",
+      "value": 0.0
+    },
+    {
+      "expression": "0 deg",
+      "id": "fcstd:design:parameter#Pocket:TaperAngle2",
+      "name": "TaperAngle2",
+      "step": "fcstd:design:feature#Pocket",
+      "unit": "rad",
+      "value": 0.0
+    },
+    {
+      "expression": "6 mm",
+      "id": "fcstd:design:parameter#PocketSketch:constraint:1",
+      "name": "Constraint1",
+      "step": "fcstd:design:feature#PocketSketch",
+      "unit": "mm",
+      "value": 6.0
+    }
+  ],
+  "schema": "dutchman.history/1",
+  "sketches": [
+    {
+      "constraints": [
+        {
+          "id": "fcstd:design:sketch-constraint#PadSketch:1",
+          "kind": "horizontal",
+          "on": [
+            {
+              "curve": "fcstd:design:sketch-entity#PadSketch:1"
+            }
+          ]
+        },
+        {
+          "id": "fcstd:design:sketch-constraint#PadSketch:2",
+          "kind": "vertical",
+          "on": [
+            {
+              "curve": "fcstd:design:sketch-entity#PadSketch:2"
+            }
+          ]
+        },
+        {
+          "drives": true,
+          "id": "fcstd:design:sketch-constraint#PadSketch:3",
+          "kind": "distance",
+          "on": [
+            {
+              "at": "start",
+              "curve": "fcstd:design:sketch-entity#PadSketch:1"
+            },
+            {
+              "at": "end",
+              "curve": "fcstd:design:sketch-entity#PadSketch:1"
+            }
+          ],
+          "value": {
+            "parameter": "fcstd:design:parameter#PadSketch:constraint:3",
+            "unit": "mm",
+            "value": 24.0
+          }
+        },
+        {
+          "drives": true,
+          "id": "fcstd:design:sketch-constraint#PadSketch:4",
+          "kind": "distance",
+          "on": [
+            {
+              "at": "start",
+              "curve": "fcstd:design:sketch-entity#PadSketch:2"
+            },
+            {
+              "at": "end",
+              "curve": "fcstd:design:sketch-entity#PadSketch:2"
+            }
+          ],
+          "value": {
+            "parameter": "fcstd:design:parameter#PadSketch:constraint:4",
+            "unit": "mm",
+            "value": 16.0
+          }
+        }
+      ],
+      "curves": [
+        {
+          "construction": false,
+          "end": [
+            24.0,
+            0.0
+          ],
+          "id": "fcstd:design:sketch-entity#PadSketch:1",
+          "kind": "line",
+          "start": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "at": [
+            24.0,
+            0.0
+          ],
+          "construction": null,
+          "id": "fcstd:design:sketch-entity#PadSketch:1:end",
+          "kind": "point"
+        },
+        {
+          "at": [
+            0.0,
+            0.0
+          ],
+          "construction": null,
+          "id": "fcstd:design:sketch-entity#PadSketch:1:start",
+          "kind": "point"
+        },
+        {
+          "construction": false,
+          "end": [
+            24.0,
+            16.0
+          ],
+          "id": "fcstd:design:sketch-entity#PadSketch:2",
+          "kind": "line",
+          "start": [
+            24.0,
+            0.0
+          ]
+        },
+        {
+          "at": [
+            24.0,
+            16.0
+          ],
+          "construction": null,
+          "id": "fcstd:design:sketch-entity#PadSketch:2:end",
+          "kind": "point"
+        },
+        {
+          "at": [
+            24.0,
+            0.0
+          ],
+          "construction": null,
+          "id": "fcstd:design:sketch-entity#PadSketch:2:start",
+          "kind": "point"
+        },
+        {
+          "construction": false,
+          "end": [
+            0.0,
+            16.0
+          ],
+          "id": "fcstd:design:sketch-entity#PadSketch:3",
+          "kind": "line",
+          "start": [
+            24.0,
+            16.0
+          ]
+        },
+        {
+          "construction": false,
+          "end": [
+            0.0,
+            0.0
+          ],
+          "id": "fcstd:design:sketch-entity#PadSketch:4",
+          "kind": "line",
+          "start": [
+            0.0,
+            16.0
+          ]
+        }
+      ],
+      "id": "fcstd:design:sketch#PadSketch",
+      "plane": {
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "x_axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "y_axis": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "step": "fcstd:design:feature#PadSketch"
+    },
+    {
+      "constraints": [
+        {
+          "drives": true,
+          "id": "fcstd:design:sketch-constraint#PocketSketch:1",
+          "kind": "diameter",
+          "on": [
+            {
+              "curve": "fcstd:design:sketch-entity#PocketSketch:1"
+            }
+          ],
+          "value": {
+            "parameter": "fcstd:design:parameter#PocketSketch:constraint:1",
+            "unit": "mm",
+            "value": 6.0
+          }
+        }
+      ],
+      "curves": [
+        {
+          "center": [
+            12.0,
+            8.0
+          ],
+          "construction": false,
+          "id": "fcstd:design:sketch-entity#PocketSketch:1",
+          "kind": "circle",
+          "radius": 3.0
+        }
+      ],
+      "id": "fcstd:design:sketch#PocketSketch",
+      "plane": {
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          10.0
+        ],
+        "x_axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "y_axis": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "step": "fcstd:design:feature#PocketSketch"
+    }
+  ],
+  "source": {
+    "format": "freecad_document",
+    "name": "design_history"
+  },
+  "state": "read",
+  "steps": [
+    {
+      "component": "fcstd:model:product_definition#Body:definition",
+      "id": "fcstd:design:feature#PadSketch",
+      "name": "PadSketch",
+      "operation": {
+        "kind": "sketch",
+        "sketch": "fcstd:design:sketch#PadSketch"
+      },
+      "rolled_back": false,
+      "suppressed": null
+    },
+    {
+      "component": "fcstd:model:product_definition#Body:definition",
+      "id": "fcstd:design:feature#Pad",
+      "name": "Pad",
+      "operation": {
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "effect": {
+          "result": "new_body"
+        },
+        "first": {
+          "distance": {
+            "parameter": "fcstd:design:parameter#Pad:Length",
+            "unit": "mm",
+            "value": 10.0
+          },
+          "kind": "distance"
+        },
+        "kind": "extrude",
+        "profile": {
+          "boundaries": [
+            [
+              {
+                "curve": "fcstd:design:sketch-entity#PadSketch:1",
+                "end": [
+                  24.0,
+                  0.0
+                ],
+                "from": 0.0,
+                "reversed": false,
+                "start": [
+                  0.0,
+                  0.0
+                ],
+                "to": 1.0
+              },
+              {
+                "curve": "fcstd:design:sketch-entity#PadSketch:2",
+                "end": [
+                  24.0,
+                  16.0
+                ],
+                "from": 0.0,
+                "reversed": false,
+                "start": [
+                  24.0,
+                  0.0
+                ],
+                "to": 1.0
+              },
+              {
+                "curve": "fcstd:design:sketch-entity#PadSketch:3",
+                "end": [
+                  0.0,
+                  16.0
+                ],
+                "from": 0.0,
+                "reversed": false,
+                "start": [
+                  24.0,
+                  16.0
+                ],
+                "to": 1.0
+              },
+              {
+                "curve": "fcstd:design:sketch-entity#PadSketch:4",
+                "end": [
+                  0.0,
+                  0.0
+                ],
+                "from": 0.0,
+                "reversed": false,
+                "start": [
+                  0.0,
+                  16.0
+                ],
+                "to": 1.0
+              }
+            ]
+          ],
+          "kind": "boundaries",
+          "sketch": "fcstd:design:sketch#PadSketch",
+          "whole_sketch": false
+        },
+        "solid": true,
+        "start": {
+          "kind": "profile"
+        }
+      },
+      "rolled_back": false,
+      "suppressed": false,
+      "uses": [
+        "fcstd:design:feature#PadSketch"
+      ],
+      "uses_parameters": [
+        "fcstd:design:parameter#Pad:Length"
+      ]
+    },
+    {
+      "component": "fcstd:model:product_definition#Body:definition",
+      "id": "fcstd:design:feature#PocketSketch",
+      "name": "PocketSketch",
+      "operation": {
+        "kind": "sketch",
+        "sketch": "fcstd:design:sketch#PocketSketch"
+      },
+      "rolled_back": false,
+      "suppressed": null
+    },
+    {
+      "bodies_before": [
+        "fcstd:model:body#Pad:Shape:Pad.Shape.brp:24%40location1"
+      ],
+      "component": "fcstd:model:product_definition#Body:definition",
+      "id": "fcstd:design:feature#Pocket",
+      "name": "Pocket",
+      "operation": {
+        "direction": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "effect": {
+          "bodies": {
+            "stated": "no"
+          },
+          "result": "cut"
+        },
+        "first": {
+          "distance": {
+            "parameter": "fcstd:design:parameter#Pocket:Length",
+            "unit": "mm",
+            "value": 6.0
+          },
+          "kind": "distance"
+        },
+        "kind": "extrude",
+        "profile": {
+          "boundaries": [
+            [
+              {
+                "curve": "fcstd:design:sketch-entity#PocketSketch:1",
+                "end": [
+                  15.0,
+                  7.999999999999999
+                ],
+                "from": 0.0,
+                "reversed": false,
+                "start": [
+                  15.0,
+                  8.0
+                ],
+                "to": 6.283185307179586
+              }
+            ]
+          ],
+          "kind": "boundaries",
+          "sketch": "fcstd:design:sketch#PocketSketch",
+          "whole_sketch": true
+        },
+        "solid": true,
+        "start": {
+          "kind": "profile"
+        }
+      },
+      "rolled_back": false,
+      "suppressed": false,
+      "uses": [
+        "fcstd:design:feature#PocketSketch"
+      ],
+      "uses_parameters": [
+        "fcstd:design:parameter#Pocket:Length"
+      ]
+    },
+    {
+      "bodies_before": [
+        "fcstd:model:body#Pad:Shape:Pad.Shape.brp:24%40location1"
+      ],
+      "component": "fcstd:model:product_definition#Body:definition",
+      "id": "fcstd:design:feature#Fillet",
+      "name": "Fillet",
+      "operation": {
+        "kind": "fillet",
+        "sets": [
+          {
+            "along_tangent_edges": false,
+            "edges": [
+              {
+                "edge": {
+                  "curve": {
+                    "end": [
+                      0.0,
+                      0.0,
+                      10.0
+                    ],
+                    "kind": "line",
+                    "start": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ]
+                  },
+                  "direction": [
+                    0.0,
+                    0.0,
+                    1.0
+                  ],
+                  "end": [
+                    0.0,
+                    0.0,
+                    10.0
+                  ],
+                  "faces": [
+                    {
+                      "body": "fcstd:model:body#Pad:Shape:Pad.Shape.brp:24%40location1",
+                      "id": "fcstd:model:face#Pocket:Shape:Pocket.Shape.brp:12%40location28",
+                      "point": [
+                        0.0,
+                        7.7936,
+                        5.0
+                      ],
+                      "point_on": "inside",
+                      "surface": {
+                        "kind": "plane",
+                        "normal": [
+                          -1.0,
+                          0.0,
+                          0.0
+                        ],
+                        "origin": [
+                          0.0,
+                          16.0,
+                          0.0
+                        ]
+                      }
+                    },
+                    {
+                      "body": "fcstd:model:body#Pad:Shape:Pad.Shape.brp:24%40location1",
+                      "id": "fcstd:model:face#Pocket:Shape:Pocket.Shape.brp:7%40location28",
+                      "point": [
+                        11.6904,
+                        0.0,
+                        5.0
+                      ],
+                      "point_on": "inside",
+                      "surface": {
+                        "kind": "plane",
+                        "normal": [
+                          0.0,
+                          -1.0,
+                          0.0
+                        ],
+                        "origin": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      }
+                    }
+                  ],
+                  "from": 0.0,
+                  "middle": [
+                    0.0,
+                    0.0,
+                    5.0
+                  ],
+                  "start": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "to": 1.0
+                },
+                "id": "fcstd:model:edge#Pad:Shape:Pad.Shape.brp:2%40location1",
+                "known": "stored",
+                "of": "edge"
+              }
+            ],
+            "size": {
+              "kind": "radius",
+              "radius": {
+                "parameter": "fcstd:design:parameter#Fillet:Radius",
+                "unit": "mm",
+                "value": 1.0
+              }
+            }
+          }
+        ]
+      },
+      "rolled_back": false,
+      "suppressed": false,
+      "uses_parameters": [
+        "fcstd:design:parameter#Fillet:Radius"
+      ]
+    }
+  ],
+  "units": {
+    "angle": "rad",
+    "length": "mm"
+  }
+}

@@ -1803,6 +1803,7 @@ dependencies = [
  "ring",
  "rpassword",
  "rustix 1.1.6",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1987,6 +1988,15 @@ dependencies = [
  "dutchman-solidcraft",
  "serde_json",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "dutchman-summary"
+version = "0.6.2"
+dependencies = [
+ "dutchman-core",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

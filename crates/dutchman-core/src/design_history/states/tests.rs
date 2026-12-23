@@ -1632,7 +1632,9 @@ fn finishing_the_rows_moves_them_instead_of_copying_them() {
     let mut out = crate::design_history::Rows::default();
     out.features.push(json!({"id": "feature"}));
     let feature = out.features[0]["id"].as_str().unwrap().as_ptr();
-    let (rows, _) = out.finish(&mut crate::Report::default(), plan).unwrap();
+    let (rows, _) = out
+        .finish(&mut crate::Report::default(), &mut plan)
+        .unwrap();
     assert_eq!(
         rows["feature_input_topologies"][0]["id"]
             .as_str()
