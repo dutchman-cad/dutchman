@@ -31,6 +31,7 @@ need earlier mapped body names; feature-local body selections remain unsupported
 | Combine of bodies (cut, join, or intersect), with its target and tool bodies as native references. | Not mapped yet: reported as "its bodies are not resolved" until Dutchman can name the bodies earlier features made. |
 | Move, Move Body, and Rotate of whole bodies (`move_body`). | Not mapped yet, and reported. |
 | Split of a solid by a work plane or a surface (`split_body`). | A split of one body by a placed work plane maps to a SolidCraft split. The piece that keeps the body's name in the source keeps it, and the other piece gets its own; when the names don't tell the pieces apart, the piece on the side the plane's normal points to keeps it. When the source's two result bodies can be told apart by side, later features select the right piece; when they cannot, a later feature selecting one is refused. A split by a surface is reported as not supported yet. |
+| Split of faces by a work plane, which keeps every piece on the body (`split_face`). | Mapped as a SolidCraft Split Face when the split is the last step that touches the part. Inventor names the split face only by an index, so Dutchman reads it from the saved shape: exactly one flat face has to be divided along the work plane, each piece on its own side. Any other such split is left out with its reason; it changes no shape, so the history continues. A split of faces by a sketch is not supported yet. |
 | Work planes in the browser, including the origin planes. | Read as datum planes; sketches on them keep their placement. |
 | Stored bodies: a base feature, derived part, or composite the codec emits as stored geometry (`stored_geometry`) with the bodies it outputs, solids, and sheets. | Written as a SolidCraft Import of exactly those bodies at its place in the timeline; later features that map keep their history. One with no output bodies is reported, not guessed. Where the codec cannot name the bodies it keeps the feature native, which stays unmapped. |
 | Features the codec keeps in native form (`native`). | Not mapped; a part whose every feature is native has no history Dutchman can write, and is reported `flattened` with that reason. |
@@ -458,7 +459,8 @@ body operation follows is not compared.
 
 A split by an earlier coincident work plane can retain all pieces or one stated
 side. The known Inventor side Boolean must agree with the typed kept choice;
-other options stay unsupported. An unread body target requires a one-body timeline
+other options stay unsupported, and the reason names a kept form that is not taken:
+a side that is not a fixed value, picked pieces, or regions of one body. An unread body target requires a one-body timeline
 proof; a resolved producer target must identify an earlier body. One-side retention
 requires SolidCraft 0.40 or newer. Replay and geometry verification remain enabled.
 

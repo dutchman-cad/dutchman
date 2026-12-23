@@ -1357,6 +1357,102 @@ fn inventor_all_accepts_both_controls_and_keeps_the_plane() {
     }
 }
 
+/// An Inventor split of faces: the faces are not read, and every piece stays a face.
+fn inventor_face_split() -> Value {
+    let mut op = inventor_split(json!({"kind":"all","value":{"form":"faces"}}), false);
+    op["value"]["mode"]["targets"] = json!({"at":{"kind":"input"},"picks":{"kind":"unread"},
+        "native":["inventor:faces#1"]});
+    op
+}
+
+#[test]
+fn an_inventor_split_of_faces_cuts_by_its_whole_plane_and_keeps_every_piece() {
+    let op = inventor_face_split();
+    let typed: cadmpeg_ir::design::ops::body::Split =
+        serde_json::from_value(payload(&op).clone()).unwrap();
+    assert_eq!(&serde_json::to_value(&typed).unwrap(), payload(&op));
+    let row = normalize(&op).unwrap();
+    assert_eq!(row["kind"], "split_face");
+    assert_eq!(row["value"]["pieces"], "all");
+    assert_eq!(
+        row["value"]["method"],
+        json!({"kind":"surface_intersection","extend":true})
+    );
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"plane","value":{"plane":"test:design:feature#1"}})
+    );
+    // A sketch as the tool is refused by name.
+    let mut sketch = inventor_face_split();
+    sketch["value"]["mode"]["tools"] = json!({"kind":"geometry","tools":{"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity",
+            "value":"test:design:sketch-entity#1"}}]}}});
+    assert!(normalize(&sketch)
+        .unwrap_err()
+        .contains("a tool other than a work plane"));
+}
+
+#[test]
+fn an_inventor_split_names_the_kept_form_it_cannot_take() {
+    for (kept, reason) in [
+        (json!({"kind":"all","value":{"form":"regions"}}), "regions"),
+        (json!({"kind":"pieces","value":{}}), "picked pieces"),
+        (
+            json!({"kind":"side","value":{"side":{"kind":"parameter","value":"p"}}}),
+            "not a fixed value",
+        ),
+        (
+            json!({"kind":"all","value":{"form":"faces"}}),
+            "its target is not a face",
+        ),
+    ] {
+        let mut op = inventor_split(kept, false);
+        if reason == "its target is not a face" {
+            op["value"]["mode"]["targets"]["picks"]["value"][0]["target"] =
+                json!({"kind":"body","value":"test:model:body#1"});
+        }
+        let why = normalize(&op).unwrap_err();
+        assert!(why.contains(reason), "{why}");
+        assert!(why.contains("not supported yet"), "{why}");
+    }
+}
+
+#[test]
+fn unread_split_faces_are_read_from_the_result_only_after_the_last_body_step() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let datum = "test:design:feature#1";
+    for (id, position) in [(datum, 0), ("split", 1), ("later", 2)] {
+        plan.positions.insert(id.into(), position);
+    }
+    let step = |kind: &str, suppressed: bool| {
+        json!({"suppressed":{"kind":"literal","value":suppressed},
+            "definition":{"operation":{"kind":kind,"value":{}}}})
+    };
+    let (plane, sketch) = (step("datum", false), step("sketch", false));
+    let (fillet, off) = (step("fillet", false), step("fillet", true));
+    let unstated = json!({"definition":{"operation":{"kind":"fillet","value":{}}}});
+    plan.features.insert(datum.into(), &plane);
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    for (later, last) in [
+        (&sketch, true),
+        (&off, true),
+        (&fillet, false),
+        (&unstated, false),
+    ] {
+        plan.features.insert("later".into(), later);
+        let (row, dependencies) =
+            project(&inventor_face_split(), "split", &plan, &sketches, &binder).unwrap();
+        assert_eq!(row["kind"], "split_face");
+        assert_eq!(
+            row["value"]["targets"],
+            json!({"kind":"unread","value":{"last":last}})
+        );
+        assert_eq!(dependencies, vec![datum.to_owned()]);
+    }
+}
+
 #[test]
 fn inventor_side_requires_a_complementary_control() {
     for side in [false, true] {
