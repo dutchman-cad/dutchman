@@ -41987,14 +41987,19 @@ fn cut_report() -> Report {
     report
 }
 
-fn feature_reason(report: &Report, name: &str) -> Option<String> {
-    report
+/// What became of the feature `name`, which the report must have exactly one row for.
+fn feature_verdict(report: &Report, name: &str) -> (dutchman_core::FeatureStatus, Option<String>) {
+    let rows: Vec<_> = report
         .outcome()
         .unwrap()
         .features
         .iter()
-        .find(|feature| feature.name.as_deref() == Some(name))
-        .and_then(|feature| feature.reason.clone())
+        .filter(|feature| feature.name.as_deref() == Some(name))
+        .collect();
+    let [row] = rows.as_slice() else {
+        panic!("one row for {name}: {rows:?}");
+    };
+    (row.status, row.reason.clone())
 }
 
 #[test]
@@ -42047,23 +42052,10 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
         .unwrap();
     // A cut history is always partial, as docs/command-line.md says: the rest is the stored shape.
     assert_eq!(cut.outcome().unwrap().mode, Mode::PartialHistory, "{cut:?}");
-    // Pad is kept, judged on its own, and rebuilt.
-    let kept = &cut.outcome().unwrap().features;
-    assert!(
-        kept.iter().any(|feature| {
-            feature.name.as_deref() == Some("Pad")
-                && feature.status == dutchman_core::FeatureStatus::Mapped
-        }),
-        "{cut:?}"
-    );
-    let pad = feature_reason(&cut, "Pad");
-    assert!(
-        !pad.as_deref()
-            .unwrap_or_default()
-            .contains("replay differs"),
-        "{pad:?}"
-    );
-    assert_eq!(pad, feature_reason(&whole, "Pad"));
+    // Pad is kept, judged on its own, and rebuilt, with nothing to explain in either run.
+    let rebuilt = (dutchman_core::FeatureStatus::Mapped, None);
+    assert_eq!(feature_verdict(&cut, "Pad"), rebuilt, "{cut:?}");
+    assert_eq!(feature_verdict(&whole, "Pad"), rebuilt, "{whole:?}");
 }
 
 #[test]
