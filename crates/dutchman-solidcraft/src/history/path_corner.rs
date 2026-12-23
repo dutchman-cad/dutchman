@@ -159,7 +159,9 @@ fn smooth(curves: &[[End; 2]]) -> bool {
     })
 }
 
-/// Whether the profile's plane is square to the path at the path end nearest to it.
+/// Whether the profile's plane is square to the path at the path end nearest to it. Which one of
+/// several ends in that plane the profile lies at is not known here, so it has to be square to a
+/// curve at each of them.
 fn square(curves: &[[End; 2]], (origin, normal): (V3, V3)) -> bool {
     let free = |own: usize, end: &End| {
         curves
@@ -176,12 +178,28 @@ fn square(curves: &[[End; 2]], (origin, normal): (V3, V3)) -> bool {
             .flat_map(|(own, ends)| ends.iter().map(move |end| (own, end)))
     };
     let open = all().any(|(own, end)| free(own, end));
-    all()
+    let ends: Vec<(f64, &End)> = all()
         .filter(|(own, end)| !open || free(*own, end))
         .map(|(_, end)| (dot(sub(end.at, origin), normal).abs(), end))
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .and_then(|(_, end)| end.into)
-        .is_some_and(|into| length(cross(into, normal)) <= DIRECTION)
+        .collect();
+    let Some(nearest) = ends.iter().map(|(off, _)| *off).min_by(f64::total_cmp) else {
+        return false;
+    };
+    let near: Vec<&End> = ends
+        .into_iter()
+        .filter(|(off, _)| *off <= nearest + MEET)
+        .map(|(_, end)| end)
+        .collect();
+    // Two curves of a closed path meet at each end.
+    near.iter().all(|end| {
+        near.iter()
+            .filter(|other| length(sub(end.at, other.at)) <= MEET)
+            .any(|other| {
+                other
+                    .into
+                    .is_some_and(|into| length(cross(into, normal)) <= DIRECTION)
+            })
+    })
 }
 
 fn sub([a0, a1, a2]: V3, [b0, b1, b2]: V3) -> V3 {
@@ -258,6 +276,39 @@ mod tests {
         assert!(!square(&bent, ([60.0, 5.0, 0.0], X)));
         assert!(!square(
             &bent,
+            ([0.0, 0.0, 0.0], unit([1.0, 0.1, 0.0]).unwrap())
+        ));
+    }
+
+    #[test]
+    fn a_profile_with_both_path_ends_in_its_plane_is_square_to_both() {
+        // Three sides of a block whose upper leg comes back to x = 0 level or at a slant.
+        let bent = |back: f64| {
+            [
+                space(&line([0.0, 0.0], [30.0, 0.0])),
+                space(&line([30.0, 0.0], [30.0, 20.0])),
+                space(&line([30.0, 20.0], [0.0, back])),
+            ]
+        };
+        let plane = ([0.0, 5.0, 0.0], X);
+        for (back, expected) in [(20.0, true), (30.0, false)] {
+            let mut path = bent(back);
+            assert_eq!(square(&path, plane), expected, "{back}");
+            path.reverse();
+            assert_eq!(square(&path, plane), expected, "{back} reversed");
+        }
+        // A closed path is square to the plane at a corner when one of the curves there is.
+        let mut closed = [
+            space(&line([0.0, 0.0], [30.0, 0.0])),
+            space(&line([30.0, 0.0], [30.0, 20.0])),
+            space(&line([30.0, 20.0], [0.0, 20.0])),
+            space(&line([0.0, 20.0], [0.0, 0.0])),
+        ];
+        assert!(square(&closed, plane));
+        closed.reverse();
+        assert!(square(&closed, plane));
+        assert!(!square(
+            &closed,
             ([0.0, 0.0, 0.0], unit([1.0, 0.1, 0.0]).unwrap())
         ));
     }
