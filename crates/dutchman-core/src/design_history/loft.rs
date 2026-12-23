@@ -286,15 +286,66 @@ fn drop_default_conditions(operation: &mut Value) {
     }
 }
 
-/// Refuses the first of `keys` that `value` states, by its name.
+/// Refuses the first of `keys` that `value` states as a control, by its name and value kind.
 fn absent(value: &Value, part: &str, keys: &[&str]) -> Result<(), String> {
-    if let Some(key) = keys.iter().find(|k| value.get(k).is_some()) {
-        let key = key.replace('_', " ");
-        return Err(format!(
-            "its loft {part} {key} control is not supported yet"
-        ));
+    for key in keys {
+        if let Some(stated) = value.get(key).filter(|stated| !neutral(key, stated)) {
+            return Err(unsupported(part, &key.replace('_', " "), stated));
+        }
     }
     Ok(())
+}
+
+/// Whether a stated control asks for nothing beyond the section or point itself: a free
+/// condition holds position only, a sharp point constrains no tangent, and a false flip or
+/// support trim changes nothing.
+fn neutral(key: &str, value: &Value) -> bool {
+    match key {
+        "condition" => matches!(kind(value), Some("free" | "sharp")),
+        "tangency" => kind(value) == Some("free"),
+        "flip" | "trim_support" => literal(value).and_then(Value::as_bool) == Some(false),
+        _ => false,
+    }
+}
+
+fn unsupported(part: &str, control: &str, value: &Value) -> String {
+    format!(
+        "its loft {part} {control} control ({}) is not supported yet",
+        value_kind(value)
+    )
+}
+
+/// What a control states, without the ids or lengths it holds.
+fn value_kind(value: &Value) -> String {
+    if let Some(name) = value.as_str() {
+        return name.replace('_', " ");
+    }
+    match kind(value) {
+        Some("literal") => payload(value).to_string(),
+        Some("parameter") => "bound to a parameter".to_owned(),
+        Some("native") => match payload(value).as_str() {
+            Some(name) => format!("native {name}"),
+            None => "native".to_owned(),
+        },
+        Some(name) => name.replace('_', " "),
+        None => {
+            // A record such as a correspondence or a smoothing: its mode, else what it sets.
+            if let Some(mode) = value.get("mode") {
+                return value_kind(mode);
+            }
+            let set: Vec<String> = value
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, _)| key.replace('_', " "))
+                .collect();
+            if set.is_empty() {
+                "empty".to_owned()
+            } else {
+                set.join(", ")
+            }
+        }
+    }
 }
 
 fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String> {
@@ -365,12 +416,16 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
             .ok_or("a loft row cannot be formed")?
             .insert("native_option_names".into(), names);
     }
-    if value
+    if let Some(settings) = value
         .get("source_settings")
         .and_then(Value::as_object)
-        .is_some_and(|m| !m.is_empty())
+        .filter(|m| !m.is_empty())
     {
-        return Err("loft native options are not supported yet".into());
+        let names: Vec<&str> = settings.keys().map(String::as_str).collect();
+        return Err(format!(
+            "its loft source setting control ({}) is not supported yet",
+            names.join(", ")
+        ));
     }
     let object = out.as_object_mut().ok_or("a loft row cannot be formed")?;
     let shape = value
@@ -393,12 +448,9 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     }
     for key in ["closed", "ruled", "max_degree"] {
         if let Some(d) = shape.get(key) {
-            object.insert(
-                key.into(),
-                literal(d)
-                    .ok_or("a loft shape control is unresolved")?
-                    .clone(),
-            );
+            let stated =
+                literal(d).ok_or_else(|| format!("its loft {key} control is not resolved"))?;
+            object.insert(key.into(), stated.clone());
         }
     }
     let output = value.get("output").ok_or("loft output is missing")?;
@@ -435,8 +487,11 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         absent(guide, "guide", &["tangency", "influence"])?;
         rails.push(selections.selection(guide.get("path").ok_or("a loft path is missing")?, true)?);
     }
-    if value.get("spine").is_some() {
-        return Err("lofts along a centerline are not mapped yet".into());
+    if let Some(spine) = value.get("spine") {
+        return Err(match kind(spine) {
+            Some("centerline") => "lofts along a centerline are not mapped yet".into(),
+            _ => unsupported("shape", "spine", spine),
+        });
     }
     if !rails.is_empty() {
         object.insert("guidance".into(), json!({"kind":"guides","value":rails}));
