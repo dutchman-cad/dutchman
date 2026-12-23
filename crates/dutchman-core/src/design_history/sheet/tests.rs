@@ -579,3 +579,196 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     .unwrap_err()
     .contains("thickness conflicts"));
 }
+
+const RULE: &str = "test:design:sheet-metal-rule#1";
+
+/// [`design`] with two rules, the first feature applying the first of them, and `applied` more
+/// features, each applying the rule named, before the last one.
+fn ruled(applied: &[&str]) -> Value {
+    let rule = |id: &str, thickness: f64| {
+        json!({"id":id, "scope":"part",
+            "thickness":{"kind":"literal","value":thickness},
+            "bend":{"radius":{"kind":"literal","value":3.0},"radius_side":"inside"},
+            "allowance":{"kind":"k_factor","value":{"kind":"literal","value":0.4}},
+            "native_options":{},"source_settings":{}})
+    };
+    let apply = |n: u32, id: &str| {
+        json!({"id":feature_id(n),"definition":{"operation":{"kind":"sheet_metal",
+            "value":sheet("apply_rule", json!({"rule":id}))}}})
+    };
+    let mut d = design();
+    d["sheet_metal_rules"] = json!([rule(RULE, 2.0), rule("test:design:sheet-metal-rule#2", 4.0)]);
+    d["features"][0] = apply(1, RULE);
+    let mut members = vec![feature_id(1)];
+    for (n, id) in (3..).zip(applied) {
+        d["features"].as_array_mut().unwrap().push(apply(n, id));
+        members.push(feature_id(n));
+    }
+    members.push(feature_id(2));
+    d["containers"][0]["value"]["members"] = members
+        .iter()
+        .map(|id| json!({"kind":"feature","value":id}))
+        .collect();
+    d
+}
+
+/// What the second feature of `d` takes from the rules before it, as `value` states it.
+fn governs(d: &Value, value: &Value) -> Result<(Value, bool), String> {
+    governed(
+        value,
+        &feature_id(2),
+        &Plan::new(d).unwrap(),
+        &Binder::new(d),
+    )
+}
+
+/// Projects `value` as the first feature of `d`, the one that applies the rule.
+fn applies(d: &Value, value: &Value) -> Result<(Value, Vec<String>), String> {
+    project(
+        value,
+        &feature_id(1),
+        &Plan::new(d).unwrap(),
+        &Sketches::new(d),
+        &Binder::new(d),
+    )
+}
+
+#[test]
+fn applying_a_rule_reads_its_dimensions_and_builds_nothing() {
+    let d = ruled(&[]);
+    let source = sheet("apply_rule", json!({"rule":RULE}));
+    // Exercise the pinned wire type as well as the projection.
+    let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+        serde_json::from_value(source.clone()).unwrap();
+    let (row, dependencies) = applies(&d, &source).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"sheet_metal_rule","value":{
+            "thickness":2.0,"bend_radius":3.0,"neutral_factor":0.4}})
+    );
+    assert!(dependencies.is_empty());
+
+    let mut selected = source.clone();
+    selected["kind"]["value"]["bodies"] = selection(json!({"kind":"body","value":"b"}));
+    assert!(applies(&d, &selected)
+        .unwrap_err()
+        .contains("selected bodies"));
+
+    let mut incomplete = d.clone();
+    incomplete["sheet_metal_rules"][0]["allowance"] = Value::Null;
+    assert!(applies(&incomplete, &source)
+        .unwrap_err()
+        .contains("states no K-factor"));
+    assert!(applies(&design(), &source).is_err());
+}
+
+/// The SolidWorks reader keeps the step's own dimensions in its options map.
+#[test]
+fn unread_options_of_an_applied_rule_reach_the_steps_it_governs() {
+    let options = json!({"sldprt:D1":{"kind":"length","value":{"kind":"literal","value":3.0}}});
+    let mut source = sheet("apply_rule", json!({"rule":RULE}));
+    source["native_options"] = options.clone();
+    let mut d = ruled(&[]);
+    let (row, _) = applies(&d, &source).unwrap();
+    assert_eq!(row["kind"], "sheet_metal_rule");
+    assert_eq!(row["value"]["unread_sheet_options"], true);
+
+    let wall = sheet("wall", json!({}));
+    assert!(!governs(&d, &wall).unwrap().1);
+    d["features"][0]["definition"]["operation"]["value"]["native_options"] = options.clone();
+    assert!(governs(&d, &wall).unwrap().1);
+    // The rule's own options are found through its name.
+    let mut d = ruled(&[]);
+    d["sheet_metal_rules"][0]["native_options"] = options;
+    let (governed, _) = governs(&d, &wall).unwrap();
+    assert!(unread_options(&governed, &Plan::new(&d).unwrap()));
+}
+
+#[test]
+fn a_wall_and_a_flange_take_the_one_rule_applied_before_them() {
+    let d = ruled(&[]);
+    for kind in ["wall", "flange"] {
+        let (governed, _) = governs(&d, &sheet(kind, json!({}))).unwrap();
+        assert_eq!(governed["kind"]["value"]["rule"], RULE, "{kind}");
+    }
+    // A step with a rule of its own keeps it, and other sheet steps are left alone.
+    for value in [
+        sheet("wall", json!({"rule":"test:design:sheet-metal-rule#2"})),
+        sheet("attached_bend", json!({"plate":feature_id(1)})),
+        sheet("unchanged_corner", json!({"bend":feature_id(1)})),
+    ] {
+        assert_eq!(governs(&d, &value).unwrap(), (value, false));
+    }
+    // A rule applied later, or by a step that is off, governs nothing.
+    let wall = sheet("wall", json!({}));
+    let plan = Plan::new(&d).unwrap();
+    assert_eq!(
+        governed(&wall, &feature_id(1), &plan, &Binder::new(&d)).unwrap(),
+        (wall.clone(), false)
+    );
+    let mut off = d.clone();
+    off["features"][0]["suppressed"] = json!({"kind":"literal","value":true});
+    assert_eq!(governs(&off, &wall).unwrap(), (wall, false));
+}
+
+#[test]
+fn a_wall_built_with_an_applied_rule_has_its_dimensions() {
+    let mut d = ruled(&[]);
+    // The sketch comes from a feature between the rule and the wall.
+    let mut sketch = design()["features"][0].clone();
+    sketch["id"] = json!(feature_id(3));
+    d["features"].as_array_mut().unwrap().push(sketch);
+    d["sketches"][0]["owner"] = json!(feature_id(3));
+    d["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":feature_id(1)},
+        {"kind":"feature","value":feature_id(3)},
+        {"kind":"feature","value":feature_id(2)}]);
+    let wall = |thickness: Option<f64>| {
+        let mut data = json!({
+            "profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),"side":"along"});
+        if let Some(thickness) = thickness {
+            data["thickness"] = json!({"kind":"literal","value":thickness});
+        }
+        project(
+            &sheet("wall", data),
+            &feature_id(2),
+            &Plan::new(&d).unwrap(),
+            &Sketches::new(&d),
+            &Binder::new(&d),
+        )
+    };
+    let (row, _) = wall(None).unwrap();
+    assert_eq!(row["value"]["thickness"], 2.0);
+    assert_eq!(row["value"]["bend_radius"], 3.0);
+    assert_eq!(row["value"]["neutral_factor"], 0.4);
+    assert!(wall(Some(5.0)).unwrap_err().contains("thickness conflicts"));
+}
+
+#[test]
+fn two_applied_rules_do_not_choose_one() {
+    let wall = sheet("wall", json!({}));
+    // The same rule applied twice is still one rule.
+    assert_eq!(
+        governs(&ruled(&[RULE]), &wall).unwrap().0["kind"]["value"]["rule"],
+        RULE
+    );
+    let two = ruled(&["test:design:sheet-metal-rule#2"]);
+    assert!(governs(&two, &wall)
+        .unwrap_err()
+        .contains("several sheet-metal rules"));
+    let mut selected = ruled(&[RULE]);
+    selected["features"][2]["definition"]["operation"]["value"]["kind"]["value"]["bodies"] =
+        selection(json!({"kind":"body","value":"b"}));
+    assert!(governs(&selected, &wall)
+        .unwrap_err()
+        .contains("selected bodies"));
+}
+
+#[test]
+fn a_rule_applied_in_another_component_does_not_govern_a_step() {
+    let mut d = ruled(&[]);
+    d["features"][0]["component"] = json!("other");
+    assert!(governs(&d, &sheet("wall", json!({})))
+        .unwrap_err()
+        .contains("another component"));
+}

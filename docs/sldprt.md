@@ -494,3 +494,9 @@ made: a stored copy from right after the import, or a final body that no later s
 picks. When an import made both a body that a later step changes and one that stays as it was, or
 the file doesn't say which body the import made, the history stops there. The original geometry is
 kept, and the report gives the reason.
+
+A SolidWorks Sheet-Metal step that only applies a rule (its thickness, inside bend radius, and
+K-factor) builds nothing, so it counts as `not_needed` and later steps stay editable. A wall or
+flange that names no rule takes the one applied before it. When several different rules are
+applied before it, or a rule applies to selected bodies only, the history stops there and the
+report gives the reason.
