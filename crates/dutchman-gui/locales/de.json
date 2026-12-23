@@ -455,6 +455,10 @@
     "source": "Dutchman read on which side of its sketch a flat sheet lies from the faces of the saved body, because the file doesn't state it; check it if the shape looks wrong.",
     "text": "Dutchman hat an den Flächen des gespeicherten Körpers abgelesen, auf welcher Seite seiner Skizze ein flaches Blech liegt, weil die Datei das nicht angibt; prüfe es, falls die Form falsch aussieht."
   },
+  "result.note_35": {
+    "source": "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
+    "text": "Die Quelldatei enthält nichts Verlässliches, mit dem sich das Volumen der konvertierten Form vergleichen lässt; deshalb wurde es nicht verglichen."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"
@@ -4002,6 +4006,10 @@
   "estimate.range": {
     "source": "{low} to {high}",
     "text": "{low} bis {high}"
+  },
+  "estimate.history": {
+    "source": "The design history can need much more memory.",
+    "text": "Der Feature-Verlauf kann deutlich mehr Arbeitsspeicher benötigen."
   },
   "send_to_app.design_unreadable": {
     "source": "Cannot read this file as a SolidCraft design. Check that the file exists, is readable, and was saved as a design in SolidCraft, then send it again.",

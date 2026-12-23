@@ -213,10 +213,13 @@ as well as the visible final shape.
 Face extrusions on imported bases require a matching source result after the input
 face is proved. Earlier extrusions are checked against the stored result after that
 feature, with the same body measurements and surface tolerance as the final check.
-Without a stored result, Dutchman keeps the final imported shape and reports
-`the source states no result after this feature`. Unavailable checks and measured
-mismatches also keep the final imported shape. Surface checks cover up to eight bodies;
-larger states remain refused.
+Without a stored result, a run of face extrusions on one imported base is judged by the
+last one's result, when that is the last feature that builds; otherwise Dutchman keeps the
+final imported shape and reports `the source states no result after this feature`. Where
+the source records the face at the opposite end of an identical profile, the extrusion
+starts from the end that the next feature's face or the final shape confirms. Unavailable
+checks and measured mismatches also keep the final imported shape. Surface checks cover up
+to eight bodies; larger states remain refused.
 
 Assembly visibility reports count source-hidden placements separately from retained
 editable history. An Info `visibility` note, `N editable-history component placements
@@ -335,11 +338,12 @@ only, not the sketch or joint choices.
 
 Before a costly conversion, call `convert` with `dry_run: true`; omit `output` if desired.
 This pre-reads metadata and bounded ZIP directory information without decoding or
-writing. Read `estimate` (`peak_bytes`, integer `seconds`, fractional `seconds_exact`, legacy `band`, `memory_band`, nullable `time_band`, or `null`), `choices`
+writing. Read `estimate` (`peak_bytes`, integer `seconds`, fractional `seconds_exact`, legacy `band`, `memory_band`, nullable `time_band`, boolean `history_memory_uncertain`, or `null`), `choices`
 (`preset`, `history`, `sketches`, `joints`), and `fits` (boolean or unknown `null`).
 Estimates use measured read, conversion and checking costs where calibrated, with fixed process overhead separated from content growth.
 Calibrated read, conversion and check costs add to the existing numeric totals; no JSON
-split fields are added. The desktop shows the read peak and extra conversion and checking
+split fields are added. When `history_memory_uncertain` is `true` (SolidWorks files with
+history kept), warn that the conversion can need far more memory than `peak_bytes`. The desktop shows the read peak and extra conversion and checking
 memory separately, with time for each and the same total in the file row. Whole-second
 times round up only after adding the stages. Assembly parts
 stored in separate files are not pre-read, and archive assembly structure is confirmed

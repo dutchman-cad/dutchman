@@ -107,7 +107,7 @@ Shells map a resolved thickness and inward or outward direction with faces from 
 own historical input topology and one earlier named target body. Native selections,
 final-body faces, unsupported offset modes, and unresolved historical boundaries remain
 specific blockers. The selected input faces must exist before shelling removes them.
-When a one-sided shell leaves its direction unstated, Dutchman tries inward and outward in SolidCraft and reports it as inferred only when exactly one matches the stored body or, for the last body-changing step, the original shape; unavailable or ambiguous checks keep the shell blocked.
+When a one-sided shell leaves its direction unstated, Dutchman tries both directions in SolidCraft. It reports the direction as inferred only when exactly one matches the stored body or, for the last body-changing step, the original shape; unavailable or ambiguous checks keep the shell blocked.
 
 A through-all extrusion cut needs an earlier named body. Features replay in neutral
 ordinal order even when stored in a different order. When no earlier producer supplies a
@@ -155,7 +155,7 @@ SolidWorks set:
 | Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
 
 Design-layer `block_instance` sketch entities also expand into editable points, lines,
-circles, arcs, conics and NURBS curves when the block definition, rotation, uniform
+circles, arcs, conics, and NURBS curves when the block definition, rotation, uniform
 scale and insertion point are resolved. Nested uniform placements expand recursively
 (up to 32 levels and 100,000 entities per sketch). Existing placed member IDs and
 solved curves are retained without duplicating them. Construction flags and internal
@@ -338,16 +338,17 @@ original geometry and reports that refusal. The sketch binding does not override
 checks.
 
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
-new-body extrude without a decoded body name, provided only sketches intervene.
+new-body extrude or sheet-metal base flange without a decoded body name, provided only
+sketches intervene.
 Multiple unnamed producers, intervening body operations, and stored result bodies
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. On
 SolidCraft 0.52 and newer a face profile can also start at another face and end
-at a face or a parallel work plane. Older targets, and an object end after a
-starting face with an offset, retain `history/face-extrude-object` and the
-original geometry.
+at a face or a parallel work plane. Older targets keep the original geometry
+and report `history/face-extrude-object`. So does an object end after a starting
+face with an offset.
 
 Through-next extrudes can use a planar face from the feature's stored input
 geometry on SolidCraft 0.52 or newer. The current search accepts 2 to 64 input
@@ -395,6 +396,11 @@ An additional root containing body-producing or unknown operations prevents
 projection with a reason naming that root. Root names alone never establish that
 a tree is safe to project alongside the model timeline.
 
+An extrude up to a vertex becomes a fixed distance when the file stores the vertex's position,
+in either direction and on one side or both. Moving the vertex later does not move that end,
+and the report says so. The vertex must be ahead of the sketch plane; otherwise the feature is
+refused with its reason.
+
 Outside cuts use a padded enclosing rectangle with the profile loops as holes.
 Known selected region loops can also define the island. Complete recorded input
 bounds take precedence over a generous envelope of stored geometry, mapped sketches
@@ -430,6 +436,15 @@ endpoints in selection order and no branches. Other multi-curve paths retain the
 original geometry with a reason until their traversal can be proven. Explicit
 3D extrusion boundaries still require a source-stated plane, closed traversal,
 and the existing source-body checks.
+
+A 3D sketch keeps its solved lines and points when some of its relations can't be
+carried, such as an along-Z relation or a distance from a point to a line. Only those
+relations are left out, and sweeps, lofts, and extrudes still follow the sketch's curves.
+The report counts the relations left out of each sketch by kind when the target is
+SolidCraft 0.44 or newer, and gives their total for older targets. The sketch keeps its
+solved size, so a dimension that was left out doesn't drive it. A 3D sketch with a curve
+or point that can't be read, or with a relation to a point that is missing, is still
+handled as before.
 
 ### Features that make no solid geometry
 
@@ -506,19 +521,19 @@ reverses the sketch normal. Symmetric and two-sided spans keep that same start. 
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
 
 Reference planes can reuse a complete stored frame despite unread definition members,
-with a warning. Result placements, driving features and assembly definitions remain
+with a warning. Result placements, driving features, and assembly definitions remain
 unsupported. Unmodified whole-plane coincidence can also reuse a stored built plane
 or a preceding datum plane; an unresolved axis still needs explicit line evidence.
 
 ### Helix paths and Wrap
 
 A sweep can use an earlier helix curve with a resolved start plane, radius (or
-diameter), start angle and constant pitch law. A single circular section must
+diameter), start angle, and constant pitch law. A single circular section must
 match that start point and lie in an axial plane or normal to the start tangent.
 Unconsumed helix curves remain reference helpers; they do not create solids.
-Twist, guide curves, tapered paths and unresolved operands keep named refusals.
+Twist, guide curves, tapered paths, and unresolved operands keep named refusals.
 A radius mismatch still refuses: the exact radius must come from the helix's
-defining sketch circle, pending cadmpeg's defining-sketch support and its pin.
+defining sketch circle, which waits for a cadmpeg pin that reads it.
 Wrap remains unsupported because the writer has no surface-wrap command.
 
 Native Imported solids can use a captured historical body, or an unchanged final
@@ -528,7 +543,7 @@ historical body and an unchanged final body is not supported yet, rather than
 silently importing only one of them. Missing or ambiguous evidence keeps the
 original geometry and a named reason.
 
-Sheet-metal rule applications validate thickness, inside bend radius and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal.
+Sheet-metal rule applications validate thickness, inside bend radius, and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal.
 
 Assembly placement counts describe source component occurrences; the document container does not add an occurrence.
 When a referenced part cannot be found, the report names the missing file to add beside the assembly before converting again.

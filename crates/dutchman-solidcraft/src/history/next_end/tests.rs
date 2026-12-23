@@ -96,6 +96,7 @@ fn row(kind: &str) -> FeatureOutcome {
         reapplied: false,
         final_body: false,
         inferred: None,
+        stated: None,
     }
 }
 
@@ -244,4 +245,96 @@ fn a_stopped_history_needs_the_bodies_stored_after_the_cut() {
     let mut mapping = stopped(Some(Some(90.0)));
     assert_eq!(proven(&mut mapping, matches()), [(2, false)]);
     assert_eq!(names(&mapping), ["Base", "Slot"]);
+}
+
+/// A base and one step of the cuts "One", "Two", and "Slot", with a fillet when `later`.
+fn grouped(later: bool) -> Mapping {
+    let mut mapping = mapping(&["One", "Two", "Slot"], later);
+    let history = mapping.result.as_mut().unwrap();
+    for id in [2, 3] {
+        history.next_ends.remove(&id);
+    }
+    for id in [2, 3, 4] {
+        history.sources.insert(id, 1);
+    }
+    mapping.features.drain(1..3);
+    if later {
+        history.sources.insert(5, 2);
+    }
+    note_group(history, 1);
+    assert_eq!(history.next_groups[&4], [2, 3, 4]);
+    mapping
+}
+
+#[test]
+fn the_cuts_of_one_step_are_compared_once() {
+    let mut kept = grouped(true);
+    let mut asked = Vec::new();
+    prove(&mut kept, &mut |_, id, finished, check| {
+        asked.push((id, finished, check));
+        matches()
+    });
+    assert_eq!(
+        asked,
+        [
+            (4, false, ResultCheck::NextGroup),
+            (5, true, ResultCheck::NextCut)
+        ]
+    );
+    assert_eq!(names(&kept), ["Base", "One", "Two", "Slot", "Round"]);
+    // One source step, one note.
+    assert_eq!(kept.notes.losses().len(), 1);
+}
+
+#[test]
+fn a_step_whose_cuts_share_a_wall_loses_all_its_cuts() {
+    let mut stopped = grouped(true);
+    prove(&mut stopped, &mut |_, _, _, check| {
+        // The finished body would match, and still cannot keep the step.
+        if check == ResultCheck::NextGroup {
+            return Ok(Fit::Differs("two cuts share a wall".to_owned()));
+        }
+        matches()
+    });
+    assert_eq!(names(&stopped), ["Base"]);
+    assert_eq!(stopped.features[1].status, FeatureStatus::Blocked);
+    let why = stopped.features[1].reason.as_deref().unwrap();
+    assert!(why.contains("over several sketches"), "{why}");
+    assert!(why.contains("two cuts share a wall"), "{why}");
+}
+
+#[test]
+fn cuts_with_other_ends_make_no_group() {
+    let mut mapping = mapping(&["Slot"], false);
+    let history = mapping.result.as_mut().unwrap();
+    history.next_ends.clear();
+    note_group(history, 1);
+    assert!(history.next_groups.is_empty());
+}
+
+#[test]
+fn each_cut_of_a_step_needs_a_wall_of_its_own() {
+    let cuts = |left: &[f64]| -> Vec<(String, f64)> {
+        left.iter()
+            .enumerate()
+            .map(|(at, left)| (format!("Cut {}", at + 1), *left))
+            .collect()
+    };
+    // Walls of different thickness: 16 and 32 mm3 of 1000 mm3, in any order.
+    for left in [[984.0, 968.0], [968.0, 984.0]] {
+        assert_eq!(group_differs(1000.0, &cuts(&left), 952.0), Ok(None));
+    }
+    // The second cut meets nothing.
+    let why = group_differs(1000.0, &cuts(&[984.0, 1000.0]), 984.0)
+        .unwrap()
+        .unwrap();
+    assert!(why.contains("\"Cut 2\" meets no material"), "{why}");
+    // Both cuts go through 8 mm3 of the same wall.
+    let why = group_differs(1000.0, &cuts(&[984.0, 968.0]), 960.0)
+        .unwrap()
+        .unwrap();
+    assert!(why.contains("open the wall"), "{why}");
+    // Together they cannot remove more than each does alone.
+    assert!(group_differs(1000.0, &cuts(&[984.0, 968.0]), 900.0).is_err());
+    assert!(group_differs(1000.0, &cuts(&[f64::NAN]), 900.0).is_err());
 }

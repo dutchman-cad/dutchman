@@ -69,7 +69,7 @@ fn write(mode: &str, out: &Path) {
             std::fs::write(out, "hello").unwrap();
             ok(json!([]));
             let exe = std::env::current_exe().unwrap();
-            #[allow(clippy::disallowed_methods)]
+            #[allow(clippy::disallowed_methods, clippy::zombie_processes)]
             std::process::Command::new(&exe)
                 .arg("linger")
                 .current_dir(exe.parent().unwrap())

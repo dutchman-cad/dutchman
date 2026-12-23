@@ -105,7 +105,8 @@ fn every_entry_must_lead_to_an_input_body() {
         (json!([]), "resolves to no body"),
     ] {
         for read in [input_bodies, input_body_list] {
-            let refused = read(&picks(&[entries.clone()]), "consumer", &plan).unwrap_err();
+            let refused =
+                read(&picks(std::slice::from_ref(&entries)), "consumer", &plan).unwrap_err();
             assert!(refused.contains(reason), "{refused}");
         }
     }
@@ -162,4 +163,9 @@ fn boolean_targets_count_every_body_of_a_pick() {
     plan.input_topologies[0]["bodies"] = json!([B1, B2, "test:model:body#3"]);
     let refused = ops::all_input_bodies(&targets, "consumer", &plan).unwrap_err();
     assert!(refused.contains("only some input bodies"), "{refused}");
+    let listed = picks(&[json!([body(B2), body(B1)])]);
+    assert_eq!(
+        ops::input_subset(&listed, "consumer", &plan).unwrap(),
+        Some(json!({"kind":"historical","value":{"state":"input","bodies":[B2,B1]}}))
+    );
 }

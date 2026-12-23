@@ -198,7 +198,7 @@ impl SolidCraftWriter {
                 }
             }
             if let Ok(pruned) = dutchman_core::ir_wire::from_value(wire) {
-                ir = pruned;
+                *ir = pruned;
             }
         }
         let mut own = Model {
@@ -210,6 +210,7 @@ impl SolidCraftWriter {
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         };
@@ -430,7 +431,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("side");
-        model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
 
         let parts = SolidCraftWriter::new().verdicts(&model);
         let wall = parts[0]

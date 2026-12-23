@@ -115,8 +115,13 @@ fn sweeps(
             );
         }
         let new_body = op == Some("new_body");
-        if extrude && !value.get("extent").is_some_and(independent) {
-            return Err("sweeps of several sketches need a blind, symmetric, or through-all extent; other ends are not supported yet".into());
+        let extent = value.get("extent").filter(|_| extrude);
+        if extent.is_some_and(ends_next) {
+            if op != Some("cut") {
+                return Err("a join or a new body from several sketches that ends at the next face is not supported yet; only a cut is".into());
+            }
+        } else if extrude && !extent.is_some_and(independent) {
+            return Err("sweeps of several sketches need a blind, symmetric, or through-all extent, or for a cut the next face; other ends are not supported yet".into());
         }
         // One source feature makes one body: the later sweeps join the body of the first.
         if new_body && !rows.is_empty() {
@@ -139,8 +144,24 @@ fn sweeps(
     Ok((first, dependencies))
 }
 
-/// Whether the end of a sweep does not depend on the sweeps before it. A next or face end can
-/// meet the material of an earlier sweep of the same feature.
+/// Whether every side of a sweep ends at the next face. The writer proves such cuts together:
+/// each must meet a wall that no other sketch of the feature cuts.
+fn ends_next(extent: &Value) -> bool {
+    let sides: &[&str] = match kind(extent) {
+        Some("one_sided") => &["side"],
+        Some("two_sided") => &["first", "second"],
+        _ => return false,
+    };
+    sides.iter().all(|side| {
+        extent
+            .pointer(&format!("/{side}/termination/kind"))
+            .and_then(Value::as_str)
+            == Some("through_next")
+    })
+}
+
+/// Whether the end of a sweep does not depend on the sweeps before it. A face end can meet the
+/// material of an earlier sweep of the same feature.
 fn independent(extent: &Value) -> bool {
     matches!(kind(extent), Some("one_sided" | "symmetric"))
         && matches!(
@@ -241,6 +262,29 @@ mod tests {
     }
 
     #[test]
+    fn cuts_to_the_next_face_keep_every_side_of_every_sketch() {
+        let next = json!({"termination":{"kind":"through_next"}});
+        for (start, extent) in [
+            (
+                json!({"kind":"at_origin"}),
+                json!({"kind":"one_sided","side":next}),
+            ),
+            (
+                json!({"kind":"next"}),
+                json!({"kind":"two_sided","first":next,"second":next}),
+            ),
+        ] {
+            let span = json!({"kind":"between","start":start,"end":{"kind":"next"}});
+            let operation = extrude(1, Some(span), apply("cut"));
+            let (row, _) = run(operation, &[pick(1), pick(2)], 0.0).unwrap();
+            let more = &row["value"]["additional_sweeps"][0];
+            assert_eq!(row["value"]["extent"], extent);
+            assert_eq!(more["value"]["extent"], extent);
+            assert_eq!(more["value"]["op"], "cut");
+        }
+    }
+
+    #[test]
     fn every_sweep_states_the_open_profile_side() {
         let mut operation = extrude(1, Some(blind(3.0)), apply("cut"));
         operation["value"]["native_options"]["solidedge:open-profile-side"] =
@@ -303,9 +347,20 @@ mod tests {
             json!({"target":{"kind":"sketch_entity","value":"test:design:sketch-entity#10"}}),
         );
         refused(block(), &mixed, 0.0, "other picks");
-        let next = json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"next"}});
+        let next = json!({"kind":"next"});
+        let span =
+            |start: &Value, end: &Value| Some(json!({"kind":"between","start":start,"end":end}));
+        for boolean in [new_body(), apply("join")] {
+            refused(
+                extrude(1, span(&next, &next), boolean),
+                &both,
+                0.0,
+                "only a cut",
+            );
+        }
+        // One end at the next face and one of another kind have no shared proof.
         refused(
-            extrude(1, Some(next), apply("cut")),
+            extrude(1, span(&next, &json!({"kind":"through_all"})), apply("cut")),
             &both,
             0.0,
             "other ends",

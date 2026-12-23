@@ -103,6 +103,7 @@ fn a_construction_step_nobody_uses_is_left_out_and_the_history_goes_on() {
     for operation in [
         copy(),
         offset(json!({"kind": "copy", "solid": "sheet", "boolean": {"kind": "new_body"}})),
+        offset(json!({"kind": "copy", "solid": "if_closed", "boolean": {"kind": "new_body"}})),
         native_construction(true),
     ] {
         let ir = part(vec![feature(2, "Surface", operation.clone())], blind(2.0));
@@ -121,15 +122,36 @@ fn a_step_that_can_change_a_solid_still_stops() {
     for operation in [
         native("test:surface"),
         native_construction(false),
-        offset(json!({"kind": "move"})),
         offset(json!({"kind": "copy", "solid": "if_closed"})),
         offset(json!({"kind": "copy", "boolean": {"kind": "apply", "op": {"kind": "join"}}})),
     ] {
         let ir = part(vec![feature(2, "Surface", operation.clone())], blind(2.0));
         let (_, _, report) = projected(&ir);
         assert!(notes(&report).is_empty(), "{operation}");
-        assert_eq!(stops(&report)[0].0, "Surface", "{operation}");
+        assert_eq!(
+            stops(&report).first().map(|stop| stop.0.as_str()),
+            Some("Surface"),
+            "{operation}"
+        );
     }
+}
+
+/// An offset of the solid's own faces keeps its type. With faces that are not resolved, its row
+/// says so, and the writer stops there.
+#[test]
+fn an_offset_of_unread_faces_is_handed_on_as_unresolved() {
+    let ir = part(
+        vec![feature(2, "Surface", offset(json!({"kind": "move"})))],
+        blind(2.0),
+    );
+    let (kinds, rows, report) = projected(&ir);
+    assert!(notes(&report).is_empty());
+    assert_eq!(kind_of(&kinds, "Surface"), "move_face");
+    let surface = rows.iter().find(|row| row["name"] == "Surface").unwrap();
+    assert_eq!(
+        surface["definition"]["value"]["value"]["faces"]["kind"],
+        "unresolved"
+    );
 }
 
 #[test]
@@ -280,4 +302,59 @@ fn a_construction_step_before_the_first_solid_makes_no_earlier_body() {
         let block = rows.iter().find(|row| row["name"] == "Block").unwrap();
         assert_eq!(block["definition"]["value"]["value"]["op"].as_str(), op);
     }
+}
+
+/// A mirror across the plane X = 0 of the steps `seeds`.
+fn mirror(seeds: &[u32]) -> Value {
+    let picks: Vec<Value> = seeds
+        .iter()
+        .map(|n| json!({"target": {"kind": "feature_result", "value": feature_id(*n)}}))
+        .collect();
+    json!({"kind": "pattern", "value": {
+        "seeds": {"kind": "features", "features": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": picks}}},
+        "instances": {"kind": "implicit", "value": []},
+        "layout": {"kind": "mirror", "value": {"plane": super::super::tests::construction(json!({
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "x_axis": {"x": 0.0, "y": 1.0, "z": 0.0}}))}},
+        "native_options": {}, "source_settings": {}}})
+}
+
+#[test]
+fn a_mirror_of_construction_steps_only_is_left_out_with_them() {
+    let ir = part(
+        vec![
+            feature(2, "Surface", copy()),
+            feature(3, "Mirrored surface", mirror(&[2])),
+            feature(4, "Mirrored again", mirror(&[2, 3])),
+        ],
+        blind(2.0),
+    );
+    let (kinds, _, report) = projected(&ir);
+    assert!(stops(&report).is_empty(), "{report:?}");
+    assert_eq!(
+        notes(&report),
+        ["Surface", "Mirrored surface", "Mirrored again"]
+    );
+    assert_eq!(kind_of(&kinds, "Pocket"), "extrude");
+}
+
+#[test]
+fn a_mirror_of_a_surface_and_a_solid_step_is_the_stop() {
+    let ir = part(
+        vec![
+            feature(2, "Surface", copy()),
+            feature(3, "Mirror", mirror(&[1, 2])),
+        ],
+        blind(2.0),
+    );
+    let (_, _, report) = projected(&ir);
+    assert_eq!(notes(&report), ["Surface"]);
+    let stops = stops(&report);
+    assert_eq!(stops[0].0, "Mirror");
+    assert!(
+        stops[0].1.contains("construction step \"Surface\""),
+        "{stops:?}"
+    );
 }

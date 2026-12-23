@@ -90,7 +90,8 @@ fn dimension(values: &Values<'_>, value: f64, unit: &str, stated: Option<&Value>
 pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
     let mut report = Report::default();
     let design = super::history_design(ir).unwrap_or(Value::Null);
-    let projected = super::project_planned(ir, &design, &mut report);
+    let rewritten = super::Rewritten::default();
+    let projected = super::project_planned(ir, &design, &rewritten, &mut report);
     let index = states::StateIndex::new(ir);
     let unmoved = |step: &str, body: &str| index.input_body_unmoved(step, body);
     let mut out = Map::new();
@@ -109,7 +110,14 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
             if let Some(Value::Array(states)) =
                 rows.get_mut("feature_input_topologies").map(Value::take)
             {
-                plan.input_topologies = states;
+                plan.input_topologies.extend(states);
+                // Their order changed, so the positions by step are found again.
+                plan.input_index.take();
+            }
+            if let Some(Value::Array(entries)) =
+                rows.get_mut(crate::state_parts::ARENA).map(Value::take)
+            {
+                plan.parts = crate::state_parts::Parts::from_entries(entries);
             }
             (rows, plan)
         }

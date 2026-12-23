@@ -125,7 +125,7 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
         ));
     }
     Ok(Model {
-        ir: cadmpeg_ir::CadIr::empty(),
+        ir: cadmpeg_ir::CadIr::empty().into(),
         fidelity: None,
         name: path
             .file_stem()
@@ -139,6 +139,7 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
         source_step: None,
         configuration_geometry: Default::default(),
         preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: Some(Arc::new(document)),
     })

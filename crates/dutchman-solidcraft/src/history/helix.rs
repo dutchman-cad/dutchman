@@ -549,11 +549,13 @@ fn spiral(
         profiles,
         operation,
     );
-    out["path_sketch"] = json!(id);
-    out["path"] = json!(["s1"]);
-    out["whole_curves"] = json!(true);
-    if let Some(names) = names {
-        out["body_names"] = json!(names);
+    if let Some(fields) = out.as_object_mut() {
+        fields.insert("path_sketch".to_owned(), json!(id));
+        fields.insert("path".to_owned(), json!(["s1"]));
+        fields.insert("whole_curves".to_owned(), json!(true));
+        if let Some(names) = names {
+            fields.insert("body_names".to_owned(), json!(names));
+        }
     }
     Ok(out)
 }

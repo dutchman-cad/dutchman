@@ -54,6 +54,16 @@ impl SolidCraftWriter {
                 "output_ids":feature.output.ids,"status":"not_checked"})
             })
             .collect();
+        // Sketches and datums build no body, so rolling back to each of them measures nothing of
+        // its own. Opening the design replays them all and names one that fails, and a rollback
+        // launch would compute the stored body once more only to say the same.
+        let builds = report.outcome().is_some_and(|outcome| {
+            outcome.features.iter().any(|feature| {
+                !feature.output.ids.is_empty()
+                    && !matches!(feature.kind.as_str(), "sketch" | "spatial_sketch")
+                    && !feature.kind.starts_with("datum")
+            })
+        });
         let allowance = self.opening_timeout.unwrap_or(self.timeout);
         let started = dutchman_core::time::Instant::now();
         let _checking = progress.map(|p| {
@@ -70,7 +80,7 @@ impl SolidCraftWriter {
                 return Err(format!("memory limit: {why}"));
             }
             let cli = available.map_err(|why| limit_reason(why.to_string()))?;
-            if cli.supports_measured_rollbacks() && !features.is_empty() {
+            if builds && cli.supports_measured_rollbacks() {
                 for chunk in features.chunks_mut(BATCH) {
                     step = format!(
                         "checkpoint batch starting at {}",

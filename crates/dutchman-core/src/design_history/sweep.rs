@@ -31,12 +31,13 @@ pub(super) fn project(
         .iter()
         .map(|(k, v)| (k.as_str(), *v))
         .collect();
+    let inputs = plan.whole_inputs(feature);
     let selections = Selections {
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
         consumer: feature,
-        topologies: &plan.input_topologies,
+        topologies: &inputs,
     };
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
@@ -168,7 +169,7 @@ fn scoped(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, Optio
             // `Selections::targets`.
             Err(reason) => {
                 let resolves = output.pointer("/boolean/targets").is_some_and(|list| {
-                    member_targets(list, &plan.input_topologies, feature)
+                    member_targets(list, &plan.whole_inputs(feature), feature)
                         .is_some_and(|bodies| bodies.is_ok())
                 });
                 if !resolves {

@@ -321,6 +321,22 @@ pub struct Report {
     missing_link_designs: Vec<(String, u64)>,
     missing_link_design_count: usize,
     up_axis: Option<crate::UpAxisReport>,
+    /// What the decoder said about the role of the file's bodies, for a file that another one
+    /// copies a body from. It is about that one file, so no other report takes it over.
+    pub(crate) body_roles: BodyRoles,
+    /// The measures of display meshes that were released after reading, for the writer's check
+    /// of the converted shape. They are not part of the report.
+    released_meshes: Vec<crate::source_shape::ReleasedMesh>,
+}
+
+/// Which bodies of a file its decoder marked as construction geometry. CADIR has no field for
+/// it, and whether a body is shown is a different fact: a hidden body can be the design.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BodyRoles {
+    /// The bodies marked, by CADIR id.
+    pub(crate) construction: std::collections::BTreeSet<String>,
+    /// How many marks name no one body.
+    pub(crate) unmatched: usize,
 }
 
 /// How much of an assembly was placed: every placement its file and its placed sub-assemblies'
@@ -504,6 +520,52 @@ pub struct MissingGeometry {
     pub bodies: u64,
     /// SolidCraft did not open the result, so only what was read is known.
     pub unchecked: bool,
+    /// The solids that are there with every face, but whose volume is not the source's.
+    pub volumes: Vec<VolumeDifference>,
+}
+
+/// The most solids with another volume that a message names one by one.
+const NAMED_VOLUMES: usize = 3;
+
+/// A solid whose volume in the result clearly differs from what the source gives for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolumeDifference {
+    /// The solid's name, when it has one of its own.
+    pub body: Option<String>,
+    /// Its volume in the result, in cubic millimeters.
+    pub written: f64,
+    /// Its volume by the source, in cubic millimeters.
+    pub source: f64,
+    /// Where the source gives it.
+    pub from: crate::ShapeSource,
+}
+
+/// Both volumes are finite: only measured numbers are compared.
+impl Eq for VolumeDifference {}
+
+impl VolumeDifference {
+    /// The sentence for a solid of the part called `part`, in quotes where it has a name.
+    pub fn words(&self, part: &str) -> String {
+        let name = match &self.body {
+            Some(body) if !body.trim().is_empty() && format!("\"{body}\"") != part => {
+                format!("\"{body}\" in {part}")
+            }
+            _ => part.to_owned(),
+        };
+        // Small solids need more places to tell the two apart.
+        let places = if self.written.min(self.source) < 1.0 {
+            6
+        } else {
+            3
+        };
+        format!(
+            "{name} has a volume of {:.places$} mm³, but {} gives {:.places$} mm³, so its shape \
+             may be wrong",
+            self.written,
+            self.from.words(),
+            self.source,
+        )
+    }
 }
 
 impl MissingGeometry {
@@ -516,6 +578,7 @@ impl MissingGeometry {
             && self.preview_size.is_none()
             && self.preview_area.is_none()
             && self.bodies_missing == 0
+            && self.volumes.is_empty()
     }
 
     /// Whether both describe the same part of the design.
@@ -636,6 +699,19 @@ impl MissingGeometry {
         if let Some(measures) = measures {
             said.push(format!(
                 "geometry is missing from {name}: the preview in the file {measures}. Export the part as STEP from the program that made it to get the whole shape"
+            ));
+        }
+        said.extend(
+            self.volumes
+                .iter()
+                .take(NAMED_VOLUMES)
+                .map(|volume| volume.words(&name)),
+        );
+        let more = self.volumes.len().saturating_sub(NAMED_VOLUMES);
+        if more > 0 {
+            said.push(format!(
+                "{more} more solid{} with another volume than in the source",
+                if more == 1 { "" } else { "s" }
             ));
         }
         if self.unchecked {
@@ -781,6 +857,9 @@ pub struct FeatureOutcome {
     /// It mapped with a selection the source does not record, which Dutchman inferred: never
     /// an exact reading of the source.
     pub inferred: Option<Inferred>,
+    /// The kind and values the source states for a blocked feature, when one of its picks was
+    /// not read. A step is never built from them.
+    pub stated: Option<crate::design_history::StatedFeature>,
 }
 
 /// Where a partial history hands over to the imported rest of the design: the converted
@@ -1341,6 +1420,8 @@ impl Report {
     pub fn append(&mut self, other: Report) {
         self.missing_geometry
             .extend(other.missing_geometry.iter().cloned());
+        self.released_meshes
+            .extend(other.released_meshes.iter().cloned());
         self.refused_commands
             .extend(other.refused_commands.iter().cloned());
         if let Some(note) = &other.result_note {
@@ -1395,6 +1476,8 @@ impl Report {
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
+        self.released_meshes
+            .extend(other.released_meshes.iter().cloned());
         for missing in &other.missing_geometry {
             let name = if missing.name == prefix || missing.name.is_empty() {
                 prefix.to_owned()
@@ -1750,6 +1833,18 @@ impl Report {
     /// The joints written, by kind; empty when none were.
     pub fn joints(&self) -> &std::collections::BTreeMap<String, u64> {
         &self.joints
+    }
+
+    /// Keeps the measures of a display mesh that is about to be released.
+    pub(crate) fn keep_released_mesh(&mut self, released: crate::source_shape::ReleasedMesh) {
+        if self.released_meshes.len() < MAX_NAMES {
+            self.released_meshes.push(released);
+        }
+    }
+
+    /// The measures of the display meshes released after reading.
+    pub(crate) fn released_meshes(&self) -> &[crate::source_shape::ReleasedMesh] {
+        &self.released_meshes
     }
 
     /// The recorded losses, in the order they occurred.

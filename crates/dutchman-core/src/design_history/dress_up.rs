@@ -466,7 +466,9 @@ fn selection_ids(
     topology: &Value,
     feature: &str,
 ) -> Result<Value, String> {
-    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    // The source's record of the whole selection is provenance, as for a blend: every pick
+    // below is proven against the input state on its own.
+    super::ops::refuse_stated(selection, &["at", "picks", "native"], &[])?;
     if !selection
         .get("at")
         .is_some_and(|at| at_input(at, state_input_after(topology)))

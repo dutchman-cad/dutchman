@@ -80,6 +80,7 @@ texts! {
     PlainNote32 => "result.note_32",
     PlainNote33 => "result.note_33",
     PlainNote34 => "result.note_34",
+    PlainNote35 => "result.note_35",
     ResultReportFile => "result.reportfile",
     ResultJoinTitle => "result.jointitle",
     ResultJoinButton => "result.joinbutton",
@@ -142,6 +143,7 @@ texts! {
     EstimateAbout => "estimate.about" [value],
     EstimateUnder => "estimate.under" [value],
     EstimateRoughly => "estimate.roughly" [value],
+    EstimateHistory => "estimate.history",
     CheckSummaryOne => "check.summary_one" [memory],
     CheckSummary => "check.summary" [count, memory],
     CheckUnknown => "check.unknown" [name, memory, time],
@@ -1578,6 +1580,9 @@ pub(crate) fn check_text(source: &str) -> String {
     check_text_in(current_locale(), source)
 }
 
+/// Ends an estimate whose history can need far more memory than the figure in it.
+pub(crate) const HISTORY_MEMORY_SENTENCE: &str = " The design history can need much more memory.";
+
 fn check_text_in(locale: Locale, source: &str) -> String {
     if source.contains('\n') {
         return source
@@ -1585,6 +1590,13 @@ fn check_text_in(locale: Locale, source: &str) -> String {
             .map(|line| check_text_in(locale, line))
             .collect::<Vec<_>>()
             .join("\n");
+    }
+    if let Some(estimate) = source.strip_suffix(HISTORY_MEMORY_SENTENCE) {
+        return std::format!(
+            "{} {}",
+            check_text_in(locale, estimate),
+            text(locale, Text::EstimateHistory)
+        );
     }
     for id in [
         Text::EstimateUpTo,
@@ -2024,6 +2036,7 @@ fn board_text_in(locale: Locale, source: &str) -> String {
         Text::PlainNote32,
         Text::PlainNote33,
         Text::PlainNote34,
+        Text::PlainNote35,
         Text::ResultReportFile,
         Text::ResultJoinTitle,
         Text::ResultJoinButton,
@@ -2362,6 +2375,12 @@ mod tests {
                 "2 designs need about 0.9 GB of memory at peak."
             ),
             "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze."
+        );
+        let noted = "part.sldprt needs about 0.4 GB of memory; converting takes under a minute. The SolidCraft check runs afterward; its elapsed time appears while it runs. The design history can need much more memory.";
+        assert_eq!(super::check_text_in(super::Locale::En, noted), noted);
+        assert_eq!(
+            super::check_text_in(super::Locale::De, noted),
+            "part.sldprt benötigt etwa 0,4 GB Arbeitsspeicher; die Konvertierung dauert unter einer Minute. Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt. Der Feature-Verlauf kann deutlich mehr Arbeitsspeicher benötigen."
         );
         assert!(super::check_text_in(
             super::Locale::De,

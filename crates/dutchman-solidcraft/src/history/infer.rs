@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 pub(super) mod line_rings;
 #[path = "infer_split.rs"]
 mod split;
-pub(super) use split::REFUSAL as SPLIT_OPTIONS;
+pub(super) use split::refusal as split_refusal;
 
 /// What measuring one candidate's replay against the source found.
 #[derive(Clone, Debug, PartialEq)]
@@ -432,9 +432,20 @@ pub(super) fn map(
         return None;
     }
     if !spatial {
-        let measured_result = measured(feature, ctx, report, history, params, final_state, check);
-        let measured_failure = match measured_result {
+        let mut compared = false;
+        let measured_failure = match measured(
+            feature,
+            ctx,
+            report,
+            history,
+            params,
+            final_state,
+            check,
+            &mut compared,
+        ) {
             Some(Ok(mapped)) => return Some(Ok(mapped)),
+            // The stored cap stands in for a measurement; it does not overrule one.
+            Some(Err(why)) if compared => return Some(Err(why)),
             Some(Err(why)) => Some(why),
             None => None,
         };
@@ -894,7 +905,9 @@ pub(crate) fn nanometres(mm: f64) -> Option<u64> {
 /// Measure every region the pick can name, and keep the only one that matches: within the
 /// check's tolerances and, where the solids were compared, the surface distance allowed. Of
 /// several, only one with as many faces as the source's solid; otherwise it is a tie.
-/// `None` when the feature has no such regions, so the earlier refusal stands.
+/// `None` when the feature has no such regions, so the earlier refusal stands. `compared` is set
+/// once a region was compared with the source, whatever that found.
+#[allow(clippy::too_many_arguments)]
 fn measured(
     feature: &Value,
     ctx: &mut Context,
@@ -903,6 +916,7 @@ fn measured(
     params: &[Value],
     final_state: bool,
     check: &mut Check<'_>,
+    compared: &mut bool,
 ) -> Option<Result<Mapped, String>> {
     let stored = stored_body_centers(feature);
     // Before a later step, only the one complete body stored right after this one can prove an
@@ -953,6 +967,7 @@ fn measured(
             Some(checkpoint) => check.checkpoint_fit(checkpoint, &trial.prefix, remaining),
             None => check.fit_bounded(&trial.prefix, stored.as_deref(), final_state, remaining),
         };
+        *compared |= matches!(fit, Fit::Matches(_) | Fit::Differs(_));
         match fit {
             Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 found.push((trial, measure));
@@ -1035,7 +1050,7 @@ fn measured(
     Some(Ok(mapped))
 }
 
-/// Confirm the remaining straight-cap cases only after existing replay admissions.
+/// Confirm a straight-sided region by its stored end cap, where no region could be compared.
 fn cap_confirmed(
     feature: &Value,
     ctx: &mut Context,
@@ -1696,7 +1711,7 @@ mod tests {
         wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = serde_json::json!({"kind": "sketch_selection", "value": {
             "sketch": "synthetic:model:sketch#rings", "selections": ["synthetic pick"]
         }});
-        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+        *model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         for delay in [Duration::ZERO, Duration::from_millis(2)] {
             for _ in 0..4 {
                 let mapping = crate::work::with_limit("profile region inference", 0, || {
@@ -1984,7 +1999,7 @@ mod flange_edge_tests {
         const MORE: &str = "several edges, part of an edge, or a corner gap or relief";
         let creo = crate::testing::from_format("creo");
         let why = run_from(Some(&creo), &mut Scripted(Vec::new(), 0), true, json!({})).unwrap_err();
-        assert!(why.contains("none of 16 candidate flanges"), "{why}");
+        assert!(why.contains("none of 24 candidate flanges"), "{why}");
         assert!(why.contains(MORE), "{why}");
         // A stated width, and every other format, keep their wording.
         let width = json!({"width": {"kind": "full_edge"}});
@@ -2005,9 +2020,9 @@ mod flange_edge_tests {
         assert_eq!(flange["position"], "outside");
         // 20 from the inner faces, on a 2 mm sheet bent square.
         assert_eq!(flange["height"], "22 mm");
-        assert_eq!(host.1, 16);
+        assert_eq!(host.1, 24);
         let inferred = inferred.unwrap();
-        assert_eq!((inferred.candidates, inferred.matches), (16, 1));
+        assert_eq!((inferred.candidates, inferred.matches), (24, 1));
     }
 
     #[test]
@@ -2024,7 +2039,7 @@ mod flange_edge_tests {
     }
 
     #[test]
-    fn a_stated_bend_position_halves_the_candidates() {
+    fn a_stated_bend_position_is_the_only_one_tried() {
         let mut host = Matching(vec![(json!([5.0, 20.0, 2.0]), "inside")], 0);
         let changes = json!({"bend_position": "inside"});
         let (flange, inferred) = run(&mut host, true, changes).unwrap();
@@ -2049,7 +2064,7 @@ mod flange_edge_tests {
     fn a_surface_that_differs_is_no_match_and_says_why() {
         let mut host = Scripted(vec![measured_match(1.0, 10)], 0);
         let why = run(&mut host, true, json!({})).unwrap_err();
-        assert!(why.contains("none of 16"), "{why}");
+        assert!(why.contains("none of 24"), "{why}");
         // The surface check is past the body measures the others failed.
         assert!(why.contains("surface differs by 1.000000 mm"), "{why}");
     }
@@ -2090,9 +2105,9 @@ mod flange_edge_tests {
             (json!([5.0, 20.0, 2.0]), "inside"),
         ];
         let why = run(&mut Matching(both, 0), true, json!({})).unwrap_err();
-        assert!(why.contains("2 of 16"), "{why}");
+        assert!(why.contains("2 of 24"), "{why}");
         let why = run(&mut Matching(Vec::new(), 0), true, json!({})).unwrap_err();
-        assert!(why.contains("none of 16"), "{why}");
+        assert!(why.contains("none of 24"), "{why}");
         assert!(why.contains("synthetic mismatch"), "{why}");
         let mut host = Matching(Vec::new(), 0);
         let why = run(&mut host, false, json!({})).unwrap_err();

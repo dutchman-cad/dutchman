@@ -7,7 +7,8 @@
 //! is ruled too. A surface loft becomes a SolidCraft surface loft (walls only, a new surface
 //! body). A first or last section of a solid loft that is a point (a position or a vertex)
 //! becomes a sketch holding that point, written just before the loft, since SolidCraft takes a
-//! loft's point end as a sketch point. Edge and face simplification after the loft changes no
+//! loft's point end as a sketch point. A loft of a thin wall takes two closed section sketches
+//! written just before it (`thin_loft`). Edge and face simplification after the loft changes no
 //! shape and is left to SolidCraft.
 
 use serde_json::{json, Value};
@@ -147,9 +148,25 @@ pub(crate) fn map(
     }
     let mut sections = Vec::with_capacity(sources.len());
     let mut apex_sketches = Vec::new();
+    let wall = definition.get("wall").filter(|wall| !wall.is_null());
+    if let Some(wall) = wall {
+        if surface || !rails.is_empty() {
+            return Err(
+                "a thin loft that is a surface or follows guide rails is not supported yet"
+                    .to_owned(),
+            );
+        }
+        (apex_sketches, sections) =
+            super::thin_loft::sections(feature, sources, wall, ctx, preceding)?;
+    }
     // Keep CADIR section order, including when it opposes sketch creation order.
     // Do not sort by sketch id: correspondence along the loft depends on this order.
-    for (index, section) in sources.iter().enumerate() {
+    let plain = if wall.is_some() {
+        &[][..]
+    } else {
+        sources.as_slice()
+    };
+    for (index, section) in plain.iter().enumerate() {
         let section = section
             .get("value")
             .ok_or("its loft section has no value")?;
@@ -318,7 +335,9 @@ pub(crate) fn map(
             fields.insert("body_names".to_owned(), json!(names));
         }
     }
-    ctx.native_loft_replay_required |= definition.get("native_option_names").is_some()
+    // The wall's thickness is laid out in the section planes; the rebuilt body must confirm it.
+    ctx.native_loft_replay_required |= wall.is_some()
+        || definition.get("native_option_names").is_some()
         || definition.get("unstated_body").is_some();
     preceding.extend(apex_sketches);
     Ok(out)

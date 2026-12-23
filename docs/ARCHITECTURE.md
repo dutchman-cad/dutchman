@@ -36,6 +36,12 @@ supplies final source geometry and verification, never historical selections.
 bundle. The `onshape` core feature includes the STEP codec and ZIP reader; it is
 part of the default `formats` set. See [Onshape](onshape.md).
 
+The history view states the sampled faces and edges of the state before each step that can
+pick one. Each distinct entry of the large lists (`edge_geometry`, `face_geometry`,
+`face_owners`, `entity_names`) is held once, in `model.input_topology_parts`, and a row's
+list names its entries. A reader of those lists takes the row whole with
+`dutchman_core::state_parts::whole`, one row at a time.
+
 ## Crates
 
 | Crate | Role | Depends on |
@@ -337,8 +343,17 @@ for this; every other step skips them, because comparing them takes minutes in a
 
 One projection serializes the design once and every reader borrows that copy. An evaluation is in it
 for what it evaluates only: the stored states of the whole history are read typed. The index over those states (`design_history/states.rs`) lists
-names, evaluations and the faces of the final geometry by id only. It is built once for each
+names, evaluations, and the faces of the final geometry by id only. It is built once for each
 projection and dropped with it.
+
+A model's document is a `ModelIr` (`model_ir.rs`): the CADIR document and the rows and messages of
+its last projection. The decode keeps them there, and the component slicer, the history mapper and
+the reference sketches use them instead of projecting again. The document can be changed only
+through `DerefMut`, which drops the kept rows, so they always belong to the document as it is; the
+next reader projects the changed one. Rows are shared or handed over, not copied: the slicer borrows
+them, the history mapper takes them, and a design split into components keeps only the arenas its
+sketches need. A part that waits while an assembly's other files are read keeps none, and is
+projected again when it is mapped.
 
 Curves that bound a selected trimmed sketch region stay solid (not
 construction), so SolidCraft splits the sketch there and sweeps that region, not the merged
@@ -360,7 +375,8 @@ face_surface`) uses the same point, since a pick of that face ends at the same p
 `to_plane` ends (a work plane or point) become a blind distance from the extrude's start to
 the plane (`VersionGate::WorkPlaneExtent`, 0.46): a To Object point there could be
 reinterpreted as a body face, and datum planes build no SolidCraft reference to end at. A parallel `from_plane` start
-becomes a start offset along the sketch normal. Two-sided extrudes may use a non-blind positive-normal end when
+becomes a start offset along the sketch normal. A `to_vertex` end with a resolved point becomes
+the blind distance from the start to the point (`fix_point_ends` in `history/extrude.rs`). Two-sided extrudes may use a non-blind positive-normal end when
 the negative-normal end is blind.
 Extrudes map as new body, join, cut or intersect (a new body keeps its source name and color);
 revolves about a line in the sketch plane (a line of the profile's sketch stays that line)
@@ -384,6 +400,9 @@ one rail without other orientation, twist, or scale options; a whole-sketch path
 when it has a single non-construction curve; taper, explicit corner transitions, changing
 sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, traveling up or down it, of round or square section,
 turning either way (tapered coils and triangular sections are not mapped; flat spiral sketch sections map to sweeps on SolidCraft 0.60 and newer);
+a new-body coil of hollow round section (a tube) as an outer coil and a coil of the inner
+diameter along the same center line, cut from that body only, on SolidCraft 0.60 and newer (one
+that joins, cuts, or intersects a body, or that a pattern repeats, is not mapped);
 simple, counterbore, and countersink
 holes drilled at the circle centers, arc centers, or points of a sketch (including explicit
 entity selections), or at a directed spatial placement, through all or to a depth, flat or
@@ -533,7 +552,9 @@ An assembly is checked for warnings and bodies inside out, with sheets exempt as
 Sheet-metal edge flanges select only from their own input topology. Midpoints, tangents, and
 end vertices must match unique perimeter edges of an unchanged rectangular base sheet,
 reconstructed from the mapped sketch and thickness; other input bodies are refused. Fixed
-outer-face heights, full-edge widths, inside/outside placement, angles, and bend radii map.
+outer-face heights, full-edge widths, material-inside placement, material-outside placement, angles, and
+bend radii map. Material outside is SolidCraft's `material_outside` (the inner faces meet at the
+edge), not its `outside` (the bend starts at the edge), and needs a 0.60 or newer target.
 Hems are refused because their developed lengths cannot be passed as SolidCraft outer-face lengths,
 and rolled, teardrop, and unresolved hems have no SolidCraft form.
 

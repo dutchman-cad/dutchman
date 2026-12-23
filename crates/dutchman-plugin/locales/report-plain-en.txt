@@ -23,6 +23,7 @@ Some of the file's internal records have no STEP equivalent and were not written
 Some of the file's internal attributes have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
 Some of the file's standard STEP records were kept but not interpreted; the shape is not affected.
 Some edge tolerances have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
+The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.
 The features of each part were grouped into a folder in the timeline.
 Parts were placed with the position rule chosen for this conversion.
 Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.

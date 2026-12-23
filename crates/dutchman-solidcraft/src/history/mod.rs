@@ -30,6 +30,7 @@ pub(crate) mod faces;
 mod helix;
 mod helpers;
 mod hole;
+mod hole_sides;
 pub(crate) mod infer;
 mod live;
 pub(crate) use live::{drop_names, settle, NAMES};
@@ -38,6 +39,7 @@ mod modify;
 mod move_body;
 mod move_face;
 mod next_end;
+mod open_profile;
 mod open_region;
 pub(crate) mod order;
 pub(crate) mod params;
@@ -58,6 +60,7 @@ pub(crate) mod stored_states;
 mod sweep;
 mod targets;
 mod thin;
+mod thin_loft;
 mod thread;
 mod wire;
 
@@ -65,8 +68,11 @@ pub(crate) use extrude::{
     is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
     OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
 };
-pub(crate) use next_end::NEXT_RESULT;
+pub(crate) use next_end::{group_differs, MAX_GROUP, NEXT_RESULT};
 pub(crate) use open_region::{second_parts, Stop};
+pub(crate) use revolve::open::{
+    contains as revolved_region_contains, is_region as is_revolved_region,
+};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -152,6 +158,12 @@ pub(crate) struct History {
     /// Cuts to the next face written as through all, by feature id, with the source feature as
     /// the report names it. Each stays only when the source's bodies prove it ([`next_end`]).
     pub(crate) next_ends: BTreeMap<u64, String>,
+    /// The cuts of each such step over several sketches, by the id of its last cut, which is
+    /// the one in `next_ends`. They are proven as one step.
+    pub(crate) next_groups: BTreeMap<u64, Vec<u64>>,
+    /// Holes to both sides of their sketch plane: the id of the hole on the other side, with
+    /// the id of the hole on the stated side ([`hole_sides`]).
+    pub(crate) hole_sides: BTreeMap<u64, u64>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
     /// Ids of sketch features whose source sketch the source states visible.
@@ -885,6 +897,12 @@ impl History {
         self.features.get(..end).unwrap_or(&self.features)
     }
 
+    /// Whether none of the features builds or changes a body: there are only sketches, datums
+    /// and the like. A stored body's import counts as building one.
+    pub(crate) fn builds_no_body(&self) -> bool {
+        self.features.iter().all(keeps_bodies)
+    }
+
     /// What the source features after this history's last body-building feature can do to its
     /// extent, when none of them can build beyond it: `Some(true)` when they only remove
     /// material, `Some(false)` when some round edges. `None` when a later feature may build,
@@ -1024,6 +1042,19 @@ impl History {
                 })
     }
 
+    /// Takes out every feature of the source rows `dropped`, but not their sketches.
+    pub(crate) fn drop_rows(&mut self, dropped: &BTreeSet<usize>) {
+        let sources = &self.sources;
+        self.features.retain(|feature| {
+            feature.get("type").and_then(Value::as_str) == Some("sketch")
+                || feature
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| sources.get(&id))
+                    .is_none_or(|row| !dropped.contains(row))
+        });
+    }
+
     /// Source features that became SolidCraft features, but those that only re-apply to a base
     /// body already holding their result.
     pub(crate) fn rebuilt(&self) -> usize {
@@ -1072,7 +1103,7 @@ pub(crate) fn imported_restated(
     {
         return Ok(History::default());
     }
-    let wire = dutchman_core::ir_wire::to_value(&model.ir)
+    let wire = dutchman_core::ir_wire::model_to_value(&model.ir)
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
@@ -1527,6 +1558,18 @@ impl FromIterator<String> for BodyNames {
 type RowIndex<'a> = OnceCell<HashMap<&'a str, &'a Value>>;
 type ChildIndex<'a> = OnceCell<HashMap<&'a str, Vec<&'a Value>>>;
 
+/// How a history uses the body a part copy starts from when only its linked file holds it.
+#[derive(Clone, Copy)]
+pub(crate) enum Linked<'a> {
+    /// Nothing is checked, so the copy stays blocked.
+    Planned,
+    /// The body is imported. The history counts only once the whole rebuilt part matches the
+    /// part the file stores.
+    Trial,
+    /// The body is not used, for this reason.
+    Refused(&'a str),
+}
+
 /// The model and what has been mapped so far.
 #[derive(Clone)]
 pub(crate) struct Context<'a> {
@@ -1572,6 +1615,8 @@ pub(crate) struct Context<'a> {
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
     pattern_features: BTreeMap<String, Vec<String>>,
+    /// Source ids of hollow coils, each written as an outer coil and a cut along it.
+    hollow_coils: BTreeSet<String>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
     native_loft_replay_required: bool,
@@ -1594,6 +1639,8 @@ pub(crate) struct Context<'a> {
     generated_bodies: Vec<((String, String), String)>,
     /// Trial names that must be discarded unless the complete source body check passes.
     confirming_consumed_bodies: bool,
+    /// The bodies part copies start from in their linked files, and how to use them.
+    linked: Option<(&'a BTreeMap<String, dutchman_core::LinkedCopy>, Linked<'a>)>,
     default_bodies: BTreeMap<String, String>,
     /// Region of each explicitly named imported shape.
     imported_regions: BTreeMap<String, String>,
@@ -1634,9 +1681,41 @@ pub(crate) struct Context<'a> {
     /// The selection's label when it was chosen by measuring every candidate.
     /// A final shape that differs suspects it first.
     measured: Option<&'static str>,
+    /// What the design states about each feature with an operand that was not read, by feature
+    /// id. Reported, and asked what the feature does to a body; never a step's operands.
+    stated: BTreeMap<String, dutchman_core::design_history::StatedFeature>,
 }
 
 impl<'a> Context<'a> {
+    /// The kind the design states for a feature whose row stayed `native` because an operand
+    /// was not read.
+    fn refused_kind(&self, feature: &Value) -> Option<&str> {
+        let id = feature.get("id").and_then(Value::as_str)?;
+        let stated = self.stated.get(id)?;
+        (stated.reason.is_some() && operation_kind(feature) == Some("native"))
+            .then_some(stated.kind.as_str())
+    }
+
+    /// Whether a refused feature's stated kind alone says it builds nothing.
+    fn refused_reference(&self, feature: &Value) -> bool {
+        matches!(
+            self.refused_kind(feature),
+            Some("sketch" | "spatial_sketch" | "datum")
+        )
+    }
+
+    /// [`growth_of`], for a refused feature too when its stated kind alone settles it. An
+    /// extrude or a sweep can add or remove material, so its effect stays unknown.
+    fn growth_of(&self, feature: &Value) -> Growth {
+        match growth_of(feature) {
+            Growth::Builds if self.refused_reference(feature) => Growth::Inert,
+            Growth::Builds if matches!(self.refused_kind(feature), Some("fillet" | "chamfer")) => {
+                Growth::Rounds
+            }
+            growth => growth,
+        }
+    }
+
     fn set_source(&mut self, source: &'a Model) {
         self.source = Some(source);
         self.cap_results = Default::default();
@@ -1689,6 +1768,7 @@ impl<'a> Context<'a> {
             composite_sweeps: BTreeSet::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
+            hollow_coils: BTreeSet::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
             native_loft_replay_required: false,
@@ -1699,6 +1779,7 @@ impl<'a> Context<'a> {
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,
+            linked: None,
             default_bodies: BTreeMap::new(),
             imported_regions: BTreeMap::new(),
             unwritten_bodies: BTreeSet::new(),
@@ -1718,6 +1799,7 @@ impl<'a> Context<'a> {
             reapplied: BTreeSet::new(),
             final_body: false,
             inferred: None,
+            stated: BTreeMap::new(),
             measured: None,
         }
     }
@@ -1986,6 +2068,11 @@ impl<'a> Context<'a> {
         name
     }
 
+    /// A sampled topology row with every list in place.
+    fn whole<'v>(&self, row: &'v Value) -> std::borrow::Cow<'v, Value> {
+        dutchman_core::state_parts::whole(self.model, row)
+    }
+
     /// The rows of a CADIR arena.
     fn arena(&self, name: &str) -> &'a [Value] {
         debug_assert!(
@@ -2035,6 +2122,20 @@ impl Mapping {
             report.withdraw(&subject, &detail);
         }
     }
+}
+
+/// The names of the features in `written` that are parts of the same source step as `mapped`:
+/// the other half of a split extrude or of a hole to both sides, and the earlier bends of an
+/// attached contour flange. A later pattern repeats them all.
+fn other_parts<'a>(mapped: &Value, written: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let family = mapped.get("type").and_then(Value::as_str);
+    if !matches!(family, Some("extrude" | "hole" | "sheet_flange")) {
+        return Vec::new();
+    }
+    written
+        .filter(|part| part.get("type").and_then(Value::as_str) == family)
+        .filter_map(|part| part.get("name")?.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// An empty mapped sketch is a retained placeholder, not evidence of source geometry.
@@ -2131,10 +2232,13 @@ pub(crate) fn map_with_profile_check(
         check,
         progress,
         &[],
+        Linked::Planned,
     )
 }
 
 /// Decode losses are read-only evidence, separate from the history losses being written.
+/// `linked` says how to use the bodies of linked files.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn map_with_source_profile_check(
     model: &Model,
     report: &mut Report,
@@ -2143,6 +2247,7 @@ pub(crate) fn map_with_source_profile_check(
     check: &mut infer::Check<'_>,
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
+    linked: Linked<'_>,
 ) -> Mapping {
     map_checked_until(
         model,
@@ -2153,6 +2258,7 @@ pub(crate) fn map_with_source_profile_check(
         progress,
         source_losses,
         None,
+        linked,
     )
 }
 
@@ -2173,6 +2279,7 @@ pub(crate) fn map_until(
         None,
         source_losses,
         deadline,
+        Linked::Planned,
     )
 }
 
@@ -2186,6 +2293,7 @@ fn map_checked_until(
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
     deadline: Option<dutchman_core::time::Instant>,
+    linked: Linked<'_>,
 ) -> Mapping {
     let mut features_out = Vec::new();
     let mut references = History::default();
@@ -2199,6 +2307,7 @@ fn map_checked_until(
         keep_sketches,
         false,
         false,
+        linked,
         check,
         progress,
         source_losses,
@@ -2225,6 +2334,7 @@ fn map_checked_until(
             keep_sketches,
             true,
             false,
+            linked,
             check,
             progress,
             source_losses,
@@ -2338,6 +2448,8 @@ pub(crate) fn map_frozen(
         keep_sketches,
         false,
         true,
+        // A frozen history does not check a linked body, so a part copy stays blocked.
+        Linked::Planned,
         check,
         progress,
         source_losses,
@@ -2590,6 +2702,7 @@ fn map_into(
     keep_sketches: bool,
     confirming_consumed_bodies: bool,
     freeze: bool,
+    linked: Linked<'_>,
     check: &mut infer::Check<'_>,
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
@@ -2598,11 +2711,14 @@ fn map_into(
     if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
         return Err("planning time budget reached".to_owned());
     }
+    // One projection answers both whether the design layer projects a history and what it is.
+    let projection = model.ir.take_history();
+    projection.tell(report);
+    let stated = projection.stated().clone();
     if crate::design_only_history(model) {
-        let _ = dutchman_core::design_history::project(&model.ir, report);
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
-    let mut document = dutchman_core::ir_wire::to_value_with_report(&model.ir, report)
+    let mut document = dutchman_core::ir_wire::with_rows(&model.ir, projection.into_rows())
         .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
     // The rows as projected, before this mapper reshapes them. The Onshape reader's own rows
@@ -2647,7 +2763,9 @@ fn map_into(
     ctx.design = document.get("design").unwrap_or(&Value::Null);
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;
+    ctx.linked = Some((&model.linked_copies, linked));
     ctx.params = param_names;
+    ctx.stated = stated;
     let modern_spatial = target_version >= crate::SolidCraftVersion::V0_44_0;
     let is_sketch = |feature: &Value| {
         kind(feature) == "sketch"
@@ -2667,13 +2785,15 @@ fn map_into(
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
                 || is_assembly_feature(feature)
-                || helpers::is_helper(feature))
+                || helpers::is_helper(feature)
+                || ctx.refused_reference(feature))
         })
         .count()
         == 1;
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
+    let mut blocked_at_sheet = false;
     // A history cut short on request (`--stop-at-feature`) still carries the finished design's
     // stored shape. No feature it keeps is the source's last, so none is checked against it:
     // the kept prefix stops there, and the rest is that stored shape.
@@ -2684,10 +2804,9 @@ fn map_into(
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
-    let last_builder = features
-        .iter()
-        .take(live)
-        .rposition(|feature| !is_sketch(feature) && builds_geometry(feature));
+    let last_builder = features.iter().take(live).rposition(|feature| {
+        !is_sketch(feature) && !ctx.refused_reference(feature) && builds_geometry(feature)
+    });
     let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
@@ -2723,7 +2842,7 @@ fn map_into(
         .enumerate()
         .map(|(position, feature)| {
             if position < live {
-                growth_of(feature)
+                ctx.growth_of(feature)
             } else {
                 // Past the bar: it builds nothing in the body the source stores.
                 Growth::Inert
@@ -2741,6 +2860,11 @@ fn map_into(
             return Err("planning time budget reached".to_owned());
         }
         let blend_diagnostics = blend::diagnostics(feature, &ctx);
+        let stated = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.stated.get(id))
+            .cloned();
         let outcome = |status, reason: Option<String>| FeatureOutcome {
             source_id: feature.get("id").and_then(Value::as_str).map(str::to_owned),
             selected_face_ids: Vec::new(),
@@ -2773,6 +2897,7 @@ fn map_into(
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: stated.clone().filter(|_| status == FeatureStatus::Blocked),
         };
         if source_losses.iter().any(|loss| {
             loss.code.as_deref() == Some("history/omitted-solid")
@@ -2972,9 +3097,13 @@ fn map_into(
             .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
         };
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
-        // refuses the feature when it replays.
+        // refuses the feature when it replays. A hollow coil brings the body it cuts.
+        let brings_body = ctx
+            .extra
+            .iter()
+            .any(|extra| extra.get("operation").and_then(Value::as_str) == Some("new_body"));
         let mapped = mapped.and_then(|mapped| match &mapped {
-            Mapped::Feature(built) if !builds && cuts_a_body(built) => Err(
+            Mapped::Feature(built) if !builds && !brings_body && cuts_a_body(built) => Err(
                 "it cuts or intersects a body, and no earlier feature in the history builds one"
                     .to_owned(),
             ),
@@ -3104,6 +3233,17 @@ fn map_into(
                 }
                 if frozen.is_none() {
                     history.mapped += 1;
+                    if !imported_body
+                        && operation_kind(feature) == Some("extrude")
+                        && extrude::has_point_end(operation(feature))
+                    {
+                        report.push_coded(
+                        Severity::Degraded,
+                        describe(feature),
+                        "history/point-end-fixed",
+                        "it ends at a point in the source; that end is now a fixed distance and no longer follows the point",
+                    );
+                    }
                 }
                 let mut extras = Vec::new();
                 for mut extra in std::mem::take(&mut ctx.extra) {
@@ -3164,20 +3304,13 @@ fn map_into(
                     if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
                         ctx.feature_ids.insert(id.to_owned(), output);
                     }
-                    // A split extrude is two features; a later pattern repeats both.
-                    if mapped.get("type").and_then(Value::as_str) == Some("extrude") {
-                        let mut halves: Vec<String> = extras
-                            .iter()
-                            .filter_map(|index| history.features.get(*index))
-                            .filter(|extra| {
-                                extra.get("type").and_then(Value::as_str) == Some("extrude")
-                            })
-                            .filter_map(|extra| extra.get("name")?.as_str().map(str::to_owned))
-                            .collect();
-                        if !halves.is_empty() {
-                            halves.push(name.clone());
-                            ctx.pattern_features.insert(id.to_owned(), halves);
-                        }
+                    let written = extras
+                        .iter()
+                        .filter_map(|index| history.features.get(*index));
+                    let mut halves = other_parts(&mapped, written);
+                    if !halves.is_empty() {
+                        halves.push(name.clone());
+                        ctx.pattern_features.insert(id.to_owned(), halves);
                     }
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
@@ -3246,9 +3379,14 @@ fn map_into(
                     }
                 }
                 history.features.push(mapped);
-                if operation(feature).get("additional_sweeps").is_some() {
+                if operation(feature).get("both_sides").is_some() {
+                    hole_sides::note(&mut history, before);
+                }
+                if operation(feature).get("additional_sweeps").is_some() && frozen.is_none() {
+                    // A frozen shape repeats nothing.
                     let written = history.features.get(before..).unwrap_or_default();
                     several_sketches::note(feature, written, &mut ctx);
+                    next_end::note_group(&mut history, before);
                 }
                 let note = axial_note.then(|| "Axial cylinder end written as a blind distance from its matching stored result cap; input carrier and source result require replay verification".to_owned());
                 if let Some(note) = &note {
@@ -3345,7 +3483,10 @@ fn map_into(
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
-                blocked.get_or_insert_with(|| format!("{}: {reason}", describe(feature)));
+                if blocked.is_none() {
+                    blocked_at_sheet = is_sheet_metal(feature);
+                    blocked = Some(format!("{}: {reason}", describe(feature)));
+                }
                 out.push(outcome(FeatureStatus::Blocked, Some(reason)));
             }
         }
@@ -3504,13 +3645,14 @@ fn map_into(
     // timeline operations remain blocked. Other histories still need a body builder.
     let complete_sketches =
         keep_sketches && crate::sketches_only(model) && !history.features.is_empty();
-    // A refused first solid operation must not discard preceding editable sketches.
-    let blocked_prefix = blocked.is_some()
+    // A refused sheet metal step keeps the editable sketches before it as partial history.
+    let sheet_prefix = blocked_at_sheet
         && history
             .features
             .iter()
             .any(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"));
-    if !ctx.builds && !complete_sketches && !blocked_prefix {
+    // Otherwise the sketches come across beside the original as reference sketches.
+    if !ctx.builds && !complete_sketches && !sheet_prefix {
         return Err(blocked.unwrap_or_else(|| {
             if no_timeline {
                 if dutchman_core::design_history::without_design_history(&model.ir) {
@@ -3599,8 +3741,8 @@ pub(crate) fn sketches_where(
     // expanded once, without expanding native records or the rest of the model.
     let Some(wire) = cache
         .wire
-        .get_or_init(|| wire::only_arenas(&model.ir, wire::SKETCH_ARENAS).ok())
-        .as_ref()
+        .get_or_init(|| model.ir.sketch_rows().ok())
+        .as_deref()
     else {
         return (kept, count);
     };
@@ -3677,7 +3819,7 @@ pub(crate) fn sketches_where(
 /// asked for, so a conversion that maps several groups of sketches builds them once.
 #[derive(Default)]
 pub(crate) struct SketchWire {
-    wire: OnceCell<Option<Value>>,
+    wire: OnceCell<Option<std::sync::Arc<Value>>>,
     params: OnceCell<(Vec<Value>, BTreeMap<String, String>, Report)>,
 }
 
@@ -3702,13 +3844,13 @@ impl SketchWire {
     }
 
     #[cfg(test)]
-    fn set(&self, wire: Option<Value>) -> Result<(), Option<Value>> {
-        self.wire.set(wire)
+    fn set(&self, wire: Value) {
+        assert!(self.wire.set(Some(wire.into())).is_ok());
     }
 
     #[cfg(test)]
-    fn get(&self) -> Option<&Option<Value>> {
-        self.wire.get()
+    fn get(&self) -> Option<&Value> {
+        self.wire.get()?.as_deref()
     }
 }
 
@@ -3887,8 +4029,9 @@ enum Proven {
     },
     /// A sweep path bound to the unique earlier body carrying all its edges.
     Path,
-    /// A face profile's sketch rewritten on the other side of its plane, if it had to be.
-    Sketch(Option<Value>),
+    /// A face profile's sketch rewritten on the other side of its plane, if it had to be, and
+    /// the regions of it the face covers when they weren't known before.
+    Sketch(Option<(Value, Option<Value>)>),
     /// A hole axis signed to enter the proven face.
     Hole(sketch::V3),
     InferredHole(String),
@@ -3916,20 +4059,117 @@ fn replay_for(
     replayed
 }
 
+/// Why a face extrude on an imported base is refused when no check of the source's result
+/// applies to it.
+const BASE_FACE_UNPROVEN: &str = "a face extrude on an imported base is not supported yet without a matching source result check";
+
+/// Blocks the outcome `outcome` with `reason`, and makes it the first stop of the history if no
+/// earlier feature is.
+fn block_outcome(
+    features: &mut [FeatureOutcome],
+    first: &mut Option<(usize, String)>,
+    outcome: usize,
+    subject: &str,
+    reason: &str,
+) {
+    if let Some(entry) = features.get_mut(outcome) {
+        entry.status = FeatureStatus::Blocked;
+        entry.reason = Some(reason.to_owned());
+    }
+    if first.as_ref().is_none_or(|(at, _)| outcome < *at) {
+        *first = Some((outcome, format!("{subject}: {reason}")));
+    }
+}
+
+/// Writes `proof`'s sketch, on the side `mirrored` says, over the sketch feature the history holds
+/// for it. `false` when the history holds none.
+fn rewrite_sketch(history: &mut History, proof: &face_profile::Proof, mirrored: bool) -> bool {
+    let Ok((sketch, _)) = proof.sketch(mirrored) else {
+        return false;
+    };
+    let Some(fields) = history
+        .features
+        .iter_mut()
+        .find(|feature| feature.get("id").and_then(Value::as_u64) == Some(proof.sketch))
+        .and_then(Value::as_object_mut)
+    else {
+        return false;
+    };
+    for key in ["plane", "sketch"] {
+        if let Some(value) = sketch.get(key) {
+            fields.insert(key.to_owned(), value.clone());
+        }
+    }
+    true
+}
+
+/// Tries each of `caps`, the other faces of the rebuilt body the same as the extrude's face, as
+/// the face the extrude starts from, and keeps the first whose result `measure` finds matching
+/// the source's. Without one the history is left as it was.
+fn other_end_matching(
+    history: &mut History,
+    face: &face_profile::Proof,
+    caps: &[face_profile::Cap],
+    measure: &mut impl FnMut(&History, std::time::Duration) -> infer::Fit,
+) -> Option<infer::Fit> {
+    let at = history
+        .features
+        .iter()
+        .position(|feature| feature.get("id").and_then(Value::as_u64) == Some(face.sketch))?;
+    let original = history.features.get(at).cloned()?;
+    for cap in caps {
+        let Some(moved) = face.shifted(cap.shift) else {
+            continue;
+        };
+        if !rewrite_sketch(history, &moved, cap.mirrored) {
+            continue;
+        }
+        let trial = measure(history, infer::MEASURE_BUDGET);
+        let matching = matches!(
+            &trial,
+            infer::Fit::Matches(found) if found.deviation.is_some_and(|deviation| deviation.within())
+        );
+        if matching {
+            return Some(trial);
+        }
+    }
+    if let Some(slot) = history.features.get_mut(at) {
+        *slot = original;
+    }
+    None
+}
+
 /// Proves the input edges of every blend of a history that maps, on the bodies `replay`
 /// gives for the history before each blend (`replay(history, after)` with the ids of the
 /// features each blend follows), and names its body. A blend that cannot be proven blocks
 /// the history with the reason; without a replay (`replay` returning `Err`) none can be.
 ///
-/// Then proves each cut to the next face that was written as through all ([`next_end`]).
+/// Then proves each cut to the next face that was written as through all ([`next_end`]). The
+/// sides of a hole that drills both ways are settled first, since later proofs replay it.
 pub(crate) fn prove_blends(
     mapping: &mut Mapping,
-    replay: impl FnMut(&History, &[u64], bool) -> Replayed,
+    mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
     mut result: impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
     checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
 ) {
-    prove_inputs(mapping, replay, measure, &mut result, checkpoint);
+    // Strip private source geometry before any render or replay. It is kept only for the
+    // proofs, paired with the exact emitted result checkpoint.
+    let checks = take_result_samples(mapping);
+    let mut stop = hole_sides::settle(mapping, &mut replay);
+    prove_inputs(
+        mapping,
+        checks,
+        &mut replay,
+        measure,
+        &mut result,
+        checkpoint,
+    );
+    // An earlier step may have had no edges to replay with until its proof.
+    stop = stop
+        .or_else(|| hole_sides::settle(mapping, &mut replay))
+        .or_else(|| hole_sides::unsettled(mapping));
+    hole_sides::stop_at(mapping, stop);
     next_end::prove(mapping, &mut result);
 }
 
@@ -3942,17 +4182,12 @@ pub(crate) enum ResultCheck {
     Outside,
     /// That a cut to the next face, written as through all, cut nothing behind that face.
     NextCut,
+    /// That each cut of [`History::next_groups`] meets a wall that no other cut of it removes.
+    NextGroup,
 }
 
-fn prove_inputs(
-    mapping: &mut Mapping,
-    mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
-    measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
-    result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
-    checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
-) {
-    // Strip private source geometry before any render/replay. Keep it only in
-    // this proof pass, paired with the exact emitted result checkpoint.
+/// Removes the private result samples from the rows of a history and returns them by row id.
+fn take_result_samples(mapping: &mut Mapping) -> Vec<(u64, Value)> {
     let mut checks = Vec::new();
     if let Ok(history) = &mut mapping.result {
         for feature in &mut history.features {
@@ -3965,6 +4200,17 @@ fn prove_inputs(
             }
         }
     }
+    checks
+}
+
+fn prove_inputs(
+    mapping: &mut Mapping,
+    mut checks: Vec<(u64, Value)>,
+    mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
+    measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
+    result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
+    checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
+) {
     prove_blend_inputs(mapping, &mut replay, measure, result, checkpoint);
     let Ok(history) = &mapping.result else {
         return;
@@ -4003,7 +4249,7 @@ fn prove_inputs(
             .flatten()
     });
     if let Some(source) = failed {
-        shorten(mapping, source, format!("source feature {}: the prescribed extrusion start and direction cannot be proven against its stored result edge samples; no alternative draft reference or sign was tried; keep the original geometry", source.saturating_add(1)));
+        shorten(mapping, source, format!("source feature {}: the prescribed extrusion start, direction, and draft cannot be proven against its stored result edge samples; the whole body is compared, so an earlier step can be the cause; no alternative draft reference or sign was tried; keep the original geometry", source.saturating_add(1)));
     }
 }
 
@@ -4040,10 +4286,15 @@ fn prove_blend_inputs(
     };
     let blends = std::mem::take(&mut history.blends);
     let mut step = 0usize;
-    let mut first = None;
+    let mut first: Option<(usize, String)> = None;
     let mut inserted = 0usize;
     let mut unproven = Vec::new();
+    // Face extrudes on an imported base before the last feature that builds, with no source
+    // result after them: each is judged with the last one's check.
+    let mut deferred: Vec<(usize, String)> = Vec::new();
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
+        // Other proven caps of the imported base, checked against the source result.
+        let mut caps: Vec<face_profile::Cap> = Vec::new();
         let marked = |key: &str| {
             history
                 .features
@@ -4144,8 +4395,8 @@ fn prove_blend_inputs(
                             },
                         ) => face_profile::carried::find(face, carried, before).map(|found| {
                             match found {
-                                face_profile::carried::Found::Sketch(sketch) => {
-                                    Proven::Sketch(Some(sketch))
+                                face_profile::carried::Found::Sketch { sketch, profiles } => {
+                                    Proven::Sketch(Some((sketch, Some(profiles))))
                                 }
                                 face_profile::carried::Found::Fields(fields) => {
                                     Proven::Faces(fields)
@@ -4155,21 +4406,30 @@ fn prove_blend_inputs(
                         Some(face) if face.inferred_target => {
                             face_profile::infer_hole_target(face, before).map(Proven::InferredHole)
                         }
-                        Some(face) => face_profile::prove_for_outcome(
-                            face,
-                            before,
-                            mapping.features.get_mut(pending.outcome),
-                        )
-                        .and_then(|mirrored| {
-                            if let Some(direction) = face.entry_direction(mirrored)? {
-                                Ok(Proven::Hole(direction))
-                            } else if mirrored && face.transform_refusal.is_none() {
-                                face.sketch(true)
-                                    .map(|(sketch, _)| Proven::Sketch(Some(sketch)))
-                            } else {
-                                Ok(Proven::Sketch(None))
+                        Some(face) => {
+                            let found = face_profile::prove_for_outcome(
+                                face, before, mapping.features.get_mut(pending.outcome),
+                            );
+                            let on_base = history
+                                .features
+                                .get(pending.feature.saturating_add(inserted))
+                                .is_some_and(|feature| {
+                                    feature.get(extrude::BASE_FACE_RESULT).is_some()
+                                });
+                            if found.is_ok() && on_base {
+                                caps = face_profile::caps(face, before);
                             }
-                        }),
+                            found.and_then(|mirrored| {
+                                if let Some(direction) = face.entry_direction(mirrored)? {
+                                    Ok(Proven::Hole(direction))
+                                } else if mirrored && face.transform_refusal.is_none() {
+                                    face.sketch(true)
+                                        .map(|(sketch, _)| Proven::Sketch(Some((sketch, None))))
+                                } else {
+                                    Ok(Proven::Sketch(None))
+                                }
+                            })
+                        }
                     },
                     Some(Err(why)) => Err(format!(
                         "SolidCraft cannot replay the history before it: {why}"
@@ -4240,6 +4500,45 @@ fn prove_blend_inputs(
                 );
             }
         }
+        // The face of a face extrude on an imported base may be recorded at either end of a prism
+        // of that profile. When the next feature starts from a face the extrude must have
+        // grown, the extrude is written from the end that puts its own end on that face. The
+        // last extrude has the source's result to say so instead.
+        let proven = match (proven, &pending.face) {
+            (Ok(Proven::Sketch(current)), Some(face)) if !caps.is_empty() => {
+                let length = history
+                    .features
+                    .get(pending.feature.saturating_add(inserted))
+                    .filter(|feature| {
+                        feature
+                            .get(extrude::BASE_FACE_RESULT)
+                            .and_then(Value::as_bool)
+                            == Some(false)
+                    })
+                    .and_then(|feature| feature.get(extrude::BASE_FACE_LENGTH))
+                    .and_then(Value::as_f64);
+                let next = blends
+                    .get(index.saturating_add(1))
+                    .and_then(|p| p.face.as_ref());
+                let chosen = length.zip(next).and_then(|(length, next)| {
+                    face_profile::cap_ending_at(face, current.is_some(), &caps, length, next)
+                });
+                match chosen {
+                    Some(Some(cap)) => match face
+                        .shifted(cap.shift)
+                        .map(|moved| moved.sketch(cap.mirrored))
+                    {
+                        Some(Ok((sketch, _))) => {
+                            let profiles = current.and_then(|(_, profiles)| profiles);
+                            Ok(Proven::Sketch(Some((sketch, profiles))))
+                        }
+                        _ => Ok(Proven::Sketch(current)),
+                    },
+                    _ => Ok(Proven::Sketch(current)),
+                }
+            }
+            (proven, _) => proven,
+        };
         let admitted = proven.is_ok();
         let inferred_hole = matches!(&proven, Ok(Proven::InferredHole(_)));
         if !admitted {
@@ -4273,13 +4572,22 @@ fn prove_blend_inputs(
                     .features
                     .iter_mut()
                     .find(|feature| feature.get("id").and_then(Value::as_u64) == id);
-                if let (Some(mirrored), Some(target)) = (mirrored, target) {
+                if let (Some((mirrored, profiles)), Some(target)) = (mirrored, target) {
                     for key in ["plane", "sketch"] {
                         if let (Some(value), Some(fields)) =
                             (mirrored.get(key), target.as_object_mut())
                         {
                             fields.insert(key.to_owned(), value.clone());
                         }
+                    }
+                    if let (Some(profiles), Some(fields)) = (
+                        profiles,
+                        history
+                            .features
+                            .get_mut(pending.feature.saturating_add(inserted))
+                            .and_then(Value::as_object_mut),
+                    ) {
+                        fields.insert("profiles".to_owned(), profiles);
                     }
                     if let Some(feature) = history
                         .features
@@ -4422,6 +4730,9 @@ fn prove_blend_inputs(
             .and_then(Value::as_object_mut)
             .and_then(|fields| fields.remove(hole::ENTRY_RESULT))
             .and_then(|v| v.as_bool());
+        if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
+            fields.remove(extrude::BASE_FACE_LENGTH);
+        }
         if admitted {
             if let Some(final_state) = shape_result.or(hole_result) {
                 let id = history
@@ -4525,6 +4836,8 @@ fn prove_blend_inputs(
                 .features
                 .get(pending.outcome)
                 .is_some_and(|outcome| outcome.status == FeatureStatus::Mapped)
+            // The hole on the other side of the sketch takes the same body.
+            && pending.extra.is_none()
         {
             let note = if pending.face.as_ref().is_some_and(|f| f.inferred_body) {
                 "its target body is not stated in the file; Dutchman used the only body at this point"
@@ -4542,9 +4855,10 @@ fn prove_blend_inputs(
         if admitted && result_proof.is_some() {
             // Matching the selected face on the imported base proves its boundary and
             // outward side, but not that the base and the feature share the source's
-            // result frame. Never guess a translation or choose the opposite end face.
+            // result frame. Never guess a translation: another face of the same shape is
+            // taken only when the rebuilt result then matches the source's.
             let final_state = result_proof == Some(true) && history.stop.is_none();
-            let fit = if final_state {
+            let mut fit = if final_state {
                 Ok(measure(history, infer::MEASURE_BUDGET))
             } else {
                 // Before the end, the source's own result after this feature is the check.
@@ -4562,17 +4876,67 @@ fn prove_blend_inputs(
                     None => Err(NO_RESULT_AFTER.to_owned()),
                 }
             };
-            let refusal = base_face_refusal(fit);
-            if let Some(reason) = refusal {
-                if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
-                    outcome.status = FeatureStatus::Blocked;
-                    outcome.reason = Some(reason.clone());
+            if final_state && matches!(fit, Ok(infer::Fit::Differs(_))) && !caps.is_empty() {
+                if let Some(face) = &pending.face {
+                    if let Some(kept) = other_end_matching(history, face, &caps, &mut measure) {
+                        fit = Ok(kept);
+                        if index.saturating_add(1) < blends.len() {
+                            let remaining: Vec<u64> = after
+                                .iter()
+                                .skip(index.saturating_add(1))
+                                .flatten()
+                                .copied()
+                                .collect();
+                            let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                            replayed = replay_for(&mut replay, history, &remaining, later);
+                            step = 0;
+                        }
+                    }
                 }
-                first.get_or_insert_with(|| {
-                    (pending.outcome, format!("{}: {reason}", pending.subject))
-                });
+            }
+            if result_proof == Some(false) && matches!(&fit, Err(why) if why == NO_RESULT_AFTER) {
+                // The source states no result after this step: it is judged with the check
+                // of the last face extrude of the history.
+                deferred.push((pending.outcome, pending.subject.clone()));
+                continue;
+            }
+            let refusal = base_face_refusal(fit);
+            // Only the check against the final shape judges the steps deferred to it.
+            let earlier = if final_state {
+                std::mem::take(&mut deferred)
+            } else {
+                Vec::new()
+            };
+            if let Some(reason) = refusal {
+                for (outcome, subject) in &earlier {
+                    block_outcome(
+                        &mut mapping.features,
+                        &mut first,
+                        *outcome,
+                        subject,
+                        &reason,
+                    );
+                }
+                block_outcome(
+                    &mut mapping.features,
+                    &mut first,
+                    pending.outcome,
+                    &pending.subject,
+                    &reason,
+                );
             }
         }
+    }
+    // No later result check came to judge these.
+    let unjudged = base_face_refusal(Err(NO_RESULT_AFTER.to_owned()));
+    for (outcome, subject) in std::mem::take(&mut deferred) {
+        block_outcome(
+            &mut mapping.features,
+            &mut first,
+            outcome,
+            &subject,
+            unjudged.as_deref().unwrap_or(BASE_FACE_UNPROVEN),
+        );
     }
     if first.is_some() {
         history.blends = unproven;
@@ -4812,6 +5176,47 @@ pub(crate) fn mark_unchecked_corners(mapping: &mut Mapping, confirmed: &Confirme
     count
 }
 
+/// Counts again what `history` holds, after steps were left out of it.
+fn recount(history: &mut History, features: &[FeatureOutcome]) {
+    history.mapped = features
+        .iter()
+        .filter(|feature| {
+            matches!(
+                feature.status,
+                FeatureStatus::Mapped | FeatureStatus::NotNeeded
+            )
+        })
+        .count();
+    history.not_needed = features
+        .iter()
+        .filter(|feature| feature.status == FeatureStatus::NotNeeded)
+        .count();
+    history.reapplied = features
+        .iter()
+        .filter(|feature| feature.status == FeatureStatus::Mapped && feature.reapplied)
+        .count();
+}
+
+/// Leaves the source rows `dropped` out of a history that [`shorten`] cut after them. Their
+/// sketches stay as every other sketch does.
+pub(crate) fn leave_out(mapping: &mut Mapping, dropped: &BTreeSet<usize>, reason: &str) {
+    if dropped.is_empty() {
+        return;
+    }
+    let Ok(history) = &mut mapping.result else {
+        return;
+    };
+    history.drop_rows(dropped);
+    for (index, feature) in mapping.features.iter_mut().enumerate() {
+        if dropped.contains(&index) && feature.status == FeatureStatus::Mapped {
+            feature.status = FeatureStatus::Blocked;
+            feature.reason = Some(reason.to_owned());
+        }
+    }
+    recount(history, &mapping.features);
+    discard_reference_sketches(mapping);
+}
+
 /// Keeps the prefix before a failed source feature, plus independently placed sketches, each
 /// before the first step that uses it.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
@@ -4874,26 +5279,7 @@ fn cut_at(mapping: &mut Mapping, source: usize, reason: String) {
             feature.reason = Some(reason.clone());
         }
     }
-    history.mapped = mapping
-        .features
-        .iter()
-        .filter(|feature| {
-            matches!(
-                feature.status,
-                FeatureStatus::Mapped | FeatureStatus::NotNeeded
-            )
-        })
-        .count();
-    history.not_needed = mapping
-        .features
-        .iter()
-        .filter(|feature| feature.status == FeatureStatus::NotNeeded)
-        .count();
-    history.reapplied = mapping
-        .features
-        .iter()
-        .filter(|feature| feature.status == FeatureStatus::Mapped && feature.reapplied)
-        .count();
+    recount(history, &mapping.features);
     if first_blocker.is_none_or(|first| source <= first) {
         history.stop = Some(reason.clone());
     }
@@ -5846,11 +6232,12 @@ fn note_earlier_removal(feature: &Value, mapped: &mut Value, report: &mut Report
         .and_then(|fields| fields.remove(extrude::EARLIER_REMOVAL))
         .is_some()
     {
-        report.push(
-            Severity::Info,
-            describe(feature),
-            "the closing edge of the open profile runs inside an earlier extrude, and a step in between can have removed material there; the stored body decides whether the join is right",
-        );
+        let note = if mapped.get("type").and_then(Value::as_str) == Some("revolve") {
+            "the closing edge of the open profile runs inside the material of an earlier feature, and a step in between can have removed material there; the stored body decides whether the join is right"
+        } else {
+            "the closing edge of the open profile runs inside an earlier extrude, and a step in between can have removed material there; the stored body decides whether the join is right"
+        };
+        report.push(Severity::Info, describe(feature), note);
     }
 }
 
@@ -5868,6 +6255,10 @@ fn map_feature(
         .get("unread_sheet_options")
         .and_then(Value::as_bool)
         == Some(true)
+        || operation(feature)
+            .get("assumptions")
+            .and_then(Value::as_array)
+            .is_some_and(|assumed| !assumed.is_empty())
     {
         ctx.topological_replay_required = true;
     }
@@ -6020,7 +6411,11 @@ fn map_feature(
             note_earlier_removal(feature, &mut mapped, report);
             Ok(Mapped::Feature(mapped))
         },
-        Some("revolve") => revolve::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("revolve") => {
+            let mut mapped = revolve::map(feature, definition, ctx)?;
+            note_earlier_removal(feature, &mut mapped, report);
+            Ok(Mapped::Feature(mapped))
+        }
         Some("loft") => loft::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("sweep") => sweep::map(feature, definition, ctx).map(Mapped::Feature),
         Some("sphere") => primitive::sphere(feature, definition, ctx).map(Mapped::Feature),
@@ -6077,16 +6472,22 @@ fn map_feature(
         Some("move_face") => move_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("hole") if definition.get("both_sides").is_some() => {
+            hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)
+        }
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding),
         Some("sheet_metal_base_flange") => {
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
         }
         Some("sheet_metal_contour_flange") => {
-            sheet::contour_flange(feature, definition, ctx).map(Mapped::Feature)
+            sheet::contour_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
         }
         Some("sheet_metal_edge_flange") => {
             sheet::edge_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
+        }
+        Some("sheet_fold") => {
+            sheet::fold(feature, definition, ctx, preceding).map(Mapped::Feature)
         }
         Some("sheet_metal_hem") => Err(sheet::hem_refusal(definition)),
         Some("sheet_metal_attached_plate") => {
@@ -6236,6 +6637,15 @@ fn operation_kind(feature: &Value) -> Option<&str> {
     operation_enum(feature).get("kind").and_then(Value::as_str)
 }
 
+/// Whether a step is a sheet metal operation, also where it was not projected.
+fn is_sheet_metal(feature: &Value) -> bool {
+    let name = match operation_kind(feature) {
+        Some("native") => operation(feature).get("kind").and_then(Value::as_str),
+        kind => kind,
+    };
+    name.is_some_and(|name| name.starts_with("sheet_metal"))
+}
+
 /// The CADIR operation name of a feature (`extrude`, `fillet`, …).
 fn kind(feature: &Value) -> String {
     if operation_kind(feature) == Some("stored_geometry")
@@ -6333,6 +6743,9 @@ pub(crate) fn variant(feature: &Value) -> Option<String> {
                 .unwrap_or("other");
             parts.push(form.replace('_', " "));
             parts.push(end(text("/extent/kind")).to_owned());
+            if op.get("both_sides").is_some() {
+                parts.push("to both sides".to_owned());
+            }
         }
         "fillet" | "chamfer" => {
             let groups = op
@@ -6409,6 +6822,38 @@ mod tests {
             "{missing}"
         );
         assert!(super::base_face_refusal(Ok(infer::Fit::Unknown)).is_some());
+    }
+
+    #[test]
+    fn a_later_pattern_repeats_every_part_of_one_step() {
+        let written = [
+            json!({"type": "sheet_flange", "name": "Flange (bend 1)"}),
+            json!({"type": "sketch", "name": "Sketch"}),
+        ];
+        let mapped = json!({"type": "sheet_flange", "name": "Flange"});
+        assert_eq!(
+            other_parts(&mapped, written.iter()),
+            ["Flange (bend 1)".to_owned()]
+        );
+        let remove = json!({"type": "remove", "name": "Copy"});
+        assert!(other_parts(&remove, written.iter()).is_empty());
+    }
+
+    #[test]
+    fn only_sketches_and_datums_build_no_body() {
+        let of = |kinds: &[&str]| History {
+            features: kinds.iter().map(|kind| json!({"type": kind})).collect(),
+            ..History::default()
+        };
+        assert!(of(&["sketch", "sketch", "datum_plane"]).builds_no_body());
+        for kind in ["extrude", "fillet", "import", "remove", "not known"] {
+            assert!(!of(&["sketch", kind]).builds_no_body(), "{kind}");
+        }
+        let untyped = History {
+            features: vec![json!({"id": 1})],
+            ..History::default()
+        };
+        assert!(!untyped.builds_no_body());
     }
 
     #[test]
@@ -6555,6 +7000,86 @@ mod tests {
         assert_eq!(growth_of(&suppressed), Growth::Inert);
     }
 
+    /// A row the projection left `native`, and what the design states of it beside the row.
+    fn refused(kind: &str) -> (Value, dutchman_core::design_history::StatedFeature) {
+        let row = json!({"id": kind, "name": kind, "outputs": ["body#1"], "definition": {
+            "kind": "operation", "value": {"kind": "native", "value": {"kind": kind,
+                "parameters": {}, "projection_reason": "its picks are not resolved"}}}});
+        let stated = dutchman_core::design_history::StatedFeature {
+            kind: kind.to_owned(),
+            reason: Some("its picks are not resolved".to_owned()),
+            values: BTreeMap::from([("output.boolean.op".to_owned(), json!("cut"))]),
+            truncated: false,
+        };
+        (row, stated)
+    }
+
+    #[test]
+    fn a_refused_feature_is_classed_only_when_its_kind_alone_settles_it() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        for (kind, growth) in [
+            ("sketch", Growth::Inert),
+            ("spatial_sketch", Growth::Inert),
+            ("datum", Growth::Inert),
+            ("fillet", Growth::Rounds),
+            ("chamfer", Growth::Rounds),
+            // These can add or remove material: the stated Boolean settles nothing here.
+            ("extrude", Growth::Builds),
+            ("revolve", Growth::Builds),
+            ("sweep", Growth::Builds),
+            ("loft", Growth::Builds),
+            ("hole", Growth::Builds),
+            ("shell", Growth::Builds),
+            ("draft", Growth::Builds),
+            ("pattern", Growth::Builds),
+            ("combine", Growth::Builds),
+        ] {
+            let (row, stated) = refused(kind);
+            // With nothing stated the effect is unknown.
+            assert_eq!(ctx.growth_of(&row), Growth::Builds, "{kind}");
+            ctx.stated.insert(kind.to_owned(), stated);
+            assert_eq!(ctx.growth_of(&row), growth, "{kind}");
+            assert_eq!(ctx.refused_reference(&row), growth == Growth::Inert);
+        }
+    }
+
+    #[test]
+    fn a_feature_with_a_projection_reason_is_never_mapped() {
+        let model = json!({});
+        for kind in [
+            "extrude",
+            "revolve",
+            "fillet",
+            "chamfer",
+            "hole",
+            "shell",
+            "draft",
+            "pattern",
+            "combine",
+            "sweep",
+            "loft",
+            "sketch",
+            "spatial_sketch",
+            "datum",
+        ] {
+            let mut ctx = Context::testing(&model);
+            let (row, stated) = refused(kind);
+            ctx.stated.insert(kind.to_owned(), stated);
+            let mut built = Vec::new();
+            let mapped = map_feature(&row, &mut ctx, &mut Report::default(), &mut built);
+            assert_eq!(
+                mapped.err().as_deref(),
+                Some("its picks are not resolved"),
+                "{kind}"
+            );
+            assert!(
+                built.is_empty() && ctx.extra.is_empty() && !ctx.builds,
+                "{kind}"
+            );
+        }
+    }
+
     #[test]
     fn a_recovered_final_hole_is_kept_only_when_the_result_matches() {
         type Verdict = fn() -> Result<infer::Fit, String>;
@@ -6614,6 +7139,7 @@ mod tests {
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    stated: None,
                 }],
                 references: History::default(),
                 keep_sketches: false,
@@ -6744,6 +7270,7 @@ mod tests {
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             })
             .collect();
         crate::output_links::history(&mut rows, &history, 10);
@@ -6788,6 +7315,7 @@ mod tests {
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: None,
         };
         let kinds = ["sketch", "extrude", "fillet", "extrude"];
         let mut mapping = Mapping {
@@ -6851,27 +7379,22 @@ mod tests {
                 continue;
             };
             let whole = SketchWire::new();
-            whole
-                .set(Some(
-                    dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"].clone(),
-                ))
-                .unwrap();
+            whole.set(dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"].clone());
             let subset = SketchWire::new();
             let (mut a_notes, mut b_notes) = (Report::default(), Report::default());
             let a = sketches_where(&model, &whole, &mut a_notes, &|_| true);
             let b = sketches_where(&model, &subset, &mut b_notes, &|_| true);
             let keys = |wire: &SketchWire| -> Vec<String> {
                 wire.get()
-                    .and_then(Option::as_ref)
                     .and_then(Value::as_object)
                     .map(|rows| rows.keys().cloned().collect())
                     .unwrap_or_default()
             };
-            if let Some(held) = subset.get().and_then(Option::as_ref) {
+            if let Some(held) = subset.get() {
                 assert!(keys(&subset)
                     .iter()
                     .all(|k| wire::SKETCH_ARENAS.contains(&k.as_str())));
-                let full = whole.get().and_then(Option::as_ref).unwrap();
+                let full = whole.get().unwrap();
                 for arena in wire::SKETCH_ARENAS {
                     assert_eq!(held.get(arena), full.get(arena), "{name}: {arena}");
                 }
@@ -7807,7 +8330,7 @@ mod tests {
             .push(json!({
             "kind":"unordered","value":{"id":"synthetic:design:container#group","kind":"group",
                 "members":[{"kind":"feature","value":design::feature_id(2)}]}}));
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let mapping = map(
             &model,
             &mut Report::default(),
@@ -8156,7 +8679,7 @@ mod tests {
     #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
     fn stored_outputs(outputs: Value) -> Result<Value, String> {
         let mut source = cube();
-        source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        *source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
         source.fidelity = None;
         let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
         let template = wire["geometry"].clone();
@@ -8194,7 +8717,7 @@ mod tests {
             })
             .unwrap();
         wire["geometry"]["bodies"][first]["name"] = json!("Solid");
-        source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let model = &wire["model"];
         let mut ctx = Context::new(model).with_geometry(&wire["geometry"]);
         ctx.set_source(&source);
@@ -8613,7 +9136,7 @@ mod tests {
         );
         history.unconfirmed.clear();
         history.unsided.insert(3, 2.0);
-        let (source, why) = history.first_unconfirmed().unwrap();
+        let (source, why) = history.first_unconfirmed(&BTreeSet::new()).unwrap();
         assert_eq!(source, 2);
         assert!(why.contains("could not confirm the side"), "{why}");
         history.unsided.clear();
@@ -8737,6 +9260,7 @@ mod tests {
             reapplied: false,
             final_body,
             inferred: None,
+            stated: None,
         };
         assert_eq!(
             compared_state(&outcome(false), &feature).map(|c| c.len()),
@@ -8870,6 +9394,7 @@ mod tests {
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: None,
         };
         Mapping {
             notes: Report::default(),
@@ -9172,5 +9697,276 @@ mod withdrawn_notes {
             mapping.withdraw_notes(&mut report);
             assert_eq!(report.losses().len(), usize::from(stays));
         }
+    }
+}
+
+#[cfg(test)]
+mod end_face_chain_tests {
+    use super::*;
+
+    /// A drum of radius 10 along z whose ends, a face each, are at `low` and `high`.
+    fn drum_between(low: f64, high: f64) -> crate::verify::Replay {
+        use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
+        let ring = |name: &str, z: f64| ReplayedEdge {
+            start: [10.0, 0.0, z],
+            mid: [-10.0, 0.0, z],
+            end: [10.0, 0.0, z],
+            length: std::f64::consts::TAU * 10.0,
+            name: name.to_owned(),
+            index: None,
+            circle: None,
+        };
+        let end = |name: &str, z: f64, side: f64| ReplayedFace {
+            name: name.to_owned(),
+            area: std::f64::consts::PI * 100.0,
+            normal: Some([0.0, 0.0, side]),
+            cylinder: None,
+            point: [0.0, 0.0, z],
+        };
+        Replay {
+            bodies: vec![(
+                "body".to_owned(),
+                vec![ring("low", low), ring("high", high)],
+            )],
+            faces: vec![vec![end("low", low, -1.0), end("high", high, 1.0)]],
+        }
+    }
+
+    /// A base drum from 0 to 40 mm, two face extrudes of the same circle: the first 55 mm from
+    /// a face recorded at 0 (where the source has it at the other end, 40), the second from the
+    /// face at 95 the first leaves.
+    fn base_face_chain() -> Mapping {
+        let pending = |feature: usize, outcome: usize, proof| blend::Pending {
+            feature,
+            outcome,
+            subject: format!("Extrude {outcome}"),
+            edges: Vec::new(),
+            named_edges: Vec::new(),
+            carriers: Vec::new(),
+            curvature: false,
+            square_faces: false,
+            angle_chamfer: false,
+            offset_chamfer: false,
+            unequal: None,
+            face: Some(proof),
+            extra: None,
+            trimmed: false,
+            path: false,
+            chain: false,
+        };
+        let first = face_profile::testing_disc(0.0, 2);
+        let second = face_profile::testing_disc(95.0, 4);
+        let extrude = |id: u64, sketch: u64, last: bool, length: f64| {
+            let mut feature = json!({"id": id, "type": "extrude", "sketch": sketch});
+            feature[extrude::BASE_FACE_RESULT] = json!(last);
+            feature[extrude::BASE_FACE_LENGTH] = json!(length);
+            feature
+        };
+        let history = History {
+            features: vec![
+                json!({"id": 1, "type": "import"}),
+                first.sketch(false).unwrap().0,
+                extrude(3, 2, false, 55.0),
+                second.sketch(false).unwrap().0,
+                extrude(5, 4, true, 300.0),
+            ],
+            sources: [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4)].into(),
+            blends: vec![pending(2, 2, first), pending(4, 4, second)],
+            ..History::default()
+        };
+        let outcome = |kind: &str| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+            stated: None,
+        };
+        Mapping {
+            notes: Report::default(),
+            result: Ok(history),
+            features: vec![
+                outcome("base_feature"),
+                outcome("sketch"),
+                outcome("extrude"),
+                outcome("sketch"),
+                outcome("extrude"),
+            ],
+            references: History::default(),
+            keep_sketches: false,
+            withdrawn: Vec::new(),
+        }
+    }
+
+    /// SolidCraft's replay of `base_face_chain`: the drum before the first extrude, and after it
+    /// the drum that extrude grew from the end its sketch is on.
+    fn replay_chain(history: &History, after: &[u64], _faces: bool) -> Replayed {
+        let steps: Vec<Result<crate::verify::Replay, String>> = after
+            .iter()
+            .map(|id| {
+                if *id == 2 {
+                    return Ok(drum_between(0.0, 40.0));
+                }
+                let sketch = history.features.iter().find(|f| f["id"] == 2).unwrap();
+                let z = sketch["plane"]["plane"]["origin"][2].as_f64().unwrap();
+                Ok(if (z - 40.0).abs() < 1e-6 {
+                    drum_between(0.0, 95.0)
+                } else {
+                    drum_between(-55.0, 40.0)
+                })
+            })
+            .collect();
+        Ok(steps)
+    }
+
+    fn no_checkpoint(_: &History, _: u64, _: &str) -> Result<infer::Fit, String> {
+        Err(NO_RESULT_AFTER.to_owned())
+    }
+
+    fn matching(_: &History, _: std::time::Duration) -> infer::Fit {
+        infer::Fit::Matches(infer::Measure {
+            against: dutchman_core::InferredAgainst::OriginalShape,
+            deviation: Some(crate::verify::Deviation {
+                max: 0.0,
+                size: 100.0,
+                faces: None,
+            }),
+        })
+    }
+
+    #[test]
+    fn a_face_extrude_chain_takes_the_end_the_next_face_shows_and_is_judged_by_the_last_result() {
+        let mut mapping = base_face_chain();
+        prove_blends(
+            &mut mapping,
+            replay_chain,
+            matching,
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+            no_checkpoint,
+        );
+        assert!(
+            mapping
+                .features
+                .iter()
+                .all(|feature| feature.status == FeatureStatus::Mapped),
+            "{:?}",
+            mapping.features
+        );
+        let history = mapping.result.unwrap();
+        let sketch = history.features.iter().find(|f| f["id"] == 2).unwrap();
+        // Written on the end at 40, running outward to 95, which is where the second face is.
+        assert!((sketch["plane"]["plane"]["origin"][2].as_f64().unwrap() - 40.0).abs() < 1e-6);
+        assert!(history.features.iter().all(|feature| {
+            feature.get(extrude::BASE_FACE_RESULT).is_none()
+                && feature.get(extrude::BASE_FACE_LENGTH).is_none()
+        }));
+    }
+
+    /// Without the other end tried, the extrude stays on the recorded face and is refused.
+    #[test]
+    fn a_last_face_extrude_takes_the_other_end_only_when_the_source_result_then_matches() {
+        for matches in [true, false] {
+            let mut mapping = base_face_chain();
+            if let Ok(history) = &mut mapping.result {
+                history.blends.truncate(1);
+                history.features.truncate(3);
+                history.features[2][extrude::BASE_FACE_RESULT] = json!(true);
+            }
+            let height = |history: &History| {
+                let sketch = history.features.iter().find(|f| f["id"] == 2).unwrap();
+                sketch["plane"]["plane"]["origin"][2].as_f64().unwrap()
+            };
+            let mut tried = Vec::new();
+            prove_blends(
+                &mut mapping,
+                replay_chain,
+                |history, budget| {
+                    let z = height(history);
+                    tried.push(z);
+                    if matches && (z - 40.0).abs() < 1e-6 {
+                        matching(history, budget)
+                    } else {
+                        infer::Fit::Differs(format!("measured from {z:.0}"))
+                    }
+                },
+                |_, _, _, _| Ok(infer::Fit::Unknown),
+                no_checkpoint,
+            );
+            // The recorded face is measured first, then the other end.
+            assert_eq!(tried.len(), 2, "{tried:?}");
+            assert!(tried[0].abs() < 1e-6 && (tried[1] - 40.0).abs() < 1e-6);
+            let outcome = &mapping.features[2];
+            if matches {
+                assert_eq!(outcome.status, FeatureStatus::Mapped, "{outcome:?}");
+                assert!((height(mapping.result.as_ref().unwrap()) - 40.0).abs() < 1e-6);
+            } else {
+                assert_eq!(outcome.status, FeatureStatus::Blocked);
+                // The reason is the recorded face's own difference.
+                let reason = outcome.reason.as_deref().unwrap();
+                assert!(reason.contains("measured from 0"), "{reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_face_extrude_chain_whose_last_result_differs_is_blocked_from_its_first_extrude() {
+        let mut mapping = base_face_chain();
+        prove_blends(
+            &mut mapping,
+            replay_chain,
+            |_, _| {
+                infer::Fit::Differs("a body sits 55.000 mm from the original's position".to_owned())
+            },
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+            no_checkpoint,
+        );
+        for (row, status) in [(2, FeatureStatus::Blocked), (4, FeatureStatus::Blocked)] {
+            let outcome = &mapping.features[row];
+            assert_eq!(outcome.status, status);
+            assert!(
+                outcome
+                    .reason
+                    .as_deref()
+                    .unwrap()
+                    .contains("a body sits 55.000 mm"),
+                "{outcome:?}"
+            );
+        }
+        assert_eq!(mapping.features[0].status, FeatureStatus::Mapped);
+    }
+
+    #[test]
+    fn a_face_extrude_before_a_feature_that_is_not_one_has_no_result_to_be_judged_by() {
+        let mut mapping = base_face_chain();
+        // The last feature is not a face extrude on the base: nothing checks the first.
+        if let Ok(history) = &mut mapping.result {
+            history.blends.truncate(1);
+            history.features.truncate(3);
+        }
+        prove_blends(
+            &mut mapping,
+            replay_chain,
+            matching,
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+            no_checkpoint,
+        );
+        let outcome = &mapping.features[2];
+        assert_eq!(outcome.status, FeatureStatus::Blocked);
+        let reason = outcome.reason.as_deref().unwrap();
+        assert!(
+            reason.starts_with(BASE_FACE_UNPROVEN) && reason.ends_with(NO_RESULT_AFTER),
+            "{reason}"
+        );
     }
 }

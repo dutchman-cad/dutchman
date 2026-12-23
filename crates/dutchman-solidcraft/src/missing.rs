@@ -308,6 +308,16 @@ pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
     report.record_missing_geometry(crate::preview::compare(model, opened, found));
 }
 
+/// Whether `opened` holds everything `model` does.
+pub(crate) fn whole(model: &Model, opened: &Opened) -> bool {
+    judge(&Source::of(model), opened).is_none()
+}
+
+/// A record of `model` with nothing missing.
+pub(crate) fn record(model: &Model) -> MissingGeometry {
+    Source::of(model).record()
+}
+
 /// Records that SolidCraft did not open the part, so what was read is all there is to go by.
 pub(crate) fn unchecked(model: &Model, report: &mut Report) {
     let source = Source::of(model);
@@ -429,6 +439,7 @@ mod tests {
             area: None,
             omitted: false,
             empty: 0,
+            solids: Vec::new(),
         }
     }
 
@@ -572,7 +583,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!(format!("{shell}99")));
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         model
     }
 
@@ -618,7 +629,7 @@ mod tests {
                 point["position"][axis] = json!(at * 1e-5);
             }
         }
-        alone.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *alone.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         assert_eq!(Source::of(&alone).faces, 12);
     }
 

@@ -7,6 +7,7 @@ use crate::SolidCraftEvaluator;
 
 pub(crate) mod checkpoints;
 mod evidence;
+pub(crate) mod finished;
 mod regions;
 pub(crate) mod states;
 #[cfg(not(target_family = "wasm"))]
@@ -768,6 +769,8 @@ pub enum VersionGate {
     CircularFaceExtent,
     /// Resolved analytic curved faces used as extrude ends.
     CurvedTerminalFace,
+    /// To Object with an offset from a curved face.
+    OffsetSurfaceEnd,
     /// To Object on a whole cylindrical terminal face.
     CylindricalTerminalFace,
     /// Removals of whole bodies (`remove`).
@@ -806,6 +809,33 @@ pub enum VersionGate {
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
     MeasuredSplit,
+    /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has it in the oldest
+    /// supported release; older targets keep the original geometry.
+    SheetFold,
+    /// A hole to both sides of its sketch plane, written as two holes with the sketch-point side
+    /// control. New work, so it starts at the oldest release of the support window.
+    HoleBothSides,
+    /// A mirrored part copy: the linked body, a Mirror that names its copy, and a Remove of the
+    /// unmirrored body. The gate starts at the default target, which is inside the support
+    /// window.
+    MirroredPartCopy,
+    /// Lofts of a thin wall between two open sections, written as a loft between two closed
+    /// section sketches. New work, so it starts at the default target, inside the support
+    /// window; older targets keep the original geometry.
+    ThinLoft,
+    /// Extrude From and To Object on construction planes at a slant to the sketch. SolidCraft has
+    /// had them since 0.52.0; the gate starts at the default target, which is inside the support
+    /// window.
+    SlantedPlaneExtent,
+    /// Edge flanges whose inner faces meet at the picked edge (`position: material_outside`).
+    /// SolidCraft has the value since design format 37, which is before 0.28 (format 45); the gate
+    /// starts at the default target, which is inside the support window. Older targets keep the
+    /// original geometry.
+    FlangeMaterialOutside,
+    /// A coil of hollow section, written as an outer coil and a coil cut along it. SolidCraft
+    /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
+    /// window.
+    HollowCoil,
 }
 
 impl VersionGate {
@@ -840,11 +870,19 @@ impl VersionGate {
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
             Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
+            Self::OffsetSurfaceEnd => SolidCraftVersion::V0_65_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin => SolidCraftVersion::V0_60_0,
-            Self::MeasuredSplit => SolidCraftVersion::V0_60_0,
+            Self::CornerJoin
+            | Self::MeasuredSplit
+            | Self::SheetFold
+            | Self::HoleBothSides
+            | Self::MirroredPartCopy
+            | Self::ThinLoft
+            | Self::SlantedPlaneExtent
+            | Self::FlangeMaterialOutside
+            | Self::HollowCoil => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -970,6 +1008,8 @@ impl SolidCraftVersion {
 
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
+    /// SolidCraft 0.65.0.
+    pub const V0_65_0: Self = Self([0, 65, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
@@ -2682,8 +2722,9 @@ pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Pla
     }
 }
 
-/// Whether every stored body states a volume and a face count, and the replay holds exactly
-/// those bodies with the same measures. A step read as changing no shape needs this much.
+/// Whether every stored and every replayed body states a volume and a face count, and the
+/// replay holds exactly the stored bodies with the same measures. A step read as changing no
+/// shape needs this much.
 pub(crate) fn whole_shape_matches(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
@@ -2691,6 +2732,9 @@ pub(crate) fn whole_shape_matches(
     stored.zip(replayed).is_some_and(|(stored, replayed)| {
         stored.len() == replayed.len()
             && stored
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+            && replayed
                 .iter()
                 .all(|body| body.volume.is_some() && body.faces.is_some())
     }) && bodies_match(stored, replayed)
@@ -2966,6 +3010,33 @@ pub(crate) struct Opened {
     pub omitted: bool,
     /// The bodies SolidCraft may show nothing of: no bounding box, and no faces or no measure.
     pub empty: u64,
+    /// The bodies with a finite, positive volume, one by one.
+    pub solids: Vec<Solid>,
+}
+
+/// One solid as SolidCraft opens it, in millimeters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Solid {
+    pub volume: f64,
+    /// How far the volume can be off, as SolidCraft measures it from a mesh.
+    pub slack: f64,
+    /// The sides of its box in ascending order, when SolidCraft gives the box.
+    pub sides: Option<[f64; 3]>,
+}
+
+impl Solid {
+    fn of(body: &Measured) -> Self {
+        Self {
+            volume: body.volume,
+            // Only this side of the comparison is SolidCraft's mesh.
+            slack: mesh_slack(body, body) * 0.5,
+            sides: body.bounds.map(|([ax, ay, az], [bx, by, bz])| {
+                let mut sides = [bx - ax, by - ay, bz - az];
+                sides.sort_by(f64::total_cmp);
+                sides
+            }),
+        }
+    }
 }
 
 impl Opened {
@@ -2987,6 +3058,7 @@ impl Opened {
             if body.volume.is_finite() && body.volume > NO_VOLUME {
                 opened.with_volume = opened.with_volume.saturating_add(1);
                 opened.volume += body.volume;
+                opened.solids.push(Solid::of(body));
             } else if body.closed == Some(true) {
                 opened.closed_without_volume = opened.closed_without_volume.saturating_add(1);
             }
@@ -6262,6 +6334,11 @@ mod cli_tests {
                 area: None,
                 omitted: true,
                 empty: 0,
+                solids: vec![super::Solid {
+                    volume: 1000.0,
+                    slack: 0.0,
+                    sides: None,
+                }],
             }
         );
         // The box goes around all bodies and the areas add up; both are unknown when one body
@@ -7561,6 +7638,14 @@ pub(crate) fn outside_contained(
     }
     if targets.is_none() && bodies.len() > 1 && bounds.get("open_side").is_some() {
         return Err(OPEN_CUT_TARGET.to_owned());
+    }
+    // A revolved region is measured around its axis.
+    if let Some(axis) = bounds.get("axis") {
+        return match crate::history::revolved_region_contains(axis, bodies) {
+            Some(true) => Ok(()),
+            Some(false) => Err(OUTSIDE_TOO_SMALL.to_owned()),
+            None => Err(unmeasured.to_owned()),
+        };
     }
     let vector = |key: &str| -> Result<[f64; 3], String> {
         serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)

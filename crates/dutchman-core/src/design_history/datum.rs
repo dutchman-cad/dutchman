@@ -544,7 +544,7 @@ pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, S
                 .and_then(|reference| payload(reference).as_str())
             {
                 plane = plan
-                    .input_topologies
+                    .whole_inputs(id)
                     .iter()
                     .filter(|state| super::implicit_input_of(state, id))
                     .flat_map(|state| {
@@ -813,6 +813,63 @@ pub(super) fn project(feature: &Value) -> Result<Value, String> {
         }}})),
         other => Err(format!("a datum {other} is not projected yet")),
     }
+}
+
+/// The datum `feature` as a component placed elsewhere holds it: its position moved by `by`,
+/// and nothing of how it was made, which stays with the component that made it. The position is
+/// the one [`project`] reads, so the feature's own placement is in it already.
+pub(crate) fn moved(feature: &Value, by: &crate::placement::Placement3x4) -> Result<Value, String> {
+    let projected = project(feature)?;
+    let value = payload(&projected);
+    let apply = |value: Option<&Value>, translate: bool| -> Result<Value, String> {
+        let [x, y, z] = value
+            .and_then(super::json::vector)
+            .ok_or("its position is not resolved")?;
+        let out = by.map(|[a, b, c, t]| a * x + b * y + c * z + if translate { t } else { 0.0 });
+        if !out.into_iter().all(f64::is_finite) {
+            return Err("its position is not finite".into());
+        }
+        Ok(super::json::xyz(out))
+    };
+    let (element, resolved) = match kind(&projected) {
+        Some("datum_plane") => (
+            "plane",
+            json!({"origin": apply(value.pointer("/frame/origin"), true)?,
+                "normal": apply(value.pointer("/frame/normal"), false)?,
+                "x_axis": apply(value.pointer("/frame/u_axis"), false)?}),
+        ),
+        Some("datum_axis") => (
+            "axis",
+            json!({"origin": apply(value.pointer("/axis/origin"), true)?,
+                "direction": apply(value.pointer("/axis/direction"), false)?}),
+        ),
+        Some("datum_point") => ("points", apply(value.get("position"), true)?),
+        Some("datum_frame") => (
+            "frame",
+            json!({"origin": apply(value.pointer("/frame/origin"), true)?,
+                "x_axis": apply(value.pointer("/frame/x_axis"), false)?,
+                "y_axis": apply(value.pointer("/frame/y_axis"), false)?,
+                "z_axis": apply(value.pointer("/frame/z_axis"), false)?}),
+        ),
+        _ => return Err("its kind is not supported yet".into()),
+    };
+    let construction = json!({"inputs": [], "after": [], "resolved": resolved, "resolved_in": {}});
+    let construction = if element == "points" {
+        json!([construction])
+    } else {
+        construction
+    };
+    let mut out = json!({"definition": {"operation": {"kind": "datum", "value": {
+        "element": {"kind": element, "value": construction},
+        "native_options": {}, "source_settings": {}}}}});
+    if let (Some(out), Some(source)) = (out.as_object_mut(), feature.as_object()) {
+        for key in ["id", "name", "suppressed", "component", "native_ref"] {
+            if let Some(value) = source.get(key) {
+                out.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A resolved coordinate triple as a model-history point or vector.

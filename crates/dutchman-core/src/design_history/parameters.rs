@@ -686,6 +686,9 @@ fn named_reference(design: &Value, row: &Value, reference: &str) -> bool {
     let Some(owner) = row.get("owner") else {
         return false;
     };
+    let Some(owner_id) = payload(owner).as_str() else {
+        return false;
+    };
     let arena = match kind(owner) {
         Some("feature") => "features",
         Some("container") => "containers",
@@ -697,9 +700,8 @@ fn named_reference(design: &Value, row: &Value, reference: &str) -> bool {
         } else {
             owner_row
         };
-        text(owner_row, "id") == payload(owner).as_str()
-            && (text(owner_row, "id") == Some(qualifier)
-                || text(owner_row, "name") == Some(qualifier))
+        text(owner_row, "id") == Some(owner_id)
+            && (owner_id == qualifier || text(owner_row, "name") == Some(qualifier))
     })
 }
 
@@ -757,48 +759,79 @@ fn fusion_stream_key(
     ))
 }
 
+/// A parameter identity apart from the member document that qualifies it.
+#[derive(PartialEq)]
+enum LocalIdentity {
+    /// A record of a Fusion stream, however the stream was encoded.
+    Stream(String, u32),
+    /// Any other identity, as written.
+    Written(String),
+}
+
+/// The member document `id` states, if any, and its identity within that document.
+fn member_and_local(id: &str) -> (Option<String>, LocalIdentity) {
+    if let Some((member, stream, record)) = fusion_parameter_key(id) {
+        let member = Some(member).filter(|member| !member.is_empty());
+        return (member, LocalIdentity::Stream(stream, record));
+    }
+    match unqualified(id) {
+        std::borrow::Cow::Owned(local) => {
+            let member = id
+                .split_once(':')
+                .and_then(|(_, rest)| rest.split_once('@'))
+                .map(|(member, _)| member.to_owned());
+            (member, LocalIdentity::Written(local))
+        }
+        std::borrow::Cow::Borrowed(local) => (None, LocalIdentity::Written(local.to_owned())),
+    }
+}
+
 /// The parameter row `id` names, in whichever scope of the design holds it: the row of that
-/// exact id, then its canonical stream identity, legacy identity, or qualified source name.
+/// exact id, else the one row of the same member and local identity, else the one row that
+/// leaves the member unstated on either side, else the one row of that source name.
 fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
     let all = || super::json::rows(design, "parameters");
+    let missing = || format!("dimension parameter {id} is missing");
+    let ambiguous = || format!("dimension parameter {id} is ambiguous");
     let mut exact = all().filter(|row| text(row, "id") == Some(id));
     if let Some(row) = exact.next() {
         return match exact.next() {
             None => Ok(row),
-            Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
+            Some(_) => Err(ambiguous()),
         };
     }
-    let key = fusion_parameter_key(id);
-    let canonical = |row: &Value| {
-        key.as_ref()
-            .is_some_and(|key| text(row, "id").and_then(fusion_parameter_key).as_ref() == Some(key))
-    };
-    let has_canonical = all().any(canonical);
-    let wanted = unqualified(id);
-    let qualified = |id: &str| matches!(unqualified(id), std::borrow::Cow::Owned(_));
-    let legacy = |row: &Value| {
-        // A document read alone leaves the member unstated. Two stream
-        // identities that state different members never match.
-        text(row, "id").is_some_and(|c| {
-            unqualified(c) == wanted && (key.is_none() || !(qualified(id) && qualified(c)))
+    let (member, local) = member_and_local(id);
+    // Every row of this local identity, with the member document it states.
+    let near: Vec<(Option<String>, &Value)> = all()
+        .filter_map(|row| {
+            let (stated, candidate) = member_and_local(text(row, "id")?);
+            (candidate == local).then_some((stated, row))
         })
-    };
-    let has_legacy = all().any(legacy);
-    let mut near = all().filter(|row| {
-        if has_canonical {
-            canonical(row)
-        } else if has_legacy {
-            legacy(row)
-        } else {
-            named_reference(design, row, id)
-        }
-    });
-    let row = near
-        .next()
-        .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
-    match near.next() {
+        .collect();
+    let mut same = near.iter().filter(|(stated, _)| *stated == member);
+    if let Some((_, row)) = same.next() {
+        return match same.next() {
+            None => Ok(*row),
+            Some(_) => Err(ambiguous()),
+        };
+    }
+    if !near.is_empty() {
+        // A document read alone leaves the member unstated, so one side may omit it. Two
+        // stated members differ here, and never match. Beside another member's row, a row
+        // that states no member is no proof of whose parameter it is.
+        return match near.as_slice() {
+            [(stated, row)] if stated.is_none() || member.is_none() => Ok(*row),
+            rows if member.is_some() && rows.iter().all(|(stated, _)| stated.is_some()) => {
+                Err(missing())
+            }
+            _ => Err(ambiguous()),
+        };
+    }
+    let mut named = all().filter(|row| named_reference(design, row, id));
+    let row = named.next().ok_or_else(missing)?;
+    match named.next() {
         None => Ok(row),
-        Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
+        Some(_) => Err(ambiguous()),
     }
 }
 

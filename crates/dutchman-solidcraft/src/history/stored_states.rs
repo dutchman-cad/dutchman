@@ -195,7 +195,7 @@ mod tests {
             ),
         ]);
         let source = model.ir.source.clone();
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         model.ir.source = source;
         model
     }
@@ -260,6 +260,7 @@ mod tests {
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             });
         }
         let mut mapping = Mapping {

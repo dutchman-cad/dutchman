@@ -1218,7 +1218,7 @@ mod map_tests {
                 let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
                 wire["design"]["features"][0]["definition"]["operation"]["value"]
                     ["native_options"] = json!({"test:reference": {"kind": "integer", "value": {"kind": "parameter", "value": "f3d:model:parameter#1"}}});
-                model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+                *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
             }
             let (params, _) = map(&model, &mut Report::default());
             assert!(params.iter().any(|p| p["name"] == "unbounded"));

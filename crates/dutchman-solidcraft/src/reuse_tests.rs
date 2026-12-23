@@ -62,7 +62,7 @@ impl SolidCraftEvaluator for Counting {
 
 fn part() -> Model {
     Model {
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "Synthetic cube".to_owned(),
         source_file: None,
@@ -70,6 +70,7 @@ fn part() -> Model {
         source_step: None,
         configuration_geometry: Default::default(),
         preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     }

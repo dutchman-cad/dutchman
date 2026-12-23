@@ -375,7 +375,7 @@ fn part(name: &str, features: u64) -> Model {
             "members": members, "folders": [], "rollback": {"kind": "end"}}}]);
         design["features"] = Value::Array(rows);
     }
-    model.ir = dutchman_core::ir_wire::from_value(ir).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(ir).unwrap();
     model.name = name.to_owned();
     model
 }

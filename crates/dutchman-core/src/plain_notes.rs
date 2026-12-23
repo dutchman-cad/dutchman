@@ -197,6 +197,12 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "Some edge tolerances have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
         Shown::No,
     ),
+    // Most files hold no second statement of their shape. That is no finding about the result.
+    coded(
+        "geometry/shape-not-compared",
+        "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
+        Shown::No,
+    ),
     // Folders in the timeline: a way the converted design is laid out, not something lost.
     uncoded(
         "timeline folders",

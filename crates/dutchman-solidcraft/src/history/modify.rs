@@ -583,7 +583,8 @@ pub(super) fn mirror(
     let normal =
         v3(pattern.get("plane_normal")).ok_or("its mirror plane normal is not resolved")?;
     let plane = plane(origin, normal)?;
-    let combine = joins_its_seeds(source, &seeds_found);
+    let combine =
+        joins_its_seeds(source, &seeds_found) || joined_in_its_states(source, &seeds_found, ctx);
     let bodies: Vec<String> = seeds_found.into_iter().map(|(_, name)| name).collect();
     // One copied body and one new output have an unambiguous correspondence. A result
     // already named before this mirror is not a new copy, and duplicate display names
@@ -624,21 +625,67 @@ pub(super) fn mirror(
         .then(|| super::extrude::body_names(source, ctx, "new_body"))
         .flatten()
     });
+    // A copy kept beside its seed is a body the history did not name.
+    if names.is_none() && !combine {
+        ctx.unnamed_bodies = true;
+    }
+    Ok(mirror_feature(source, ctx, &bodies, &plane, combine, names))
+}
+
+/// SolidCraft's mirror of `bodies` about `plane`, its copies named `names`.
+fn mirror_feature(
+    source: &Value,
+    ctx: &mut Context,
+    bodies: &[String],
+    plane: &Value,
+    combine: bool,
+    names: Option<Vec<String>>,
+) -> Value {
     let mut mapped = feature(
         source,
         ctx,
         "mirror",
         json!({"features": [], "bodies": bodies, "plane": plane, "combine": combine}),
     );
-    match (names, mapped.as_object_mut()) {
-        (Some(names), Some(fields)) => {
-            fields.insert("body_names".to_owned(), json!(names));
-        }
-        // A copy kept beside its seed is a body the history did not name.
-        (None, _) if !combine => ctx.unnamed_bodies = true,
-        _ => {}
+    if let (Some(names), Some(fields)) = (names, mapped.as_object_mut()) {
+        fields.insert("body_names".to_owned(), json!(names));
     }
-    Ok(mapped)
+    mapped
+}
+
+/// Replaces the body named `seed` with its mirror image, named `image`, for the step named
+/// `step`: a mirror, then the removal of `seed`, which SolidCraft's mirror keeps.
+pub(super) fn replace_with_mirror(
+    step: &str,
+    ctx: &mut Context,
+    seed: &str,
+    image: &str,
+    mirror: &dutchman_core::MirrorPlane,
+) -> Result<[Value; 2], String> {
+    if !crate::VersionGate::MirroredPartCopy.supported(ctx.target_version) {
+        return Err(format!(
+            "a mirrored part copy needs SolidCraft 0.60 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let plane = plane(mirror.origin, mirror.normal)?;
+    let seeds = [seed.to_owned()];
+    let named = |what: &str| json!({"name": format!("{step} {what}")});
+    let mirrored = mirror_feature(
+        &named("mirror"),
+        ctx,
+        &seeds,
+        &plane,
+        false,
+        Some(vec![image.to_owned()]),
+    );
+    let removed = feature(
+        &named("unmirrored body"),
+        ctx,
+        "remove",
+        json!({"bodies": seeds}),
+    );
+    Ok([mirrored, removed])
 }
 
 /// Whether a body mirror joins its copies to the bodies it mirrors: the bodies it outputs
@@ -661,6 +708,23 @@ fn joins_its_seeds(source: &Value, seeds: &[(Option<String>, String)]) -> bool {
     !outputs.is_empty()
         && outputs.len() == seeds.len()
         && seeds.iter().all(|id| outputs.contains(id))
+}
+
+/// Whether the source's own states show a mirror that joined its copy to the one body there
+/// was: one body before it and the same one after it, with new faces beside its own. A body the
+/// final design no longer holds this way has no outputs to say so.
+fn joined_in_its_states(source: &Value, seeds: &[(Option<String>, String)], ctx: &Context) -> bool {
+    let joined = || -> Option<bool> {
+        let id = source.get("id")?.as_str()?;
+        let mut inputs = ctx.implicit_input_states(source);
+        let input = inputs.next().filter(|_| inputs.next().is_none())?;
+        let [held] = input.get("bodies")?.as_array()?.as_slice() else {
+            return None;
+        };
+        let body = ctx.states()?.unique_join(id)?;
+        Some(seeds.len() == 1 && held.as_str() == Some(body.as_str()))
+    };
+    joined() == Some(true)
 }
 
 /// The topology arenas a body's vertices are reached through.
@@ -950,10 +1014,8 @@ pub(super) fn split_face(
 fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<String> {
     let value = value?;
     let state = value.get("state")?;
-    let owners = ctx
-        .row("feature_input_topologies", state.as_str()?)?
-        .get("face_owners")?
-        .as_array()?;
+    let row = ctx.whole(ctx.row("feature_input_topologies", state.as_str()?)?);
+    let owners = row.get("face_owners")?.as_array()?;
     let mut owner: Option<&Value> = None;
     for face in value.get("faces")?.as_array()? {
         let mut found = owners.iter().filter(|row| row.get("face") == Some(face));
@@ -1226,7 +1288,7 @@ pub(super) fn split(
 ) -> Result<Value, String> {
     // Only the measured trial, which takes this field off its copy, may map such a split.
     if definition.get("unread_options").is_some() {
-        return Err(super::infer::SPLIT_OPTIONS.to_owned());
+        return Err(super::infer::split_refusal(definition));
     }
     let names = ctx.named_bodies.clone();
     let generated = ctx.generated_bodies.clone();
@@ -1618,6 +1680,58 @@ mod tests {
         let definition = json!({"operands": {"target": body, "tools": body}, "op": "join"});
         let error = combine(&json!({}), &definition, &mut ctx).unwrap_err();
         assert!(error.contains("both the target and a tool"), "{error}");
+    }
+
+    /// The final design holds the mirrored body under another shape, so the mirror states no
+    /// outputs: only the states before and after it show one body that gained faces.
+    #[test]
+    fn a_mirror_joins_when_its_states_show_one_body_that_gained_faces() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        for joins in [true, false] {
+            let mut source = designed(
+                cube(),
+                vec![
+                    design_feature(1, "Seed", native_operation()),
+                    design_feature(2, "Mirror", native_operation()),
+                ],
+                vec![],
+                vec![],
+            );
+            let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+            let scope = wire["design"]["scopes"][0]["definition"].clone();
+            let before = wire["geometry"].clone();
+            let mut after = before.clone();
+            if joins {
+                let mut face = after["faces"][0].clone();
+                face["id"] = json!("synthetic:cube:face#mirrored");
+                after["faces"].as_array_mut().unwrap().push(face);
+            }
+            wire["design"]["evaluations"] = json!([(1, before), (2, after)].map(|(n, records)| json!({
+                "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+                "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+            })));
+            *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            let id = "test:design:feature#2";
+            let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+            let input = states.input_topology(id).unwrap();
+            let seed = json!({"kind": "historical", "value": {
+                "state": input["id"], "bodies": input["bodies"]}});
+            let model = json!({"feature_input_topologies": [input]});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            // The seed is known only as what its extrude made.
+            ctx.generated_bodies
+                .push((("maker".into(), "local".into()), "Body 1".into()));
+            let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+            let definition = json!({"seeds": [{"kind": "bodies", "value": seed}],
+                "pattern": {"kind": "mirror", "plane_origin": point([0.0; 3]),
+                    "plane_normal": point([0.0, 1.0, 0.0])}});
+            let row = json!({"id": id, "name": "Mirror", "outputs": []});
+            let mapped = mirror(&row, &definition, &mut ctx).unwrap();
+            assert_eq!(mapped["bodies"], json!(["Body 1"]));
+            assert_eq!(mapped["combine"], json!(joins));
+        }
     }
 
     #[test]

@@ -251,10 +251,10 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         profiles,
         operation,
     );
-    if surface {
-        out["type"] = json!("surface_sweep");
-    }
     if let Some(fields) = out.as_object_mut() {
+        if surface {
+            fields.insert("type".to_owned(), json!("surface_sweep"));
+        }
         if let Some((inputs, points)) = edges {
             // Body-edge paths leave the sketch-path fields empty in the saved feature.
             fields.insert("path_sketch".to_owned(), json!(0));
