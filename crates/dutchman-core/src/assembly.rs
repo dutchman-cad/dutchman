@@ -7757,11 +7757,7 @@ mod tests {
                         "Block",
                         design::extrude(1, Some(design::blind(5.0)), design::new_body()),
                     ),
-                    design::feature(
-                        2,
-                        "Other",
-                        design::extrude(2, Some(design::blind(6.0)), design::new_body()),
-                    ),
+                    design::feature(2, "Other", operation),
                 ],
                 vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
                 &[2],
@@ -8389,6 +8385,18 @@ mod tests {
     /// is placed at `x` along Block's x axis and holds a body of its own when `with_body`.
     fn block_beside_other(outputs: &[&str], x: f64, with_body: bool) -> Model {
         use crate::design_history::tests as design;
+        let extrude = design::extrude(2, Some(design::blind(6.0)), design::new_body());
+        block_beside_other_stating(extrude, outputs, x, with_body)
+    }
+
+    /// [`block_beside_other`], with `operation` as the other component's step.
+    fn block_beside_other_stating(
+        operation: Value,
+        outputs: &[&str],
+        x: f64,
+        with_body: bool,
+    ) -> Model {
+        use crate::design_history::tests as design;
         let mut model = component_histories(
             design::two_scopes(
                 vec![
@@ -8510,6 +8518,36 @@ mod tests {
                 "{why}"
             );
         }
+    }
+
+    #[test]
+    fn a_part_takes_the_stored_body_of_a_component_at_another_place() {
+        use cadmpeg_ir::design::feature::FeatureOperation as Operation;
+
+        use crate::design_history::tests as design;
+        // A stored body draws nothing in its component's coordinates, so the stored states
+        // alone give it to the part, wherever that component is placed.
+        let stored = || {
+            json!({"kind": "stored", "value": {
+                "tessellations": [], "origin": {"kind": "base"},
+                "native_options": {}, "source_settings": {}}})
+        };
+        let kept = |part: &Model| {
+            part.ir.design.features.iter().any(|row| {
+                row.id.as_str() == design::feature_id(2)
+                    && matches!(row.definition.operation, Operation::Stored { .. })
+            })
+        };
+        let part = block_beside_other_stating(stored(), &["own"], 30.0, false);
+        assert!(kept(&part));
+        // A step that also built a body outside the part is not the part's to keep.
+        let shared = ["own", "synthetic:copy:body#copy"];
+        assert!(!kept(&block_beside_other_stating(
+            stored(),
+            &shared,
+            30.0,
+            false
+        )));
     }
 
     /// One root timeline, a bodyless owner, colocated children and a turned outer
