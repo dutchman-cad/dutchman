@@ -2237,7 +2237,7 @@ fn a_split_without_a_stated_result_names_the_operand_it_is_missing() {
         (
             native_picks("body", &["test:model:body#absent"]),
             plane_tool("plane"),
-            "not resolved in this feature's earlier input",
+            "names a body that this step's input does not hold",
         ),
         (one(), plane_tool("later"), "does not come before it"),
         (one(), plane_tool("maker"), "is not a datum plane"),
