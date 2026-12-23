@@ -25,3 +25,7 @@ Dutchman reads OpenSCAD scripts with solidcraft-scad (MIT OR Apache-2.0; used un
 License, Version 2.0), a reader written from the OpenSCAD language manual alone, from
 https://github.com/raykholo/solidcraft:
 - solidcraft-scad, by the SolidCraft project.
+
+Dutchman uses win32job on Windows to stop a module together with the programs it started (MIT OR
+Apache-2.0; used under the Apache License, Version 2.0):
+- win32job, by Ohad Ravid.
