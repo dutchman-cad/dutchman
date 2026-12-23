@@ -468,6 +468,8 @@ and the input arc's length. Arcs SolidCraft
 splits into pieces and curves other than ellipses and splines are refused. An open ellipse
 arc or spline edge (not a straight line or a circular arc) maps when its stored curve can be
 evaluated over the edge's parameter range and passes through the edge's ends and midpoint.
+An edge whose samples already pass the straight or circular-arc test is read as that, whatever
+its stored curve, and an ellipse with equal radii is a circle.
 Exactly one rebuilt edge must have those ends and a midpoint at the curve's middle parameter or
 halfway along it, with a length above the chord, at least 99% of the curve's and no more than
 it; no other rebuilt edge may reach the pick or have its midpoint within 0.01 mm of the curve.

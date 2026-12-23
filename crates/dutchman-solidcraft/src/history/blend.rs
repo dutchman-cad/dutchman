@@ -10,8 +10,8 @@
 //! - The input edge must be a straight line (its midpoint on the segment between its ends and
 //!   its tangent along that segment) or a circular arc (its tangent square to the radius of
 //!   the circle through its ends and midpoint, in that circle's plane). An open ellipse or
-//!   spline edge is picked where one rebuilt edge has its ends and a midpoint on its curve
-//!   ([`curve`]). Other curves and closed curves other than circles are refused. A closed
+//!   spline edge that neither test takes is picked where one rebuilt edge has its ends and a
+//!   midpoint on its curve ([`curve`]). Other curves and closed curves other than circles are refused. A closed
 //!   circle requires the exact carrier its input edge stores in the input topology, with a
 //!   full-turn parameter range.
 //! - Closed circles additionally require inspect.measure to confirm each rebuilt circular
@@ -1712,7 +1712,32 @@ fn stored_inputs(
                 slack,
                 curve: None,
             }
-        } else if let Some(curve) = curve::read(sample, point, ends, tangent)? {
+        } else if on_segment(point, ends) && parallel(sub(ends.1, ends.0), tangent) {
+            Input {
+                point,
+                ends,
+                tangent,
+                length: distance(ends.0, ends.1),
+                straight: true,
+                circle: None,
+                slack,
+                curve: None,
+            }
+        } else if let Some(length) =
+            arc_length(point, ends, tangent).filter(|_| !on_segment(point, ends))
+        {
+            Input {
+                point,
+                ends,
+                tangent,
+                length,
+                straight: false,
+                circle: None,
+                slack,
+                curve: None,
+            }
+        } else if let Some(curve) = curve::read(sample, point, ends) {
+            // Only what neither proof above takes is read by its carrier.
             Input {
                 point,
                 ends,
@@ -1724,33 +1749,12 @@ fn stored_inputs(
                 curve: Some(curve),
             }
         } else if on_segment(point, ends) {
-            if !parallel(sub(ends.1, ends.0), tangent) {
-                return Err(INPUT_SOURCE.to_owned());
-            }
-            Input {
-                point,
-                ends,
-                tangent,
-                length: distance(ends.0, ends.1),
-                straight: true,
-                circle: None,
-                slack,
-                curve: None,
-            }
+            return Err(INPUT_SOURCE.to_owned());
         } else {
-            let length = arc_length(point, ends, tangent).ok_or(
-                "blends on curved input edges other than circular arcs, ellipses and splines are not supported yet",
-            )?;
-            Input {
-                point,
-                ends,
-                tangent,
-                length,
-                straight: false,
-                circle: None,
-                slack,
-                curve: None,
-            }
+            return Err(
+                "blends on curved input edges other than circular arcs, ellipses and splines are not supported yet"
+                    .to_owned(),
+            );
         };
         // A curved edge's faces are proven square on SolidCraft's replay ([`prove`]).
         inputs.push(input);
