@@ -128,7 +128,10 @@ reason. `onshape/history.hole-default-assumed` means the hole's record leaves ou
 as its drill point angle or threaded depth, and Onshape's default was read instead; the hole stays
 native in the projected history unless it goes through the whole part. `onshape/record.malformed`
 means a stored record is unreadable, contradicts another record, or repeats an earlier feature; the
-loss names the record. A repeated feature stays native in the projected history. A dropped sketch dimension instead uses
+loss names the record. When two records give one feature id different content, that feature stays
+native in the projected history. A repeat with the same content changes nothing. When the reader
+leaves out a feature that has no id, its place is unknown, so the history stops at its first
+feature. A dropped sketch dimension instead uses
 `onshape/sketch.constraint-not-supported`, preserving the solved geometry.
 Codec admission findings survive later reconstruction of history views as a typed
 `dutchman:projection_refusal` text entry in the operation's `source_settings`.
@@ -3132,7 +3135,8 @@ the detail lists the option keys.
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.
-It is also reported for an assembly bundle, whose Part Studios that reader places.
+When cadmpeg reads an assembly but its rollback evidence is incomplete, that reader takes over
+too, and an Info note without a code says so.
 
 The loss code `body.check-failed` has stage `project` and severity `dropped`.
 Its subject names the omitted body (its CADIR identity if unnamed); its detail says

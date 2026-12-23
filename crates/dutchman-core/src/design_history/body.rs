@@ -1164,15 +1164,20 @@ fn picked_bodies(
             if let (Some(created), Some(current)) =
                 (plan.positions.get(&producer), plan.positions.get(feature))
             {
-                if plan.input_topologies.iter().any(|earlier| {
-                    text(earlier, "input_of")
-                        .and_then(|id| plan.positions.get(id))
-                        .is_some_and(|position| position > created && position < current)
-                        && earlier
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .is_some_and(|held| !held.iter().any(|id| id.as_str() == Some(body)))
-                }) {
+                // Other programs' states can leave out bodies a step doesn't touch.
+                if feature.starts_with("onshape:")
+                    && plan.input_topologies.iter().any(|earlier| {
+                        text(earlier, "input_of")
+                            .and_then(|id| plan.positions.get(id))
+                            .is_some_and(|position| position > created && position < current)
+                            && earlier
+                                .get("bodies")
+                                .and_then(Value::as_array)
+                                .is_some_and(|held| {
+                                    !held.iter().any(|id| id.as_str() == Some(body))
+                                })
+                    })
+                {
                     return Err("its explicit producer contradicts stored topology: the body disappeared before this input".into());
                 }
             }

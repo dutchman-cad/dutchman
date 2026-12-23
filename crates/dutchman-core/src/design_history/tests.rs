@@ -5990,6 +5990,50 @@ fn a_scope_variable_is_found_by_the_id_of_its_feature() {
 }
 
 #[test]
+fn a_step_the_reader_left_out_ends_the_history_where_its_place_is_in_doubt() {
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(2.0)), new_body())),
+            feature(2, "Boss", extrude(2, Some(blind(3.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let second = feature_id(2);
+    let (_, key) = second.rsplit_once('#').unwrap();
+    for (detail, kinds) in [
+        (
+            // Two records state this step differently: it alone is in doubt.
+            format!("a feature repeats an earlier feature id with different content; omitted the feature; subject: {key}"),
+            ["extrude", "native"],
+        ),
+        (
+            // A step without an id can stand before any other.
+            "featureId is missing; omitted the feature; subject: feature #1".to_owned(),
+            ["native", "extrude"],
+        ),
+        (
+            format!("a feature repeats an earlier feature with the same id and content; kept the earlier feature; subject: {key}"),
+            ["extrude", "extrude"],
+        ),
+    ] {
+        let mut report = Report::default();
+        report.push_coded(
+            crate::Severity::Degraded,
+            "history",
+            "onshape/record.malformed",
+            detail.clone(),
+        );
+        let (model, _) = super::project(&ir, &mut report).unwrap();
+        let rows = model["features"].as_array().unwrap();
+        for (id, expected) in [feature_id(1), feature_id(2)].iter().zip(kinds) {
+            let row = rows.iter().find(|row| row["id"] == *id).unwrap();
+            assert_eq!(row["definition"]["value"]["kind"], expected, "{detail}");
+        }
+    }
+}
+
+#[test]
 fn onshape_variable_step_keeps_parameter_bound_design_history() {
     for reassign in [false, true] {
         let mut parameter = length_parameter(1, "Depth", Some(7.5));

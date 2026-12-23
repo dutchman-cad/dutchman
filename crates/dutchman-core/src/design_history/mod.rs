@@ -402,6 +402,12 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 /// How many sampled input states are kept while pinned selections are read.
 const PINNED_SAMPLES: usize = 3;
 
+/// Whether `subject`, as a source diagnostic states it, is the identity of the step `id`:
+/// the whole id, or the source's own key at its end.
+pub(crate) fn names_step(id: &str, subject: &str) -> bool {
+    id == subject || id.rsplit_once('#').is_some_and(|(_, key)| key == subject)
+}
+
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
     project_planned(ir, design, report).map(|(rows, projected, _)| (rows, projected))
@@ -442,11 +448,13 @@ fn project_planned<'a>(
     // A source diagnostic can refuse a particular feature without discarding the
     // recipe before it. Unscoped diagnostics establish no feature boundary.
     for loss in report.losses() {
-        if !matches!(
+        let omitted = loss.code.as_deref() == Some("onshape/record.malformed")
+            && loss.detail.contains("omitted the feature");
+        let refused = matches!(
             loss.code.as_deref(),
             Some("onshape/history.evaluation-boundary-partial" | "onshape/history.not-supported")
-        ) || replay_only_diagnostic(&loss.detail)
-        {
+        );
+        if !(omitted || refused) || replay_only_diagnostic(&loss.detail) {
             continue;
         }
         let Some((_, subject)) = loss.detail.rsplit_once("; subject: ") else {
@@ -459,7 +467,7 @@ fn project_planned<'a>(
             .features
             .iter()
             .filter(|(id, feature)| {
-                id.as_str() == subject || text(feature, "native_ref") == Some(subject)
+                names_step(id, subject) || text(feature, "native_ref") == Some(subject)
             })
             .map(|(id, feature)| (id.clone(), restates_note(&loss.detail, feature)))
             .collect();
@@ -468,6 +476,15 @@ fn project_planned<'a>(
                 if !restated {
                     plan.order.refusals.insert(id, loss.detail.clone());
                 }
+            }
+            continue;
+        }
+        // The reader left out a step that has no id, so no step here is known to come before it.
+        if omitted {
+            if let Some(first) = plan.order.members.first() {
+                plan.order
+                    .refusals
+                    .insert(first.clone(), loss.detail.clone());
             }
             continue;
         }
