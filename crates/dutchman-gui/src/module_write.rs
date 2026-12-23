@@ -139,12 +139,17 @@ fn live_pick(ask: &Ask) -> Option<PathBuf> {
 fn live_write(folder: Option<&Path>, job: &Job, cancel: &Arc<AtomicBool>) -> Result<Wrote, String> {
     let folder = folder.ok_or("there is no folder for modules on this computer")?;
     // It may have been replaced since the window looked: only the program we installed is run.
-    if !module_list::ours(folder).contains(&job.module) {
-        return Err(format!(
-            "the {} module changed since we installed it, so we did not start it",
-            job.module
-        ));
-    }
+    let verify = || {
+        if module_list::ours(folder).contains(&job.module) {
+            Ok(())
+        } else {
+            Err(format!(
+                "the {} module changed since we installed it, so we did not start it",
+                job.module
+            ))
+        }
+    };
+    verify()?;
     let program = folder.join(module_list::program_file(&job.module));
     let limits = WriteLimits {
         cancel: Some(Arc::clone(cancel)),
@@ -158,6 +163,7 @@ fn live_write(folder: Option<&Path>, job: &Job, cancel: &Arc<AtomicBool>) -> Res
         job.replace,
         &mut chosen,
         &limits,
+        &verify,
     )?;
     let module = chosen
         .module

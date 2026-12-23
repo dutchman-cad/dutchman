@@ -852,7 +852,7 @@
       "enum": ["as_seed_steps", "merged_with_seed", "new_bodies", "faces_repeated_on_body", "not_stated"],
       "description": "What the copies do to the bodies. `as_seed_steps`: each copy does what its seed step does (adds, joins, or cuts). `merged_with_seed` and `new_bodies`: the copies of whole bodies join the original or stay bodies of their own. `faces_repeated_on_body`: each copy of the faces changes the body they are on, as the originals did."
     },
-    "count": {
+    "instance_count": {
       "type": "object",
       "required": ["value"],
       "description": "A number of instances, the original included. Like a size, with no unit.",
@@ -890,7 +890,7 @@
                 "required": ["direction", "count", "spacing"],
                 "properties": {
                   "direction": {"$ref": "#/$defs/vec3"},
-                  "count": {"$ref": "#/$defs/count"},
+                  "count": {"$ref": "#/$defs/instance_count"},
                   "spacing": {"$ref": "#/$defs/pattern_spacing"},
                   "symmetric": {"const": true, "description": "The instances are centered on the original, whose count is odd: instance k lies at (k - (count - 1) / 2) times the pitch."}
                 }
@@ -909,7 +909,7 @@
           "properties": {
             "kind": {"const": "circular"},
             "axis": {"$ref": "#/$defs/axis"},
-            "count": {"$ref": "#/$defs/count"},
+            "count": {"$ref": "#/$defs/instance_count"},
             "spacing": {"$ref": "#/$defs/pattern_spacing"},
             "orientation": {"enum": ["turns_with_axis", "not_stated"]}
           },
@@ -927,7 +927,7 @@
                 "curves": {"type": "array", "items": {"$ref": "#/$defs/id"}}
               }
             },
-            "count": {"$ref": "#/$defs/count"},
+            "count": {"$ref": "#/$defs/instance_count"},
             "spacing": {"$ref": "#/$defs/pattern_spacing"},
             "measured": {"const": "arc_length_from_seed"},
             "path_direction": {

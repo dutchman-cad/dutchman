@@ -927,7 +927,7 @@ impl Attempt {
     pub fn stopped(&self) -> Option<(WriteStop, String)> {
         let label = &self.label;
         // A cancel that came as the module ended counts too: nothing is kept.
-        if self.run.cancelled || asked_to_stop(&self.limits) {
+        if self.run.canceled || asked_to_stop(&self.limits) {
             return Some((WriteStop::Canceled, WRITE_CANCELED.to_owned()));
         }
         if self.run.timed_out {

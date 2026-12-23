@@ -8,8 +8,8 @@
 //! its reason, and a picked face or edge says how it is known.
 
 mod bodies;
-mod dress;
 mod coil;
+mod dress;
 mod geometry;
 mod loft;
 mod loops;

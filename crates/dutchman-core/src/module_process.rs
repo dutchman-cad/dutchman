@@ -45,7 +45,7 @@ pub(crate) struct Options<'a> {
     pub cwd: Option<&'a Path>,
     /// A folder whose size stops the program when it grows past its limit.
     pub watch: Option<Watch<'a>>,
-    /// Set by the caller to stop the program: it is killed and [`Run::cancelled`] is set.
+    /// Set by the caller to stop the program: it is killed and [`Run::canceled`] is set.
     pub cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -74,7 +74,7 @@ pub(crate) struct Run {
     /// The watched folder grew past its limit and the program was stopped.
     pub overfull: bool,
     /// The caller asked to stop and the program was stopped.
-    pub cancelled: bool,
+    pub canceled: bool,
 }
 
 /// Whether an environment variable's name says it holds a secret. These are not passed on to a
@@ -206,7 +206,7 @@ pub(crate) fn run_with(
         .map(|p| drain(p, MAX_STDERR_BYTES, None));
     let deadline = Instant::now() + timeout;
     let mut next_watch = Instant::now() + WATCH_EVERY;
-    let (mut timed_out, mut flooded, mut overfull, mut cancelled) = (false, false, false, false);
+    let (mut timed_out, mut flooded, mut overfull, mut canceled) = (false, false, false, false);
     let asked_to_stop = || {
         options
             .cancel
@@ -221,7 +221,7 @@ pub(crate) fn run_with(
         if now >= deadline {
             timed_out = true;
         } else if asked_to_stop() {
-            cancelled = true;
+            canceled = true;
         } else if cut.load(Ordering::Relaxed) {
             flooded = true;
         } else if let Some(watch) = &options.watch {
@@ -230,7 +230,7 @@ pub(crate) fn run_with(
                 overfull = over_limit(watch.dir, watch.bytes);
             }
         }
-        if timed_out || flooded || overfull || cancelled {
+        if timed_out || flooded || overfull || canceled {
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -249,14 +249,14 @@ pub(crate) fn run_with(
                 break;
             }
             if asked_to_stop() {
-                cancelled = true;
+                canceled = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
     }
     // After a stop a child of the module may still hold the pipes: leave the readers behind.
-    let stopped = timed_out || flooded || overfull || cancelled;
+    let stopped = timed_out || flooded || overfull || canceled;
     let collect = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| {
         if stopped {
             return Vec::new();
@@ -274,7 +274,7 @@ pub(crate) fn run_with(
         timed_out,
         flooded,
         overfull,
-        cancelled,
+        canceled,
     })
 }
 
