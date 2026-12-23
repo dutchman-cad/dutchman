@@ -361,6 +361,10 @@ rolled-back features are written as active features.
 `design-history/face-from-producer` (Info, subject the shell's name) says the file stores no
 model before that shell, so its removed face was found on the earlier extrude by the surface
 the file states for the face.
+`design-history/drill-depth-from-shape` (Info, subject the hole's name) says a Creo file doesn't
+state whether the hole's depth runs to the tip or the shoulder of its drill point, and Dutchman
+read it from the drill point of the saved body on the hole's axis. A hole without such a saved
+point, or with points that disagree, stops there.
 `history/foreign-sketch-fixed` (Info, subject `components`) names a part and a sketch it takes
 over from another component with fixed curves, because the sketch's dimensions depend on other
 geometry of that component.
@@ -3293,7 +3297,10 @@ No match or several matches remain feature refusals.
 
 A Creo hole's placed position and direction fix its cut. Where its entry face is named only by
 the feature that made it and the plane it lies on, and every position is on that plane with the
-direction into it, the hole is rebuilt from the positions without binding the face. The Creo
+direction into it, the hole is rebuilt from the positions without binding the face. Where the
+entry face is named only by the feature that made it and the target is unread, a rebuilt face of
+that feature has to hold every position and face the drill. The hole then takes the body of that
+one face, whatever its depth, with the note about the face at the hole positions. The Creo
 reader takes the direction of a hole with no entry face from the sign of its stored axis, which
 the file does not confirm. If that sense points away from the only body and would remove
 nothing, the feature reports `blocked`. A hole whose file states its direction is kept as
@@ -3328,6 +3335,11 @@ saved body that is not proven to be a solid or a sheet counts as a possible soli
 possible split it keeps the target unread. A later hole also keeps it unread when a join, cut,
 or intersection could have split the body. Where only holes could have split it, Dutchman
 assumes that no later hole removes one of the pieces completely.
+
+A Creo body is the solid that its steps build, and its pieces don't have to touch. A Creo join,
+cut, hole or mirrored copy therefore starts no body, and a later step, a cut included, still
+takes that one body. An intersection, or more saved bodies than the steps start, keeps the
+target unread as above.
 
 The Info code `design-history/plane-limit-fixed`, with the feature name as subject, says
 that an extrude starts or ends at a plane made from other geometry or placement steps. The plane

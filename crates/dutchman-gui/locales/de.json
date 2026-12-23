@@ -475,6 +475,10 @@
     "source": "The file doesn't say which points of a loft's sections connect, so SolidCraft chose them; check it if the shape looks wrong.",
     "text": "Die Datei gibt nicht an, welche Punkte der Querschnitte eine Ausformung verbindet, daher hat SolidCraft sie gewählt; prüfe es, falls die Form falsch aussieht."
   },
+  "result.note_40": {
+    "source": "The file doesn't say whether a hole's depth includes its drill point, so Dutchman read it from the drill point in the saved shape; check it if the shape looks wrong.",
+    "text": "Die Datei sagt nicht, ob die Tiefe einer Bohrung die Bohrerspitze einschließt. Dutchman hat es an der Bohrerspitze in der gespeicherten Form abgelesen; prüfe es, falls die Form falsch aussieht."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"
