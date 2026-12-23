@@ -2725,10 +2725,35 @@ fn refuse_validation_features(
     Ok(candidate)
 }
 
+/// How many losses of `report` with `code` name `subject` and may be about a step the codec
+/// states as typed. Not counted: one the codec charges only for a step it keeps native.
+fn open_losses(report: &Report, subject: &str, code: Option<&str>) -> usize {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            loss.code.as_deref() == code
+                && loss
+                    .detail
+                    .rsplit_once("; subject: ")
+                    .is_some_and(|(_, named)| named == subject)
+                && !loss
+                    .detail
+                    .contains("; the design states the stored parameters that have a value")
+        })
+        .count()
+}
+
 /// The rows of `rows` that a loss about `subject` refuses. An identity names one step. A
-/// display name can name several: the step the codec already keeps native is then the one
-/// meant, and when none is, each of them may be.
-fn refused_rows(rows: &[serde_json::Value], subject: &str, code: Option<&str>) -> Vec<usize> {
+/// display name can name several: the steps the codec already keeps native are then the ones
+/// meant, unless `open`, the number of losses like this one, is more than they account for.
+/// Otherwise each of them may be meant.
+fn refused_rows(
+    rows: &[serde_json::Value],
+    subject: &str,
+    code: Option<&str>,
+    open: usize,
+) -> Vec<usize> {
     let text = |row: &serde_json::Value, key: &str| {
         row.get(key)
             .and_then(serde_json::Value::as_str)
@@ -2772,7 +2797,8 @@ fn refused_rows(rows: &[serde_json::Value], subject: &str, code: Option<&str>) -
         } else {
             of("native")
         };
-        if !meant.is_empty() {
+        let settled = code == Some("onshape/history.hole-default-assumed") || open <= meant.len();
+        if settled && !meant.is_empty() {
             named = meant;
         }
     }
@@ -2804,7 +2830,9 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Res
             else {
                 continue;
             };
-            for index in refused_rows(rows, subject, loss.code.as_deref()) {
+            let code = loss.code.as_deref();
+            let open = open_losses(report, subject, code);
+            for index in refused_rows(rows, subject, code, open) {
                 let Some(row) = rows.get_mut(index) else {
                     continue;
                 };
@@ -3385,11 +3413,41 @@ mod tests {
             ("Absent", refused, vec![]),
         ] {
             assert_eq!(
-                refused_rows(&rows, subject, Some(code)),
+                refused_rows(&rows, subject, Some(code), 1),
                 expected,
                 "{subject}"
             );
         }
+    }
+
+    #[cfg(feature = "onshape")]
+    #[test]
+    fn losses_of_two_steps_of_one_name_refuse_the_typed_step_too() {
+        let step = |id: &str, kind: &str| serde_json::json!({"id":id,"name":"Fillet","definition":{"operation":{"kind":kind}}});
+        let rows = [
+            step("onshape:design:feature#A", "fillet"),
+            step("onshape:design:feature#B", "native"),
+        ];
+        let code = "onshape/history.not-supported";
+        let refused = |details: &[&str]| {
+            let mut report = Report::default();
+            for detail in details {
+                report.push_coded(
+                    crate::Severity::Degraded,
+                    "history",
+                    code,
+                    format!("{detail}; subject: Fillet"),
+                );
+            }
+            let open = super::open_losses(&report, "Fillet", Some(code));
+            refused_rows(&rows, "Fillet", Some(code), open)
+        };
+        let control = "its control is not supported yet; kept STEP geometry";
+        let native = "its form is not supported yet; the design states the stored parameters \
+                      that have a value";
+        assert_eq!(refused(&[control]), [1]);
+        assert_eq!(refused(&[control, native]), [1]);
+        assert_eq!(refused(&[control, control]), [0, 1]);
     }
 
     #[test]
