@@ -242,7 +242,7 @@ pub(crate) fn map(
     let stray_count = stray.difference(&crossing).count();
     let crossing_count = crossing.len();
     crossing.extend(stray);
-    let mut builder = Builder::default();
+    let mut builder = Builder::on_plane([origin, x, y]);
     for source in &entities {
         let moved = turn.and_then(|turn| turned(source, turn));
         let entity: &Value = moved.as_ref().unwrap_or(source);
@@ -929,6 +929,10 @@ pub(crate) struct Builder {
     pub(crate) shapes: BTreeMap<String, Shape>,
     /// The solid lines left out because they have no length, by source id.
     no_length: Vec<String>,
+    /// The model origin and the x and y directions of the sketch's plane, where it has one.
+    pub(crate) frame: Option<[V3; 3]>,
+    /// The fixed lines drawn to mirror about. They hold no profile to the sketch origin.
+    pub(crate) axes: Vec<usize>,
 }
 
 impl Default for Builder {
@@ -944,11 +948,21 @@ impl Default for Builder {
             point_displacement: 0.0,
             shapes: BTreeMap::new(),
             no_length: Vec::new(),
+            frame: None,
+            axes: Vec::new(),
         }
     }
 }
 
 impl Builder {
+    /// An empty sketch on the plane with this model origin and these x and y directions.
+    pub(crate) fn on_plane(frame: [V3; 3]) -> Self {
+        Builder {
+            frame: Some(frame),
+            ..Builder::default()
+        }
+    }
+
     /// The curve at `index`, as written.
     pub(crate) fn curve_json(&self, index: usize) -> Option<&Value> {
         self.curves.get(index)
@@ -1079,9 +1093,10 @@ impl Builder {
             .iter()
             .skip(1)
             .any(|p| p.get("fixed").and_then(Value::as_bool) == Some(true))
-            || self.curves.iter().any(|c| {
-                c.get("fixed").and_then(Value::as_bool) == Some(true)
-                    || c.get("infinite").and_then(Value::as_bool) == Some(true)
+            || self.curves.iter().enumerate().any(|(index, c)| {
+                !self.axes.contains(&index)
+                    && (c.get("fixed").and_then(Value::as_bool) == Some(true)
+                        || c.get("infinite").and_then(Value::as_bool) == Some(true))
             });
         let on_origin = constraints.iter().any(|c| {
             ["p", "q"]
@@ -1623,6 +1638,9 @@ fn text_link(geometry: &Value, report: &mut Report) -> Result<Option<Value>, Str
             notes.push("a medium weight is set in the regular weight");
         }
         _ => {}
+    }
+    if geometry.get("italic").and_then(Value::as_bool) == Some(true) {
+        style.insert("italic".to_owned(), json!(true));
     }
     let kind_of = |key: &str| {
         geometry
@@ -3148,6 +3166,15 @@ mod tests {
         );
         assert!(builder.curves.is_empty());
         assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn sketch_text_in_an_italic_face_is_set_italic() {
+        let mut builder = Builder::default();
+        builder
+            .entity(&text(json!({"italic": true})), &mut Report::default())
+            .unwrap();
+        assert_eq!(builder.links[0]["source"]["style"], json!({"italic": true}));
     }
 
     #[test]

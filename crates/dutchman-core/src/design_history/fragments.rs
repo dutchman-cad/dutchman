@@ -27,9 +27,46 @@ fn dot(a: P, b: P) -> f64 {
 fn cross(a: P, b: P) -> f64 {
     a.0 * b.1 - a.1 * b.0
 }
+/// Whether two sketch points are one point, within the tolerance every boundary proof uses.
 fn near(a: P, b: P) -> bool {
     let d = sub(a, b);
     dot(d, d) <= EPS * EPS
+}
+/// The corners of a sketch outline. Points that are `near` share one number.
+#[derive(Default)]
+pub(super) struct Corners {
+    points: Vec<[f64; 2]>,
+    cells: BTreeMap<[i64; 2], Vec<usize>>,
+}
+impl Corners {
+    /// Twice the tolerance, so that rounding never puts two near points more than one cell apart.
+    const CELL: f64 = 2.0 * EPS;
+
+    /// The number of the first known corner near `point`, or a new number.
+    pub(super) fn number(&mut self, point: [f64; 2]) -> usize {
+        let [u, v] = point;
+        let [column, row] = point.map(|value| (value / Self::CELL).floor() as i64);
+        let known = (-1..=1)
+            .flat_map(|c| (-1..=1).map(move |r| [column.saturating_add(c), row.saturating_add(r)]))
+            .filter_map(|cell| self.cells.get(&cell))
+            .flatten()
+            .copied()
+            .filter(|&index| {
+                self.points
+                    .get(index)
+                    .is_some_and(|&[a, b]| near((a, b), (u, v)))
+            })
+            .min();
+        known.unwrap_or_else(|| {
+            let index = self.points.len();
+            self.points.push(point);
+            self.cells.entry([column, row]).or_default().push(index);
+            index
+        })
+    }
+    pub(super) fn points(&self) -> &[[f64; 2]] {
+        &self.points
+    }
 }
 fn point(v: &Value) -> Result<P, String> {
     Ok((scalar(v, "u")?, scalar(v, "v")?))
@@ -1514,6 +1551,20 @@ mod tests {
         let mut spans = vec![(curve, curve)];
         assert_eq!(split_overlaps(&mut uses, &mut spans).unwrap(), 0);
         assert_eq!(uses.len(), 1);
+    }
+
+    #[test]
+    fn corners_within_the_tolerance_share_the_first_number() {
+        let mut corners = Corners::default();
+        // Zero is the border of a cell, so the second point lies in another cell.
+        assert_eq!(corners.number([0.0, 0.0]), 0);
+        assert_eq!(corners.number([-0.9 * EPS, 0.0]), 0);
+        assert_eq!(corners.number([-1.1 * EPS, 0.0]), 1);
+        // Both corners are in reach, and the first one counts.
+        assert_eq!(corners.number([-0.5 * EPS, 0.0]), 0);
+        assert_eq!(corners.number([5.0, -5.0]), 2);
+        assert_eq!(corners.number([5.0, -5.0 - 0.9 * EPS]), 2);
+        assert_eq!(corners.points().len(), 3);
     }
 
     #[test]

@@ -830,6 +830,11 @@ Where a design's own history doesn't state the place of a text, the text is left
 sketch with a degraded note that names what is missing, and the other curves stay. A step that
 takes the letters is not converted. An extrude of a region picked beside the text still is.
 
+A sketch of text alone that a step takes as a whole maps to SolidCraft sketch text, and the step
+takes the letters with their counters as holes. This needs the text's font, height, and anchor
+point. A font named by its file, such as `OpenSans-Bold.ttf`, is written as its family and style;
+a computer without that font sets the letters in SolidCraft's built-in font.
+
 ## Sketches without a timeline row
 
 Fusion keeps some sketches with no Sketch step in the timeline; cadmpeg then lists the sketch
@@ -1262,9 +1267,14 @@ transform, and each component as a product definition.
   and holds that whole copy as above when the other side is outside it. A member that no part
   matches, or that more than one part matches, is left out, and the report says which of the two
   it is. A component empty in its source becomes an empty
-  SolidCraft component, so the joints to it are kept. A joint is left out, and reported as
-  Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
-  another design, names its parts by way of the assembly they are in (not supported yet), or
+  SolidCraft component, so the joints to it are kept. 
+  A joint to a part inside a component that
+  isn't written, such as a linked design whose file is missing, holds the whole component where the
+  part is, and the report says so. This needs the design to say where the part is; otherwise the
+  joint is left out. A grounded part that isn't written, and a part named only by a key that
+  nothing in the design has, still hold the component around them without a note. A joint is left out, and reported as
+  Dropped (`joints`), when it is of another kind, joins a component to itself, to one in
+  another design or to one this design does not place, names its parts by way of the assembly they are in (not supported yet), or
   grounds a part inside a component placed more than once (grounding it would ground every copy).
 
 ### Upstream gaps

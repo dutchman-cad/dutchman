@@ -1048,6 +1048,25 @@ fn sweeps_solidcraft_would_build_differently_flatten_the_history() {
                 "size": {"kind": "literal", "value": 4.0}}}))}),
             "sweeps with generated square sections are not mapped yet",
         ),
+        (
+            json!({"shape": round_section(3.0), "orientation": {"kind": "fixed"}}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
+        (
+            json!({"shape": round_section(3.0), "orientation": {"kind": "binormal",
+                "direction": {"x": 0.0, "y": 1.0, "z": 0.0}}}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
+        (
+            json!({"shape": round_section(3.0), "scale": 2.0}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
+        (
+            json!({"shape": round_section(3.0), "guide_rail": {
+                "path": {"kind": "sketch", "value": PATH},
+                "extent": {"along_fraction": 1.0, "against_fraction": 0.0}}}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
     ] {
         let model = sweep_history(|definition| {
             for (key, value) in change.as_object().unwrap() {
@@ -1128,6 +1147,14 @@ fn a_circular_section_is_drawn_square_to_the_start_of_its_path() {
             [0.0, 0.0, 0.0],
             2,
         ),
+        (
+            sweep_history(|d| {
+                d["shape"] = round_section(3.0);
+                d["twist"] = json!(1.0);
+            }),
+            [0.0, 0.0, 0.0],
+            2,
+        ),
         (round_polyline(&BENT), BENT[0], 0),
     ] {
         let (document, report) = convert(
@@ -1144,6 +1171,8 @@ fn a_circular_section_is_drawn_square_to_the_start_of_its_path() {
         let section = &features[section];
         assert_eq!(section["name"], "Block section");
         assert_ne!(section["id"], features[sweep]["path_sketch"]);
+        // A twist changes nothing about a round section, so it is left out.
+        assert!(features[sweep].get("twist").is_none());
         let curves = section["sketch"]["curves"].as_array().unwrap();
         assert_eq!(curves.len(), 1);
         assert_eq!(curves[0]["type"], "circle");
@@ -1221,13 +1250,31 @@ fn solidcraft_sweeps_a_circular_section_along_its_path() {
     // corners keep that volume.
     let area = std::f64::consts::PI * 9.0;
     let arc = 30.0 + 20.0 * std::f64::consts::FRAC_PI_2;
-    let mut cases = vec![(
-        sweep_history(|d| d["shape"] = round_section(3.0)),
-        10.0 * area,
-    )];
+    // Along a straight path it is a cylinder. SolidCraft 0.18.2 measures volumes from a mesh, a
+    // little under the exact one, so the same cylinder is extruded and measured alike.
+    let cylinder = volumes(&cli, &written(&nested_native_profile(&[3.0])).0);
+    assert_eq!(cylinder.len(), 1);
+    let mut cases = vec![
+        (
+            sweep_history(|d| d["shape"] = round_section(3.0)),
+            cylinder[0],
+        ),
+        // A twist turns a round section onto itself.
+        (
+            sweep_history(|d| {
+                d["shape"] = round_section(3.0);
+                d["twist"] = json!(1.0);
+            }),
+            cylinder[0],
+        ),
+    ];
     let version =
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
     if version >= "0.26.1".parse().unwrap() {
+        cases.push((
+            sweep_history(|d| d["shape"] = round_section(3.0)),
+            10.0 * area,
+        ));
         cases.push((
             spatial_sweep_history(|_, definition| {
                 definition["path"]["value"]["curves"] = json!([spatial_id(1), spatial_id(2)]);
@@ -14871,6 +14918,127 @@ fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
     }
 }
 
+/// An Onshape flange on the front and right edges of the 10 x 10 x 1 mm sheet, with K-factor 0.4
+/// and the inside bend `radius`. The sheet's start keeps `gap` as its minimal clearance and a
+/// round corner relief of diameter `relief`.
+fn onshape_corner_flange(position: &str, radius: f64, gap: f64, relief: f64) -> Model {
+    let mut model = input_edge_flange(false, position, std::f64::consts::FRAC_PI_2, radius);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let state = &mut wire["model"]["feature_input_topologies"][0];
+    let mut right = state["edge_geometry"][0].clone();
+    right["edge"] = json!("test:sheet:historical-edge#right");
+    right["interior"] = json!({"x": 10.0, "y": 5.0, "z": 1.0});
+    right["start"] = json!({"x": 10.0, "y": 0.0, "z": 1.0});
+    right["end"] = json!({"x": 10.0, "y": 10.0, "z": 1.0});
+    right["tangent"] = json!({"x": 0.0, "y": 1.0, "z": 0.0});
+    state["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(right["edge"].clone());
+    state["edge_geometry"].as_array_mut().unwrap().push(right);
+    wire["model"]["features"][2]["definition"]["value"]["value"]["edges"]["value"]["edges"] =
+        json!([
+            "test:sheet:historical-edge#front",
+            "test:sheet:historical-edge#right",
+        ]);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut model = ruled(model, radius, 0.4, Some(radius));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let option = |kind: &str, value: Value| json!({"kind": kind, "value": {"kind": "literal", "value": value}});
+    let mut rule = Value::Null;
+    for feature in wire["design"]["features"].as_array_mut().unwrap() {
+        let Some(sheet) = feature.pointer_mut("/definition/operation/value") else {
+            continue;
+        };
+        if sheet["kind"]["kind"] == "wall" {
+            rule = sheet["kind"]["value"]["rule"].clone();
+            sheet["native_options"] = json!({
+                "onshape:minimalClearance": option("text", json!(format!("{gap} mm"))),
+                "onshape:defaultCornerStyle": option("text", json!("SIZED_ROUND")),
+                "onshape:defaultRoundReliefDiameter": option("text", json!(format!("{relief} mm"))),
+            });
+        } else if sheet["kind"]["kind"] == "flange" {
+            sheet["kind"]["value"]["rule"] = rule.clone();
+            sheet["native_options"] = json!({
+                "onshape:autoMiter": option("bool", json!(true)),
+                "onshape:holdAdjacentEdges": option("bool", json!(false)),
+            });
+        }
+    }
+    let wire = wire
+        .to_string()
+        .replace("f3d:model:feature#", "onshape:model:feature#");
+    *model.ir = dutchman_core::ir_wire::from_value(serde_json::from_str(&wire).unwrap()).unwrap();
+    model
+}
+
+#[test]
+fn walls_that_meet_take_the_gap_of_their_onshape_sheet() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
+    // Half the flat bend is 0.7854 * (0.5 + 0.4) = 0.7069 mm, so a circle reaches the corner of the
+    // sheet from a diameter of 1.9993 mm on.
+    for (relief, shape) in [(1.5, "notch"), (3.0, "round")] {
+        let model = onshape_corner_flange("inside", 0.5, 0.3, relief);
+        let (document, report) = convert(&model, &writer);
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let rules = document["sheet"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(document["features"][1]["rule"], rules[0]["name"]);
+        assert_eq!(document["sheet"]["active"], rules[0]["name"]);
+        assert_eq!(rules[0]["corner_relief_shape"], shape);
+        let gap = rules[0]["gap"].as_str().unwrap();
+        let gap: f64 = gap.strip_suffix(" mm").unwrap().parse().unwrap();
+        assert!((gap - 0.3 * 2.0_f64.sqrt()).abs() < 1e-9, "{gap}");
+    }
+}
+
+/// Walls that meet, each `gap` short of the other's inner face, rebuilt by SolidCraft and compared
+/// with sizes worked out by hand.
+#[test]
+fn solidcraft_replays_walls_that_meet_with_the_stated_gap() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < dutchman_solidcraft::SolidCraftVersion::V0_69_0
+    {
+        return;
+    }
+    let (thickness, radius, height) = (1.0, 0.5, 30.0);
+    for (position, gap) in [("inside", 0.3), ("inside", 0.4), ("material_outside", 0.3)] {
+        let model = onshape_corner_flange(position, radius, gap, 1.5);
+        let dir = tempfile::tempdir().unwrap();
+        let design = dir.path().join("corner.sc");
+        std::fs::write(&design, written(&model).0).unwrap();
+        let built = sheet_measurements(&cli, &design, &dir.path().join("corner.json"));
+        // The bends start this far inside the edges, and the walls' inner faces stand a radius
+        // further out. Each bend is as long as the flat sheet, each wall runs a radius less the
+        // gap past it.
+        let inward = if position == "inside" {
+            radius + thickness
+        } else {
+            radius
+        };
+        let flat = 10.0 - inward;
+        let wall = flat + radius - gap;
+        let outer = radius + thickness;
+        let bend = std::f64::consts::FRAC_PI_4 * (outer * outer - radius * radius);
+        let panel = height - outer;
+        let volume = thickness * flat * flat + 2.0 * flat * bend + 2.0 * wall * panel * thickness;
+        let actual = built["volume_mm3"].as_f64().unwrap();
+        assert!(
+            (actual - volume).abs() < 1e-5 * volume,
+            "{position} {gap}: {actual} != {volume}"
+        );
+    }
+}
+
 #[test]
 fn a_flange_outside_its_edge_keeps_the_geometry_for_an_older_solidcraft() {
     let _integration_test = crate::parallel_test();
@@ -14899,7 +15067,12 @@ fn a_flange_outside_its_edge_keeps_the_geometry_for_an_older_solidcraft() {
 /// [`input_edge_flange`] with the sheet under a rule of `radius` bends and K-factor 0.4, and the
 /// flange under one of `radius` bends and `k_factor`. `own` is the radius the flange states.
 fn ruled_edge_flange(radius: f64, k_factor: f64, own: Option<f64>) -> Model {
-    let mut model = input_edge_flange(false, "inside", std::f64::consts::FRAC_PI_2, 2.0);
+    let model = input_edge_flange(false, "inside", std::f64::consts::FRAC_PI_2, 2.0);
+    ruled(model, radius, k_factor, own)
+}
+
+/// `model`'s sheet and flange under the rules [`ruled_edge_flange`] describes.
+fn ruled(mut model: Model, radius: f64, k_factor: f64, own: Option<f64>) -> Model {
     let mut wire = unshared_value(&model.ir).unwrap();
     let literal = |value: f64| json!({"kind": "literal", "value": value});
     let design = &mut wire["design"];
@@ -15182,7 +15355,7 @@ fn an_edge_flange_height_from_the_inner_faces_is_written_from_the_outer_faces() 
 }
 
 #[test]
-fn edge_flanges_refuse_bases_without_a_proven_rectangular_body() {
+fn edge_flanges_refuse_bases_without_a_proven_body_or_edge() {
     let _integration_test = crate::parallel_test();
     for extra_body in [false, true] {
         let mut model = input_edge_flange(false, "inside", std::f64::consts::FRAC_PI_2, 2.0);
@@ -15198,7 +15371,7 @@ fn edge_flanges_refuse_bases_without_a_proven_rectangular_body() {
                 .unwrap()
                 .push(other);
         } else {
-            // The base now has an oblique side; a bounding rectangle alone is not proof.
+            // The base now has an oblique side, so the picked edge is shorter than the box.
             wire["model"]["sketch_entities"][0]["geometry"]["end"]["u"] = json!(9.0);
             wire["model"]["sketch_entities"][1]["geometry"]["start"]["u"] = json!(9.0);
         }
@@ -15210,7 +15383,7 @@ fn edge_flanges_refuse_bases_without_a_proven_rectangular_body() {
         let reason = if extra_body {
             "a base sheet that earlier features changed"
         } else {
-            "a base sheet that is not one plain rectangle"
+            "vertices or tangent"
         };
         assert!(
             history_line(&report).contains(reason),
@@ -42293,14 +42466,19 @@ fn cut_report() -> Report {
     report
 }
 
-fn feature_reason(report: &Report, name: &str) -> Option<String> {
-    report
+/// What became of the feature `name`, which the report must have exactly one row for.
+fn feature_verdict(report: &Report, name: &str) -> (dutchman_core::FeatureStatus, Option<String>) {
+    let rows: Vec<_> = report
         .outcome()
         .unwrap()
         .features
         .iter()
-        .find(|feature| feature.name.as_deref() == Some(name))
-        .and_then(|feature| feature.reason.clone())
+        .filter(|feature| feature.name.as_deref() == Some(name))
+        .collect();
+    let [row] = rows.as_slice() else {
+        panic!("one row for {name}: {rows:?}");
+    };
+    (row.status, row.reason.clone())
 }
 
 #[test]
@@ -42353,23 +42531,10 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
         .unwrap();
     // A cut history is always partial, as docs/command-line.md says: the rest is the stored shape.
     assert_eq!(cut.outcome().unwrap().mode, Mode::PartialHistory, "{cut:?}");
-    // Pad is kept, judged on its own, and rebuilt.
-    let kept = &cut.outcome().unwrap().features;
-    assert!(
-        kept.iter().any(|feature| {
-            feature.name.as_deref() == Some("Pad")
-                && feature.status == dutchman_core::FeatureStatus::Mapped
-        }),
-        "{cut:?}"
-    );
-    let pad = feature_reason(&cut, "Pad");
-    assert!(
-        !pad.as_deref()
-            .unwrap_or_default()
-            .contains("replay differs"),
-        "{pad:?}"
-    );
-    assert_eq!(pad, feature_reason(&whole, "Pad"));
+    // Pad is kept, judged on its own, and rebuilt, with nothing to explain in either run.
+    let rebuilt = (dutchman_core::FeatureStatus::Mapped, None);
+    assert_eq!(feature_verdict(&cut, "Pad"), rebuilt, "{cut:?}");
+    assert_eq!(feature_verdict(&whole, "Pad"), rebuilt, "{whole:?}");
 }
 
 #[test]
@@ -48511,7 +48676,7 @@ fn a_split_with_an_unstated_result_keeps_both_stored_pieces() {
         .iter()
         .find(|f| f["type"] == "split")
         .unwrap_or_else(|| panic!("{}", history_line(&report)));
-    assert_eq!(split["plane"]["plane"]["normal"], json!([1.0, 0.0, 0.0]));
+    assert!((split_plane(split).1[0] - 1.0).abs() < 1e-9, "{split}");
     assert!(!features.iter().any(|f| f["type"] == "remove"));
     // The body the extrude built is split, not a second copy of it.
     assert!(!features
@@ -48536,7 +48701,7 @@ fn a_cut_removes_the_piece_the_stored_result_does_not_hold() {
         let (split, remove) = (&features[at("split")], &features[at("remove")]);
         assert!(at("split") < at("remove"));
         // The plane is turned to the kept piece, so that piece keeps the body's name.
-        assert_eq!(split["plane"]["plane"]["normal"][0], json!(facing));
+        assert!((split_plane(split).1[0] - facing).abs() < 1e-9, "{split}");
         assert_eq!(remove["bodies"], split["body_names"]);
         assert_ne!(remove["bodies"][0], split["body"]);
         assert_volumes(&model, &[volume]);
@@ -48620,7 +48785,7 @@ fn a_body_cut_by_a_sketch_of_one_line_splits_along_its_plane() {
         .iter()
         .find(|f| f["type"] == "split")
         .unwrap_or_else(|| panic!("{}", history_line(&report)));
-    assert_eq!(split["plane"]["plane"]["normal"][0], json!(1.0));
+    assert!((split_plane(split).1[0] - 1.0).abs() < 1e-9, "{split}");
     assert!(features.iter().any(|f| f["type"] == "remove"));
     assert_volumes(&model, &[600.0]);
 

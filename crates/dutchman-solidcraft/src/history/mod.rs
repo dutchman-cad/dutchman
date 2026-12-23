@@ -37,7 +37,7 @@ mod hole_sides;
 pub(crate) mod infer;
 mod late_join;
 mod live;
-pub(crate) use live::{drop_names, settle, NAMES};
+pub(crate) use live::{drop_names, names_time, settle, NAMES};
 mod loft;
 mod modify;
 mod move_body;
@@ -983,6 +983,28 @@ impl History {
         self.growth.get(last.checked_add(1)?..)
     }
 
+    /// What the features written for source row `row` do to the bodies before them, in a word for
+    /// a message, when they join, cut or intersect.
+    pub(crate) fn boolean_of(&self, row: usize) -> Option<&'static str> {
+        self.features.iter().rev().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            if self.sources.get(&id) != Some(&row) {
+                return None;
+            }
+            match (
+                feature.get("type").and_then(Value::as_str)?,
+                feature.get("operation").and_then(Value::as_str),
+            ) {
+                ("sketch", _) => None,
+                ("hole", _) => Some("hole"),
+                (_, Some("join")) => Some("join"),
+                (_, Some("cut")) => Some("cut"),
+                (_, Some("intersect")) => Some("intersection"),
+                _ => None,
+            }
+        })
+    }
+
     /// Where the source stores the bodies at the point this history ends, when its last
     /// feature that isn't a sketch says. An earlier feature's count can't speak for a later one.
     pub(crate) fn stored_bodies_at_end(&self) -> Option<&[crate::verify::StoredBody]> {
@@ -1703,6 +1725,8 @@ pub(crate) struct Context<'a> {
     states: Option<std::rc::Rc<dutchman_core::design_history::states::StateIndex<'a>>>,
     /// The order of the source's feature rows, projected once for all of its blends.
     blend_order: std::rc::Rc<OnceCell<dutchman_core::FeatureOrder>>,
+    /// The stored state of the source that the last blend read.
+    blend_states: std::rc::Rc<std::cell::RefCell<dutchman_core::BlendStates>>,
     /// The CADIR `model` object.
     model: &'a Value,
     /// Current topology, separate from the model records on CADIR v11.
@@ -1860,6 +1884,7 @@ impl<'a> Context<'a> {
         self.cap_results = Default::default();
         self.source_parameters = Default::default();
         self.blend_order = Default::default();
+        self.blend_states = Default::default();
         self.states = Some(std::rc::Rc::new(
             dutchman_core::design_history::states::StateIndex::of_model(&source.ir),
         ));
@@ -1893,6 +1918,7 @@ impl<'a> Context<'a> {
             source_parameters: Default::default(),
             states: None,
             blend_order: Default::default(),
+            blend_states: Default::default(),
             model,
             geometry: &Value::Null,
             design: &Value::Null,
@@ -2257,6 +2283,7 @@ impl<'a> Context<'a> {
             relief_depth: None,
             gap,
             tear_corner: false,
+            corner_relief: None,
             name: name.clone(),
         });
         name
@@ -3114,7 +3141,10 @@ fn map_into(
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
     let last_builder = features.iter().take(live).rposition(|feature| {
-        !is_sketch(feature) && !ctx.refused_reference(feature) && builds_geometry(feature)
+        !is_sketch(feature)
+            && !ctx.refused_reference(feature)
+            && builds_geometry(feature)
+            && base::unheld(feature, &ctx).is_none()
     });
     let last_builder = last_builder.filter(|_| !cut);
     history.last_builder = last_builder;
@@ -3146,6 +3176,8 @@ fn map_into(
         })
         .collect();
     let mut unresolved_sketches = false;
+    // What the stored geometry left out held, by identity, with the step that held it.
+    let mut unheld: BTreeMap<String, String> = BTreeMap::new();
     let timeline = progress.map(|p| p.features(features.len() as u64));
     let growth: Vec<Growth> = features
         .iter()
@@ -3479,6 +3511,14 @@ fn map_into(
                     .to_owned(),
             ),
             _ => Ok(mapped),
+        });
+        let mapped = mapped.and_then(|mapped| match base::names_any(feature, &unheld) {
+            Some(id) => Err(format!(
+                "it uses what {} holds, and that step was left out because it holds no solid \
+                 or surface",
+                unheld.get(&id).map_or("an earlier step", String::as_str)
+            )),
+            None => Ok(mapped),
         });
         let mut imported_body = false;
         let mapped = mapped.or_else(|reason| {
@@ -3912,6 +3952,33 @@ fn map_into(
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
                 out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
+            }
+            // Stored geometry with no face adds no shape. It is left out, and only a later
+            // step that uses it stops.
+            Err(_) if base::unheld(feature, &ctx).is_some() => {
+                let step = describe(feature);
+                for id in base::unheld(feature, &ctx).into_iter().flatten() {
+                    unheld.insert(id, step.clone());
+                }
+                let reason = "its stored body holds no solid or surface, so SolidCraft has \
+                              nothing to import";
+                report.push_coded(
+                    Severity::Degraded,
+                    describe(feature),
+                    "history/faceless-body-left-out",
+                    format!(
+                        "stored geometry left out: {reason}; later features continue without it"
+                    ),
+                );
+                ctx.builds = builds;
+                ctx.profile_unverified = false;
+                ctx.inferred = None;
+                ctx.measured = None;
+                ctx.extra.clear();
+                history.features.truncate(before);
+                ctx.blends.truncate(blends);
+                ctx.terminal_faces.truncate(terminal_faces);
+                out.push(outcome(FeatureStatus::LeftOut, Some(reason.to_owned())));
             }
             Err(reason) => {
                 refusal::report(feature, &reason, report);
@@ -9586,6 +9653,76 @@ mod tests {
             json!(["synthetic:skin:body#0", "synthetic:zother:body#0"])
         );
         assert_eq!(sheets["body_names"], json!(["Skin", "Other"]));
+    }
+
+    #[test]
+    fn only_stored_geometry_without_a_face_is_unheld() {
+        let stored = |body: &str| {
+            json!({"id": "f#1", "outputs": [body], "definition": {"kind": "operation",
+                "value": {"kind": "stored_geometry", "value": {}}}})
+        };
+        let cube_body = "synthetic:cube:body#0";
+        let mut source = cube();
+        *source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        for faces in [true, false] {
+            if !faces {
+                source.ir.geometry.faces.clear();
+            }
+            let wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+            let mut ctx = Context::new(&wire["model"]).with_geometry(&wire["geometry"]);
+            ctx.set_source(&source);
+            let ids = base::unheld(&stored(cube_body), &ctx);
+            if faces {
+                assert_eq!(ids, None);
+            } else {
+                let ids = ids.unwrap();
+                assert!(ids.contains(cube_body));
+                assert!(ids.contains("f#1"));
+            }
+            // A body the final geometry does not hold may have faces in an earlier state.
+            assert_eq!(base::unheld(&stored("synthetic:none:body#0"), &ctx), None);
+        }
+    }
+
+    #[test]
+    fn a_body_with_a_mesh_or_with_unstated_faces_is_not_an_empty_one() {
+        use cadmpeg_ir::math::Point3;
+        use cadmpeg_ir::tessellation::{Meshed, Tessellation, TessellationId, TessellationMesh};
+        use cadmpeg_ir::topology::Unstated;
+
+        let stored = json!({"id": "f#1", "outputs": ["synthetic:cube:body#0"],
+            "definition": {"kind": "operation",
+                "value": {"kind": "stored_geometry", "value": {}}}});
+        let empty = |change: &dyn Fn(&mut cadmpeg_ir::CadIr)| {
+            let mut source = cube();
+            *source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+            source.ir.geometry.faces.clear();
+            change(&mut source.ir);
+            let model = json!({});
+            let mut ctx = Context::new(&model);
+            ctx.set_source(&source);
+            base::unheld(&stored, &ctx).is_some()
+        };
+        assert!(empty(&|_| {}));
+        assert!(!empty(&|ir| {
+            for shell in &mut ir.geometry.shells {
+                shell.unstated = Some(Unstated::Members);
+            }
+        }));
+        assert!(!empty(&|ir| {
+            let corner = |x: f64, y: f64| Point3 { x, y, z: 0.0 };
+            let mesh = TessellationMesh::List {
+                vertices: vec![corner(0.0, 0.0), corner(3.0, 0.0), corner(0.0, 3.0)],
+                triangles: vec![[0, 1, 2]],
+            };
+            let id = TessellationId::mint("synthetic:cube:tessellation#0").unwrap();
+            let mut mesh = Tessellation::new(id, mesh, Vec::new()).unwrap();
+            mesh.of = Meshed::Body {
+                body: ir.geometry.bodies[0].id.clone(),
+                faces: Vec::new(),
+            };
+            ir.model.tessellations.push(mesh);
+        }));
     }
 
     #[test]

@@ -1186,6 +1186,9 @@ fn map_ends(
     let targets = match named_step_targets(feature, definition, ctx, operation)? {
         Some(named) => Some(named),
         None => {
+            // A record whose targets are unread or opaque leaves the projected list to decide
+            // below, and a list it cannot resolve refuses the extrude. Do not fall back to
+            // writing no targets there: SolidCraft would then combine with every body it meets.
             // A typed thin extrusion refuses targets it cannot resolve, as it refused every named
             // target before. Other extrudes keep combining with the bodies they meet, as before.
             let targets = match stored_targets(feature, ctx) {

@@ -207,7 +207,9 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         extra.insert("scale".to_owned(), json!(scale.to_string()));
     }
-    if let Some(twist) = number(definition.get("twist")).filter(|twist| *twist != 0.0) {
+    // A twist turns a circular section onto itself, and SolidCraft would fit splines to the tube.
+    let twist = number(definition.get("twist")).filter(|twist| *twist != 0.0 && !generated);
+    if let Some(twist) = twist {
         if twist.abs() > 4.0 * std::f64::consts::TAU {
             return Err("sweep twists beyond four turns are not mapped yet".to_owned());
         }
@@ -234,6 +236,17 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         extra.insert(
             "rails".to_owned(),
             json!([{"sketch": rail_sketch, "curves": rail_curves}]),
+        );
+    }
+    // Each of these shapes the sweep from the end it starts at.
+    if generated
+        && ["orientation", "scale", "rails"]
+            .iter()
+            .any(|key| extra.contains_key(*key))
+    {
+        return Err(
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts"
+                .to_owned(),
         );
     }
     let operation = if surface {

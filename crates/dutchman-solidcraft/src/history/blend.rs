@@ -1168,7 +1168,13 @@ fn group(
                 ctx.blend_order
                     .get_or_init(|| dutchman_core::FeatureOrder::projected(&source.ir))
             };
-            let Some(state) = dutchman_core::resolved_blend_input(&source.ir, id, order)? else {
+            let Some(state) = dutchman_core::resolved_blend_input(
+                &source.ir,
+                id,
+                order,
+                &mut ctx.blend_states.borrow_mut(),
+            )?
+            else {
                 return Err(if selection.get("kind").and_then(Value::as_str) == Some("resolved") {
                     "its resolved edges are not proven members of an earlier stored feature result; that edge selection is not supported yet".to_owned()
                 } else {
@@ -5878,6 +5884,46 @@ mod tests {
             let slanted = super::prove(&pending, &prism(3.0), &[]).unwrap_err();
             assert_eq!(slanted, super::OFFSET_SQUARE);
         }
+    }
+
+    /// Where the faces meet square, an offset face leaves the distance along the other face, and
+    /// the angle gives the second setback from it as for distances along the faces.
+    #[test]
+    fn an_offset_face_chamfer_keeps_its_angle_on_square_faces_only() {
+        let document = blend_edges();
+        let edges = json!({"kind": "carrier_edge", "value": {"edges": [{"curve": {
+            "kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+            "direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}]}});
+        let (mapped, pending) = super::group(
+            &json!({"id": "f"}),
+            "chamfer",
+            &json!({"edges": edges, "measure": "offset_faces", "spec": {"kind": "distance_angle",
+                "distance": 1.0, "angle": std::f64::consts::FRAC_PI_6}}),
+            &mut Context::testing(&document),
+            &mut dutchman_core::Report::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(mapped["distance"], "1 mm");
+        assert_eq!(mapped["angle"], "30 deg");
+        assert!(pending.offset_chamfer);
+        assert!(pending.unequal.is_some());
+        let prism = |lean: f64| {
+            vec![(
+                "Prism".to_owned(),
+                vec![
+                    line([0.0, 0.0, 5.0], [10.0, 0.0, 5.0]),
+                    line([0.0, 0.0, 5.0], [0.0, 10.0, 5.0]),
+                    line([10.0, 0.0, 5.0], [10.0, 10.0, 5.0]),
+                    line([0.0, 0.0, 5.0], [0.0, lean, 0.0]),
+                    line([10.0, 0.0, 5.0], [10.0, lean, 0.0]),
+                ],
+            )]
+        };
+        let square = super::prove(&pending, &prism(0.0), &[]).unwrap();
+        assert_eq!(square[0].points, vec![[5.0, 0.0, 5.0]]);
+        let slanted = super::prove(&pending, &prism(3.0), &[]).unwrap_err();
+        assert_eq!(slanted, super::OFFSET_SQUARE);
     }
 
     fn picks(edges: &[&str]) -> Value {

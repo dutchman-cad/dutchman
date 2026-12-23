@@ -140,7 +140,7 @@ fn a_step_after_a_sketch_makes_only_the_bodies_the_step_before_the_sketch_did_no
         .into_iter()
         .map(|body| body.id)
         .collect();
-    assert_eq!(made, [second.clone()]);
+    assert_eq!(made, std::slice::from_ref(&second));
     let index = super::StateIndex::new(&ir);
     assert_eq!(index.new_bodies(&feature_id(3)), Some(vec![second]));
     assert_eq!(index.final_outputs(&feature_id(1)), [first]);
