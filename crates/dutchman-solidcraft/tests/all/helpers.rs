@@ -436,3 +436,105 @@ fn a_point_used_by_a_resolved_coordinate_system_keeps_history() {
         assert_eq!(outcome.check, Check::Verified);
     }
 }
+
+/// A block, a sketch step whose sketch cannot be read, then a pocket cut from a sketch of its
+/// own. `profile` is the sketch the block extrudes.
+fn block_and_pocket(profile: u32) -> dutchman_core::Model {
+    let source = dutchman_core::Model {
+        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        fidelity: None,
+        name: "Block and pocket".into(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
+    let sketch = |n, name, of| {
+        common::feature(
+            n,
+            name,
+            json!({"kind":"sketch","value":common::sketch_id(of)}),
+        )
+    };
+    common::with_design(
+        source,
+        vec![
+            sketch(1, "Block outline", 1),
+            common::feature(
+                2,
+                "Block",
+                common::extrude(profile, Some(common::blind(14.0)), common::new_body()),
+            ),
+            sketch(3, "Loose outline", 9),
+            sketch(4, "Pocket outline", 2),
+            common::feature(
+                5,
+                "Pocket",
+                common::extrude(2, Some(common::blind(6.0)), common::cut()),
+            ),
+        ],
+        vec![
+            common::square_sketch(1, 1, 23.0),
+            common::square_sketch(2, 4, 9.0),
+        ],
+        vec![],
+    )
+}
+
+#[test]
+fn steps_after_a_sketch_that_cannot_be_read_stay_editable() {
+    let _integration_test = crate::parallel_test();
+    let mut report = Report::default();
+    SolidCraftWriter::new()
+        .verification(dutchman_solidcraft::Verification::Off)
+        .write(&block_and_pocket(1), &mut Vec::new(), &mut report)
+        .unwrap();
+    let steps = &report.outcome().unwrap().features;
+    let step = |name: &str| {
+        steps
+            .iter()
+            .find(|step| step.name.as_deref() == Some(name))
+            .unwrap()
+    };
+    for name in ["Block outline", "Block", "Pocket outline", "Pocket"] {
+        assert_eq!(
+            step(name).status,
+            FeatureStatus::Mapped,
+            "{name}: {report:?}"
+        );
+    }
+    assert_eq!(step("Loose outline").status, FeatureStatus::LeftOut);
+    let loss = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some("history/sketch-unresolved"))
+        .unwrap();
+    assert!(loss.detail.contains("\"Loose outline\""), "{loss:?}");
+    assert!(!loss.detail.contains(&common::sketch_id(9)), "{loss:?}");
+}
+
+#[test]
+fn a_block_whose_own_sketch_is_missing_says_why_it_stops() {
+    let _integration_test = crate::parallel_test();
+    let mut report = Report::default();
+    SolidCraftWriter::new()
+        .verification(dutchman_solidcraft::Verification::Off)
+        .write(&block_and_pocket(9), &mut Vec::new(), &mut report)
+        .unwrap();
+    let steps = &report.outcome().unwrap().features;
+    let block = steps
+        .iter()
+        .find(|step| step.name.as_deref() == Some("Block"))
+        .unwrap();
+    // The design states no stored result for the block, so nothing can stand in for it.
+    assert_eq!(block.status, FeatureStatus::Blocked, "{report:?}");
+    assert!(
+        report.losses().iter().any(|loss| loss
+            .detail
+            .contains("it uses a sketch that is not available")
+            && loss.detail.contains("\"Loose outline\"")),
+        "{report:?}"
+    );
+}
