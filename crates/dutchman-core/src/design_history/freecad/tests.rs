@@ -2,7 +2,6 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use super::super::sketch::Sketches;
 use super::*;
 
 const STEP: &str = "fcstd:design:feature#Step";
