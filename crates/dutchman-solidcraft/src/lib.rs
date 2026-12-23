@@ -1761,12 +1761,15 @@ impl SolidCraftWriter {
                             ),
                             None => {
                                 // Nothing names a step: give up edits from the end.
-                                final_difference = Some(why.clone());
                                 let confirmed = walked
                                     .as_ref()
                                     .map(|walk| walk.confirmed.clone())
                                     .unwrap_or_default();
+                                // A step on the only body is the assumption that failed. The
+                                // steps before it stay as they would without that step, marked
+                                // as not compared.
                                 if !only_body_stop(mapping, &confirmed) {
+                                    final_difference = Some(why.clone());
                                     Self::omit_last_edit(
                                         mapping,
                                         format!(

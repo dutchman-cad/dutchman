@@ -383,13 +383,29 @@ mod splines {
         }
     }
     #[test]
+    fn an_unclamped_spline_is_enclosed_over_its_active_knots() {
+        // On its active span [2, 3] this is the parabola with poles (-0.5, 0.5), (0, 1), (0.5, 0.5).
+        let rows = [unclamped([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])];
+        // The end tangents reach the box at (-5, -4) and (5, -4).
+        let below = 2.0 * 14.625 + 5.5 + 1.0 / 6.0;
+        assert!((area(&rows, "left") - (100.0 - below)).abs() < EPS);
+        assert!((area(&rows, "right") - below).abs() < EPS);
+    }
+    fn unclamped(knots: [f64; 6]) -> Value {
+        json!({"id":"spline","geometry":{"kind":"nurbs","curve":{"degree":2,
+            "periodic":false,"knots":knots,"poles":{"kind":"polynomial",
+            "points":[{"u":-1.0,"v":0.0},{"u":0.0,"v":1.0},{"u":1.0,"v":0.0}]}}}})
+    }
+    #[test]
     fn unproven_splines_are_refused() {
-        let unclamped = json!({"id":"spline","geometry":{"kind":"nurbs","curve":{"degree":2,
-            "periodic":false,"knots":[0.0,1.0,2.0,3.0,4.0,5.0],"poles":{"kind":"polynomial",
-            "points":[{"u":-1.0,"v":0.0},{"u":0.0,"v":1.0},{"u":1.0,"v":0.0}]}}}});
-        assert!(enclose(&[unclamped], BOX, Some("left"))
-            .unwrap_err()
-            .contains("not clamped"));
+        // Without an active span there is no curve to clamp.
+        assert!(enclose(
+            &[unclamped([0.0, 1.0, 2.0, 2.0, 3.0, 4.0])],
+            BOX,
+            Some("left")
+        )
+        .unwrap_err()
+        .contains("cannot be clamped"));
         let looped = spline(&[[-1.0, 0.0], [2.0, 2.0], [-2.0, 2.0], [1.0, 0.0]]);
         assert!(enclose(&[looped], BOX, Some("left"))
             .unwrap_err()

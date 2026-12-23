@@ -3578,13 +3578,8 @@ fn map_into(
     // timeline operations remain blocked. Other histories still need a body builder.
     let complete_sketches =
         keep_sketches && crate::sketches_only(model) && !history.features.is_empty();
-    // A refused first solid operation must not discard preceding editable sketches.
-    let blocked_prefix = blocked.is_some()
-        && history
-            .features
-            .iter()
-            .any(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"));
-    if !ctx.builds && !complete_sketches && !blocked_prefix {
+    // Without one, the sketches come across beside the original as reference sketches.
+    if !ctx.builds && !complete_sketches {
         return Err(blocked.unwrap_or_else(|| {
             if no_timeline {
                 if dutchman_core::design_history::without_design_history(&model.ir) {
