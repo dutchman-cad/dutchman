@@ -169,10 +169,17 @@ center, with volume breaking ties. When the evaluator gives no box for a pair, t
 | Status | Meaning |
 |---|---|
 | `verified` | The history replays in SolidCraft and matches the original. |
-| `unverified` | The history was written without the check: no `solidcraft-cli` was found, it timed out, or `--no-verify`. The reason is given. |
+| `unverified` | The history was written without the check: no `solidcraft-cli` was found, it ran out of time, or `--no-verify`. The reason is given. |
 | `partial` | An editable prefix and resolved sketches stay live in the part's timeline, then a Remove feature takes away the bodies they make and one Import named "Rest of the design" holds the imported final shape. The reason names the blocker, counts kept features, and says whether retained features replayed; this does not verify the full history. |
 | `flattened` | The source has a feature history and no body-building prefix of it could be retained, including a history cadmpeg keeps entirely in native form or holds only in its design layer. The reason says why. The design keeps the imported geometry and mapped sketches with resolved planes, hidden for reference. |
 | `not_applicable` | The source has no feature history to write (none, or only stored base bodies), or `--import-only`. A source with a history never reports this: when nothing of it is rebuilt, the status is `flattened`. |
+
+The check of the finished design has a time limit. To open the design, Dutchman first asks
+SolidCraft for its measurements alone, and opens it a second time only when that gave no usable
+answer. Both starts share one limit, and the design isn't opened again once the time has run out.
+The report then says "SolidCraft ran out of time after N s; on a faster or less busy computer it
+may convert". What wasn't checked stays `not_checked`: it isn't called verified, different, or not
+supported. The design is still written as built.
 
 When the source is one solid body with several disconnected regions, STEP imports
 those regions as separate solids. If history retains them in one body, verification

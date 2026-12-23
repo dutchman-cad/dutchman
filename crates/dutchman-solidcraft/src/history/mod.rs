@@ -37,7 +37,7 @@ mod hole_sides;
 pub(crate) mod infer;
 mod late_join;
 mod live;
-pub(crate) use live::{drop_names, settle, NAMES};
+pub(crate) use live::{drop_names, names_time, settle, NAMES};
 mod loft;
 mod modify;
 mod move_body;

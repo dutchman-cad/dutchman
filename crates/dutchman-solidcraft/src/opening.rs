@@ -58,10 +58,6 @@ impl SolidCraftWriter {
             return Ok(bytes);
         };
         let budget = self.opening_budget();
-        let unfinished = || {
-            let minutes = budget.as_secs().div_ceil(60);
-            format!("SolidCraft didn't finish checking the written design in {minutes} min")
-        };
         let work = crate::work::Budget::new(64, "final opening verification");
         let mut reported_warnings = BTreeSet::new();
         let mut filled_empty = false;
@@ -72,13 +68,11 @@ impl SolidCraftWriter {
                 unavailable(report, "the final opening check stopped for memory");
                 return Ok(bytes);
             }
+            let started = dutchman_core::time::Instant::now();
             let result = match cli.measure(&bytes, remaining, "opening") {
                 Ok(result) => result,
-                Err(why) if why.contains("timed out") => {
-                    unavailable(report, &unfinished());
-                    return Ok(bytes);
-                }
                 Err(why) => {
+                    let why = crate::evaluator::in_own_words(why, started.elapsed());
                     unavailable(report, &why);
                     return Ok(bytes);
                 }

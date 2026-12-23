@@ -2944,7 +2944,7 @@ When the measured bodies match and an open sheet or a solid of the source is lef
 comparable volume was reported for an open body". A history whose pattern must be checked by a replay
 isn't kept whole then.
 When SolidCraft doesn't finish it, verification is `unverified` with the reason "Not verified:
-SolidCraft didn't finish checking the written design in N min".
+SolidCraft ran out of time after N s; on a faster or less busy computer it may convert".
 An Info loss `geometry/sheet-edges-split` names a refused STEP import whose edge uses beyond
 the first two receive identical edge records. The repaired blob is rechecked before any
 feature is omitted; source faces, curves, vertices, body names, and placements stay unchanged.
@@ -2959,7 +2959,7 @@ can't measure, kept as written; nothing confirms that it matches the source. A D
 `geometry/body-without-shape` names a body SolidCraft shows only as a point or a line, or without
 faces, kept as written. All of these have the body's name as the subject. A Degraded loss
 `geometry/empty-body-search-stopped`, with the subject `geometry`, says that the search for such
-bodies stopped at its import or time limit.
+bodies stopped at its import or time limit; when it was time, the message says so.
 
 When no final source shape exists, `history/rebuild-failed` also describes retaining the
 editable prefix alone. Its reason names the failed feature, the omitted dependent features,
@@ -3502,6 +3502,16 @@ and datums, there are no checkpoint batches: opening the finished file once repl
 if that opening does not succeed all of them count as not checked. No verification result rewrites this
 finished archive.
 
+An interrupted check also gives an `Info` loss with the code `verification/incomplete` and the
+subject `verification`, whose message is the `reason`. When time ran out, that message says
+"SolidCraft ran out of time after N s; on a faster or less busy computer it may convert". The
+features it didn't reach stay `not_checked`: they are neither verified nor found to differ.
+
+An `Info` loss with the code `verification/out-of-time` says what else was left unchecked because
+a time limit ran out: the steps mapped after SolidCraft stopped answering in time, which profiles
+of its sketch a step takes, or edges off their faces that may be missing from the list. Its
+message has the same sentence. It says nothing about whether the design is right.
+
 The loss code `edge.check-failed` has stage `project` and severity `degraded`. It is
 emitted once per repaired edge, only after the repaired model passes cadmpeg's full check.
 Its subject names the edge, such as `edge 12`, or gives its whole CADIR identity when two
@@ -3627,7 +3637,7 @@ several bodies, and can happen for right parts that share their volume with a pa
 differs. A part that isn't
 compared is neither called right nor wrong: one `geometry/shape-not-compared` loss names all
 such parts, grouped by reason. Among them are a part with surface, wire, or hidden bodies, a
-part there was no time or memory to open, and a part whose mirrored copy couldn't be matched
+part SolidCraft ran out of time or memory to open, and a part whose mirrored copy couldn't be matched
 in the assembly.
 
 These codes use subject `geometry` and stage `solidcraft`:

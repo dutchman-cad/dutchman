@@ -1718,6 +1718,10 @@ fn compare_measurements(
     }
     let expected = match expected {
         Ok(Evaluation::Done(eval)) => eval,
+        // Too little time shows nothing about the shape.
+        Err(why) if crate::evaluator::out_of_time(&why) => {
+            return Outcome::Unverified(format!("cannot evaluate the original geometry: {why}"))
+        }
         Ok(Evaluation::Failed(why)) | Err(why) => {
             return unavailable_source(
                 bodies,
@@ -3688,9 +3692,9 @@ pub(crate) fn evaluate_json(
             Ok(None) if started.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(blocked_failure(cli).unwrap_or_else(|| {
-                    format!("{} timed out after {} s", cli.display(), timeout.as_secs())
-                }));
+                return Err(
+                    blocked_failure(cli).unwrap_or_else(|| crate::evaluator::ran_out(timeout))
+                );
             }
             Ok(None) if check_must_stop() => {
                 let _ = child.kill();
@@ -4381,15 +4385,15 @@ pub(crate) fn wait(
     cli: &Path,
     deadline: Option<Instant>,
 ) -> Result<std::process::ExitStatus, String> {
+    let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) if deadline.is_some_and(|limit| Instant::now() >= limit) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(
-                    blocked_failure(cli).unwrap_or_else(|| format!("{} timed out", cli.display()))
-                );
+                return Err(blocked_failure(cli)
+                    .unwrap_or_else(|| crate::evaluator::ran_out(started.elapsed())));
             }
             Ok(None) if check_must_stop() => {
                 let _ = child.kill();
@@ -6407,7 +6411,7 @@ mod cli_tests {
             "Bracket",
             dutchman_core::progress_words::history_limit(false, true),
         );
-        assert!(matches!(outcome, Outcome::Unverified(why) if why.contains("timed out")));
+        assert!(matches!(outcome, Outcome::Unverified(why) if why.contains("ran out of time")));
         let events = events.into_inner().unwrap();
         assert!(events.iter().any(|e| e
             .running
@@ -6605,7 +6609,7 @@ mod cli_tests {
     fn a_slow_solidcraft_leaves_it_unverified() {
         let outcome = run("sleep 5", Duration::from_millis(200));
         assert!(
-            matches!(&outcome, Outcome::Unverified(why) if why.contains("timed out")),
+            matches!(&outcome, Outcome::Unverified(why) if why.contains("ran out of time")),
             "{outcome:?}"
         );
     }

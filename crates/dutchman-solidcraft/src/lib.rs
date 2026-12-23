@@ -1330,6 +1330,8 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
         report: &mut Report,
     ) {
+        // How long the first replay took, and those that try names together.
+        let (mut first, mut trials) = (None, Duration::ZERO);
         let kept = history::settle(history, self.timeout, |trial, timeout| {
             let started = dutchman_core::time::Instant::now();
             let replay = || {
@@ -1351,15 +1353,32 @@ impl SolidCraftWriter {
                 verify::replay(cli.as_ref(), timeout, &design).1
             };
             let bodies = replay();
-            (bodies, started.elapsed())
+            let took = started.elapsed();
+            if first.is_none() {
+                first = Some(took);
+            } else {
+                trials = trials.saturating_add(took);
+            }
+            (bodies, took)
         });
         if kept > 0 {
+            let late = first
+                .filter(|first| !first.is_zero())
+                .is_some_and(|first| trials >= history::names_time(first, self.timeout));
+            let why = if late {
+                format!(
+                    "; {}",
+                    evaluator::ran_out(first.unwrap_or_default() + trials)
+                )
+            } else {
+                String::new()
+            };
             report.push(
                 Severity::Info,
                 HISTORY,
                 format!(
                     "{kept} feature value(s) kept as numbers: not confirmed to rebuild the same \
-                     with the parameter's name"
+                     with the parameter's name{why}"
                 ),
             );
         }
@@ -4640,10 +4659,19 @@ impl SolidCraftWriter {
         match opened {
             Some(opened) => shape::compare(model, opened, report),
             None if !matches!(self.verification, Verification::Off) => {
-                shape::skipped(model, report, "SolidCraft did not open the result");
+                let why = self.unopened("SolidCraft did not open the result");
+                shape::skipped(model, report, &why);
             }
             None => {}
         }
+    }
+
+    /// Why SolidCraft gave no answer about a design: a time limit that ran out, or `otherwise`.
+    fn unopened(&self, otherwise: &str) -> String {
+        self.construction_failure
+            .get()
+            .filter(|why| evaluator::out_of_time(why))
+            .map_or_else(|| otherwise.to_owned(), Clone::clone)
     }
 
     /// Judges the parts of an assembly one by one: all of them when the opened design leaves
@@ -4671,7 +4699,10 @@ impl SolidCraftWriter {
             for (part, source) in parts.iter().zip(&sources) {
                 missing::unchecked(part, report);
                 if compares && source.is_ok() {
-                    uncompared.add(&part.name, "SolidCraft did not open the result");
+                    uncompared.add(
+                        &part.name,
+                        self.unopened("SolidCraft did not open the result"),
+                    );
                 }
             }
             uncompared.report(report);
@@ -4708,7 +4739,7 @@ impl SolidCraftWriter {
         let mut surfaces_not_compared = None;
         let short = missing::surface_shortage(&parts, &totals, opened).unwrap_or_else(|why| {
             // Parts in doubt are each compared by themselves.
-            surfaces_not_compared = Some(why).filter(|_| !doubt);
+            surfaces_not_compared = Some(why.to_owned()).filter(|_| !doubt);
             None
         });
         let surfaces = short
@@ -4756,19 +4787,29 @@ impl SolidCraftWriter {
                 continue;
             }
             let remaining = budget.saturating_sub(started.elapsed());
-            if remaining.is_zero() || self.memory_refusal().is_some() {
+            let no_time = remaining.is_zero();
+            if no_time || self.memory_refusal().is_some() {
+                let why = |otherwise: &str| {
+                    if no_time {
+                        // The whole limit, not each part's own moment: parts with one reason
+                        // are named together.
+                        evaluator::ran_out(budget)
+                    } else {
+                        otherwise.to_owned()
+                    }
+                };
                 if judge {
                     missing::unchecked(part, report);
                     if surface {
-                        surfaces_not_compared.get_or_insert(
-                            "there was no time or memory left to open their parts by themselves",
-                        );
+                        surfaces_not_compared.get_or_insert_with(|| {
+                            why("there was no memory left to open their parts by themselves")
+                        });
                     }
                 }
                 if compare.is_some() {
                     uncompared.add(
                         &part.name,
-                        "there was no time or memory left to open it by itself",
+                        why("there was no memory left to open it by itself"),
                     );
                 }
                 continue;
@@ -4806,13 +4847,18 @@ impl SolidCraftWriter {
                             if judge {
                                 missing::unchecked(part, report);
                                 if surface {
-                                    surfaces_not_compared.get_or_insert(
-                                        "SolidCraft did not open their parts by themselves",
-                                    );
+                                    surfaces_not_compared.get_or_insert_with(|| {
+                                        self.unopened(
+                                            "SolidCraft did not open their parts by themselves",
+                                        )
+                                    });
                                 }
                             }
                             if compare.is_some() {
-                                uncompared.add(&part.name, "SolidCraft did not open it by itself");
+                                uncompared.add(
+                                    &part.name,
+                                    self.unopened("SolidCraft did not open it by itself"),
+                                );
                             }
                         }
                     }
@@ -4845,7 +4891,7 @@ impl SolidCraftWriter {
         }
         uncompared.report(report);
         match (surfaces_not_compared, short) {
-            (Some(why), _) => missing::surfaces_not_compared(report, why),
+            (Some(why), _) => missing::surfaces_not_compared(report, &why),
             (None, Some(short)) if !explained => missing::only_in_assembly(report, &short),
             _ => {}
         }
@@ -5474,6 +5520,22 @@ impl Writer for SolidCraftWriter {
                     .map_or(error, |why| Error::Encode(why.clone())))
             }
         };
+        if let Some(why) = builder
+            .construction_failure
+            .get()
+            .filter(|why| evaluator::out_of_time(why))
+        {
+            report.push_coded_at(
+                Stage::SolidCraft,
+                Severity::Info,
+                "verification",
+                evaluator::OUT_OF_TIME,
+                format!(
+                    "{why}; the steps after that were not checked, so some may be kept as \
+                     finished shapes"
+                ),
+            );
+        }
         if !self.construction {
             self.verify_written(model, &bytes, report, progress);
         }
