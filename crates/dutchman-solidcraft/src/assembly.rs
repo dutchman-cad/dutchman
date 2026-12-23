@@ -1005,6 +1005,7 @@ fn prepare_history(
         None
     };
 
+    part_report.append(std::mem::take(&mut mapping.notes));
     crate::report_sketches(&mapping.features, &mut part_report);
     if let Ok(history) = &mapping.result {
         if history.stop.is_some() {

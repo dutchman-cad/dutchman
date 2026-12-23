@@ -132,6 +132,16 @@ pub(crate) fn map(
         .iter()
         .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch_id))
         .collect();
+    // Projected geometry comes after what the sketch draws, on points of its own, and the
+    // points of its ends and centers come after its curves.
+    let mut entities = entities;
+    entities.sort_by_key(|row| {
+        (
+            super::projection::is_external(row),
+            super::projection::is_role(row),
+        )
+    });
+    let entities = entities;
     // A plane at the height an earlier sketch's dimensions reach is offset by them.
     let (plane, frame, turn) = match follow_plane(ctx, &frame, &entities) {
         Some((plane, frame, turn)) => (plane, frame, Some(turn)),
@@ -168,6 +178,12 @@ pub(crate) fn map(
             .and_then(Value::as_str)
             .unwrap_or("unnamed");
         let failure = |why| format!("sketch entity \"{entity_name}\": {why}");
+        if super::projection::is_external(entity) {
+            builder.shared_from = builder.positions.len();
+            if super::projection::place_role(entity, &mut builder) {
+                continue;
+            }
+        }
         if is_crossing {
             let mut construction = entity.clone();
             if let Some(fields) = construction.as_object_mut() {
@@ -228,6 +244,8 @@ pub(crate) fn map(
         report,
     );
     let mut constraints = constraints;
+    let drawn = builder.points.clone();
+    let held = super::projection::hold(&entities, &mut builder);
     for mut joint in builder.joints.clone() {
         if let Some(fields) = joint.as_object_mut() {
             fields.insert(
@@ -254,32 +272,43 @@ pub(crate) fn map(
         }
         constraints.push(hold);
     }
+    // Projected points may yet follow the model, so no later plane counts on where they are.
+    let known = if held.is_empty() {
+        &builder.points
+    } else {
+        &drawn
+    };
     ctx.coordinates.insert(
         sketch_id.to_owned(),
-        super::chain::coordinates(&builder.points, &builder.curves, &constraints),
+        super::chain::coordinates(known, &builder.curves, &constraints),
     );
 
-    ctx.sketches.insert(
-        sketch_id.to_owned(),
-        Mapped {
-            feature: id,
-            normal,
-            origin,
-            x_dir: x,
-            y_dir: y,
-            points: builder
-                .points
-                .iter()
-                .zip(&builder.positions)
-                .map(|(point, at)| {
-                    let id = point.get("id").and_then(Value::as_str).unwrap_or("");
-                    (id.to_owned(), *at)
-                })
-                .collect(),
-            point_displacement: builder.point_displacement,
-            shapes: builder.shapes.clone(),
-        },
+    let mapped = Mapped {
+        feature: id,
+        normal,
+        origin,
+        x_dir: x,
+        y_dir: y,
+        points: builder
+            .points
+            .iter()
+            .zip(&builder.positions)
+            .map(|(point, at)| {
+                let id = point.get("id").and_then(Value::as_str).unwrap_or("");
+                (id.to_owned(), *at)
+            })
+            .collect(),
+        point_displacement: builder.point_displacement,
+        shapes: builder.shapes.clone(),
+    };
+    super::projection::queue(
+        &entities,
+        &format!("sketch \"{name}\""),
+        &mapped,
+        &builder,
+        ctx,
     );
+    ctx.sketches.insert(sketch_id.to_owned(), mapped);
     let mut sketch = json!({
         "points": builder.points,
         "curves": builder.curves,
@@ -748,6 +777,9 @@ pub(crate) struct Builder {
     points: Vec<Value>,
     /// Positions of `points`, for sharing coincident ends.
     pub(crate) positions: Vec<P2>,
+    /// The first point another entity may share by lying on it. Never the fixed origin, and for
+    /// projected geometry never a point placed before it.
+    shared_from: usize,
     /// Source endpoint records already placed, with their point index.
     endpoint_refs: Vec<(String, usize)>,
     curves: Vec<Value>,
@@ -768,6 +800,7 @@ impl Default for Builder {
         Builder {
             points: vec![json!({"id": "origin", "pos": [0.0, 0.0], "fixed": true})],
             positions: vec![[0.0, 0.0]],
+            shared_from: 1,
             endpoint_refs: Vec::new(),
             curves: Vec::new(),
             joints: Vec::new(),
@@ -804,7 +837,7 @@ impl Builder {
             self.positions
                 .iter()
                 .enumerate()
-                .skip(1)
+                .skip(self.shared_from)
                 .map(|(index, at)| (index, distance(*at, pos)))
                 .filter(|(_, away)| *away <= GAP)
                 .min_by(|(_, a), (_, b)| a.total_cmp(b))
@@ -948,6 +981,13 @@ impl Builder {
             .as_object_mut()?
             .insert("fixed".to_owned(), json!(true));
         Some(())
+    }
+
+    /// Holds a point where it is.
+    pub(crate) fn fix_point(&mut self, index: usize) {
+        if let Some(point) = self.points.get_mut(index).and_then(Value::as_object_mut) {
+            point.insert("fixed".to_owned(), json!(true));
+        }
     }
 
     /// The index a newly appended helper curve will have.

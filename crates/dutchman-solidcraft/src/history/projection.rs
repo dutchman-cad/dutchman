@@ -1,0 +1,719 @@
+//! Sketch geometry the source projects from an edge or a corner of the model.
+//!
+//! A sketch entity row with an `external` field is a projection. Its curve is written at its
+//! solved position on points of its own and held there: a dimension to it moves the sketch's own
+//! geometry, never the reference. Once the rest of the history maps, SolidCraft replays it up to
+//! the sketch ([`bind`]). When exactly one edge or corner of the bodies there is the one the
+//! source names, and projecting it gives the curve the source saved, the curve becomes a live
+//! SolidCraft projection of it and follows the model. Otherwise it stays held where it was
+//! saved, and the report says so and why.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dutchman_core::Severity;
+use serde_json::{json, Value};
+
+use super::sketch::{distance, dot, unit, Builder, Mapped, Shape, P2, PARALLEL, V3};
+use super::{Context, History, Mapping, Replayed};
+use crate::verify::{ReplayedBodies, ReplayedEdge};
+
+/// How far (mm) a rebuilt edge may lie from the stored one, and a projection from the curve the
+/// source saved for it. Kernels fit intersection curves about this closely.
+const NEAR: f64 = 1e-4;
+
+/// The report code of projected geometry that stays where the source saved it.
+pub(crate) const HELD: &str = "history/projected-geometry-held";
+/// The report code of projected geometry whose reference is broken in the source.
+pub(crate) const BROKEN: &str = "history/projected-geometry-broken";
+
+/// A sketch with projected geometry, until [`bind`] settles what it follows.
+#[derive(Clone, Debug)]
+pub(crate) struct Pending {
+    /// The SolidCraft sketch feature's id.
+    sketch: u64,
+    subject: String,
+    /// The sketch's origin, x axis, y axis, and unit normal.
+    frame: [V3; 4],
+    /// Why this target cannot link sketch geometry to the model.
+    unsupported: Option<&'static str>,
+    items: Vec<Item>,
+}
+
+/// One projected entity.
+#[derive(Clone, Debug)]
+struct Item {
+    /// The source's name for what it projects, such as `Pad.Edge7`, or its place in the sketch.
+    name: String,
+    /// Its curve's index in the sketch, unless it is a point.
+    curve: Option<usize>,
+    /// Its points' indices in the sketch.
+    points: Vec<usize>,
+    saved: Saved,
+    source: Source,
+}
+
+/// The curve the source saved, in sketch coordinates.
+#[derive(Clone, Debug)]
+enum Saved {
+    Point(P2),
+    Line(P2, P2),
+    Circle(P2, f64),
+    /// Center, then the two ends.
+    Arc(P2, P2, P2),
+    Other,
+}
+
+/// What the source says the entity projects.
+#[derive(Clone, Debug)]
+enum Source {
+    Edge(Box<Edge>),
+    Vertex(V3),
+    /// The reference is lost in the source file.
+    Broken,
+    Unknown(String),
+}
+
+#[derive(Clone, Debug)]
+struct Edge {
+    start: V3,
+    end: V3,
+    middle: V3,
+    straight: bool,
+    /// Center, unit axis, and radius, for a circle or a part of one.
+    circle: Option<(V3, V3, f64)>,
+}
+
+/// Whether a source row is projected geometry, or a point of some.
+pub(super) fn is_external(entity: &Value) -> bool {
+    entity.get("external").is_some()
+}
+
+/// Whether a source row is a point the reader made for an end or the center of projected
+/// geometry.
+pub(super) fn is_role(entity: &Value) -> bool {
+    entity.pointer("/external/of").is_some()
+}
+
+/// Gives a point the reader made for an end or the center of projected geometry the point that
+/// curve already has. `false` for any other row.
+pub(super) fn place_role(entity: &Value, builder: &mut Builder) -> bool {
+    let external = entity.get("external").unwrap_or(&Value::Null);
+    let text = |key: &str| external.get(key).and_then(Value::as_str);
+    let (Some(of), Some(role)) = (text("of"), text("role")) else {
+        return false;
+    };
+    let point = match builder.shapes.get(of) {
+        Some(Shape::Curve(curve)) => match role {
+            "start" => curve.start,
+            "end" => curve.end,
+            _ => curve.center,
+        },
+        Some(Shape::Point(point) | Shape::Collapsed(point)) => Some(*point),
+        None => None,
+    };
+    let (Some(point), Some(id)) = (point, entity.get("id").and_then(Value::as_str)) else {
+        return false;
+    };
+    builder.shapes.insert(id.to_owned(), Shape::Point(point));
+    true
+}
+
+/// Holds the projected geometry of `entities` in place, so constraints move what the sketch
+/// draws and never what it refers to. Returns the points it holds.
+pub(super) fn hold(entities: &[&Value], builder: &mut Builder) -> BTreeSet<usize> {
+    let mut held = BTreeSet::new();
+    for entity in entities.iter().filter(|entity| is_external(entity)) {
+        let shape = entity
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| builder.shapes.get(id))
+            .cloned();
+        match shape {
+            Some(Shape::Point(point) | Shape::Collapsed(point)) => {
+                held.insert(point);
+            }
+            Some(Shape::Curve(curve)) => {
+                let pieces = if curve.pieces.is_empty() {
+                    vec![curve.clone()]
+                } else {
+                    curve.pieces.clone()
+                };
+                for piece in pieces.iter().chain([&curve]) {
+                    held.extend([piece.start, piece.end, piece.center].into_iter().flatten());
+                }
+                for piece in &pieces {
+                    // A line has no shape of its own beyond its two points.
+                    if piece.kind != "line" {
+                        builder.fix_curve(piece.index);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    for point in &held {
+        builder.fix_point(*point);
+    }
+    held
+}
+
+/// Queues a mapped sketch's projected geometry for [`bind`].
+pub(super) fn queue(
+    entities: &[&Value],
+    subject: &str,
+    mapped: &Mapped,
+    builder: &Builder,
+    ctx: &mut Context,
+) {
+    let mut items = Vec::new();
+    for entity in entities {
+        let Some(external) = entity
+            .get("external")
+            .filter(|external| external.get("of").is_none())
+        else {
+            continue;
+        };
+        let name = external
+            .get("name")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("reference {}", items.len() + 1), str::to_owned);
+        let shape = entity
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| builder.shapes.get(id));
+        let at = |index: Option<usize>| index.and_then(|i| builder.positions.get(i)).copied();
+        let (curve, points, saved) = match shape {
+            Some(Shape::Point(point)) => (
+                None,
+                vec![*point],
+                at(Some(*point)).map_or(Saved::Other, Saved::Point),
+            ),
+            Some(Shape::Curve(curve)) => {
+                let saved = match (curve.kind, at(curve.start), at(curve.end), at(curve.center)) {
+                    ("line", Some(start), Some(end), _) => Some(Saved::Line(start, end)),
+                    ("arc", Some(start), Some(end), Some(center)) => {
+                        Some(Saved::Arc(center, start, end))
+                    }
+                    ("circle", _, _, Some(center)) => builder
+                        .curve_json(curve.index)
+                        .and_then(|curve| curve.get("r")?.as_f64())
+                        .map(|radius| Saved::Circle(center, radius)),
+                    _ => None,
+                };
+                (
+                    Some(curve.index),
+                    [curve.start, curve.end, curve.center]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                    saved.unwrap_or(Saved::Other),
+                )
+            }
+            // A curve the sketch leaves out has its own note.
+            Some(Shape::Collapsed(_)) | None => continue,
+        };
+        items.push(Item {
+            name,
+            curve,
+            points,
+            saved,
+            source: Source::read(external),
+        });
+    }
+    if items.is_empty() {
+        return;
+    }
+    ctx.projections.push(Pending {
+        sketch: mapped.feature,
+        subject: subject.to_owned(),
+        frame: [mapped.origin, mapped.x_dir, mapped.y_dir, mapped.normal],
+        unsupported: (!crate::VersionGate::SketchProjection.supported(ctx.target_version))
+            .then_some("a sketch that follows an edge of the model needs SolidCraft 0.60 or newer"),
+        items,
+    });
+}
+
+fn v3(value: Option<&Value>) -> Option<V3> {
+    let value = value?;
+    let mut out = [0.0; 3];
+    for (slot, key) in out.iter_mut().zip(["x", "y", "z"]) {
+        *slot = value.get(key)?.as_f64().filter(|v| v.is_finite())?;
+    }
+    Some(out)
+}
+
+impl Source {
+    fn read(external: &Value) -> Self {
+        let unknown = || {
+            Self::Unknown("the file does not say which edge or corner it was projected from".into())
+        };
+        match external.get("link").and_then(Value::as_str) {
+            Some("broken") => return Self::Broken,
+            Some("locked") => {
+                return Self::Unknown("the source keeps it frozen where it is".into());
+            }
+            _ => {}
+        }
+        if let Some(reason) = external.get("reason").and_then(Value::as_str) {
+            return Self::Unknown(reason.to_owned());
+        }
+        if let Some(point) = v3(external.get("vertex")) {
+            return Self::Vertex(point);
+        }
+        let Some(edge) = external.get("edge") else {
+            return unknown();
+        };
+        let (Some(start), Some(end), Some(middle)) = (
+            v3(edge.get("start")),
+            v3(edge.get("end")),
+            v3(edge.get("interior")),
+        ) else {
+            return unknown();
+        };
+        let circle = edge
+            .pointer("/carrier/curve")
+            .filter(|curve| curve.get("kind").and_then(Value::as_str) == Some("circle"))
+            .and_then(|curve| {
+                Some((
+                    v3(curve.get("center"))?,
+                    unit(v3(curve.get("axis"))?)?,
+                    curve.get("radius")?.as_f64().filter(|r| *r > 0.0)?,
+                ))
+            });
+        Self::Edge(Box::new(Edge {
+            start,
+            end,
+            middle,
+            straight: edge.get("curve_kind").and_then(Value::as_str) == Some("line"),
+            circle,
+        }))
+    }
+}
+
+fn sub(a: V3, b: V3) -> V3 {
+    let ([ax, ay, az], [bx, by, bz]) = (a, b);
+    [ax - bx, ay - by, az - bz]
+}
+
+fn apart(a: V3, b: V3) -> f64 {
+    let gap = sub(a, b);
+    dot(gap, gap).sqrt()
+}
+
+fn near(a: V3, b: V3) -> bool {
+    apart(a, b) <= NEAR
+}
+
+/// Whether two unit directions are the same or opposite.
+fn parallel(a: V3, b: V3) -> bool {
+    1.0 - dot(a, b).abs() <= PARALLEL
+}
+
+impl Edge {
+    fn closed(&self) -> bool {
+        near(self.start, self.end)
+    }
+
+    /// Whether `other` is this edge, whichever way round and wherever a circle's seam is.
+    fn is(&self, other: &ReplayedEdge) -> bool {
+        if self.closed() {
+            // Only a full circle is compared: another closed curve has no such proof.
+            let (Some((center, axis, radius)), Some(measured)) = (self.circle, &other.circle)
+            else {
+                return false;
+            };
+            return near(other.start, other.end)
+                && near(center, measured.center)
+                && (radius - measured.radius).abs() <= NEAR
+                && unit(measured.axis).is_some_and(|measured| parallel(axis, measured))
+                && (other.length - std::f64::consts::TAU * radius).abs() <= NEAR * 10.0;
+        }
+        near(self.middle, other.mid)
+            && ((near(self.start, other.start) && near(self.end, other.end))
+                || (near(self.start, other.end) && near(self.end, other.start)))
+    }
+}
+
+/// What a projection follows in SolidCraft.
+struct Found {
+    body: String,
+    at: V3,
+    name: String,
+}
+
+/// The one edge of `bodies` that is `edge`.
+fn find_edge(edge: &Edge, bodies: &ReplayedBodies) -> Result<Found, String> {
+    let mut found = bodies.iter().flat_map(move |(body, edges)| {
+        edges
+            .iter()
+            .filter(move |other| edge.is(other))
+            .map(move |other| (body, other))
+    });
+    let (body, other) = found
+        .next()
+        .ok_or("no edge of the model at this step is the one it was projected from")?;
+    if found.next().is_some() {
+        return Err("more than one edge of the model lies where it was projected from".into());
+    }
+    if other.name.is_empty() {
+        return Err("SolidCraft gives the edge it was projected from no name".into());
+    }
+    Ok(Found {
+        body: body.clone(),
+        at: other.mid,
+        name: other.name.clone(),
+    })
+}
+
+/// The names of the two faces an edge joins, from its own name. A face name may hold others in
+/// brackets, as in `F3:blend(F2:side:l2|F2:side:l3)`. `None` when the name ends in the number
+/// SolidCraft tells edges between the same two faces apart by.
+fn face_names(edge: &str) -> Option<Vec<&str>> {
+    if edge.rsplit_once('#').is_some_and(|(_, number)| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let faces: Vec<&str> = edge
+        .split(|c: char| {
+            match c {
+                '(' | '[' => depth = depth.saturating_add(1),
+                ')' | ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            c == '|' && depth == 0
+        })
+        .collect();
+    faces.iter().all(|face| !face.is_empty()).then_some(faces)
+}
+
+/// The one corner of `bodies` at `vertex`. SolidCraft names a corner by the faces that meet
+/// there, and an edge by the two it joins.
+fn find_vertex(vertex: V3, bodies: &ReplayedBodies) -> Result<Found, String> {
+    let unnamed = "SolidCraft gives the corner it was projected from no name of its own";
+    let mut found: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (body, edges) in bodies {
+        for edge in edges {
+            if near(edge.start, vertex) || near(edge.end, vertex) {
+                let faces = face_names(&edge.name).ok_or(unnamed)?;
+                found.entry(body).or_default().extend(faces);
+            }
+        }
+    }
+    let mut found = found.into_iter();
+    let (body, faces) = found
+        .next()
+        .ok_or("no corner of the model at this step is the one it was projected from")?;
+    if found.next().is_some() {
+        return Err("corners of more than one body lie where it was projected from".into());
+    }
+    if faces.len() < 2 {
+        return Err(unnamed.into());
+    }
+    Ok(Found {
+        body: body.to_owned(),
+        at: vertex,
+        name: faces.into_iter().collect::<Vec<_>>().join("|"),
+    })
+}
+
+impl Pending {
+    /// Where `point` lands on the sketch plane.
+    fn project(&self, point: V3) -> P2 {
+        let [origin, x, y, _] = self.frame;
+        let from = sub(point, origin);
+        [dot(from, x), dot(from, y)]
+    }
+
+    /// Whether projecting `source` gives the curve the source saved. A section, a tilted
+    /// circle, or a curve saved before the last change does not.
+    fn gives(&self, source: &Source, saved: &Saved) -> bool {
+        let on = |point: V3, at: P2| distance(self.project(point), at) <= NEAR;
+        let flat = |axis: V3| {
+            let [_, _, _, normal] = self.frame;
+            parallel(axis, normal)
+        };
+        match (source, saved) {
+            (Source::Vertex(vertex), Saved::Point(at)) => on(*vertex, *at),
+            (Source::Edge(edge), Saved::Point(at)) => {
+                edge.straight && on(edge.start, *at) && on(edge.end, *at)
+            }
+            (Source::Edge(edge), Saved::Line(a, b)) => {
+                edge.straight
+                    && ((on(edge.start, *a) && on(edge.end, *b))
+                        || (on(edge.start, *b) && on(edge.end, *a)))
+            }
+            (Source::Edge(edge), Saved::Circle(at, radius)) => {
+                edge.closed()
+                    && edge.circle.is_some_and(|(center, axis, size)| {
+                        flat(axis) && on(center, *at) && (size - radius).abs() <= NEAR
+                    })
+            }
+            (Source::Edge(edge), Saved::Arc(at, a, b)) => {
+                !edge.closed()
+                    && edge
+                        .circle
+                        .is_some_and(|(center, axis, _)| flat(axis) && on(center, *at))
+                    && ((on(edge.start, *a) && on(edge.end, *b))
+                        || (on(edge.start, *b) && on(edge.end, *a)))
+            }
+            _ => false,
+        }
+    }
+
+    /// What `item` follows on the replayed `bodies`, with the source kind SolidCraft names.
+    fn follow(
+        &self,
+        item: &Item,
+        bodies: Option<&Result<ReplayedBodies, String>>,
+    ) -> Result<(&'static str, Found), String> {
+        if let Source::Unknown(reason) = &item.source {
+            return Err(reason.clone());
+        }
+        if let Some(reason) = self.unsupported {
+            return Err(reason.to_owned());
+        }
+        if !self.gives(&item.source, &item.saved) {
+            return Err(
+                "projecting the edge or corner it names does not give the saved curve".to_owned(),
+            );
+        }
+        let bodies = bodies
+            .ok_or("no feature before the sketch builds a body")?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        match &item.source {
+            Source::Edge(edge) => find_edge(edge, bodies).map(|found| ("edge", found)),
+            Source::Vertex(vertex) => find_vertex(*vertex, bodies).map(|found| ("vertex", found)),
+            Source::Broken | Source::Unknown(_) => Err("it follows nothing".to_owned()),
+        }
+    }
+
+    /// Whether a full circle waits for its edge, which is recognized by its measured carrier.
+    fn wants_circles(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item.saved, Saved::Circle(..)))
+    }
+
+    fn wants_replay(&self) -> bool {
+        self.unsupported.is_none()
+            && self.items.iter().any(|item| {
+                matches!(item.source, Source::Edge(_) | Source::Vertex(_))
+                    && self.gives(&item.source, &item.saved)
+            })
+    }
+}
+
+/// Makes `item` of `sketch` a live projection of `found`.
+fn link(sketch: &mut Value, item: &Item, kind: &str, found: &Found) -> Option<()> {
+    let fields = sketch.as_object_mut()?;
+    let links = fields
+        .entry("links")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()?;
+    let id = format!("j{}", links.len() + 1);
+    let name = if kind == "edge" {
+        "edge_name"
+    } else {
+        "vertex_name"
+    };
+    links.push(json!({
+        "id": id,
+        "kind": "project",
+        "source": {"type": kind, "at": found.at, "body": found.body},
+        name: found.name,
+    }));
+    let count = links.len();
+    if let Some(counters) = fields.get_mut("counters").and_then(Value::as_object_mut) {
+        counters.insert("j".to_owned(), json!(count));
+    }
+    let points = fields.get_mut("points")?.as_array_mut()?;
+    for index in &item.points {
+        points
+            .get_mut(*index)?
+            .as_object_mut()?
+            .insert("link".to_owned(), json!(id));
+    }
+    if let Some(index) = item.curve {
+        let curve = fields
+            .get_mut("curves")?
+            .as_array_mut()?
+            .get_mut(index)?
+            .as_object_mut()?;
+        // The link gives the curve its shape from now on.
+        curve.remove("fixed");
+        curve.insert("link".to_owned(), json!(id));
+    }
+    Some(())
+}
+
+/// Links the projected geometry of every mapped sketch to the edge or corner it follows, on the
+/// bodies `replay` gives right before the sketch, and reports what stays held in place. It
+/// never blocks the history: held geometry is where the source saved it.
+///
+/// `replay` takes the history, the ids of the features to stop after, and whether to measure
+/// circular edges.
+pub(crate) fn bind(mapping: &mut Mapping, replay: impl FnOnce(&History, &[u64], bool) -> Replayed) {
+    let Ok(history) = &mut mapping.result else {
+        return;
+    };
+    let pending = std::mem::take(&mut history.projections);
+    let at = |history: &History, id: u64| {
+        history
+            .features
+            .iter()
+            .position(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
+    };
+    let before = |history: &History, index: usize| {
+        history
+            .features
+            .get(index.checked_sub(1)?)?
+            .get("id")?
+            .as_u64()
+    };
+    // A sketch the kept history no longer holds needs nothing.
+    let placed: Vec<(usize, Option<u64>, Pending)> = pending
+        .into_iter()
+        .filter_map(|sketch| {
+            let index = at(history, sketch.sketch)?;
+            Some((index, before(history, index), sketch))
+        })
+        .collect();
+    let steps: Vec<u64> = placed
+        .iter()
+        .filter(|(_, _, sketch)| sketch.wants_replay())
+        .filter_map(|(_, before, _)| *before)
+        .collect();
+    let mut bodies: BTreeMap<u64, Result<ReplayedBodies, String>> = BTreeMap::new();
+    let circles = placed
+        .iter()
+        .any(|(_, _, sketch)| sketch.wants_replay() && sketch.wants_circles());
+    if !steps.is_empty() {
+        let unplayed = |why: String| {
+            format!("SolidCraft could not rebuild the model before the sketch: {why}")
+        };
+        match replay(history, &steps, circles) {
+            Ok(replayed) => {
+                for (step, result) in steps.iter().zip(replayed) {
+                    bodies.insert(*step, result.map(|at| at.bodies).map_err(unplayed));
+                }
+            }
+            Err(why) => {
+                for step in &steps {
+                    bodies.insert(*step, Err(unplayed(why.clone())));
+                }
+            }
+        }
+    }
+    for (index, before, sketch) in placed {
+        let bodies = before.and_then(|step| bodies.get(&step));
+        let mut broken = Vec::new();
+        let mut held: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for item in &sketch.items {
+            if matches!(item.source, Source::Broken) {
+                broken.push(item.name.as_str());
+                continue;
+            }
+            let linked = sketch.follow(item, bodies).and_then(|(kind, found)| {
+                history
+                    .features
+                    .get_mut(index)
+                    .and_then(|feature| feature.get_mut("sketch"))
+                    .and_then(|drawn| link(drawn, item, kind, &found))
+                    .ok_or_else(|| "its sketch could not be linked".to_owned())
+            });
+            if let Err(reason) = linked {
+                held.entry(reason).or_default().push(&item.name);
+            }
+        }
+        if !broken.is_empty() {
+            let many = broken.len() > 1;
+            mapping.notes.push_coded(
+                Severity::Degraded,
+                &sketch.subject,
+                BROKEN,
+                format!(
+                    "{} to projected geometry {} broken in the source file ({}); the saved {} where {}, and {} not follow the model. Repair the reference in the source to have it followed",
+                    if many { "references" } else { "its reference" },
+                    if many { "are" } else { "is" },
+                    broken.join(", "),
+                    if many { "curves are kept" } else { "curve is kept" },
+                    if many { "they were" } else { "it was" },
+                    if many { "do" } else { "does" },
+                ),
+            );
+        }
+        for (reason, names) in held {
+            mapping.notes.push_coded(
+                Severity::Degraded,
+                &sketch.subject,
+                HELD,
+                format!(
+                    "the geometry projected from {} is held where it was saved and does not follow later changes to the model: {reason}",
+                    names.join(", "),
+                ),
+            );
+        }
+    }
+}
+
+/// Moves the links of a sketch feature with its history, whose feature ids grow by `offset`:
+/// the names of faces begin with the feature that made them, as in `F2:side:l2`.
+pub(super) fn relocate(feature: &mut Value, offset: u64) {
+    for link in links(feature) {
+        for key in ["edge_name", "vertex_name"] {
+            if let Some(Value::String(name)) = link.get_mut(key) {
+                *name = moved(name, offset);
+            }
+        }
+    }
+}
+
+/// Follows a renaming of bodies in the links of a sketch feature.
+pub(super) fn rename_bodies(feature: &mut Value, rename: impl Fn(&str) -> String) {
+    for link in links(feature) {
+        if let Some(Value::String(body)) = link.pointer_mut("/source/body") {
+            *body = rename(body);
+        }
+    }
+}
+
+fn links(feature: &mut Value) -> impl Iterator<Item = &mut Value> {
+    feature
+        .pointer_mut("/sketch/links")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter(|link| link.get("kind").and_then(Value::as_str) == Some("project"))
+}
+
+/// `name` with `offset` added to every feature number in it: digits between an `F` that begins
+/// a word and a colon.
+fn moved(name: &str, offset: u64) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    let mut begins = true;
+    while let Some(c) = rest.chars().next() {
+        let (head, tail) = rest.split_at(c.len_utf8());
+        if begins && c == 'F' {
+            let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let (number, after) = tail.split_at(digits);
+            if let (Ok(id), true) = (number.parse::<u64>(), after.starts_with(':')) {
+                out.push_str(&format!("F{}", id.saturating_add(offset)));
+                rest = after;
+                begins = false;
+                continue;
+            }
+        }
+        begins = !c.is_alphanumeric() && c != '_';
+        out.push_str(head);
+        rest = tail;
+    }
+    out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

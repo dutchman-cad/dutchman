@@ -35,6 +35,7 @@ pub(crate) mod params;
 mod pattern;
 mod primitive;
 mod profile;
+pub(crate) mod projection;
 mod reference;
 mod refusal;
 mod revolve;
@@ -122,6 +123,8 @@ pub(crate) struct History {
     /// Features whose input edges or faces wait for SolidCraft's replay before them
     /// ([`prove_blends`]); until then each has no body.
     pub(crate) blends: Vec<blend::Pending>,
+    /// Sketches whose projected geometry waits for the same replay ([`projection::bind`]).
+    pub(crate) projections: Vec<projection::Pending>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
     /// Ids of sketch features whose source sketch the source states visible.
@@ -943,6 +946,7 @@ impl History {
             }
         }
         for feature in &mut self.features {
+            projection::relocate(feature, offset);
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
@@ -1163,6 +1167,7 @@ impl History {
                 .unwrap_or_else(|| name.to_owned())
         };
         for feature in &mut self.features {
+            projection::rename_bodies(feature, rename);
             for key in ["body_names", "bodies", "tools", "targets"] {
                 if let Some(names) = feature.get_mut(key).and_then(Value::as_array_mut) {
                     for name in names {
@@ -1306,6 +1311,8 @@ pub(crate) struct Context<'a> {
     sheet_rules: Vec<sheet::SheetRule>,
     /// Blends, sweep paths and face profiles waiting for SolidCraft's replay to prove them.
     blends: Vec<blend::Pending>,
+    /// Sketches whose projected geometry waits for that replay to link it.
+    projections: Vec<projection::Pending>,
     /// Terminal proofs acquire real feature/outcome indices only after mapping succeeds.
     terminal_faces: Vec<face_profile::Proof>,
     /// Features the feature being mapped needs before it (a sketch of a face's boundary).
@@ -1395,6 +1402,7 @@ impl<'a> Context<'a> {
             builds: false,
             sheet_rules: Vec::new(),
             blends: Vec::new(),
+            projections: Vec::new(),
             terminal_faces: Vec::new(),
             extra: Vec::new(),
             sole_builder: false,
@@ -2896,6 +2904,7 @@ fn map_into(
     history.topological_replay_required = ctx.topological_replay_required;
     history.native_loft_replay_required = ctx.native_loft_replay_required;
     history.blends = std::mem::take(&mut ctx.blends);
+    history.projections = std::mem::take(&mut ctx.projections);
     Ok(history)
 }
 

@@ -838,6 +838,7 @@ impl SolidCraftWriter {
                     |_, _| history::infer::Fit::Unknown,
                     |_, _, _, _| Ok(history::infer::Fit::Unknown),
                 );
+                history::projection::bind(mapping, |_, _, _| Err(why.clone()));
             }
         }
     }
@@ -988,6 +989,54 @@ impl SolidCraftWriter {
                 }
             },
         );
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        self.bind_projections(model, mapping, step, progress)
+    }
+
+    /// Links the history's projected sketch geometry to the edges and corners SolidCraft's
+    /// replay finds before each sketch, or leaves it where the source saved it, saying why.
+    fn bind_projections(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<(), Error> {
+        let work = work::Budget::calls(self.timeout, "sketch projections");
+        let mut failure = None;
+        history::projection::bind(mapping, |history, after, circles| {
+            if let Some(why) = self.memory_refusal() {
+                return Err(why);
+            }
+            let cli = self
+                .selected_evaluator(&self.replay)
+                .map_err(|why| why.to_string())?;
+            let prefix = through_last(history, after);
+            let history = prefix.as_ref().unwrap_or(history);
+            let design = match self.history_design(model, history, step, Live::History, false) {
+                Ok(design) => design,
+                Err(err) => {
+                    let why = err.to_string();
+                    failure = Some(err);
+                    return Err(why);
+                }
+            };
+            let _checking = progress.map(|p| {
+                p.step(
+                    dutchman_core::StepKind::CheckingBlends,
+                    Some(&model.name),
+                    Some(self.timeout),
+                    Some(work::TRANSPORT_STOP),
+                )
+            });
+            let counted = evaluator::Counted {
+                evaluator: cli.as_ref(),
+                work: &work,
+            };
+            verify::replay_edges(&counted, self.timeout, &design, after, false, circles)
+        });
         match failure {
             Some(err) => Err(err),
             None => Ok(()),
@@ -3575,6 +3624,10 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         |_, _| history::infer::Fit::Unknown,
         |_, _, _, _| Ok(history::infer::Fit::Unknown),
     );
+    history::projection::bind(&mut mapping, |_, _, _| {
+        Err("only a SolidCraft design is replayed to find its edges".to_owned())
+    });
+    report.append(std::mem::take(&mut mapping.notes));
     for feature in &mut mapping.features {
         feature.output = Default::default();
     }
