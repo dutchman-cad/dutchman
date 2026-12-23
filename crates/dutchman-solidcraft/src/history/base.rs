@@ -255,6 +255,14 @@ fn map_bodies(
             Stored::Missing | Stored::Conflicting => ending.push(*id),
         }
     }
+    // Such a state proves no shape, but it does show that the finished body is another one.
+    if ending.iter().any(|id| {
+        shown_elsewhere(feature, id, ctx) && later_changes(feature, &[*id], ctx).is_empty()
+    }) {
+        return Err(moved_since(
+            "it may not show them as this base feature left them, which is not supported yet",
+        ));
+    }
     if nests.is_empty() {
         return place(feature, ids, ctx);
     }
@@ -363,13 +371,19 @@ fn place_instead(
 ) -> Result<Value, String> {
     // The step that moved their faces would move those of the final bodies again.
     if stood_elsewhere(feature, ids, ctx) {
-        return Err(format!(
-            "a later step moved faces of its bodies, and the state stored before that step cannot \
-             be used: {why}"
-        ));
+        return Err(moved_since(why));
     }
     place(feature, ids, ctx)
         .map_err(|reason| format!("{reason}; the state stored nearest to it cannot be used: {why}"))
+}
+
+/// Why bodies whose faces a later step moved are refused when the state from before it is of no
+/// use because of `why`.
+fn moved_since(why: &str) -> String {
+    format!(
+        "a later step moved faces of its bodies, and the state stored before that step cannot \
+         be used: {why}"
+    )
 }
 
 /// Maps a paste that inserts copies of bodies (`definition` is its operation): its outputs,
@@ -846,6 +860,13 @@ fn stood_elsewhere(feature: &Value, ids: &[&str], ctx: &Context) -> bool {
                 .is_some_and(|held| held.iter().all(|body| states.is_evidence(body)))
         })
     })
+}
+
+/// [`stood_elsewhere`] for the body `id`, also when that state is no evidence of its shape.
+fn shown_elsewhere(feature: &Value, id: &str, ctx: &Context) -> bool {
+    let step = feature.get("id").and_then(Value::as_str);
+    step.zip(ctx.states())
+        .is_some_and(|(step, states)| states.stood_elsewhere(step, &[id]).is_some())
 }
 
 /// `body` in the nearest state stored between the base feature `id` and the first later step
@@ -2602,54 +2623,78 @@ mod tests {
         }
     }
 
-    /// The move states no outputs and its selection names no body, so only the states say that it
-    /// moved the faces of the base body.
-    #[test]
-    fn a_silent_move_between_two_states_keeps_the_base_body_where_it_was() {
+    /// Maps a base feature before a move that states no outputs and whose selection names no body,
+    /// so that only the states can say that it moved the faces of the base body: they do when
+    /// `moved`. The reader only inferred the state between the two when `inferred`. Whether the
+    /// Import holds the finished body.
+    fn base_before_a_silent_move(moved: bool, inferred: bool) -> Result<bool, String> {
         use crate::testing::{cube, design_feature, designed, native_operation};
-        for moved in [true, false] {
-            let mut source = designed(
-                cube(),
-                vec![
-                    design_feature(1, "Base Feature 1", native_operation()),
-                    design_feature(2, "Move", native_operation()),
-                ],
-                vec![],
-                vec![],
-            );
-            let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
-            let scope = wire["design"]["scopes"][0]["definition"].clone();
-            let last = wire["geometry"].clone();
-            let mut first = last.clone();
-            if moved {
-                shift(&mut first, -30.0);
-                assert_ne!(first["surfaces"], last["surfaces"]);
-            }
-            wire["design"]["evaluations"] = json!([(1, first), (2, last)].map(|(n, records)| json!({
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Base Feature 1", native_operation()),
+                design_feature(2, "Move", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let last = wire["geometry"].clone();
+        let mut first = last.clone();
+        if moved {
+            shift(&mut first, -30.0);
+            assert_ne!(first["surfaces"], last["surfaces"]);
+        }
+        wire["design"]["evaluations"] = json!([(1, first), (2, last)].map(|(n, records)| json!({
                 "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
                 "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
                 "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
             })));
-            *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-            let body = source.ir.geometry.bodies[0].id.as_str().to_owned();
-            let definition = json!({"bodies": {"kind": "resolved", "value": {"bodies": [body]}}});
-            let base = json!({"id": "test:design:feature#1", "name": "Base Feature 1",
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        if inferred {
+            let mut report = Report::default();
+            report.push_coded(
+                    Severity::Degraded,
+                    "history",
+                    "f3d/history.state-inferred",
+                    format!("scope {}: the states after features test:design:feature#1 are inferred: its stored states do not meet.", scope.as_str().unwrap()),
+                );
+            source.ir.read_doubts(report.losses());
+        }
+        let body = source.ir.geometry.bodies[0].id.as_str().to_owned();
+        let definition = json!({"bodies": {"kind": "resolved", "value": {"bodies": [body]}}});
+        let base = json!({"id": "test:design:feature#1", "name": "Base Feature 1",
                 "ordinal": 1, "outputs": [body],
                 "definition": {"kind": "operation", "value": {
                     "kind": "base_feature", "value": definition}}});
-            let model = json!({"features": [base, {"id": "test:design:feature#2", "name": "Move",
+        let model = json!({"features": [base, {"id": "test:design:feature#2", "name": "Move",
                 "ordinal": 2, "outputs": [], "definition": {"kind": "operation", "value": {
                     "kind": "move_body", "value": {"bodies": {"kind": "native"}}}}}]});
-            let mut ctx = Context::testing(&model);
-            ctx.set_source(&source);
-            assert!(later_changes(&base, &[body.as_str()], &ctx).is_empty());
-            let mapped = map(&base, &definition, &mut ctx).unwrap();
-            assert_eq!(mapped["type"], "import");
-            // Only an Import of the finished body names it as one.
-            let finished: Vec<&str> = finished_bodies(&mapped).collect();
-            let expected = if moved { vec![] } else { vec![body.as_str()] };
-            assert_eq!(finished, expected, "moved {moved}");
-        }
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        assert!(later_changes(&base, &[body.as_str()], &ctx).is_empty());
+        let mapped = map(&base, &definition, &mut ctx)?;
+        assert_eq!(mapped["type"], "import");
+        // Only an Import of the finished body names it as one.
+        let finished: Vec<&str> = finished_bodies(&mapped).collect();
+        assert!(finished.is_empty() || finished == [body.as_str()]);
+        Ok(!finished.is_empty())
+    }
+
+    #[test]
+    fn a_silent_move_between_two_states_keeps_the_base_body_where_it_was() {
+        assert_eq!(base_before_a_silent_move(true, false), Ok(false));
+        assert_eq!(base_before_a_silent_move(false, false), Ok(true));
+    }
+
+    /// The inferred state proves no shape, but the finished body is not the one it shows.
+    #[test]
+    fn a_base_body_an_inferred_state_shows_elsewhere_is_refused() {
+        let why = base_before_a_silent_move(true, true).unwrap_err();
+        assert!(why.contains("moved faces of its bodies"), "{why}");
+        // Where it shows the body in the same place, nothing speaks against the finished one.
+        assert_eq!(base_before_a_silent_move(false, true), Ok(true));
     }
 
     #[test]

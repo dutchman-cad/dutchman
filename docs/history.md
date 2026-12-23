@@ -74,7 +74,8 @@ A Fusion Base Feature holding several bodies becomes one Import at its timeline
 position, and later features can select each body. A body comes from the nearest stored
 state that shows it as the Base Feature left it. One without such a state is imported as
 the design ends, in a second Import when others have one, unless a later feature changes
-it in a way that would apply twice. Conflicting topology ids, a stored body that would import
+it in a way that would apply twice, or a stored state that is too uncertain to import shows
+its faces elsewhere. Conflicting topology ids, a stored body that would import
 open or without some faces, and stored bodies without one imported shape each are refused
 by name. Only a body that an earlier step made, and that the Base Feature leaves as it was,
 is left out, with a note.
