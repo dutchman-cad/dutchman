@@ -580,7 +580,7 @@ pub(crate) fn onshape_structure(
     ctx: &DecodeContext<'_>,
     bytes: &[u8],
     report: &mut Report,
-) -> Result<cadmpeg_ir::CadIr, Error> {
+) -> Result<(cadmpeg_ir::CadIr, Vec<crate::assembly::RecordedJoint>), Error> {
     let catalog = InputCatalog::with_builtins();
     let forced = forced_input("onshape").map_err(|error| Error::Decode(error.to_string()))?;
     let root = View::over_retained(bytes);
@@ -607,7 +607,14 @@ pub(crate) fn onshape_structure(
         let code = note.code.to_string();
         code.starts_with("onshape/assembly.") || code.starts_with("onshape/external.")
     }));
-    Ok(ir)
+    // The mates cadmpeg makes no feature of are only in its notes.
+    let unmapped = crate::onshape::assembly::mates::handover::unmapped(
+        decoded_report
+            .losses
+            .iter()
+            .map(|note| (note.code.to_string(), note.message.as_str())),
+    );
+    Ok((ir, unmapped))
 }
 
 /// Whether `format` is one of the Solid Edge document kinds read through cadmpeg.

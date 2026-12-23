@@ -21,6 +21,8 @@ use serde_json::Value;
 use crate::assembly::{as_built, Joint, JointNote, Motion, FACING};
 use crate::placement::{compose, inverse, Placement3x4, IDENTITY};
 
+pub(crate) mod handover;
+
 /// How far outside its limits a saved position may lie by rounding: the solver's own noise.
 const ANGLE_SLACK: f64 = 1e-6;
 const LENGTH_SLACK: f64 = 1e-3;

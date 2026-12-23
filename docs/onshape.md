@@ -71,6 +71,9 @@ subassemblies that the root assembly fixes are held to the design. A part that i
 subassembly is not, because the subassembly may move; the report counts those, and any fixed
 instance that was left out of the assembly.
 
+`dutchman module export` hands mates over to a module with stricter rules for limits and offsets;
+see [Onshape mates](module-assembly.md#onshape-mates).
+
 ### Local bundle contents
 
 Dutchman reads a local `.onshape-bundle` containing a root Part Studio at one pinned
