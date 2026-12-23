@@ -20087,7 +20087,9 @@ fn a_distance_offset_of_minus_three_below_a_face_at_twenty_ends_at_seventeen() {
     let termination = &mut step["extent"]["side"]["termination"];
     termination["offset_kind"] = json!("distance");
     termination["offset"] = json!(-3.0);
-    let (document, report) = convert(&cube_model(&wire), &trim_extent_writer());
+    let writer =
+        trim_extent_writer().target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
+    let (document, report) = convert(&cube_model(&wire), &writer);
     let row = document["features"]
         .as_array()
         .unwrap()
