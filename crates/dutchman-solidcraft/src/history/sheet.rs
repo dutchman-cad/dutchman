@@ -3656,7 +3656,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn a_contour_flange_about_its_profile_needs_a_measured_solidcraft() {
         let both = json!({"side": "centered", "extent": {"kind": "symmetric",
             "side": {"termination": {"kind": "blind", "length": 10.0}}}});
@@ -3810,6 +3809,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn contour_flanges_of_one_bend_share_a_rule() {
         let model = json!({});
         let mut ctx = Context::new(&model);
