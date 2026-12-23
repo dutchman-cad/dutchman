@@ -29,7 +29,8 @@
 //! A datum feature (a plane, an axis or a point) is projected from what the design resolved, so
 //! the mapper reads its placement and a later feature can use it. A dimension bound to a
 //! parameter is projected as the value the design resolved the parameter to, and the row names
-//! the parameter in source property `bound_parameter`; a parameter with no resolved value
+//! the parameter in source property `bound_parameter`, and in `evaluated_parameter` when the
+//! value was worked out from its expression; a parameter with no resolved value
 //! declines the feature, naming the parameter.
 
 mod body;
@@ -313,6 +314,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     if ir.design.features.is_empty() {
         return None;
     }
+    let design = parameters::evaluated(ir, design);
+    let design = design.as_ref();
     let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -955,6 +958,7 @@ impl Plan {
                     rolled_back,
                     native_ref: None,
                     bound: Vec::new(),
+                    evaluated: Vec::new(),
                     owner: self.owners.get(id).cloned().flatten(),
                 },
                 built,
@@ -975,6 +979,7 @@ impl Plan {
             rolled_back,
             native_ref: text(feature, "native_ref").map(str::to_owned),
             bound: Vec::new(),
+            evaluated: Vec::new(),
             owner: self.owners.get(id).cloned().flatten(),
         };
         // Assembly features do not change the part's body state. Their outcomes come
@@ -1139,8 +1144,10 @@ impl Plan {
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let bound = binder.take();
+        let evaluated = binder.take_evaluated();
         if built.is_ok() {
             header.bound = bound;
+            header.evaluated = evaluated;
             for option in ignored {
                 report.push_coded(
                     Severity::Info,
@@ -1369,6 +1376,8 @@ struct Header {
     native_ref: Option<String>,
     /// The names of the parameters the feature's dimensions are bound to.
     bound: Vec<String>,
+    /// The bound parameters whose value was worked out and not stored by the source.
+    evaluated: Vec<String>,
     /// The product definition that owns the feature.
     owner: Option<String>,
 }
@@ -1385,6 +1394,12 @@ impl Rows {
         }
         if !header.bound.is_empty() {
             properties.insert("bound_parameter".to_owned(), json!(header.bound.join(", ")));
+        }
+        if !header.evaluated.is_empty() {
+            properties.insert(
+                "evaluated_parameter".to_owned(),
+                json!(header.evaluated.join(", ")),
+            );
         }
         let mut row = json!({
             "id": header.id,

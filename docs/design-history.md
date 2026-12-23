@@ -42,7 +42,21 @@ require all remaining document fields to agree.
 Parameter-binding regressions build typed design parameters with resolved quantity
 caches and explicit expression-reference tokens. They check the consumer's projected
 extent, parameter ownership, retained expression and dependency identities, and
-`bound_parameter` source property. Source expression evaluation belongs to cadmpeg.
+`bound_parameter` source property.
+
+A parameter whose neutral expression is stated without a value gets its value from cadmpeg's
+evaluator, unless a configuration overrides a parameter or the expression has a cycle, a
+missing reference, or units that do not fit. Onshape stores a zero beside every expression; that
+zero is not read as a value. The dimension must have the unit its field takes: a length, an angle,
+or a plain number for a count. It is written as its number, not linked to the source parameter,
+and the feature's `source_properties.evaluated_parameter` names the parameters it came from.
+
+A revolve that runs through all from the profile plane is a full turn. From any other start, or as
+one side of a two-sided revolve, through all is not supported yet.
+
+An Onshape assigned variable is a parameter, not a shape, so its row in the tree builds nothing and
+the features after it stay in the history. If its value cannot be worked out, or it sets more than
+one parameter, the history says so at that row.
 
 Onshape regression bundles distinguish final geometry exports from historical
 body-detail snapshots. A snapshot used as a feature-input witness does not replace
@@ -251,10 +265,19 @@ ids belong to that final body, so a fillet or chamfer finds each edge on the bod
 rebuilds just before the blend, by the line or circle the pick's witness states. Exactly one
 rebuilt edge must lie on it, and a stated producing feature must be written earlier in the
 history. Otherwise the blend is refused with the reason: no rebuilt edge or more than one lies on
-the carrier, or the carrier is another kind of curve. A pick with no witness carrier, and a design
-scope that has evaluations but none holding the pick, still report that the historical input
-topology is missing. Curvature-continuous fillets, distance-and-angle chamfers, and unequal
-chamfers are not supported with these picks yet.
+the carrier, or the carrier is another kind of curve. A straight edge stated only by its two ends
+and a point between them is found by the line through them, and the rebuilt edge's midpoint must
+lie between those ends. An explicit list of edges with tangent propagation off is read the same
+way as a plain list. A pick with no witness carrier, and a design scope that has evaluations but
+none holding the pick, still report that the historical input topology is missing.
+
+A 45-degree chamfer on these picks needs its two faces to meet square on the rebuilt body. An
+unequal chamfer needs straight edges with stated ends, and the source's final body must show which
+face takes which distance. Curvature-continuous fillets are not supported with these picks yet.
+
+A chamfer measured by face offsets has the same distances along its faces only where the faces
+meet square. That is proven on the rebuilt body before the chamfer is written; otherwise the
+original shape is kept with the reason. Chamfers measured any other way are not supported yet.
 
 ## Imported solids
 

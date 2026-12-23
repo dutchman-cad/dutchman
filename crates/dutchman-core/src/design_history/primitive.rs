@@ -48,6 +48,11 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
             .ok_or_else(|| format!("its {key} is malformed"))
             .and_then(|v| binder.number(v))
     };
+    let angle = |key| {
+        body.get(key)
+            .ok_or_else(|| format!("its {key} is malformed"))
+            .and_then(|v| binder.angle(v))
+    };
     let radial = |v: &Value| -> Result<f64, String> {
         let n = binder.number(payload(v))?;
         match kind(v) {
@@ -86,7 +91,7 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
         }
         "cylinder" | "cone" => {
             let mut solid =
-                json!({"kind":label,"height":number("height")?,"angle":number("angle")?});
+                json!({"kind":label,"height":number("height")?,"angle":angle("angle")?});
             if let Some(fields) = solid.as_object_mut() {
                 if label == "cylinder" {
                     fields.insert(

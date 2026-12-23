@@ -136,7 +136,7 @@ pub(super) fn project(
             if kind(angle) != Some("one") {
                 return Err("a two-sided or symmetric draft is not supported yet".into());
             }
-            let angle = binder.number(payload(angle))?;
+            let angle = binder.angle(payload(angle))?;
             let neutral = op.get("neutral").ok_or("its neutral plane is not given")?;
             let inputs = neutral
                 .get("inputs")

@@ -1,10 +1,16 @@
 //! Complete reads of a scope's design parameters, spreadsheet cells included, and the binding of
 //! a dimension to a parameter's resolved value for the projection ([`Binder`]).
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::dimension::RefTarget;
+use cadmpeg_ir::design::edit::{cache_value, evaluate, kind_value};
+use cadmpeg_ir::design::expr::{Expression, Neutral};
+use cadmpeg_ir::design::parameter::{DesignParameter, ParameterDefinition, ParameterValue};
 use cadmpeg_ir::design::units::{Quantity, Unit, ValueKind};
+use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use crate::contents::{ParameterAmount, ParameterEntry};
@@ -14,6 +20,8 @@ use super::json::{kind, payload, text};
 
 const MAX_RECORDS: usize = 100_000;
 const MAX_TEXT: usize = 65_536;
+/// Marks a parameter row whose value [`evaluated`] worked out and the source does not store.
+const EVALUATED: &str = "dutchman:evaluated";
 
 /// Identity stays separate from display names: two owners may both have `width`.
 #[derive(Debug, PartialEq)]
@@ -298,12 +306,13 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
 }
 
 /// The value a parameter states. Onshape stores `0.0` beside an expression as a placeholder,
-/// whatever the expression evaluates to.
+/// whatever the expression evaluates to. A zero that [`evaluated`] worked out is a value.
 pub(super) fn stated_value(row: &Value) -> Option<&Value> {
     row.get("value").filter(|value| {
-        !(text(row, "id").is_some_and(|id| id.starts_with("onshape:"))
-            && row.get("definition").and_then(kind) == Some("expression")
-            && payload(value).as_f64() == Some(0.0))
+        row.get(EVALUATED).is_some()
+            || !(text(row, "id").is_some_and(|id| id.starts_with("onshape:"))
+                && row.get("definition").and_then(kind) == Some("expression")
+                && payload(value).as_f64() == Some(0.0))
     })
 }
 
@@ -626,20 +635,22 @@ pub(super) struct Bound {
     pub name: String,
     /// The resolved value in design units (millimeters, radians), negated for a negated binding.
     pub value: f64,
+    /// The kind of a value worked out from the expression; `None` for one the source stores.
+    pub evaluated: Option<ValueKind>,
 }
 
 /// The id without its member-document qualifier: `f3d:<document>@model:parameter#1` and
 /// `f3d:model:parameter#1` name the same parameter of a document read on its own and read as
 /// a member of an assembly.
-pub(super) fn unqualified(id: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn unqualified(id: &str) -> Cow<'_, str> {
     match id.split_once(':') {
         Some((codec, rest)) => match rest.split_once('@') {
             Some((member, local)) if !member.contains(':') => {
-                std::borrow::Cow::Owned(format!("{codec}:{local}"))
+                Cow::Owned(format!("{codec}:{local}"))
             }
-            _ => std::borrow::Cow::Borrowed(id),
+            _ => Cow::Borrowed(id),
         },
-        None => std::borrow::Cow::Borrowed(id),
+        None => Cow::Borrowed(id),
     }
 }
 
@@ -663,6 +674,99 @@ fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
         None => Ok(row),
         Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
     }
+}
+
+/// Whether the source stores a value for the parameter, by the rule of [`stated_value`].
+fn stores_value(row: &DesignParameter) -> bool {
+    let zero = match &row.value {
+        None => return false,
+        Some(ParameterValue::Number(value)) => value.get() == 0.0,
+        Some(ParameterValue::Integer(value)) => *value == 0,
+        Some(_) => false,
+    };
+    !(zero
+        && row.id.as_str().starts_with("onshape:")
+        && matches!(row.definition, ParameterDefinition::Expression(_)))
+}
+
+/// The design with a value for each parameter that states a neutral expression and no value.
+/// A source can keep only the expression, and a decoder never computes the value it leaves out.
+/// An expression that reads an unresolved parameter, a measure without a value, or an
+/// occurrence path stays without one. So does every expression when a configuration overrides a
+/// parameter, because the value then depends on which configuration is active.
+pub(super) fn evaluated<'a>(ir: &CadIr, design: &'a Value) -> Cow<'a, Value> {
+    // The longest chain of parameters that each read the next.
+    const MAX_CHAIN: usize = 64;
+    if ir
+        .design
+        .configurations
+        .iter()
+        .any(|configuration| !configuration.overrides.parameters.is_empty())
+    {
+        return Cow::Borrowed(design);
+    }
+    let mut known = BTreeMap::new();
+    let mut open = Vec::new();
+    for row in &ir.design.parameters {
+        let Some(kind) = &row.kind else { continue };
+        if stores_value(row) {
+            if let Some(value) = row
+                .value
+                .as_ref()
+                .and_then(|value| cache_value(kind, value))
+            {
+                known.insert(&row.id, value);
+            }
+        } else if let ParameterDefinition::Expression(Expression::Neutral(Neutral(tree))) =
+            &row.definition
+        {
+            open.push((&row.id, kind, tree));
+        }
+    }
+    let mut found = BTreeMap::new();
+    for _ in 0..MAX_CHAIN {
+        let before = open.len();
+        open.retain(|(id, kind, tree)| {
+            let value = evaluate(tree, &mut |reference| match &reference.target {
+                RefTarget::Parameter(id) if reference.through.is_none() => known.get(id).cloned(),
+                _ => None,
+            });
+            let Some(value) = value.ok().and_then(|value| kind_value(kind, value).ok()) else {
+                return true;
+            };
+            let (Some(typed), Ok(wire)) = (cache_value(kind, &value), serde_json::to_value(&value))
+            else {
+                return true;
+            };
+            known.insert(*id, typed);
+            found.insert(id.as_str(), wire);
+            false
+        });
+        if open.is_empty() || open.len() == before {
+            break;
+        }
+    }
+    if found.is_empty() {
+        return Cow::Borrowed(design);
+    }
+    let mut design = design.clone();
+    for row in design
+        .get_mut("parameters")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        let value = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| found.get(id));
+        if let Some(value) = value.cloned() {
+            row.insert("value".to_owned(), value);
+            row.insert(EVALUATED.to_owned(), Value::Bool(true));
+        }
+    }
+    Cow::Owned(design)
 }
 
 /// The parameter a dimension binds, by identity, with the value the design resolved it to.
@@ -697,6 +801,9 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     Ok(Some(Bound {
         name: name.to_owned(),
         value: if negated { -value } else { value },
+        evaluated: row
+            .get(EVALUATED)
+            .and_then(|_| serde_json::from_value(row.get("kind")?.clone()).ok()),
     }))
 }
 
@@ -705,6 +812,7 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
 pub(super) struct Binder<'a> {
     design: &'a Value,
     used: RefCell<BTreeSet<String>>,
+    evaluated: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Binder<'a> {
@@ -712,21 +820,66 @@ impl<'a> Binder<'a> {
         Self {
             design,
             used: RefCell::new(BTreeSet::new()),
+            evaluated: RefCell::new(BTreeSet::new()),
         }
     }
 
     /// The number of a dimension: its literal, or the resolved value of the parameter it binds.
+    /// A value worked out from an expression must be a length; an angle uses [`Self::angle`]
+    /// and a number of instances uses [`Self::count`].
     pub(super) fn number(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(
+            dimension,
+            &[ValueKind::Quantity(Quantity::LENGTH)],
+            "a length",
+        )
+    }
+
+    /// [`Self::number`] for a field that takes an angle.
+    pub(super) fn angle(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(
+            dimension,
+            &[ValueKind::Quantity(Quantity::ANGLE)],
+            "an angle",
+        )
+    }
+
+    /// [`Self::number`] for a field that takes a plain number of instances.
+    pub(super) fn count(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(
+            dimension,
+            &[ValueKind::Integer, ValueKind::Quantity(Quantity::REAL)],
+            "a plain number",
+        )
+    }
+
+    fn read(&self, dimension: &Value, needed: &[ValueKind], what: &str) -> Result<f64, String> {
         if self.design.is_null() {
             return super::json::number(dimension);
         }
         match bound(self.design, dimension)? {
             None => super::json::number(dimension),
             Some(found) => {
+                if let Some(kind) = &found.evaluated {
+                    if !needed.contains(kind) {
+                        return Err(format!(
+                            "the expression of the parameter {} does not give {what}",
+                            found.name
+                        ));
+                    }
+                    self.evaluated.borrow_mut().insert(found.name.clone());
+                }
                 self.used.borrow_mut().insert(found.name);
                 Ok(found.value)
             }
         }
+    }
+
+    /// The names of the bound parameters whose value was worked out since the last call.
+    pub(super) fn take_evaluated(&self) -> Vec<String> {
+        std::mem::take(&mut *self.evaluated.borrow_mut())
+            .into_iter()
+            .collect()
     }
 
     /// The names of the parameters bound since the last call, in name order.

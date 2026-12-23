@@ -642,7 +642,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         );
     }
     if let Some(angle) = data.get("angle") {
-        row.insert("angle".into(), json!(binder.number(angle)?));
+        row.insert("angle".into(), json!(binder.angle(angle)?));
     }
     if let Some(width) = data.get("width") {
         if kind(width) != Some("full") {

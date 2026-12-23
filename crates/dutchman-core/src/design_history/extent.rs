@@ -26,8 +26,8 @@ fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
 }
 
 /// How much a symmetric amount spans in all, from what the source says it measures.
-fn total(span: &Value, binder: &Binder<'_>) -> Result<f64, String> {
-    let amount = binder.number(span.get("amount").ok_or("the span has no amount")?)?;
+fn total(span: &Value, read: impl Fn(&Value) -> Result<f64, String>) -> Result<f64, String> {
+    let amount = read(span.get("amount").ok_or("the span has no amount")?)?;
     if amount <= 0.0 {
         return Err("a symmetric amount is not positive".to_owned());
     }
@@ -51,7 +51,7 @@ fn through_all() -> Value {
 pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool), String> {
     if kind(span) == Some("symmetric") {
         return Ok((
-            json!({"kind": "symmetric", "side": blind(total(span, binder)?)}),
+            json!({"kind": "symmetric", "side": blind(total(span, |value| binder.number(value))?)}),
             false,
         ));
     }
@@ -432,7 +432,8 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
         }
     };
     if kind(span) == Some("symmetric") {
-        return Ok(json!({"kind": "symmetric", "termination": angle(total(span, binder)?)?}));
+        let turn = total(span, |value| binder.angle(value))?;
+        return Ok(json!({"kind": "symmetric", "termination": angle(turn)?}));
     }
     if kind(span) != Some("between") {
         return Err("its span is malformed".to_owned());
@@ -441,7 +442,7 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
         match kind(limit) {
             Some("amount") => {
                 let value = payload(limit);
-                let amount = binder.number(value)?;
+                let amount = binder.angle(value)?;
                 if amount < 0.0 && kind(value) != Some("literal") {
                     return Err("a parameter-bound negative revolve angle is not supported yet; kept the final geometry".to_owned());
                 }
@@ -477,6 +478,13 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
     };
     let start = span.get("start").ok_or("the span has no start")?;
     let stop = span.get("end").ok_or("the span has no end")?;
+    // CADIR states a full turn as through all from the profile plane.
+    if matches!(
+        (kind(start), kind(stop)),
+        (Some("at_origin"), Some("through_all")) | (Some("through_all"), Some("at_origin"))
+    ) {
+        return Ok(json!({"kind":"one_sided","termination":angle(std::f64::consts::TAU)?}));
+    }
     if kind(start) == Some("at_origin") {
         Ok(json!({"kind":"one_sided","termination":termination(stop)?}))
     } else {
@@ -540,21 +548,23 @@ mod tests {
         ] {
             let span = json!({"kind":"symmetric","measure":measure,
                               "amount":{"kind":"literal","value":amount}});
-            assert_eq!(total(&span, &binder).unwrap(), 8.0);
+            assert_eq!(total(&span, |value| binder.number(value)).unwrap(), 8.0);
             for value in [0.0, -1.0] {
                 let mut bad = span.clone();
                 bad["amount"]["value"] = json!(value);
-                assert!(total(&bad, &binder).is_err());
+                assert!(total(&bad, |value| binder.number(value)).is_err());
             }
         }
         for measure in [Value::Null, json!("unknown")] {
             let span = json!({"kind":"symmetric","measure":measure,
                               "amount":{"kind":"literal","value":8.0}});
-            assert!(total(&span, &binder).is_err());
+            assert!(total(&span, |value| binder.number(value)).is_err());
         }
         let span = json!({"kind":"symmetric","measure":"half",
                           "amount":{"kind":"literal","value":f64::MAX}});
-        assert!(total(&span, &binder).unwrap_err().contains("too large"));
+        assert!(total(&span, |value| binder.number(value))
+            .unwrap_err()
+            .contains("too large"));
     }
 
     #[test]
@@ -690,6 +700,30 @@ mod constructed_limit_tests {
 #[cfg(test)]
 mod revolve_limit_tests {
     use super::*;
+
+    /// Without the full-turn rule the extent stays `through_all`, which the writer refuses.
+    #[test]
+    fn through_all_from_the_profile_plane_is_a_full_turn() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let origin = json!({"kind":"at_origin"});
+        let all = json!({"kind":"through_all"});
+        for (start, end) in [(&origin, &all), (&all, &origin)] {
+            let extent =
+                revolve(&json!({"kind":"between","start":start,"end":end}), &binder).unwrap();
+            assert_eq!(extent["kind"], "one_sided");
+            assert_eq!(extent["termination"]["kind"], "angle");
+            let turn = extent["termination"]["angle"].as_f64().unwrap();
+            assert!((turn - std::f64::consts::TAU).abs() < 1e-12);
+        }
+        let partial = json!({"kind":"between","start":all,
+            "end":{"kind":"amount","value":{"kind":"literal","value":1.0}}});
+        assert_eq!(
+            revolve(&partial, &binder).unwrap()["second"]["kind"],
+            "through_all"
+        );
+    }
+
     #[test]
     fn refusal_limits_keep_their_kind_on_either_end() {
         let design = json!({});
@@ -697,7 +731,6 @@ mod revolve_limit_tests {
         for (limit, expected) in [
             (json!({"kind":"unread"}), "unresolved"),
             (json!({"kind":"native","value":"to_vertex"}), "to_vertex"),
-            (json!({"kind":"through_all"}), "through_all"),
             (
                 json!({"kind":"to_geometry","value":{"target":{},"offset":{"kind":"translated","value":{"kind":"literal","value":2.0}}}}),
                 "to_face",

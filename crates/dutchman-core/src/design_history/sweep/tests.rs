@@ -250,3 +250,24 @@ fn explicit_sweep_targets_keep_source_order() {
         {"kind":"face","value":"synthetic:design:face#0"}]);
     assert!(targets(&selection).is_err());
 }
+
+#[test]
+fn the_source_identities_of_sweep_picks_are_no_option() {
+    let list = json!({"kind":"list","value":[
+        {"kind":"text","value":{"kind":"literal","value":"synthetic"}}]});
+    for key in [
+        "onshape:dependency_feature_ids",
+        "onshape:dependency_operation_ids",
+    ] {
+        let mut operation = json!({"native_options":{},"source_settings":{}});
+        operation["source_settings"][key] = list.clone();
+        native_options(&operation).unwrap();
+
+        let mut operation = json!({"native_options":{},"source_settings":{}});
+        operation["native_options"][key] = list.clone();
+        assert!(native_options(&operation).is_err(), "{key}");
+    }
+    let mut operation = json!({"native_options":{},"source_settings":{}});
+    operation["source_settings"]["onshape:synthetic"] = list;
+    assert!(native_options(&operation).is_err());
+}

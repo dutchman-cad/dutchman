@@ -2992,7 +2992,9 @@ same parameter binding projection as extrusion and revolution dimensions, for ev
 input format. A binding uses the parameter's resolved IR value (including a negated
 binding) and retains its source name in the projected row's existing
 `source_properties.bound_parameter` property. An expression without a resolved value
-is refused with the parameter's name; Dutchman does not evaluate it or guess a value.
+is worked out by cadmpeg's evaluator when it is stated as a neutral expression, and the row's
+`source_properties.evaluated_parameter` names the parameters used that way (joined with `, `).
+An expression that cannot be worked out is refused with the parameter's name.
 A binding finds its parameter in whichever design scope states it (the root or a component),
 by its id, or by the id without a member-document qualifier (`f3d:<document>@model:...` and
 `f3d:model:...`) when exactly one parameter matches. The SolidCraft history writer reads the
@@ -3045,8 +3047,10 @@ implicit input topology. The implicit input uses the nearest preceding evaluated
 boundary in global design timeline order, across streams and scopes.
 
 Where a design scope stores no evaluation, a blend's `edges` may be `kind: "carrier_edge"`:
-`value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates) and,
-where the source names it, the producing `feature`.
+`value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates),
+the two `ends` of a straight edge stated by its end points, and, where the source names it, the
+producing `feature`. A chamfer group's `spec` states `measure: "offset_faces"` when its distances
+are face offsets instead of distances along the faces.
 
 Neutral design validation emits `history/validation-issue` informational losses
 before attempting feature-local recovery. Their `message` is a JSON object with

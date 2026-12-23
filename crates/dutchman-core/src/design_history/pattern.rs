@@ -406,20 +406,31 @@ fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
     }
     let spacing = run.get("spacing").ok_or("its run states no spacing")?;
     let body = payload(spacing);
+    // The steps of a circular run are angles.
+    let read = |value: &Value| {
+        if what == "angular" {
+            binder.angle(value)
+        } else {
+            binder.number(value)
+        }
+    };
     let number = |key: &str, what: &str| -> Result<f64, String> {
-        binder.number(
+        read(
             body.get(key)
                 .ok_or_else(|| format!("its {what} is not stated"))?,
         )
     };
+    let instances = || -> Result<u64, String> {
+        count(binder.count(body.get("count").ok_or("its count is not stated")?)?)
+    };
     let placed = match kind(spacing) {
         Some("pitch") => Placed::Regular {
-            count: count(number("count", "count")?)?,
+            count: instances()?,
             spacing: number("pitch", "spacing")?,
             symmetric,
         },
         Some("span") => {
-            let total = count(number("count", "count")?)?;
+            let total = instances()?;
             if total < 2 {
                 return Err("a run of one instance has no span to divide".to_owned());
             }
@@ -442,7 +453,7 @@ fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
                 symmetric,
             }
         }
-        Some("fit") => Placed::Fit(count(number("count", "count")?)?),
+        Some("fit") => Placed::Fit(instances()?),
         Some("up_to") => {
             return Err("a run filled up to a reference is not projected yet".to_owned())
         }
@@ -453,7 +464,7 @@ fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
                 if gap.is_null() {
                     return Err("one of its neighbor spacings is not stated".to_owned());
                 }
-                at += binder.number(gap)?;
+                at += read(gap)?;
                 offsets.push(at);
             }
             if offsets.len() as u64 > MAX_INSTANCES {

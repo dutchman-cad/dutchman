@@ -215,6 +215,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 named_edges: Vec::new(),
                 carriers: Vec::new(),
                 angle_chamfer: false,
+                offset_faces: false,
                 curvature: false,
                 square_faces: false,
                 unequal: None,

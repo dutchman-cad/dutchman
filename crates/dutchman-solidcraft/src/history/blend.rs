@@ -96,7 +96,10 @@ const SIDES: &str = "the two faces of its input edge cannot be told apart on Sol
 const RING_SIDES: &str = "the faces of its circular input edge are not proven to be a plane square to its axis and a coaxial cylinder on SolidCraft's replay before it, so where the chamfer runs cannot be proven yet";
 const SQUARE: &str =
     "distance-and-angle chamfers on non-perpendicular input faces are not supported yet";
-const BESIDE_CURVE: &str = "45-degree distance-and-angle chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
+const OFFSET_SQUARE: &str = "chamfers measured by face offsets on non-perpendicular input faces are not supported yet: SolidCraft measures along the faces, which gives another size there";
+const WITNESS_TREATMENT: &str =
+    "witness-carrier edge picks for this blend treatment are not supported yet";
+const BESIDE_CURVE: &str = "straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
 const UNSHOWN: &str = "the source's final body has no chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
@@ -135,8 +138,11 @@ pub(crate) struct Pending {
     pub(super) named_edges: Vec<NamedEdge>,
     /// Edges known only by the carrier the source's witness states.
     pub(super) carriers: Vec<Carrier>,
-    /// A 45-degree chamfer, written as an equal-distance one.
+    /// A chamfer written as an equal-distance one, which it is only where the faces of its
+    /// edges meet square: a 45-degree chamfer, or one measured by face offsets.
     pub(super) angle_chamfer: bool,
+    /// Its distances offset the faces and do not run along them. Only words the refusal.
+    pub(super) offset_faces: bool,
     pub(super) curvature: bool,
     /// Its edges may be proven square from SolidCraft's replayed faces
     /// ([`crate::VersionGate::SquareFaceChamfer`]), with every edge its tangent chain carries
@@ -178,6 +184,11 @@ impl Pending {
                 && self.edges.iter().any(|input| !input.straight))
             || ((self.angle_chamfer || self.unequal.is_some())
                 && self.edges.iter().any(|input| input.circle.is_some()))
+            || (self.angle_chamfer
+                && self
+                    .carriers
+                    .iter()
+                    .any(|carrier| matches!(carrier, Carrier::Circle(_))))
     }
 
     /// Whether SolidCraft's faces may prove it where its edges alone cannot: a 45-degree chamfer
@@ -186,6 +197,29 @@ impl Pending {
     /// so a chamfer its edges prove keeps its history ([`super::replay_for`]).
     pub(super) fn may_use_faces(&self) -> bool {
         self.angle_chamfer && self.square_faces
+    }
+
+    /// Why a chamfer whose edges are not proven square is refused.
+    fn not_square(&self) -> String {
+        if self.offset_faces {
+            OFFSET_SQUARE.to_owned()
+        } else {
+            SQUARE.to_owned()
+        }
+    }
+
+    /// Why such a chamfer needs a newer SolidCraft than the target on `edges`.
+    fn needs_square_faces(&self, edges: &str) -> String {
+        format!("{} on {edges}", square_chamfers(self.offset_faces))
+    }
+}
+
+/// What the report calls a chamfer that needs square faces.
+fn square_chamfers(offset_faces: bool) -> &'static str {
+    if offset_faces {
+        "chamfers measured by face offsets"
+    } else {
+        "45-degree distance-and-angle chamfers"
     }
 }
 
@@ -467,9 +501,10 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
             Some("constant") => &["kind", "radius"],
             Some("chordal") => &["kind", "chord_length"],
             Some("asymmetric") => &["kind", "offset_one", "offset_two"],
-            Some("distance") => &["kind", "distance"],
-            Some("two_distances") => &["kind", "first", "second"],
-            Some("distance_angle") => &["kind", "distance", "angle"],
+            // How a chamfer is measured is read, or refused by name, in `group`.
+            Some("distance") => &["kind", "distance", "measure"],
+            Some("two_distances") => &["kind", "first", "second", "measure"],
+            Some("distance_angle") => &["kind", "distance", "angle", "measure"],
             // Other laws are refused by name where they are read.
             _ => continue,
         };
@@ -927,8 +962,20 @@ fn group(
         out.insert("tangent_chain".to_owned(), json!(false));
     }
     let selection = group.get("edges").ok_or("its input edges are not given")?;
+    let offset_faces = match group.pointer("/spec/measure") {
+        None | Some(Value::Null) => false,
+        Some(measure) if measure.as_str() == Some("offset_faces") => true,
+        Some(_) => {
+            return Err(
+                "chamfer measurements other than face offsets are not supported yet".to_owned(),
+            )
+        }
+    };
+    // Offsetting two faces by one distance leaves that distance along them only where they meet
+    // square. Unequal setbacks are proven against the source's final body instead.
     let angle_chamfer = setbacks.is_none()
-        && group.pointer("/spec/kind").and_then(Value::as_str) == Some("distance_angle");
+        && (offset_faces
+            || group.pointer("/spec/kind").and_then(Value::as_str) == Some("distance_angle"));
     let named_edges = if selection.get("kind").and_then(Value::as_str) == Some("faces_edge") {
         if curvature || angle_chamfer || setbacks.is_some() {
             return Err(
@@ -941,17 +988,20 @@ fn group(
         Vec::new()
     };
     let carriers = if selection.get("kind").and_then(Value::as_str) == Some("carrier_edge") {
-        if curvature || angle_chamfer || setbacks.is_some() {
-            return Err(
-                "witness-carrier edge picks for this blend treatment are not supported yet"
-                    .to_owned(),
-            );
+        if curvature || two_offsets {
+            return Err(WITNESS_TREATMENT.to_owned());
         }
-        carrier_edges(selection, ctx)?
+        // Unequal setbacks are proven from the whole edge, so its line alone is not enough.
+        if setbacks.is_some() {
+            Vec::new()
+        } else {
+            carrier_edges(selection, ctx)?
+        }
     } else {
         Vec::new()
     };
     let (inputs, points) = match selection.get("kind").and_then(Value::as_str) {
+        Some("carrier_edge") if setbacks.is_some() => witness_edges(selection, ctx)?,
         Some("faces_edge" | "carrier_edge") => (Vec::new(), Vec::new()),
         Some("historical") => historical(feature, selection, ctx).map_err(|why| if two_offsets { format!("{}: {why}", order::UNRESOLVED) } else { why })?,
         Some("generated") => generated(selection, ctx)?,
@@ -1002,7 +1052,8 @@ fn group(
             .any(|input| !input.straight && input.circle.is_none())
     {
         return Err(format!(
-            "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target {})",
+            "{} on open circular arcs need SolidCraft 0.46.1 or newer (target {})",
+            square_chamfers(offset_faces),
             ctx.target_version.minor()
         ));
     }
@@ -1053,6 +1104,7 @@ fn group(
         named_edges,
         carriers,
         angle_chamfer,
+        offset_faces,
         curvature,
         square_faces,
         unequal,
@@ -1670,10 +1722,15 @@ fn select_midpoint(
     true
 }
 
-/// The unbounded curve an edge pick's witness states, in model coordinates.
+/// The curve an edge pick's witness states, in model coordinates: a circle, or a line that is
+/// unbounded unless the witness also states the edge's two ends.
 #[derive(Clone, Debug)]
 pub(super) enum Carrier {
-    Line { origin: V3, direction: V3 },
+    Line {
+        origin: V3,
+        direction: V3,
+        ends: Option<Segment>,
+    },
     Circle(CutCircle),
 }
 
@@ -1681,8 +1738,14 @@ impl Carrier {
     /// Whether the whole rebuilt `edge` lies on this carrier.
     fn holds(&self, edge: &ReplayedEdge) -> bool {
         match *self {
-            Self::Line { origin, direction } => {
+            Self::Line {
+                origin,
+                direction,
+                ends,
+            } => {
                 straight(edge)
+                    // Another edge further along the same line is not the picked one.
+                    && ends.is_none_or(|ends| on_segment(edge.mid, ends))
                     && [edge.start, edge.end].into_iter().all(|point| {
                         let along = scale(direction, dot(sub(point, origin), direction));
                         near(point, add(origin, along))
@@ -1726,10 +1789,15 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
             let curve = row.get("curve").ok_or(CARRIER)?;
             let point = |key: &str| v3(curve.get(key)).ok_or(CARRIER);
             match curve.get("kind").and_then(Value::as_str) {
-                Some("line") => Ok(Carrier::Line {
-                    origin: point("origin")?,
-                    direction: unit(point("direction")?).ok_or(CARRIER)?,
-                }),
+                Some("line") => {
+                    let (origin, direction) =
+                        (point("origin")?, unit(point("direction")?).ok_or(CARRIER)?);
+                    Ok(Carrier::Line {
+                        origin,
+                        direction,
+                        ends: witness_ends(row, origin, direction)?,
+                    })
+                }
                 Some("circle") => Ok(Carrier::Circle(CutCircle {
                     centre: point("center")?,
                     axis: unit(point("axis")?).ok_or(CARRIER)?,
@@ -1743,11 +1811,103 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
         .collect()
 }
 
+/// The two ends a straight edge's witness states, if any. They must bound its line.
+fn witness_ends(row: &Value, origin: V3, direction: V3) -> Result<Option<Segment>, String> {
+    const ENDS: &str = "its edge witness ends do not bound its line";
+    let Some(stated) = row.get("ends").filter(|ends| !ends.is_null()) else {
+        return Ok(None);
+    };
+    let Some([start, end]) = stated.as_array().map(Vec::as_slice) else {
+        return Err(ENDS.to_owned());
+    };
+    let ends = (v3(Some(start)).ok_or(ENDS)?, v3(Some(end)).ok_or(ENDS)?);
+    let on_line = |point: V3| {
+        let along = scale(direction, dot(sub(point, origin), direction));
+        near(point, add(origin, along))
+    };
+    if near(ends.0, ends.1) || !on_line(ends.0) || !on_line(ends.1) {
+        return Err(ENDS.to_owned());
+    }
+    Ok(Some(ends))
+}
+
+/// The straight edges of a witness-carrier selection, from the two ends each one states.
+fn witness_edges(selection: &Value, ctx: &Context) -> Result<(Vec<Input>, Vec<V3>), String> {
+    let mut inputs = Vec::new();
+    let mut points = Vec::new();
+    for carrier in carrier_edges(selection, ctx)? {
+        let Carrier::Line {
+            ends: Some(ends), ..
+        } = carrier
+        else {
+            return Err(WITNESS_TREATMENT.to_owned());
+        };
+        let point = scale(add(ends.0, ends.1), 0.5);
+        inputs.push(Input {
+            point,
+            ends,
+            tangent: unit(sub(ends.1, ends.0)).ok_or(WITNESS_TREATMENT)?,
+            length: distance(ends.0, ends.1),
+            straight: true,
+            circle: None,
+        });
+        points.push(point);
+    }
+    Ok((inputs, points))
+}
+
+/// Whether the faces of the rebuilt `edge` found on `carrier` are proven square, for a chamfer
+/// that needs it ([`Pending::angle_chamfer`]).
+fn carrier_square(
+    pending: &Pending,
+    carrier: &Carrier,
+    edge: &ReplayedEdge,
+    edges: &[ReplayedEdge],
+    faces: &[ReplayedFace],
+) -> Result<(), String> {
+    match carrier {
+        Carrier::Line { direction, .. } => {
+            let input = Input {
+                point: edge.mid,
+                ends: (edge.start, edge.end),
+                tangent: *direction,
+                length: edge.length,
+                straight: true,
+                circle: None,
+            };
+            let faces = if pending.square_faces { faces } else { &[] };
+            if square(&input, edge, edges, faces) {
+                Ok(())
+            } else {
+                Err(unsquare(pending, &input, edge, edges))
+            }
+        }
+        Carrier::Circle(circle) => {
+            if !closed(edge) && !pending.square_faces {
+                return Err(pending.needs_square_faces(
+                    "open circular arcs need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable",
+                ));
+            }
+            if circle_sides(*circle, edge.mid, edge, faces).is_some()
+                && (closed(edge) || chain_square(edge, edges, faces))
+            {
+                Ok(())
+            } else {
+                Err(pending.not_square())
+            }
+        }
+    }
+}
+
 /// Each witness carrier must hold exactly one edge of the rebuilt input body.
-fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<Selection>, String> {
+fn prove_carriers(
+    pending: &Pending,
+    bodies: &ReplayedBodies,
+    faces: &[Vec<ReplayedFace>],
+) -> Result<Vec<Selection>, String> {
     let mut chosen = BTreeSet::new();
     let mut selections = Vec::new();
-    for carrier in carriers {
+    for carrier in &pending.carriers {
         let mut on = bodies.iter().enumerate().flat_map(|(b, (body, edges))| {
             edges
                 .iter()
@@ -1763,6 +1923,10 @@ fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<S
         }
         if !chosen.insert((b, e)) {
             return Err("its input edge selection repeats a rebuilt edge".to_owned());
+        }
+        if pending.angle_chamfer {
+            let faces = faces.get(b).map_or(&[][..], Vec::as_slice);
+            carrier_square(pending, carrier, edge, edges, faces)?;
         }
         if !select_midpoint(&mut selections, body, edge, edges) {
             return Err(
@@ -1953,7 +2117,7 @@ pub(crate) fn prove(
         return prove_named(&pending.named_edges, bodies, faces);
     }
     if !pending.carriers.is_empty() {
-        return prove_carriers(&pending.carriers, bodies);
+        return prove_carriers(pending, bodies, faces);
     }
     let mut chosen: Vec<(usize, usize)> = Vec::new();
     let mut picks = Vec::new();
@@ -1994,7 +2158,7 @@ pub(crate) fn prove(
                         return Err(if pending.unequal.is_some() {
                             RING_SIDES.to_owned()
                         } else {
-                            SQUARE.to_owned()
+                            pending.not_square()
                         });
                     }
                 }
@@ -2497,9 +2661,9 @@ fn unsquare(
                 .any(|vertex| near(vertex, other.start) || near(vertex, other.end))
     });
     if input.straight && !pending.square_faces && beside_curve {
-        BESIDE_CURVE.to_owned()
+        pending.needs_square_faces(BESIDE_CURVE)
     } else {
-        SQUARE.to_owned()
+        pending.not_square()
     }
 }
 
@@ -3459,6 +3623,7 @@ mod tests {
             named_edges: Vec::new(),
             carriers: Vec::new(),
             angle_chamfer: false,
+            offset_faces: false,
             curvature: false,
             square_faces: false,
             unequal: None,
@@ -4749,6 +4914,104 @@ mod tests {
         ctx.feature_ids.clear();
         let reason = super::carrier_edges(&produced, &ctx).unwrap_err();
         assert!(reason.contains("not replayed"), "{reason}");
+    }
+
+    fn x_line() -> Value {
+        json!({"kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+            "direction": {"x": 1.0, "y": 0.0, "z": 0.0}})
+    }
+
+    fn witness(curve: Value, ends: Value) -> Value {
+        json!({"kind": "carrier_edge", "value": {"edges": [{"curve": curve, "ends": ends}]}})
+    }
+
+    #[test]
+    fn witness_ends_give_the_whole_straight_edge() {
+        let document = blend_edges();
+        let ctx = Context::testing(&document);
+        let ends = json!([{"x": 10.0, "y": 0.0, "z": 5.0}, {"x": 0.0, "y": 0.0, "z": 5.0}]);
+        let (inputs, points) =
+            super::witness_edges(&witness(x_line(), ends.clone()), &ctx).unwrap();
+        assert_eq!(points, vec![[5.0, 0.0, 5.0]]);
+        assert_eq!(inputs[0].ends, ([10.0, 0.0, 5.0], [0.0, 0.0, 5.0]));
+        assert_eq!(inputs[0].tangent, [-1.0, 0.0, 0.0]);
+        assert_eq!(inputs[0].length, 10.0);
+        assert!(inputs[0].straight && inputs[0].circle.is_none());
+
+        let circle = json!({"kind": "circle", "center": {"x": 0.0, "y": 0.0, "z": 5.0},
+            "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "radius": 2.0});
+        let beside = json!([{"x": 10.0, "y": 1.0, "z": 5.0}, {"x": 0.0, "y": 0.0, "z": 5.0}]);
+        let closed = json!([{"x": 1.0, "y": 0.0, "z": 5.0}, {"x": 1.0, "y": 0.0, "z": 5.0}]);
+        for (curve, ends, reason) in [
+            (x_line(), Value::Null, "this blend treatment"),
+            (circle, ends, "this blend treatment"),
+            (x_line(), beside, "do not bound its line"),
+            (x_line(), closed, "do not bound its line"),
+        ] {
+            let error = super::witness_edges(&witness(curve, ends), &ctx)
+                .err()
+                .unwrap();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_witness_with_ends_passes_over_edges_further_along_its_line() {
+        let document = blend_edges();
+        let ctx = Context::testing(&document);
+        let ends = json!([{"x": 0.0, "y": 0.0, "z": 5.0}, {"x": 4.0, "y": 0.0, "z": 5.0}]);
+        let mut pending = proof(Vec::new());
+        pending.carriers = super::carrier_edges(&witness(x_line(), ends), &ctx).unwrap();
+        let near = line([0.0, 0.0, 5.0], [4.0, 0.0, 5.0]);
+        let far = line([6.0, 0.0, 5.0], [10.0, 0.0, 5.0]);
+        let prove = |edges| super::prove(&pending, &vec![("Body".to_owned(), edges)], &[]);
+        let both = prove(vec![far.clone(), near]).unwrap();
+        assert_eq!(both[0].points, vec![[2.0, 0.0, 5.0]]);
+        assert!(prove(vec![far]).unwrap_err().contains("no rebuilt edge"));
+    }
+
+    /// Offsetting two faces by one distance leaves that distance along them only where they
+    /// meet square. Without this proof the chamfer beside a slanted face gets a wrong size.
+    #[test]
+    fn a_face_offset_chamfer_needs_square_faces() {
+        let document = blend_edges();
+        let map = |spec: Value| {
+            let mut ctx = Context::testing(&document);
+            super::group(
+                &json!({"id": "f"}),
+                "chamfer",
+                &json!({"edges": witness(x_line(), Value::Null), "spec": spec}),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+                false,
+            )
+        };
+        let (mapped, pending) =
+            map(json!({"kind": "distance", "distance": 1.0, "measure": "offset_faces"})).unwrap();
+        assert_eq!(mapped["distance"], "1 mm");
+        // The side faces run down from the edge, straight or leaning by `lean`.
+        let prism = |lean: f64| {
+            vec![(
+                "Prism".to_owned(),
+                vec![
+                    line([0.0, 0.0, 5.0], [10.0, 0.0, 5.0]),
+                    line([0.0, 0.0, 5.0], [0.0, 10.0, 5.0]),
+                    line([10.0, 0.0, 5.0], [10.0, 10.0, 5.0]),
+                    line([0.0, 0.0, 5.0], [0.0, lean, 0.0]),
+                    line([10.0, 0.0, 5.0], [10.0, lean, 0.0]),
+                ],
+            )]
+        };
+        let square = super::prove(&pending, &prism(0.0), &[]).unwrap();
+        assert_eq!(square[0].points, vec![[5.0, 0.0, 5.0]]);
+        let slanted = super::prove(&pending, &prism(3.0), &[]).unwrap_err();
+        assert!(slanted.contains("measured by face offsets"), "{slanted}");
+
+        // A chamfer measured along its faces has no such condition.
+        let (_, along) = map(json!({"kind": "distance", "distance": 1.0})).unwrap();
+        assert!(super::prove(&along, &prism(3.0), &[]).is_ok());
+        let other = map(json!({"kind": "distance", "distance": 1.0, "measure": "synthetic"}));
+        assert!(other.unwrap_err().contains("other than face offsets"));
     }
 
     #[test]

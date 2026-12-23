@@ -642,3 +642,45 @@ fn a_length_without_a_unit_or_a_value_is_marked() {
     assert!(!missing("size / 2", None));
     assert!(!missing("2", Some(50.8)));
 }
+
+#[test]
+fn a_worked_out_zero_is_a_value() {
+    let mut row = json!({"id":"onshape:model:parameter#offset","definition":{"kind":"expression"},
+        "value":{"kind":"number","value":0.0}});
+    assert!(stated_value(&row).is_none());
+    row[EVALUATED] = json!(true);
+    assert!(stated_value(&row).is_some());
+}
+
+#[test]
+fn a_worked_out_value_counts_instances_only_as_a_plain_number() {
+    for (kind, counts) in [
+        (json!({"kind":"integer"}), true),
+        (
+            json!({"kind":"quantity","value":{"length":0,"mass":0,"angle":0,"time":0}}),
+            true,
+        ),
+        (
+            json!({"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}}),
+            false,
+        ),
+    ] {
+        let value = if kind["kind"] == "integer" {
+            json!({"kind":"integer","value":4})
+        } else {
+            json!({"kind":"number","value":4.0})
+        };
+        let mut row = json!({"id":"n","name":"Copies","kind":kind,"value":value,
+            "definition":{"kind":"expression"}});
+        row[EVALUATED] = json!(true);
+        let design = json!({"parameters":[row]});
+        let binder = Binder::new(&design);
+        let count = binder.count(&json!({"kind":"parameter","value":"n"}));
+        if counts {
+            assert_eq!(count.unwrap(), 4.0);
+            assert_eq!(binder.take_evaluated(), ["Copies"]);
+        } else {
+            assert!(count.unwrap_err().contains("does not give a plain number"));
+        }
+    }
+}

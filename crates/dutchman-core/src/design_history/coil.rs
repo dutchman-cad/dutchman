@@ -44,7 +44,7 @@ pub(super) fn project(
     };
     // The start is the frame's x axis, turned about the helix axis by the stated angle.
     let angle = match start.get("angle") {
-        Some(angle) => binder.number(angle)?,
+        Some(angle) => binder.angle(angle)?,
         None => 0.0,
     };
     let across = [
@@ -64,7 +64,8 @@ pub(super) fn project(
         Some("helix") => {
             if let Some(stated) = payload(shape).get("taper") {
                 taper = match kind(stated) {
-                    Some("angle" | "growth") => binder.number(payload(stated))?,
+                    Some("angle") => binder.angle(payload(stated))?,
+                    Some("growth") => binder.number(payload(stated))?,
                     _ => return Err(
                         "a tapered coil is not mapped yet: SolidCraft's coil has no taper option"
                             .into(),

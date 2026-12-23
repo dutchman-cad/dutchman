@@ -219,7 +219,7 @@ pub(super) fn project(
         Drill::None => {}
     }
     if let Some(taper) = bore.get("taper") {
-        row.insert("taper_angle".to_owned(), json!(binder.number(taper)?));
+        row.insert("taper_angle".to_owned(), json!(binder.angle(taper)?));
     }
     Ok((json!({"kind": "hole", "value": row}), dependencies))
 }
@@ -819,7 +819,7 @@ fn drill_point(bottom: Option<&Value>, binder: &Binder<'_>) -> Result<Drill, Str
             let body = payload(bottom);
             let angle = body
                 .get("angle")
-                .map(|angle| binder.number(angle))
+                .map(|angle| binder.angle(angle))
                 .transpose()?;
             let to_tip = match body.get("depth_to").and_then(Value::as_str) {
                 Some("tip") => Some(true),
@@ -849,7 +849,10 @@ fn form(bore: &Value, drill: &Drill, binder: &Binder<'_>) -> Result<Value, Strin
     let body = head.map_or(&Value::Null, payload);
     let cone = |body: &Value, name: &str| -> Result<Value, String> {
         let diameter = dimension(body, "diameter", binder)?;
-        let angle = dimension(body, "angle", binder)?;
+        let angle = body
+            .get("angle")
+            .map(|angle| binder.angle(angle))
+            .transpose()?;
         match (diameter, angle) {
             (Some(diameter), Some(angle)) => {
                 Ok(json!({"kind": name, "diameter": diameter, "angle": angle}))

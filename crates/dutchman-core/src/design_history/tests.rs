@@ -484,6 +484,40 @@ fn revolves_state_a_full_and_a_partial_turn() {
 }
 
 #[test]
+fn each_readers_full_turn_projects_as_the_same_revolve() {
+    let turn = json!({"kind": "amount", "value": lit(json!(std::f64::consts::TAU))});
+    let all = json!({"kind": "through_all"});
+    for (reader, end) in [
+        ("fusion", &turn),
+        ("inventor", &turn),
+        ("onshape", &all),
+        // CADIR also permits this form from the first two readers.
+        ("fusion", &all),
+        ("inventor", &all),
+    ] {
+        let span = json!({"kind": "between", "start": {"kind": "at_origin"}, "end": end});
+        let mut ring = revolve(1, span);
+        ring["value"]["source_settings"] =
+            json!({format!("{reader}:synthetic"): {"kind": "bool", "value": lit(json!(true))}});
+        let mut ir = design_only(
+            vec![feature(1, "Ring", ring)],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        project(&mut ir, &mut Report::default()).unwrap();
+        let rows = rows(&ir);
+        let construction = &operation(&rows[1])["value"]["construction"];
+        assert_eq!(construction["kind"], "resolved", "{reader} {end}");
+        assert_eq!(
+            construction["value"]["extent"],
+            json!({"kind": "one_sided",
+                "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}),
+            "{reader} {end}"
+        );
+    }
+}
+
+#[test]
 fn a_suppressed_feature_stays_suppressed() {
     let mut suppressed = feature(1, "Block", extrude(1, Some(blind(5.0)), new_body()));
     suppressed["suppressed"] = lit(json!(true));
@@ -1628,6 +1662,7 @@ fn structural_native_nodes_project_without_a_refusal() {
         "onshape:tree_node",
         "fusion:tree_node",
         "freecad:tree_node",
+        "onshape:assignVariable",
     ] {
         let ir = design_only(
             vec![feature(1, "Structural node", native(kind))],
@@ -2852,6 +2887,238 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
         assert_eq!(refusals.len(), 1);
         assert!(refusals[0].contains(reason), "{:?}", refusals);
         assert!(!refusals[0].contains("it states corner_style"));
+    }
+}
+
+/// A source can state a driven depth as an expression alone. The bound extrude takes the value
+/// the expression has, through a chain, and stays refused while any part of it is unknown.
+#[test]
+fn expressions_without_a_stored_value_drive_their_dimensions() {
+    let parameter = |n: u32, text: &str, refs: &[u32], value: Option<f64>| {
+        let refs: Vec<Value> = refs
+            .iter()
+            .map(|n| {
+                json!({"target":{"kind":"parameter",
+                    "value":format!("test:design:parameter#{n}")}})
+            })
+            .collect();
+        let mut row = json!({"id":format!("test:design:parameter#{n}"),"scope":SCOPE,
+            "position":n,"name":format!("p{n}"),
+            "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+            "unit":[{"symbol":"mm","power":1}],
+            "definition":{"kind":"expression","value":{"kind":"neutral","value":{
+                "text":text,"refs":refs,"measures":[]}}},
+            "native_options":{},"source_settings":{}});
+        if let Some(value) = value {
+            row["value"] = json!({"kind":"number","value":value});
+        }
+        row
+    };
+    let chained = |last: &str, refs: &[u32]| {
+        vec![
+            parameter(1, "$0 / 2", &[2], None),
+            parameter(2, "$0 + 4[mm]", &[3], None),
+            parameter(3, last, refs, None),
+        ]
+    };
+    let mut unknown = chained("20[mm]", &[]);
+    unknown[2]["definition"] = json!({"kind":"unset"});
+    for (parameters, depth) in [
+        (chained("20[mm]", &[]), Some(12.0)),
+        (vec![parameter(1, "20[mm]", &[], Some(7.0))], Some(7.0)),
+        (unknown, None),
+    ] {
+        let ir = design_with_parameters(
+            vec![
+                feature(1, "Profile", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Block", extrude(1, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+            parameters,
+        );
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        design["features"][1]["definition"]["operation"] = extrude(
+            1,
+            Some(json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":{
+                    "kind":"parameter","value":"test:design:parameter#1"}}})),
+            new_body(),
+        );
+        let (rows, _) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+        let row = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(2))
+            .unwrap();
+        match depth {
+            Some(depth) => assert_eq!(
+                operation(row)["value"]["extent"]["side"]["termination"]["length"],
+                depth
+            ),
+            None => assert!(operation(row)["value"]["projection_reason"]
+                .as_str()
+                .unwrap()
+                .contains("has no resolved value")),
+        }
+    }
+}
+
+/// A worked-out value drives a length or an angle only when its expression gives that unit, and
+/// the row names it apart from a value the source stores.
+#[test]
+fn an_evaluated_dimension_has_the_unit_its_field_takes() {
+    for (text, kind, angular, value) in [
+        ("6[mm] * 2", [1, 0], false, Some(12.0)),
+        (
+            "45[deg] * 2",
+            [0, 1],
+            true,
+            Some(std::f64::consts::FRAC_PI_2),
+        ),
+        ("45[deg] * 2", [0, 1], false, None),
+        ("6[mm] * 2", [1, 0], true, None),
+    ] {
+        for stored in [false, true] {
+            let id = "test:design:parameter#size";
+            let mut parameter = json!({"id":id,"scope":SCOPE,"position":0,"name":"Size",
+                "kind":{"kind":"quantity","value":{"length":kind[0],"mass":0,"angle":kind[1],"time":0}},
+                "definition":{"kind":"expression","value":{"kind":"neutral","value":{
+                    "text":text,"refs":[],"measures":[]}}},
+                "native_options":{},"source_settings":{}});
+            if stored {
+                let Some(value) = value else { continue };
+                parameter["value"] = json!({"kind":"number","value":value});
+            }
+            let ir = design_with_parameters(
+                vec![
+                    feature(1, "Profile", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(2, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                ],
+                vec![square_sketch(1, 1)],
+                None,
+                vec![parameter],
+            );
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":{"kind":"parameter","value":id}}});
+            let mut design = serde_json::to_value(&ir.design).unwrap();
+            design["features"][1]["definition"]["operation"] = if angular {
+                revolve(1, span)
+            } else {
+                extrude(1, Some(span), new_body())
+            };
+            let (rows, _) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+            let row = rows["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == feature_id(2))
+                .unwrap();
+            let Some(value) = value else {
+                let reason = operation(row)["value"]["projection_reason"]
+                    .as_str()
+                    .unwrap();
+                let unit = if angular { "an angle" } else { "a length" };
+                assert!(
+                    reason.contains(&format!("does not give {unit}")),
+                    "{reason}"
+                );
+                assert!(row["source_properties"]
+                    .get("evaluated_parameter")
+                    .is_none());
+                continue;
+            };
+            let found = if angular {
+                &operation(row)["value"]["construction"]["value"]["extent"]["termination"]["angle"]
+            } else {
+                &operation(row)["value"]["extent"]["side"]["termination"]["length"]
+            };
+            assert!((found.as_f64().unwrap() - value).abs() < 1e-12, "{found}");
+            assert_eq!(row["source_properties"]["bound_parameter"], "Size");
+            assert_eq!(
+                row["source_properties"].get("evaluated_parameter"),
+                (!stored).then(|| json!("Size")).as_ref()
+            );
+        }
+    }
+}
+
+/// Onshape stores 0.0 beside an expression, whatever the expression gives. That zero is not the
+/// value; the same zero from another source is.
+#[test]
+fn an_onshape_zero_beside_an_expression_gives_way_to_the_expression() {
+    for (id, projected) in [
+        ("onshape:model:parameter#depth", true),
+        ("test:design:parameter#depth", false),
+    ] {
+        let parameter = json!({"id":id,"scope":SCOPE,"position":0,"name":"Depth",
+            "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+            "definition":{"kind":"expression","value":{"kind":"neutral","value":{
+                "text":"6[mm] * 2","refs":[],"measures":[]}}},
+            "value":{"kind":"number","value":0.0},
+            "native_options":{},"source_settings":{}});
+        let span = blind_to(json!({"kind":"parameter","value":id}));
+        let ir = design_with_parameters(
+            vec![feature(1, "Block", extrude(1, Some(span), new_body()))],
+            vec![square_sketch(1, 1)],
+            None,
+            vec![parameter],
+        );
+        let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+        let block = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Block")
+            .unwrap();
+        if projected {
+            assert_eq!(
+                operation(block)["value"]["extent"]["side"]["termination"]["length"],
+                12.0
+            );
+        } else {
+            assert_eq!(operation(block)["kind"], "native");
+        }
+    }
+}
+
+/// An assigned variable builds nothing, so the features after it stay in the history. One whose
+/// value is not known, or that sets two parameters, is refused by name.
+#[test]
+fn an_assigned_variable_builds_nothing_once_its_value_is_known() {
+    let unowned = |value| length_parameter(1, "Span", value);
+    let owned = |n: u32| {
+        let mut row = length_parameter(n, "Span", Some(3.0));
+        row["owner"] = json!({"kind":"feature","value":feature_id(1)});
+        row
+    };
+    for (parameters, reason) in [
+        (vec![unowned(Some(3.0))], None),
+        (vec![owned(2)], None),
+        // The decoder did not admit the assignment.
+        (vec![], None),
+        (vec![unowned(None)], Some("Span has no resolved value")),
+        (vec![owned(2), owned(3)], Some("ambiguous")),
+    ] {
+        let ir = design_with_parameters(
+            vec![feature(1, "Variable", native("onshape:assignVariable"))],
+            vec![],
+            None,
+            parameters,
+        );
+        let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+        let row = &rows["features"][0];
+        match reason {
+            None => assert_eq!(operation(row)["kind"], "tree_node"),
+            Some(reason) => {
+                let stated = operation(row)["value"]["projection_reason"]
+                    .as_str()
+                    .unwrap();
+                assert!(stated.contains("unresolved latest binding"), "{stated}");
+                assert!(stated.contains(reason), "{stated}");
+            }
+        }
     }
 }
 
