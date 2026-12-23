@@ -26183,16 +26183,21 @@ impl dutchman_solidcraft::SolidCraftEvaluator for WholeDesignNumbers {
 }
 
 /// [`assembly_of_histories`] with a part whose history stops and a part with a proven fillet.
-/// Neither source says which body its extrude makes, so neither body has a stated name.
 fn assembly_of_a_stopped_and_a_filleted_part(stopped_first: bool) -> Model {
+    let radius = json!({"kind": "constant", "radius": 1.0});
+    assembly_of_a_stopped_part_and(input_blend("fillet", radius, false), stopped_first)
+}
+
+/// The same with `blended` as the part that has a proven blend. Neither source says which body
+/// its extrude makes, so neither body has a stated name.
+fn assembly_of_a_stopped_part_and(blended: Model, stopped_first: bool) -> Model {
     let unnamed = |model: Model, extrude: &str| {
         let mut wire = unshared_value(&model.ir).unwrap();
         feature_row(&mut wire, extrude)["outputs"] = json!([]);
         common::legacy::from_str(&wire.to_string()).unwrap()
     };
     let stopped = unnamed(partial_history_model(), "f3d:model:feature#4");
-    let radius = json!({"kind": "constant", "radius": 1.0});
-    let filleted = unnamed(input_blend("fillet", radius, false), "f3d:model:feature#2");
+    let filleted = unnamed(blended, "f3d:model:feature#2");
     let mut model = assembly_of_histories();
     let parts = &mut model.assembly.as_mut().unwrap().parts;
     let (at_stopped, at_filleted) = if stopped_first { (0, 1) } else { (1, 0) };
@@ -26269,11 +26274,22 @@ fn a_proven_part_keeps_its_fillet_beside_a_part_that_stops() {
 }
 
 #[test]
-fn solidcraft_opens_a_filleted_part_beside_a_part_that_stops() {
+fn solidcraft_opens_a_chamfered_part_beside_a_part_that_stops() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
     for stopped_first in [true, false] {
-        let model = assembly_of_a_stopped_and_a_filleted_part(stopped_first);
+        // The final check compares with the source's body, so that body has the chamfer too.
+        let chamfer = json!({"kind": "distance", "distance": 1.0});
+        let ring = [
+            [1.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+            [0.0, 1.0],
+        ];
+        let blended = input_blend("chamfer", chamfer, false);
+        let blended = with_prism_body(blended, &ring, 0.0, 10.0, |p| p);
+        let model = assembly_of_a_stopped_part_and(blended, stopped_first);
         let writer = replaying(&cli).verification(Verification::With(cli.clone()));
         let (bytes, report) = written_with(&model, &writer);
         assert!(
@@ -26284,15 +26300,23 @@ fn solidcraft_opens_a_filleted_part_beside_a_part_that_stops() {
             "{:?}",
             report.losses()
         );
-        // The second part is placed twice; the fillet is on every placement of its own part.
-        let rounded = 1000.0 - 10.0 * (1.0 - std::f64::consts::FRAC_PI_4);
+        let steps = &report.outcome().unwrap().features;
+        assert!(
+            steps
+                .iter()
+                .filter(|step| step.name.as_deref().unwrap().starts_with("Filleted.par: "))
+                .all(|step| step.status == dutchman_core::FeatureStatus::Mapped),
+            "{steps:?}"
+        );
+        // The second part is placed twice; the chamfer is on every placement of its own part.
+        let beveled = 1000.0 - 0.5 * 10.0;
         let built = volumes(&cli, &bytes);
-        let filleted = built
+        let found = built
             .iter()
-            .filter(|volume| (**volume - rounded).abs() < 0.05)
+            .filter(|volume| (**volume - beveled).abs() < 0.05)
             .count();
         assert_eq!(
-            filleted,
+            found,
             if stopped_first { 2 } else { 1 },
             "{built:?}: {:?}",
             report.losses()
