@@ -5588,9 +5588,28 @@ fn slice(
                 );
                 continue;
             }
+            // The rows of the features this part keeps, which show the profile they use.
+            let used_by = || {
+                keep.keys()
+                    .filter_map(|id| rows.get(*id))
+                    .filter(|entry| entry.arena == "features")
+                    .map(|entry| entry.row)
+                    .collect::<Vec<_>>()
+            };
             let movement = match (here, there) {
                 _ if proven.is_some() => proven,
                 (_, None) => Some(within.map_or(IDENTITY, |within| inverse(&within))),
+                (Some(here), Some(there)) if there == IDENTITY && here != IDENTITY => {
+                    Some(sketch_instance::before_it_moved(
+                        slices,
+                        bodies,
+                        inverse(&here),
+                        resolved,
+                        used_by()
+                            .into_iter()
+                            .filter(|row| owned(row) || adopted(row)),
+                    )?)
+                }
                 (Some(here), Some(there)) => Some(compose(&inverse(&here), &there)),
                 (None, Some(there)) => sketch_instance::choose(
                     slices,
@@ -5599,10 +5618,8 @@ fn slice(
                     occurrences,
                     &there,
                     resolved,
-                    keep.keys()
-                        .filter_map(|id| rows.get(*id))
-                        .filter(|entry| entry.arena == "features")
-                        .map(|entry| entry.row)
+                    used_by()
+                        .into_iter()
                         .filter(|row| owned(row) || adopted(row)),
                 )?,
             };
@@ -9354,6 +9371,50 @@ mod tests {
             let after = &wire["model"]["sketches"][0]["placement"]["frame"];
             assert_eq!(*after, before, "{extra}");
         }
+    }
+
+    #[test]
+    fn a_sketch_used_before_its_component_moved_stays_where_it_was_drawn() {
+        // Layout stands at the origin and Block, whose body is the 10 mm cube there, at `block`.
+        // The sketch is `drawn` along x from the cube's own corner.
+        let shift = |block: f64, drawn: f64| {
+            let (model, builder) = with_layout_sketch(0);
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            for row in wire["model"]["occurrences"].as_array_mut().unwrap() {
+                let x = if row["prototype"] == "f3d:model:component#block" {
+                    block
+                } else {
+                    0.0
+                };
+                row["transform"][0][3] = json!(x);
+            }
+            let origin = &mut wire["design"]["sketches"][0]["plane"]["resolved"]["origin"]["x"];
+            *origin = json!(origin.as_f64().unwrap() + drawn);
+            let model = Model {
+                ir: crate::ir_wire::from_value(wire).unwrap(),
+                ..model
+            };
+            let assembly = local_assembly(&model).unwrap().unwrap();
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == "Block")
+                .unwrap();
+            assert!(feature_ids(part).contains(&builder));
+            let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+            let frame = &wire["model"]["sketches"][0]["placement"]["frame"];
+            frame["origin"]["x"].as_f64().unwrap() - drawn
+        };
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
+        // Block was moved after it was made: only the sketch as drawn lies on the cube.
+        near(shift(40.0, 0.0), 0.0);
+        // Drawn where Block stands now: the sketch goes along into Block's coordinates.
+        near(shift(40.0, 40.0), -40.0);
+        // On the cube neither way: nothing shows another place, so the current one stays.
+        near(shift(40.0, 500.0), -40.0);
+        // Partly on the cube where Block stands now, as a cut that reaches over an edge is:
+        // it goes along, although the sketch as drawn lies wholly on the cube.
+        near(shift(4.0, 0.0), -4.0);
     }
 
     #[test]

@@ -276,3 +276,72 @@ fn solidcraft_finds_a_step_whose_body_is_displaced() {
         SolidCraftWriter::new().verification(Verification::With(cli.clone().into()))
     });
 }
+
+/// Where the second cube's sketch is written, when it lies on a construction plane that has the
+/// sketch's own origin as its anchor and the design states `starts_at` for the sketch.
+fn origin_on_a_construction_plane(starts_at: Option<&str>) -> Value {
+    let mut model = design(50.0, &[1, 2]);
+    let source = model.ir.source.clone();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let anchor = json!({"x": 55.0, "y": 5.0, "z": 0.0});
+    let design = &mut wire["design"];
+    let sketch = &mut design["sketches"][1];
+    assert_eq!(sketch["id"], "test:design:sketch#2");
+    sketch["plane"]["resolved"]["origin"] = anchor.clone();
+    if let Some(stated) = starts_at {
+        sketch["origin"] = json!(stated);
+    }
+    for entity in design["sketch_entities"].as_array_mut().unwrap() {
+        if entity["sketch"] == "test:design:sketch#2" {
+            for end in ["start", "end"] {
+                let at = &mut entity["definition"]["value"]["value"][end];
+                at["u"] = json!(at["u"].as_f64().unwrap() - 55.0);
+                at["v"] = json!(at["v"].as_f64().unwrap() - 5.0);
+            }
+        }
+    }
+    let plane = json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": {
+        "origin": anchor, "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+        "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}});
+    design["features"].as_array_mut().unwrap().push(json!({
+        "id": feature_id(4), "name": "Plane", "definition": {"operation": {"kind": "datum",
+            "value": {"element": {"kind": "plane", "value": plane}, "native_options": {},
+                "source_settings": {}}}}}));
+    design["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind": "feature", "value": feature_id(4)}));
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+    let mut bytes = Cursor::new(Vec::new());
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .write(&model, &mut bytes, &mut Report::default())
+        .unwrap();
+    let mut package = ZipArchive::new(bytes).unwrap();
+    let document: Value =
+        serde_json::from_reader(package.by_name("document.json").unwrap()).unwrap();
+    let sketches: Vec<Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "sketch")
+        .map(|feature| feature["plane"]["plane"]["origin"].clone())
+        .collect();
+    assert_eq!(sketches.len(), 2, "{document}");
+    sketches[1].clone()
+}
+
+#[test]
+fn a_sketch_keeps_the_origin_its_design_states_on_a_plane_with_the_same_anchor() {
+    let _integration_test = crate::parallel_test();
+    for stated in ["stored", "design_origin_foot"] {
+        assert_eq!(
+            origin_on_a_construction_plane(Some(stated)),
+            json!([55.0, 5.0, 0.0]),
+            "{stated}"
+        );
+    }
+    // Without that statement the older reading stays: the model origin projected onto the plane.
+    assert_eq!(origin_on_a_construction_plane(None), json!([0.0, 0.0, 0.0]));
+}

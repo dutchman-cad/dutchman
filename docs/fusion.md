@@ -836,11 +836,19 @@ sketches is not projected yet, and the design keeps its final geometry with a na
 
 ## Sketches on construction planes
 
-A Fusion sketch starts at the model origin projected onto its plane. When the decoder gives a
-sketch on a construction plane that plane's own anchor point as its origin, it is written at the
-projected origin instead, so a cut sketched on it removes material where Fusion does. A sketch moved
-in Fusion keeps its own origin. This rule is for Fusion only: a sketch of any other source keeps the
-origin that the source states.
+A Fusion sketch on a construction plane can start at the plane's own anchor point or at the model
+origin projected onto the plane. When the file says which, the sketch is written there. When it does
+not, and the sketch's origin is the anchor point of an earlier construction plane, the sketch is
+written at the projected origin with a note to check its placement. A sketch moved in Fusion keeps its
+own origin. This rule is for Fusion only: a sketch of any other source keeps the origin that the
+source states.
+
+## Lofts between ring-shaped profiles
+
+Fusion can loft between two rings along their outer outlines alone, so the lofted solid has no hole.
+The body that the design stores right after the loft decides. A new-body loft that is not closed is
+rebuilt along the outer outlines when that body is one solid with no hole in any flat face. Without
+that proof the loft keeps the holes of its sections, under the conditions for loft sections with holes.
 
 ## A design whose timeline did not decode
 
@@ -1115,6 +1123,9 @@ transform, and each component as a product definition.
   this component's coordinates. A component placed more than once also takes the sketch when
   exactly one of its instances puts the selected profile on the part. If none or several do,
   the history stops at the feature that uses it.
+  When this component moved after the feature was made, for example through a later joint, the
+  sketch stays where it was drawn, but only if that puts the whole profile on the part and the
+  component's current place puts no point of it there.
   A step owned by a component without bodies goes to the part whose body it changed when the
   stored result shows where the step was made: a fillet, chamfer, shell, face offset, or face
   removal works on the body's own faces, an extrude must have a face on its sketch plane and

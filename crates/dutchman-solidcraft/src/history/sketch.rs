@@ -123,7 +123,11 @@ pub(crate) fn map(
     }
     let (plane, frame) = plane(sketch)?;
     let source_origin = frame.origin;
-    let (plane, frame) = source_plane_origin(sketch_id, plane, frame, ctx);
+    let (plane, frame) = if starts_at_frame_origin(sketch) {
+        (plane, frame)
+    } else {
+        source_plane_origin(sketch_id, plane, frame, ctx)
+    };
     if source_origin
         .iter()
         .zip(frame.origin)
@@ -690,6 +694,17 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
             y,
         },
     ))
+}
+
+/// Whether the source states which point of its plane the sketch's coordinates start from. The
+/// frame's origin is that point then, also where a construction plane has the same anchor: a
+/// sketch on a plane in the middle of a part can start at the plane's own anchor, and moving it
+/// would move its whole profile.
+fn starts_at_frame_origin(sketch: &Value) -> bool {
+    sketch
+        .pointer("/placement/starts_at")
+        .and_then(Value::as_str)
+        .is_some_and(|stated| matches!(stated, "stored" | "design_origin_foot"))
 }
 
 // Only a Fusion sketch can carry its plane's anchor in place of its own origin. Every other

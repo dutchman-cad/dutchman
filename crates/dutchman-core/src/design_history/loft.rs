@@ -61,7 +61,10 @@ pub(super) fn project(
         drop_default_conditions(&mut settled);
     }
     let settled = super::ops::every_body_operation(&settled, feature, plan)?;
-    let mut row = normalize(&settled, &selections, binder)?;
+    // A join of the first body is settled to a new body; any other join is not filled.
+    let filled = (plan.filled_lofts.contains(feature) && makes_new_body(&settled))
+        .then(|| without_holes(&settled));
+    let mut row = normalize(filled.as_ref().unwrap_or(&settled), &selections, binder)?;
     super::sweep::held_sections(
         operation,
         &entities,
@@ -94,6 +97,63 @@ fn settle_sole_body(output: &Value, feature: &str, plan: &Plan) -> Value {
         thin.clone(),
     )
 }
+/// The hole boundaries of a section that picks one region of a sketch.
+fn holes(section: &Value) -> Option<&Vec<Value>> {
+    match section.pointer("/form/picks/value")?.as_array()?.as_slice() {
+        [pick] if pick.get("target").and_then(kind) == Some("sketch_region") => {
+            pick.pointer("/target/value/region/holes")?.as_array()
+        }
+        _ => None,
+    }
+}
+
+/// Whether a loft, as its payload states it, makes a body of its own.
+fn makes_new_body(loft: &Value) -> bool {
+    loft.pointer("/output/boolean").and_then(kind) == Some("new_body")
+}
+
+/// Whether `operation` is an open-ended solid loft with a hole in a section, whose stored result
+/// can show whether the loft filled it. A closed loft has no end faces to show that.
+pub(super) fn has_ring_section(operation: &Value) -> bool {
+    let loft = payload(operation);
+    kind(operation) == Some("loft")
+        && loft.pointer("/output/body").and_then(kind) == Some("solid")
+        && loft
+            .pointer("/shape/closed")
+            .and_then(literal)
+            .and_then(Value::as_bool)
+            != Some(true)
+        && loft
+            .get("sections")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|section| holes(section).is_some_and(|holes| !holes.is_empty()))
+}
+
+/// `loft` through the outer boundaries of its sections alone, as Fusion builds it when a section
+/// is the ring between two outlines. Only for a loft whose stored result proves that.
+fn without_holes(loft: &Value) -> Value {
+    let mut loft = loft.clone();
+    for section in loft
+        .get_mut("sections")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if holes(section).is_none() {
+            continue;
+        }
+        if let Some(holes) = section
+            .pointer_mut("/form/picks/value/0/target/value/region/holes")
+            .and_then(Value::as_array_mut)
+        {
+            holes.clear();
+        }
+    }
+    loft
+}
+
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
     for row in rows {

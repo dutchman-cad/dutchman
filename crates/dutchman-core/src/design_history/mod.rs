@@ -622,6 +622,8 @@ fn project_planned<'a>(
         .filter(|id| plan.may_make_no_geometry(id, &referenced, &sketch_owners))
         .cloned()
         .collect();
+    // Before the pass, which releases the stored states it has read.
+    plan.collect_filled_lofts(&outputs_index);
     let state_pass::Answers {
         steps,
         result_topologies,
@@ -915,6 +917,8 @@ struct Plan<'a> {
     hole_changes: BTreeMap<String, Result<states::HoleChange, states::NoChange>>,
     /// The bodies of saved free edges in the input states of those holes.
     hole_wires: BTreeMap<String, BTreeSet<String>>,
+    /// The lofts whose stored result shows that they fill the holes of their sections.
+    filled_lofts: BTreeSet<String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
     /// The bodies each extrude or revolve changed, for one whose target names a feature that made
@@ -986,6 +990,23 @@ impl<'a> Plan<'a> {
                         "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
                     }))
         })
+    }
+
+    /// Reads the stored result of every loft that has a hole in a section.
+    fn collect_filled_lofts(&mut self, index: &states::StateIndex<'_>) {
+        self.filled_lofts = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features
+                    .get(*id)
+                    .and_then(|feature| feature.pointer("/definition/operation"))
+                    .is_some_and(loft::has_ring_section)
+            })
+            .filter(|id| index.made_without_holes(id))
+            .cloned()
+            .collect();
     }
 
     /// Whether the feature is a join whose target picks the source does not state.
@@ -1327,6 +1348,7 @@ impl<'a> Plan<'a> {
             hole_targets: BTreeMap::new(),
             hole_changes: BTreeMap::new(),
             hole_wires: BTreeMap::new(),
+            filled_lofts: BTreeSet::new(),
             target_producers: BTreeMap::new(),
             step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),
