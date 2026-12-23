@@ -231,6 +231,23 @@ fn absent(value: &Value, keys: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses an end of a loft whose surface has to leave it in a stated way. `plain` is the kind
+/// that asks for nothing, which a source may also leave unstated.
+fn plain_end(section: &Value, plain: &str) -> Result<(), String> {
+    match section.get("condition") {
+        None => Ok(()),
+        Some(condition)
+            if kind(condition) == Some(plain) && payload(condition).get("support").is_none() =>
+        {
+            Ok(())
+        }
+        Some(condition) => Err(format!(
+            "a loft end with the condition \"{}\" is not supported yet",
+            kind(condition).unwrap_or("unresolved").replace('_', " ")
+        )),
+    }
+}
+
 fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     for key in ["native_options", "source_settings"] {
         if value.get(key).and_then(Value::as_object).is_none() {
@@ -247,7 +264,7 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     absent(value, &["correspondence"])?;
     let mut sections = Vec::new();
     let point = |p: &Value| -> Result<Value, String> {
-        absent(p, &["condition"])?;
+        plain_end(p, "sharp")?;
         let p = p.get("point").ok_or("a loft point is missing")?;
         if p.get("resolved_in")
             .and_then(Value::as_object)
@@ -272,10 +289,8 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         .and_then(Value::as_array)
         .ok_or("loft sections are missing")?
     {
-        absent(
-            section,
-            &["flip", "seam", "condition", "trim_support", "spine_point"],
-        )?;
+        absent(section, &["flip", "seam", "trim_support", "spine_point"])?;
+        plain_end(section, "free")?;
         let form = section
             .get("form")
             .ok_or("a loft section form is missing")?;
