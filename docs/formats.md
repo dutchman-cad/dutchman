@@ -40,7 +40,7 @@ The **Designs** input row shows only the plain reader status.
 | Solid Edge sheet-metal part | `.psm` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
 | Solid Edge assembly | `.asm` | Reads geometry | L2 | The bodies the file holds; component placements aren't read yet, so none are written |
 
-FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets, views, notes, and some distance, radius, and diameter dimensions), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
+FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets, views, some section and detail views, notes, and some distance, radius, and diameter dimensions), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
 
 Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.
 
@@ -92,7 +92,7 @@ only its suffix.
 
 | Drawing | Files | Level today |
 |---|---|---|
-| FreeCAD TechDraw | pages inside `.FCStd` | Sheets (paper size) and views (direction, scale, place) are written as a SolidCraft drawing inside the converted `.sc`, drawn from that model. Projection groups are written as projected views of their front view, with the drawing's first- or third-angle projection. Free text annotations are written as notes on their sheet. Some distance, radius, and diameter dimensions are written as drawing dimensions ([limits](freecad.md)). Other dimensions, rich text annotations, balloons, section, and detail views are reported as not written. |
+| FreeCAD TechDraw | pages inside `.FCStd` | Sheets (paper size) and views (direction, scale, place) are written as a SolidCraft drawing inside the converted `.sc`, drawn from that model. Projection groups are written as projected views of their front view, with the drawing's first- or third-angle projection. Free text annotations are written as notes on their sheet. Some distance, radius, and diameter dimensions are written as drawing dimensions ([limits](freecad.md)). Section and detail views are written where SolidCraft can show the same thing ([limits](freecad.md)). Other dimensions, rich text annotations, balloons, and leaders are reported as not written. |
 | Inventor | `.idw` | Accepted and identified; sheets and views are not decoded yet (`drawing.format.not_decoded`). |
 | SolidWorks | `.slddrw` | Accepted and identified; not decoded yet. |
 | Fusion | `.f2d`, and drawings inside `.f3z` | Accepted and identified; not decoded yet. |

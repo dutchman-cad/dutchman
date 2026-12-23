@@ -372,3 +372,83 @@ fn freecad_techdraw_dimensions_become_drawing_dimensions() {
         }
     }
 }
+
+#[test]
+fn freecad_techdraw_section_and_detail_views_are_written_where_the_source_has_them() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft_cli() else {
+        eprintln!("skipped: SOLIDCRAFT_CLI is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let input = folder.path().join("block.FCStd");
+    std::fs::copy(fixture("techdraw-derived.FCStd"), &input).unwrap();
+    let output = folder.path().join("block.sc");
+    let result = dutchman(
+        &[
+            "convert",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--json",
+        ],
+        &[("SOLIDCRAFT_CLI", cli.to_str().unwrap())],
+    );
+    let report = json_of(&result);
+    assert_eq!(report["ok"], true, "{report}");
+    let drawing = &report["drawing"];
+    assert_eq!(
+        drawing["views"]["written"], 3,
+        "SolidCraft 0.60 or newer: {drawing}"
+    );
+    let run = |steps: serde_json::Value| -> serde_json::Value {
+        let script = folder.path().join("inspect.json");
+        std::fs::write(&script, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let out = Command::new(&cli)
+            .arg("run")
+            .arg(&script)
+            .arg("--in")
+            .arg(&output)
+            .arg("--results")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let open = serde_json::json!({"command": "drawing.open", "params": {"drawing": "block"}});
+    let listed = run(serde_json::json!([open, {"command": "drawing.inspect", "params": {}}]));
+    let views = listed[1]["sheets"][0]["views"].as_array().unwrap().clone();
+    let mut steps = vec![open];
+    steps.extend(views.iter().map(|view| {
+        serde_json::json!({"command": "drawing.view.inspect", "params": {"view": view["id"]}})
+    }));
+    let inspected = run(steps.into());
+    let mut centers: Vec<(String, [i64; 2])> = inspected
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|view| {
+            let middle = |axis: usize| {
+                let end = |key: &str| view["boundary_mm"][key][axis].as_f64().unwrap();
+                ((end("min") + end("max")) / 2.0).round() as i64
+            };
+            (
+                view["kind"].as_str().unwrap().to_owned(),
+                [middle(0), middle(1)],
+            )
+        })
+        .collect();
+    centers.sort();
+    assert_eq!(
+        centers,
+        [
+            ("base".to_owned(), [80, 150]),
+            ("detail".to_owned(), [230, 70]),
+            ("section".to_owned(), [160, 150]),
+        ]
+    );
+}

@@ -316,6 +316,29 @@ A rotated group view is projected without its rotation, with `drawing.view.rotat
 A view drawn in perspective (`Perspective` on) is written orthographic from the same direction,
 with `drawing.view.perspective_dropped`: SolidCraft drawing views have no perspective.
 
+Section and detail views are written as SolidCraft section and detail views of their parent
+view (SolidCraft 0.60 or newer), so SolidCraft cuts and enlarges the model itself. One is
+written only when all of this holds:
+
+- its parent view is written on the same page, is not itself a section or detail, and looks
+  along a model axis with another axis up,
+- it and its parent show every object of the converted model, since SolidCraft would
+  otherwise draw more than the source does,
+- neither is rotated on the page or drawn in perspective,
+- a section cuts with one flat plane, straight up or across its parent view, looks straight
+  at the cut, is turned on the paper the way SolidCraft draws that section, and the cut
+  passes through the model, and
+- a detail looks the way its parent does and its circle holds some of the model.
+
+A section keeps its parent's scale unless it has its own. Its place on the page is the one
+the file gives, taken as the point where the section origin falls; this is how FreeCAD 26.3
+places a section view, and a file from another release may land it elsewhere. A detail is
+placed and scaled as the file has it. SolidCraft hatches the cut and letters the views
+itself: the source's hatch is not carried, and `drawing.view.letter_changed` names a view
+whose letter differs. Any other section or detail view is left out with
+`drawing.view.unsupported_kind`, and its message says why. Complex (profile), aligned, and
+offset sections are not supported yet.
+
 A free text annotation (`DrawViewAnnotation`) is written as a note on its sheet, centered on
 its place on the page, one line per line of its `Text`. Its text size becomes the note's
 capital letter height (0.7 of the text size, kept between 0.5 and 100 millimeters); its font,
@@ -353,7 +376,8 @@ These limits are wide, so many real drawings get few or no dimensions:
 - A drawing takes at most 100 dimensions.
 
 Angle, area, and extent dimensions, dimensions between picked points or on arcs, and true
-(3D) measurements are not supported yet: each is left out with
+(3D) measurements, and dimensions on section and detail views, are not supported yet: each is
+left out with
 `drawing.dimension.unsupported`, and its message says why. Rich text annotations, balloons,
 manufacturing symbols, images, and leaders are not supported yet either, and each is named
 with `drawing.annotation.unsupported`.

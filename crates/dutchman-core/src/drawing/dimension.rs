@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::design::parameter::Tolerance;
-use cadmpeg_ir::drawings::{Drawing, DrawingDefinition, DrawingId};
+use cadmpeg_ir::drawings::{Drawing, DrawingDefinition, DrawingId, ViewDerivation};
 use cadmpeg_ir::geometry::SolvedCurveGeometry;
 use cadmpeg_ir::pmi::{
     DimensionDisplay, MeasuredAlong, MeasuredIn, PmiAnnotation, PmiDefinition, PmiDimension,
@@ -703,6 +703,15 @@ pub(super) fn plan<'a, 's>(
             "the view this dimension measures is not in the file; it was left out",
         );
     };
+    if matches!(
+        stated.derivation,
+        Some(ViewDerivation::Section { .. } | ViewDerivation::Detail { .. })
+    ) {
+        return drop(
+            code::DIMENSION_UNSUPPORTED,
+            "dimensions on section and detail views are not supported yet; it was left out",
+        );
+    }
     let Some(&index) = context.views.get(view.id.as_str()) else {
         return drop(
             code::DIMENSION_UNSUPPORTED,

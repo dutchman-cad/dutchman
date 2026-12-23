@@ -146,6 +146,10 @@ Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
 placed 100 mm away, each with a toleranced TechDraw dimension. The script removes the folder
 of its own template from the saved document.
 
+`techdraw-derived.FCStd` was made the same way, with FreeCAD 26.3.0 and `techdraw-derived.py`:
+a stepped block with a hole, its front view, a section and a detail of that view, a balloon,
+and a leader line.
+
 ### Neutral TechDraw content fixtures
 
 `techdraw.FCStd`, `techdraw-pages.FCStd`,

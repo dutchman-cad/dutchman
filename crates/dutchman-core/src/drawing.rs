@@ -15,7 +15,9 @@ use cadmpeg_ir::pmi::{Placement, PmiAnnotation, PmiDefinition, Presentation, Pre
 
 use crate::{Format, Model, Report, Severity, Stage};
 
+mod derived;
 mod dimension;
+pub use derived::{CutLine, DerivedKind, DerivedPlan};
 pub use dimension::{Along, DimensionPlan, Measure};
 
 /// The schema of the `drawing` section of a report.
@@ -84,6 +86,8 @@ pub mod code {
     pub const VIEW_SCALE_MISSING: &str = "drawing.view.scale_missing";
     /// A perspective view is drawn orthographic from the same direction.
     pub const VIEW_PERSPECTIVE_DROPPED: &str = "drawing.view.perspective_dropped";
+    /// A section or detail view has another letter than in the source.
+    pub const VIEW_LETTER_CHANGED: &str = "drawing.view.letter_changed";
 }
 
 /// Settings for [`plan_with`] that are still being rolled out.
@@ -317,6 +321,8 @@ pub struct SheetPlan {
     pub notes: Vec<NotePlan>,
     /// The dimensions to write, in source order.
     pub dimensions: Vec<DimensionPlan>,
+    /// The section and detail views to write after the views, in source order.
+    pub derived: Vec<DerivedPlan>,
 }
 
 /// What a file's drawing holds that can be written, and counts of what was read.
@@ -586,22 +592,17 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
 /// [`plan`] with rollout settings.
 pub fn plan_with(model: &Model, report: &mut Report, options: Options) -> Plan {
     let shapes = options.dimensions.then(|| dimension::Shapes::of(&model.ir));
-    plan_records(
-        &model.ir.model.drawings,
-        &model.ir.model.pmi,
-        shapes.as_ref(),
-        report,
-        options,
-    )
+    plan_records(&model.ir, shapes.as_ref(), report, options)
 }
 
 fn plan_records(
-    drawings: &[Drawing],
-    pmi: &[PmiAnnotation],
+    ir: &cadmpeg_ir::CadIr,
     shapes: Option<&dimension::Shapes>,
     report: &mut Report,
     options: Options,
 ) -> Plan {
+    let drawings: &[Drawing] = &ir.model.drawings;
+    let pmi: &[PmiAnnotation] = &ir.model.pmi;
     let mut plan = Plan::default();
     if drawings.len() > MAX_OBJECTS {
         report.push_coded(
@@ -657,6 +658,7 @@ fn plan_records(
     let mut source_noted = false;
     let mut style_noted = false;
     let mut sights = dimension::Sights::new();
+    let whole = derived::Whole::of(ir);
     for page in pages {
         let DrawingDefinition::Sheet(stated) = &page.definition else {
             continue;
@@ -676,6 +678,7 @@ fn plan_records(
             views: Vec::new(),
             notes: Vec::new(),
             dimensions: Vec::new(),
+            derived: Vec::new(),
         };
         if sheet_plan.size_mm.is_none() {
             report.push_coded(
@@ -718,26 +721,33 @@ fn plan_records(
         // view's index by its drawing id.
         let mut members: Vec<(usize, &Drawing)> = Vec::new();
         let mut index_of: BTreeMap<&str, usize> = BTreeMap::new();
+        // Each written view's listing, and the section and detail views to make from them.
+        let mut listings: Vec<derived::Listed> = Vec::new();
+        let mut derivations: Vec<derived::Listed> = Vec::new();
         for (drawing, frame, group) in order {
             let DrawingDefinition::View(view) = &drawing.definition else {
                 continue;
             };
             plan.views_read += 1;
-            let derived = match &view.derivation {
+            let listed = derived::Listed {
+                drawing,
+                group,
+                position_mm: frame.origin,
+                turn: frame.angle,
+            };
+            let slot = match &view.derivation {
                 Some(ViewDerivation::Section { .. }) => Some(2),
                 Some(ViewDerivation::Detail { .. }) => Some(3),
                 _ => None,
             };
-            if let Some(slot) = derived {
+            if let Some(slot) = slot {
                 if let Some(count) = plan.by_kind.get_mut(slot) {
                     *count += 1;
                 }
-                report.push_coded(
-                    Severity::Dropped,
-                    name(drawing),
-                    code::VIEW_UNSUPPORTED_KIND,
-                    "section and detail views are not written yet; the view is left out",
-                );
+                views_total += 1;
+                if views_total <= MAX_VIEWS {
+                    derivations.push(listed);
+                }
                 continue;
             }
             let projected = group.is_some()
@@ -860,6 +870,7 @@ fn plan_records(
             if let Some(group) = group {
                 members.push((index, group));
             }
+            listings.push(listed);
             sheet_plan.views.push(ViewPlan {
                 name: name(drawing).to_owned(),
                 position_mm: frame.origin,
@@ -875,6 +886,18 @@ fn plan_records(
             &index_of,
             stated.projection,
             &mut plan.projection,
+            report,
+        );
+        let written: usize = plan.sheets.iter().map(|sheet| sheet.derived.len()).sum();
+        sheet_plan.derived = derived::plan(
+            &arena,
+            page,
+            &derivations,
+            &listings,
+            &index_of,
+            &sheet_plan.views,
+            &whole,
+            derived::MAX_DERIVED.saturating_sub(written),
             report,
         );
         for (annotation, located) in on_sheet.remove(page.id.as_str()).unwrap_or_default() {

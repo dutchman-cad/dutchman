@@ -7,6 +7,7 @@ mod onshape;
 mod preflight;
 mod solid_edge;
 mod source;
+mod techdraw_derived;
 mod techdraw_dimensions;
 
 mod atomic_replacement;

@@ -13,6 +13,11 @@ use dutchman_core::drawing::{
 };
 use serde_json::{json, Value};
 
+mod derived;
+
+/// The oldest SolidCraft release Dutchman writes section and detail views for.
+pub const FIRST_DERIVED_VIEW_MINOR: u64 = 60;
+
 /// The first SolidCraft release with drawings (drawing format 5).
 pub const FIRST_DRAWING_MINOR: u64 = 47;
 
@@ -42,6 +47,13 @@ pub struct Written {
     /// Projected views left at their parent view's scale because SolidCraft refused their own,
     /// as (view name, sheet name, why).
     pub scale_dropped: Vec<(String, String, String)>,
+    /// Section and detail views left out, as (view name, sheet name, why).
+    pub derived_refused: Vec<(String, String, String)>,
+    /// Section views left where SolidCraft puts them, as (view name, sheet name, why).
+    pub sections_moved: Vec<(String, String, String)>,
+    /// Section and detail views SolidCraft lettered otherwise than the source, as
+    /// (view name, sheet name, SolidCraft's letter).
+    pub relettered: Vec<(String, String, String)>,
     /// Notes in the saved drawing.
     pub notes: usize,
     /// Notes SolidCraft refused, as (note name, sheet name, why).
@@ -466,7 +478,8 @@ fn record_ids(result: &Value, steps: &[(usize, usize)], ids: &mut [Option<String
 /// replacing it. Views of a projection group are projected from their parent view, with their
 /// own scale set when it differs from the parent's; a view SolidCraft will not project is
 /// written as a base view, and one it refuses altogether is left out. Both are named in the
-/// result. Free text notes come next and dimensions last; one SolidCraft refuses is left
+/// result. Section and detail views are made from those views. Free text notes come next and
+/// dimensions last; one SolidCraft refuses is left
 /// out and named.
 pub fn add(
     cli: &Path,
@@ -589,6 +602,30 @@ pub fn add(
                 }
             }
         }
+        let wanted: Vec<_> = plan
+            .sheets
+            .iter()
+            .enumerate()
+            .flat_map(|(s, sheet)| sheet.derived.iter().map(move |view| (s, view)))
+            .map(|(s, view)| {
+                let parent = job_index(&jobs, s, view.parent)
+                    .and_then(|index| ids.get(index))
+                    .cloned()
+                    .flatten();
+                (view, names.get(s).cloned().unwrap_or_default(), parent)
+            })
+            .collect();
+        let runner = derived::Runner {
+            cli,
+            deadline,
+            dir: dir.path(),
+            drawing: &drawing,
+        };
+        let cuts = derived::add(&runner, last, wanted);
+        if let Some(made) = &cuts.design {
+            last = made.as_path();
+        }
+        scale_dropped.extend(cuts.scale_dropped.iter().cloned());
         // A note SolidCraft refuses is left out and the rest are written.
         let describe_note = |(s, n): (usize, usize)| {
             (
@@ -760,6 +797,9 @@ pub fn add(
             refused,
             fell_back,
             scale_dropped,
+            derived_refused: cuts.refused,
+            sections_moved: cuts.moved,
+            relettered: cuts.relettered,
             notes,
             notes_refused,
             dimensions: dimensions.len(),
@@ -837,6 +877,7 @@ mod tests {
             views: vec![],
             notes: vec![],
             dimensions: vec![],
+            derived: vec![],
         };
         let names = sheet_names(&[sheet("Page"), sheet("Page"), sheet("  ")]);
         assert_eq!(names, ["Page", "Page 2", "Sheet 3"]);
@@ -882,6 +923,7 @@ mod tests {
                 ],
                 notes: vec![],
                 dimensions: vec![],
+                derived: vec![],
             }],
             projection: Some(Angle::Third),
             ..Plan::default()

@@ -331,6 +331,20 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
             );
         }
     }
+    if minor.is_some_and(|minor| minor < dutchman_solidcraft::drawing::FIRST_DERIVED_VIEW_MINOR) {
+        for view in plan
+            .sheets
+            .iter_mut()
+            .flat_map(|sheet| sheet.derived.drain(..))
+        {
+            notes.push_coded(
+                Severity::Dropped,
+                view.name,
+                code::WRITE_UNAVAILABLE,
+                "section and detail views need SolidCraft 0.60 or newer; the view was left out",
+            );
+        }
+    }
     let name = input
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -360,6 +374,30 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
                     view,
                     code::WRITE_REFUSED,
                     format!("SolidCraft refused this view's own scale ({why}); it keeps its parent view's scale, so set the scale in SolidCraft if it matters"),
+                );
+            }
+            for (view, _sheet, why) in &written.derived_refused {
+                notes.push_coded(
+                    Severity::Dropped,
+                    view,
+                    code::WRITE_REFUSED,
+                    format!("the view could not be made ({why}); it is left out"),
+                );
+            }
+            for (view, _sheet, why) in &written.sections_moved {
+                notes.push_coded(
+                    Severity::Degraded,
+                    view,
+                    code::WRITE_REFUSED,
+                    format!("the section's place on the page could not be set ({why}); it is where SolidCraft puts it"),
+                );
+            }
+            for (view, _sheet, letter) in &written.relettered {
+                notes.push_coded(
+                    Severity::Info,
+                    view,
+                    code::VIEW_LETTER_CHANGED,
+                    format!("SolidCraft letters the view {letter}, not as the source does"),
                 );
             }
             for (note, _sheet, why) in &written.notes_refused {
