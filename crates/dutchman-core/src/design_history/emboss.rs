@@ -157,7 +157,10 @@ fn placement(
         if kind(stated) != Some(quantity) {
             return Err(format!("its {what} is not read as a {quantity}"));
         }
-        let value = binder.number(payload(stated))?;
+        let value = match quantity {
+            "angle" => binder.angle(payload(stated))?,
+            _ => binder.number(payload(stated))?,
+        };
         if !value.is_finite() {
             return Err(format!("its {what} is not a finite number"));
         }
