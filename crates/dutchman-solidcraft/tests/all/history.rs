@@ -16698,8 +16698,8 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
                 "normal": {"x": 0.0, "y": 1.0, "z": 1.0},
                 "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}
             }}),
-            // From SolidCraft 0.69 a slanted plane end is rebuilt; older targets refuse it.
-            "a plane at a slant to its sketch needs SolidCraft 0.69 or newer",
+            // From SolidCraft 0.60 a slanted plane end is rebuilt; older targets refuse it.
+            "a plane at a slant to its sketch needs SolidCraft 0.60 or newer",
         ),
         (
             json!({"kind": "to_vertex", "vertex": {"kind": "native", "value": "synthetic vertex"}}),
@@ -16713,7 +16713,7 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
             &model,
             &SolidCraftWriter::new()
                 .verification(Verification::Off)
-                .target_version(Some("0.68.0".parse().unwrap())),
+                .target_version(Some("0.59.0".parse().unwrap())),
         );
         let line = history_line(&report);
         assert!(line.contains("Block") && line.contains(reason), "{line}");
