@@ -2641,7 +2641,10 @@ The list itself is `dutchman.module-list/1`, described by
 [dutchman.module-list-1.schema.json](schemas/dutchman.module-list-1.schema.json). What
 `dutchman module install` installed is recorded in `modules-installed.json` in the per-user
 modules folder as `dutchman.modules-installed/1`: `modules[]` with `name`, `version`, `sha256` (of
-the installed program), `repository`, and `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`). Dutchman keeps
+the installed program), `repository`, `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), and `reads` and
+`writes` (the extensions the list gave for the module when it was installed). A `null` or missing
+`reads` or `writes` means the record was made before they were kept, so they are not known; an
+empty list means the module reads or writes none. Dutchman keeps
 the last good list in its cache folder as `module-list.json` (`dutchman.module-list-cache/1`) for
 use without a connection.
 

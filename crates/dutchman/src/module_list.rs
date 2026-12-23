@@ -661,6 +661,10 @@ pub struct Seen {
     pub path: PathBuf,
     /// Why its version is not known, when it is not.
     pub problem: Option<String>,
+    /// The extensions it reads and writes, as recorded when we installed it. `None` when the
+    /// program is not ours, changed since, or the record did not keep them.
+    pub reads: Option<Vec<String>>,
+    pub writes: Option<Vec<String>>,
 }
 
 /// The modules in `folder`, without starting any: what we recorded when we installed one, as long
@@ -690,11 +694,14 @@ pub fn found_in(folder: &Path) -> Vec<Seen> {
                 (Some(_), true) if version.is_none() => Some("its version was not recorded"),
                 (Some(_), true) => None,
             };
+            let kept = record.filter(|_| same);
             Seen {
                 name,
                 version,
                 path,
                 problem: problem.map(str::to_owned),
+                reads: kept.and_then(|record| record.reads.clone()),
+                writes: kept.and_then(|record| record.writes.clone()),
             }
         })
         .collect()
@@ -800,6 +807,11 @@ pub struct Record {
     pub repository: String,
     /// When, as `YYYY-MM-DDTHH:MM:SSZ`.
     pub time: String,
+    /// The extensions the list said it reads. `None` for a record made before this was kept,
+    /// when they are not known; `Some` of an empty list when it reads none.
+    pub reads: Option<Vec<String>>,
+    /// The extensions the list said it writes, with the same two meanings of `None` and empty.
+    pub writes: Option<Vec<String>>,
 }
 
 /// The program's file name for this computer.
@@ -838,6 +850,12 @@ pub fn read_records(folder: &Path) -> Vec<Record> {
                         sha256: text(item, "sha256")?,
                         repository: text(item, "repository")?,
                         time: text(item, "time")?,
+                        reads: item
+                            .as_object()
+                            .and_then(|object| extensions(object, "reads").ok()),
+                        writes: item
+                            .as_object()
+                            .and_then(|object| extensions(object, "writes").ok()),
                     })
                 })
                 .collect()
@@ -855,6 +873,8 @@ fn write_records(folder: &Path, records: &[Record]) -> Result<(), String> {
                 "sha256": record.sha256,
                 "repository": record.repository,
                 "time": record.time,
+                "reads": record.reads,
+                "writes": record.writes,
             })
         })
         .collect();
@@ -1216,6 +1236,8 @@ pub fn install(world: &dyn World, plan: &Plan, folder: &Path) -> Result<Installe
         sha256: program_hash,
         repository: plan.entry.repository.clone(),
         time: iso_time(world.now()),
+        reads: Some(plan.entry.reads.clone()),
+        writes: Some(plan.entry.writes.clone()),
     });
     let recorded = write_records(folder, &records).is_ok();
     Ok(Installed {

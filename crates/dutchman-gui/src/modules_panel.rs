@@ -1595,6 +1595,8 @@ impl Panel {
             version,
             path: PathBuf::from(format!("modules/dutchman-{name}")),
             problem: None,
+            reads: None,
+            writes: None,
         };
         // An older version of the viewer is installed, and a program of ours that the list
         // does not know.
@@ -1792,6 +1794,8 @@ mod tests {
                 problem: version.is_none().then(|| "it did not answer".to_owned()),
                 version,
                 path,
+                reads: None,
+                writes: None,
             });
         }
         found.sort_by(|a, b| a.name.cmp(&b.name));
@@ -2154,6 +2158,8 @@ mod tests {
                 version: module_list::Version::parse(version).ok(),
                 path: PathBuf::from(format!("/m/dutchman-{name}")),
                 problem: None,
+                reads: None,
+                writes: None,
             })
             .collect();
         module_list::overview(&list, &found, platform).rows

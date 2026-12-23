@@ -155,7 +155,8 @@ interface this Dutchman does not. Installing a name again updates it; the same o
 version says so and changes nothing. A program of the same name that we did not install (or that
 changed since we installed it) is not replaced without `--force`. What we installed is recorded
 in `modules-installed.json` in your modules folder (`dutchman.modules-installed/1`: name,
-version, SHA-256 of the program, repository, and time).
+version, SHA-256 of the program, repository, time, and the extensions it reads and writes, as
+the list gave them; a record made before these were kept has none, and they are then not known).
 
 `remove` removes only a program we recorded and whose SHA-256 still matches; otherwise it says
 why and needs `--force`. It never removes the Electronics module (it has its own updater), never

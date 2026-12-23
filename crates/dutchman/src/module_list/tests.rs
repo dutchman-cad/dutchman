@@ -502,6 +502,8 @@ fn found(name: &str, version: Option<&str>) -> Seen {
         version: version.map(|v| semver::Version::parse(v).unwrap()),
         path: PathBuf::from(format!("/modules/dutchman-{name}")),
         problem: version.is_none().then(|| "did not answer".to_owned()),
+        reads: None,
+        writes: None,
     }
 }
 
@@ -578,6 +580,8 @@ fn an_unreadable_record_means_nothing_was_recorded() {
         sha256: "a".repeat(64),
         repository: "https://github.com/acme/widget".into(),
         time: iso_time(0),
+        reads: None,
+        writes: Some(vec!["wpc".into()]),
     };
     write_records(&modules, std::slice::from_ref(&record)).unwrap();
     assert_eq!(read_records(&modules), [record]);
@@ -1082,6 +1086,43 @@ fn installed_widget(modules: &Path) -> Module {
 }
 
 #[test]
+fn the_record_keeps_what_the_list_said_the_module_reads_and_writes() {
+    let (_dir, modules) = folder();
+    installed_widget(&modules);
+    let record = read_records(&modules).remove(0);
+    assert_eq!(record.writes, Some(vec!["step".to_owned()]));
+    assert_eq!(record.reads, Some(vec!["wdg".to_owned()]));
+    // The scan hands them on for a program that is still the one we installed.
+    let seen = found_in(&modules);
+    assert_eq!(seen[0].writes, Some(vec!["step".to_owned()]));
+    assert_eq!(seen[0].reads, Some(vec!["wdg".to_owned()]));
+    // A record made before this was kept, or with a list that is not allowed, knows nothing;
+    // an empty list is a statement that there are none.
+    let path = modules.join(INSTALLED_FILE);
+    let item = |extra: &str| {
+        format!(
+            r#"{{"schema":"dutchman.modules-installed/1","modules":[{{"name":"widget","version":"1.0.0","sha256":"a","repository":"r","time":"t"{extra}}}]}}"#
+        )
+    };
+    let some = |list: &[&str]| Some(list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+    for (extra, reads, writes) in [
+        ("", None, None),
+        (r#","reads":null,"writes":null"#, None, None),
+        (
+            r#","reads":[],"writes":["wpc","x.y"]"#,
+            some(&[]),
+            some(&["wpc", "x.y"]),
+        ),
+        (r#","writes":["WPC"]"#, None, None),
+        (r#","writes":"wpc""#, None, None),
+    ] {
+        std::fs::write(&path, item(extra)).unwrap();
+        let record = read_records(&modules).remove(0);
+        assert_eq!((record.reads, record.writes), (reads, writes), "{extra}");
+    }
+}
+
+#[test]
 fn a_program_we_installed_and_that_is_unchanged_is_removed_with_its_record() {
     let (_dir, modules) = folder();
     installed_widget(&modules);
@@ -1091,6 +1132,8 @@ fn a_program_we_installed_and_that_is_unchanged_is_removed_with_its_record() {
         sha256: "b".repeat(64),
         repository: "https://github.com/acme/gadget".into(),
         time: iso_time(0),
+        reads: None,
+        writes: Some(vec!["wpc".into()]),
     };
     let mut records = read_records(&modules);
     records.push(other.clone());
