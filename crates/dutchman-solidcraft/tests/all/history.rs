@@ -14660,9 +14660,9 @@ fn edge_flanges_refuse_bases_without_a_proven_rectangular_body() {
 }
 
 /// The edges of a 1 mm plate's top a wall in [`pad_wall`] can stand on.
-const FRONT: usize = 0;
-const RIGHT: usize = 1;
-const BACK: usize = 2;
+const FRONT_EDGE: usize = 0;
+const RIGHT_EDGE: usize = 1;
+const BACK_EDGE: usize = 2;
 
 /// A plain 10 x 10 pad 1 mm deep, then a wall on its top `edges` as the FreeCAD reader states
 /// one: no rule and no thickness, a relief and a K-factor. `edit` changes the stated flange.
@@ -14754,7 +14754,7 @@ fn a_wall_on_a_plain_pad_makes_the_pad_a_base_sheet() {
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
-    let (document, report) = convert(&pad_wall(&[FRONT], |_| {}), &writer);
+    let (document, report) = convert(&pad_wall(&[FRONT_EDGE], |_| {}), &writer);
     assert!(
         history_line(&report).starts_with("3 of 3 features rebuilt"),
         "{}",
@@ -14806,7 +14806,7 @@ fn a_wall_keeps_its_height_datum_and_bend_position() {
         ("tangent_to_side", "tangent", 120.0),
         ("material_outside", "material_outside", 90.0),
     ] {
-        let model = pad_wall(&[FRONT], |sheet| {
+        let model = pad_wall(&[FRONT_EDGE], |sheet| {
             let data = &mut sheet["kind"]["value"];
             data["position"] = json!(stated);
             data["height_datum"] = json!("inner_sharp");
@@ -14825,7 +14825,7 @@ fn a_wall_between_gaps_cuts_its_stated_relief() {
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
-    for edge in [FRONT, BACK] {
+    for edge in [FRONT_EDGE, BACK_EDGE] {
         let (document, report) = convert(
             &pad_wall(&[edge], |sheet| wall_gaps(sheet, 3.0, 2.0)),
             &writer,
@@ -14847,7 +14847,7 @@ fn walls_mitered_at_a_corner_set_the_sheets_gap() {
         .verification(Verification::Off)
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
     let (document, report) = convert(
-        &pad_wall(&[FRONT, RIGHT], |sheet| wall_miter(sheet, 0.5)),
+        &pad_wall(&[FRONT_EDGE, RIGHT_EDGE], |sheet| wall_miter(sheet, 0.5)),
         &writer,
     );
     assert!(
@@ -14871,33 +14871,33 @@ fn walls_solidcraft_cannot_hold_keep_the_pad_and_say_why() {
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
     let cases: Vec<(Model, &str)> = vec![
         (
-            pad_wall(&[FRONT], |sheet| {
+            pad_wall(&[FRONT_EDGE], |sheet| {
                 wall_gaps(sheet, 3.0, 2.0);
                 sheet["kind"]["value"]["bend"]["relief"]["shape"]["value"] = json!("fcstd:Round");
             }),
             "a round bend relief that is cut",
         ),
         (
-            pad_wall(&[FRONT], |sheet| wall_gaps(sheet, 0.5, 0.0)),
+            pad_wall(&[FRONT_EDGE], |sheet| wall_gaps(sheet, 0.5, 0.0)),
             "than its bend relief is wide",
         ),
         (
-            pad_wall(&[FRONT, BACK], |sheet| wall_gaps(sheet, 3.0, 2.0)),
+            pad_wall(&[FRONT_EDGE, BACK_EDGE], |sheet| wall_gaps(sheet, 3.0, 2.0)),
             "several walls that stop short",
         ),
         (
-            pad_wall(&[FRONT, RIGHT], |_| {}),
+            pad_wall(&[FRONT_EDGE, RIGHT_EDGE], |_| {}),
             "without a stated miter gap",
         ),
         (
-            pad_wall(&[FRONT, RIGHT], |sheet| {
+            pad_wall(&[FRONT_EDGE, RIGHT_EDGE], |sheet| {
                 wall_miter(sheet, 0.5);
                 sheet["kind"]["value"]["position"] = json!("at_edge");
             }),
             "walls mitered at a corner",
         ),
         (
-            pad_wall(&[FRONT], |sheet| {
+            pad_wall(&[FRONT_EDGE], |sheet| {
                 sheet["kind"]["value"]["position"] = json!("tangent_to_side");
                 sheet["kind"]["value"]["angle"] = literal(1.0);
             }),
@@ -14937,20 +14937,20 @@ fn solidcraft_builds_walls_on_a_pad_with_the_expected_volume() {
     let bend = std::f64::consts::FRAC_PI_4 * (1.5 * 1.5 - 0.5 * 0.5);
     let panel = 20.0 - 1.5;
     let cases = [
-        (pad_wall(&[FRONT], |_| {}), 10.0 * (8.5 + bend + panel)),
+        (pad_wall(&[FRONT_EDGE], |_| {}), 10.0 * (8.5 + bend + panel)),
         (
-            pad_wall(&[FRONT], |sheet| {
+            pad_wall(&[FRONT_EDGE], |sheet| {
                 sheet["kind"]["value"]["position"] = json!("at_edge");
                 sheet["kind"]["value"]["height_datum"] = json!("inner_sharp");
             }),
             10.0 * (10.0 + bend + panel + 1.0),
         ),
         (
-            pad_wall(&[FRONT], |sheet| wall_gaps(sheet, 3.0, 2.0)),
+            pad_wall(&[FRONT_EDGE], |sheet| wall_gaps(sheet, 3.0, 2.0)),
             100.0 - 5.0 * 1.5 - 2.0 * 0.8 * 2.5 + 5.0 * (bend + panel),
         ),
         (
-            pad_wall(&[FRONT, RIGHT], |sheet| wall_miter(sheet, 0.5)),
+            pad_wall(&[FRONT_EDGE, RIGHT_EDGE], |sheet| wall_miter(sheet, 0.5)),
             8.5 * 8.5 + 2.0 * 8.5 * bend + 2.0 * (8.5 + 0.5 - 0.5) * panel,
         ),
     ];
