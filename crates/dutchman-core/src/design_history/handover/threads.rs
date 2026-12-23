@@ -49,7 +49,14 @@ pub(super) fn step(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, 
 /// thread names none.
 pub(super) fn of_hole(source: &Source<'_>, id: &str, hole: &Value) -> Option<Value> {
     let spec = hole.get("thread").filter(|thread| !thread.is_null())?;
-    let start = json!({"kind": "hole_start"});
+    // A start that is offset from the hole's has no field in the design, which then only marks the
+    // feature as incomplete.
+    let incomplete = source
+        .plan
+        .features
+        .get(id)
+        .is_some_and(|feature| feature.get("unstated").is_some_and(ops::stated));
+    let start = json!({"kind": if incomplete { "not_stated" } else { "hole_start" }});
     Some(described(
         source,
         id,
@@ -379,5 +386,13 @@ mod tests {
         assert_eq!(spec["starts_at"], json!({"kind": "hole_start"}));
         let plain = json!({});
         assert!(with_source(&plan(&raw), |source| of_hole(source, STEP, &plain)).is_none());
+        // The source states something about the hole that the design can't hold.
+        let mut incomplete = plan(&raw);
+        incomplete.features.insert(
+            STEP.to_owned(),
+            json!({"id": STEP, "unstated": "members", "definition": {"operation": raw}}),
+        );
+        let spec = with_source(&incomplete, |source| of_hole(source, STEP, &hole)).unwrap();
+        assert_eq!(spec["starts_at"], json!({"kind": "not_stated"}));
     }
 }
