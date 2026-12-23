@@ -1791,7 +1791,11 @@ report says so. A join always needs a comparison with the source, because the re
 can also fill a hole or a gap that the profile spans. When the file stores no result for the
 step, the step is kept for a later comparison: with the bodies stored after the first later
 step that has them, or else with the final body. Joins that share a comparison stay or go
-together. An open profile that makes a new body retains the original geometry.
+together. When the history stops before both, the replayed bodies before and after the join are
+compared with the original body face by face. Every face the join makes or changes must be a
+face of the original, on the same plane or cylinder with the same area and edges, and no face
+the join removes may remain. A join whose faces a later step changed stays unproven. An open
+profile that makes a new body retains the original geometry.
 
 A solid revolve of an open profile with a stated material side cuts or joins the same way,
 in the half plane of the axis that holds the profile. The axis bounds the region: an

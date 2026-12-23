@@ -32,7 +32,7 @@ mod helpers;
 mod hole;
 mod hole_sides;
 pub(crate) mod infer;
-mod late_join;
+pub(crate) mod late_join;
 mod live;
 pub(crate) use live::{drop_names, settle, NAMES};
 mod loft;
@@ -4566,6 +4566,8 @@ pub(crate) enum ResultCheck {
     /// Writes a cut to the next face, which has material behind that face, to end at the flat
     /// face it leaves through, where that leaves the same bodies.
     NextExit,
+    /// That the faces a join makes are faces of the finished body ([`late_join::walls`]).
+    FinishedFaces,
 }
 
 /// Removes the private result samples from the rows of a history and returns them by row id.
