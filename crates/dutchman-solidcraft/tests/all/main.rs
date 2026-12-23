@@ -6,6 +6,7 @@ mod compare_kernel;
 mod drawing;
 mod drawing_rotation;
 mod end_to_end;
+mod freecad_sketch_copies;
 mod helpers;
 mod history;
 mod onshape;
