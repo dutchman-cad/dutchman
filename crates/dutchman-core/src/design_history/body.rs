@@ -2102,8 +2102,9 @@ fn split_plane(tools: &Value) -> Result<Value, String> {
     }
 }
 
-fn resolved(value: Option<&Value>) -> Result<&Value, String> {
-    let value = value.ok_or("its transform construction is absent")?;
+/// The resolved construction of the part of a motion that `what` names.
+fn resolved<'a>(value: Option<&'a Value>, what: &str) -> Result<&'a Value, String> {
+    let value = value.ok_or_else(|| format!("{what} of its body transform is not given"))?;
     if value
         .get("resolved_in")
         .and_then(Value::as_object)
@@ -2113,7 +2114,7 @@ fn resolved(value: Option<&Value>) -> Result<&Value, String> {
     }
     value
         .get("resolved")
-        .ok_or_else(|| "its transform construction is not resolved".into())
+        .ok_or_else(|| format!("{what} of its body transform is not resolved"))
 }
 fn point(value: &Value) -> Result<[f64; 3], String> {
     vector(value)
@@ -2300,7 +2301,7 @@ fn stepped_motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
         let v = payload(step);
         let delta = match kind(step) {
             Some("translate") => {
-                let direction = point(resolved(v.get("direction"))?)?;
+                let direction = point(resolved(v.get("direction"), "the direction")?)?;
                 let [x, y, z] = direction;
                 let norm = x.hypot(y).hypot(z);
                 if norm == 0.0 || !norm.is_finite() {
@@ -2315,7 +2316,7 @@ fn stepped_motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
                 direction.map(|n| n * distance)
             }
             Some("components") => {
-                let frame = resolved(v.get("frame"))?;
+                let frame = resolved(v.get("frame"), "the frame")?;
                 let axes = ["x_axis", "y_axis", "z_axis"]
                     .map(|key| point(frame.get(key).unwrap_or(&Value::Null)));
                 let [x_axis, y_axis, z_axis] = axes;
@@ -2352,8 +2353,8 @@ fn stepped_motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
                 delta
             }
             Some("point_to_point") => {
-                let from = point(resolved(v.get("from"))?)?;
-                let to = point(resolved(v.get("to"))?)?;
+                let from = point(resolved(v.get("from"), "the start point")?)?;
+                let to = point(resolved(v.get("to"), "the end point")?)?;
                 let mut delta = [0.0; 3];
                 for ((d, t), f) in delta.iter_mut().zip(to).zip(from) {
                     *d = t - f;
@@ -2361,7 +2362,7 @@ fn stepped_motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
                 delta
             }
             Some("rotate") if rotation.is_none() && translation.iter().all(|n| *n == 0.0) => {
-                let axis = resolved(v.get("axis"))?;
+                let axis = resolved(v.get("axis"), "the axis")?;
                 let origin = point(
                     axis.get("origin")
                         .ok_or("its rotation pivot is not resolved")?,

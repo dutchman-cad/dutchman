@@ -42,6 +42,40 @@ fn unresolved_motion_is_refused() {
     assert!(motion(&json!({"steps":[{"kind":"scale","value":{}}]})).is_err());
 }
 #[test]
+fn an_incomplete_motion_names_the_missing_part() {
+    let known = json!({"resolved":{"x":0.0,"y":0.0,"z":0.0}});
+    let up = json!({"resolved":{"x":0.0,"y":0.0,"z":1.0}});
+    for (step, missing) in [
+        (
+            json!({"kind":"translate","value":{"distance":{"kind":"literal","value":7}}}),
+            "the direction",
+        ),
+        (
+            json!({"kind":"translate","value":{"direction":up}}),
+            "distance",
+        ),
+        (
+            json!({"kind":"point_to_point","value":{"from":{},"to":known}}),
+            "the start point",
+        ),
+        (
+            json!({"kind":"point_to_point","value":{"from":known}}),
+            "the end point",
+        ),
+        (
+            json!({"kind":"components","value":{"delta":[]}}),
+            "the frame",
+        ),
+        (
+            json!({"kind":"rotate","value":{"angle":{"kind":"literal","value":1}}}),
+            "the axis",
+        ),
+    ] {
+        let reason = motion(&json!({"steps":[step]})).unwrap_err();
+        assert!(reason.contains(missing), "{reason}");
+    }
+}
+#[test]
 fn translation_preserves_coordinates() {
     let (delta, rotation) = motion(&json!({"steps":[{"kind":"translate","value":{"direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]})).unwrap();
     assert_eq!(delta, [0.0, 7.0, 0.0]);

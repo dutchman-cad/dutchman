@@ -2096,6 +2096,61 @@ impl<'a> StateIndex<'a> {
         Some(json!({"id":id,"input_of":feature,"bodies":held,
             "faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_owners":[],"face_geometry":[],"body_writers":[]}))
     }
+
+    /// The bodies a step that moves whole bodies finds, without their faces and edges: from the
+    /// current state at its input, or the last one before it with only steps between them that
+    /// change no body. `None` when several states stand there.
+    pub(super) fn moved_input(&self, feature: &str) -> Option<Value> {
+        let place = self.outputs.places.get(feature)?;
+        let scope = place.scope.definition.as_str();
+        let exact = self.scoped_positions.get(&(scope, place.before.clone()));
+        let evaluation = match (exact, &place.input_after) {
+            (Some(evaluation), _) => (*evaluation)?,
+            // Every step from the end of `previous` to this one leaves the bodies as they are.
+            (None, Some(previous)) => {
+                let end = Position::After(Member::Feature(previous.clone()));
+                let since = *self.outputs.positions.get(&end)?;
+                let before = *self.outputs.positions.get(&place.before)?;
+                if since > before {
+                    return None;
+                }
+                let states = self.scope_evaluations.get(scope)?;
+                let (_, evaluation) = states.range(since..=before).next_back()?;
+                (*evaluation)?
+            }
+            (None, None) => return None,
+        };
+        if evaluation.status != EvaluationStatus::Current {
+            return None;
+        }
+        let state = self.resolve(evaluation)?;
+        let records = state.state.records();
+        if records.bodies.is_empty() {
+            return None;
+        }
+        let mut bodies: Vec<&str> = records.bodies.iter().map(|body| body.id.as_str()).collect();
+        if self.hides(evaluation, &state) {
+            bodies.push(OMITTED_BODIES);
+        }
+        // The source can name a body only by its own record.
+        let names: Vec<Value> = state
+            .state
+            .names()
+            .iter()
+            .filter(|(entity, _)| matches!(entity, EntityRef::Body(_)))
+            .map(|(entity, entry)| {
+                json!({"entity": entity, "name": entry.name, "native": entry.native})
+            })
+            .collect();
+        let mut row = json!({"id":format!("{feature}:design-input"),"input_of":feature,
+            "bodies":bodies,"entity_names":names,
+            "faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_owners":[],"face_geometry":[],"body_writers":[]});
+        if let (Some(previous), Some(fields)) = (&place.input_after, row.as_object_mut()) {
+            fields.insert("input_after".into(), json!(previous.as_str()));
+        }
+        Some(row)
+    }
+
     pub(super) fn has_current_input(&self, feature: &str) -> bool {
         let Some(place) = self.outputs.places.get(feature) else {
             return false;

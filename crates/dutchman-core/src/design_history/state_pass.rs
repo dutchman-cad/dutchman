@@ -521,7 +521,14 @@ fn input(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> Option<Value> {
             operation(plan, id)
                 .and_then(kind)
                 .filter(|kind| matches!(*kind, "pattern" | "transform_bodies" | "delete_bodies"))
-                .and_then(|_| index.input_bodies(id))
+                .and_then(|kind| {
+                    // A move of whole bodies needs none of their faces or edges.
+                    if kind == "transform_bodies" {
+                        index.moved_input(id)
+                    } else {
+                        index.input_bodies(id)
+                    }
+                })
         })
         .or_else(|| empty_input(index, id))?;
     if let Some(operation) =

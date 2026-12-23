@@ -1762,6 +1762,13 @@ in the stored shape before the step. A pick of a body inside a component instanc
 that fits no body or several, and a body missing from that stored shape are not supported
 yet. Dutchman never chooses a body by its name, order, or position.
 
+A Move of whole bodies needs only the bodies of that shape, not its faces. When the shape is
+too large to read face by face, Dutchman uses its list of bodies, also when only sketches and
+construction planes, axes, or points stand between the stored shape and the Move. If a step
+in between can change a body, or several shapes are stored at that place, that list is not
+used. A Move whose direction, distance, points, or axis is not stated is refused, and the
+reason names the missing part.
+
 An extrude that ends at an offset from a flat face keeps that offset. A positive offset ends
 farther along the extrude's own direction and a negative one ends short of the face, whichever
 way the face looks. A face whose boundary is known becomes a To Object end with its offset, at
