@@ -189,7 +189,8 @@ const ASSUMED_FACE_PICKS: [&str; 5] = [
 ];
 
 /// Why a step bound by the source's name for a pick is refused when the decoder assumed such a
-/// pick. No check is sure to compare the step with the source, so it cannot be kept on trust.
+/// pick. No check is sure to compare the step with the source, so it cannot be kept on trust;
+/// only the shapes stored around the step can settle it ([`super::face_profile::settled`]).
 pub(super) fn assumed_pick(
     feature: &Value,
     design: &Value,

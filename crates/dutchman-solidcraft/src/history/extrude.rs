@@ -1817,7 +1817,7 @@ fn object_start_height(
     Ok(height)
 }
 
-fn coincident_face_start(definition: &Value) -> bool {
+pub(super) fn coincident_face_start(definition: &Value) -> bool {
     if definition.pointer("/start/kind").and_then(Value::as_str) != Some("from_face")
         || definition
             .pointer("/start/offset")

@@ -2257,6 +2257,33 @@ impl<'a> StateIndex<'a> {
         self.result_topology_of(feature, self.result_evaluation(feature)?)
     }
 
+    /// The whole model right before and right after `feature`, each sampled like
+    /// [`Self::input_topology`]. The error says which of the two is not stored whole there: a
+    /// state from further away, one that leaves bodies out and one with a face that could not
+    /// be sampled prove nothing about what the step did.
+    pub fn shapes_around(&self, feature: &str) -> Result<(Value, Value), &'static str> {
+        let whole = |shape: &Value| {
+            let list = |key: &str| shape.get(key).and_then(Value::as_array);
+            list("bodies").is_some_and(|bodies| {
+                !bodies
+                    .iter()
+                    .any(|body| body.as_str() == Some(OMITTED_BODIES))
+            }) && list("unsampled_faces").is_some_and(Vec::is_empty)
+                && list("faces").map(Vec::len) == list("face_owners").map(Vec::len)
+        };
+        let before = self
+            .input_topology(feature)
+            .filter(|shape| shape.get("shell_complete").and_then(Value::as_bool) == Some(true))
+            .filter(whole)
+            .ok_or("the file does not store the whole shape right before the step")?;
+        let after = self
+            .result_evaluation(feature)
+            .and_then(|evaluation| self.result_topology_of(feature, evaluation))
+            .filter(whole)
+            .ok_or("the file does not store the whole shape right after the step")?;
+        Ok((before, after))
+    }
+
     /// The current state that holds the model as it is immediately after `feature`.
     pub(super) fn result_evaluation(&self, feature: &str) -> Option<&'a Evaluation> {
         let place = self.outputs.places.get(feature)?;
