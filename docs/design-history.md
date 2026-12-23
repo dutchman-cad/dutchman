@@ -256,7 +256,8 @@ scope that has evaluations but none holding the pick, still report that the hist
 topology is missing. A distance-and-angle or two-distance chamfer works with these picks, and with
 edges named by their two generated faces: a 45-degree one needs faces that meet square, and an
 unequal one needs a straight edge and takes the face for its first distance from the source's final
-body. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
+body. A chamfer whose distances offset the faces needs them to meet square on the rebuilt body,
+on these picks and on every edge a tangent chain carries. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
 
 ## Full turns
 
