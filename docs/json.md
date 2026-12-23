@@ -1410,7 +1410,9 @@ malformed or overflowing counts remain absent and the corresponding check is
 written count objects and `pass`, `fail`, or `not_checked`. Absent kinds in an available
 map count as zero; absent maps or a mesh body are `not_checked`. When the source has free-form (`other`) faces, its explicit analytic counts are
 minimums: replay may recognize B-spline surfaces as analytic, but may not lose
-explicit analytic source faces. Otherwise the counts must match exactly. Thus a
+explicit analytic source faces. The same holds for `merged_faces` and `analytic_faces` when the
+replay holds a Split Face and both bodies have the same unmerged `faces`: SolidCraft counts the
+pieces of a face it split apart, and those of an imported body as one. Otherwise the counts must match exactly. Thus a
 body with free-form faces still cannot lose explicit cylindrical hole faces silently. A mismatch rejects
 the final replay and retains the imported final shape, even when volume and area pass.
 Available counts retain `source` and `written`

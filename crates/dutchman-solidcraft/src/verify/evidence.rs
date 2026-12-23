@@ -71,7 +71,37 @@ pub(super) fn vector(value: Option<&Value>) -> Option<[f64; 3]> {
     .filter(|v| v.iter().all(|x| x.is_finite()))
 }
 
-fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) -> Value {
+/// Whether the design evaluated as `eval` holds a Split Face that ran.
+fn splits_a_face(eval: &Eval) -> bool {
+    eval.raw
+        .get("timeline")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.get("type").and_then(Value::as_str) == Some("split_face")
+                    && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+                    && row.get("error").is_none_or(Value::is_null)
+            })
+        })
+}
+
+/// `split_face`: the replay splits a face on purpose. SolidCraft then counts its pieces apart,
+/// but not those of an imported body, which has no such record. The unmerged counts tell the
+/// same split on both sides.
+fn body_check(
+    want: &Measured,
+    got: &Measured,
+    source: &Value,
+    written: &Value,
+    split_face: bool,
+) -> Value {
+    let pieces = split_face
+        && source
+            .pointer("/kernel/faces")
+            .and_then(Value::as_u64)
+            .is_some_and(|faces| {
+                written.pointer("/kernel/faces").and_then(Value::as_u64) == Some(faces)
+            });
     let allowed = want.size.zip(got.size).map(|(a, b)| {
         POSITION_BOX_ALLOWANCE
             .0
@@ -167,7 +197,7 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
                 (Some(a), Some(b)) => json!({
                     "status": if field == "edges" {
                         if a == b { "info" } else { "differs" }
-                    } else if a == b { "pass" } else { "fail" },
+                    } else if a == b || (pieces && b > a) { "pass" } else { "fail" },
                     "source": a, "written": b
                 }),
                 _ => skipped("Source or replay merged topology count is unavailable"),
@@ -203,7 +233,7 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
                 .pointer("/face_types/other")
                 .and_then(Value::as_u64)
                 .is_some_and(|n| n > 0);
-            let matches = if source_freeform {
+            let matches = if source_freeform || pieces {
                 ["plane", "cylinder", "cone", "sphere"]
                     .into_iter()
                     .all(|kind| {
@@ -242,6 +272,7 @@ pub(super) fn measurements(source: &Eval, written: &Eval) -> Value {
     .into_iter()
     .map(|(got, want)| (want, got))
     .collect();
+    let split_face = splits_a_face(written);
     let mut bodies = Vec::new();
     for (index, want) in source.bodies.iter().take(MAX_ROWS).enumerate() {
         if let Some(&paired) = pairs.get(&index) {
@@ -254,7 +285,7 @@ pub(super) fn measurements(source: &Eval, written: &Eval) -> Value {
                         .unwrap_or(Value::Null)
                 };
                 bodies.push(json!({"source_index": index, "written_index": paired,
-                    "checks": body_check(want, got, &raw(source,index), &raw(written,paired))}));
+                    "checks": body_check(want, got, &raw(source,index), &raw(written,paired), split_face)}));
             }
         } else {
             let mut checks = serde_json::Map::new();
@@ -1116,6 +1147,37 @@ mod tests {
             let geometry = measurements(&parse(&written).unwrap(), &parse(&source).unwrap());
             assert_eq!(status(&geometry, "analytic_faces"), "fail");
         }
+    }
+
+    #[test]
+    fn a_face_split_on_purpose_counts_its_pieces_only_in_the_replay() {
+        let mut source = cube();
+        source["bodies"][0]["kernel"]["faces"] = json!(7);
+        let mut written = source.clone();
+        written["bodies"][0]["faces"] = json!(7);
+        written["bodies"][0]["face_types"] = json!({"plane":7});
+        source["bodies"][0]["faces"] = json!(6);
+        source["bodies"][0]["face_types"] = json!({"plane":6});
+        let compare_pair = |source: &Value, written: &Value| {
+            measurements(&parse(source).unwrap(), &parse(written).unwrap())
+        };
+        written["timeline"] = json!([{"name": "Split", "type": "split_face", "error": null}]);
+        let geometry = compare_pair(&source, &written);
+        for check in ["merged_faces", "analytic_faces"] {
+            assert_eq!(status(&geometry, check), "pass");
+        }
+        // Without a split, or with another number of stored faces, the counts must agree.
+        let mut plain = written.clone();
+        plain["timeline"] = json!([]);
+        assert_eq!(
+            status(&compare_pair(&source, &plain), "analytic_faces"),
+            "fail"
+        );
+        source["bodies"][0]["kernel"]["faces"] = json!(6);
+        assert_eq!(
+            status(&compare_pair(&source, &written), "merged_faces"),
+            "fail"
+        );
     }
 
     #[test]
