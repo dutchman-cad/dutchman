@@ -58,6 +58,7 @@
 //! where it runs on tangentially to a straight one, which settles the order for it.
 
 mod order;
+mod pick_order;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,6 +74,9 @@ use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
 mod variable;
 
 const LIMIT: usize = 256;
+/// Marks the last of the fillets written for one source fillet rounded in the order its edges
+/// were picked, so that a pattern of that step repeats them all. Never written out.
+pub(super) const PICK_ORDER: &str = "_pick_order";
 /// How far apart, in millimeters, two positions may be and still be the same.
 const TOLERANCE: f64 = crate::tolerances::EDGE_POSITION_MM;
 /// How far from square or parallel two unit directions may be.
@@ -435,12 +439,21 @@ pub(super) fn map(
     // group's edges may be shortened by an earlier one where they meet.
     let mut mapped = Vec::new();
     let mut taken: Vec<(Value, BTreeSet<(String, String)>)> = Vec::new();
+    let mut apart = false;
     for group in &folded(feature, &groups, ctx) {
         let Some(group) = without_taken(group, &mut taken) else {
             continue;
         };
-        let trimmed = !mapped.is_empty();
-        mapped.push(self::group(feature, kind, &group, ctx, report, trimmed)?);
+        let runs = if kind == "fillet" {
+            pick_order::runs(feature, &group, ctx)?
+        } else {
+            vec![group]
+        };
+        apart |= runs.len() > 1;
+        for group in &runs {
+            let trimmed = !mapped.is_empty();
+            mapped.push(self::group(feature, kind, group, ctx, report, trimmed)?);
+        }
     }
     let last = mapped.len().saturating_sub(1);
     let mut main = None;
@@ -452,6 +465,9 @@ pub(super) fn map(
             ctx.extra.push(out);
         }
         ctx.blends.push(pending);
+    }
+    if let Some(Value::Object(fields)) = main.as_mut().filter(|_| apart) {
+        fields.insert(PICK_ORDER.to_owned(), Value::Bool(true));
     }
     main.ok_or_else(|| "its edge groups are missing".to_owned())
 }

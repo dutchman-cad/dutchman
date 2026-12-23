@@ -3816,6 +3816,10 @@ fn map_into(
                 if let Some(fields) = mapped.as_object_mut() {
                     fields.insert("name".to_owned(), Value::String(name.clone()));
                 }
+                let apart = mapped
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove(blend::PICK_ORDER))
+                    .is_some();
                 // A frozen shape repeats nothing, so no later pattern may seed it.
                 if let Some(id) = feature
                     .get("id")
@@ -3828,7 +3832,14 @@ fn map_into(
                     let written = extras
                         .iter()
                         .filter_map(|index| history.features.get(*index));
-                    let mut halves = other_parts(&mapped, written);
+                    let mut halves: Vec<String> = if apart {
+                        written
+                            .filter(|part| part.get("type") == mapped.get("type"))
+                            .filter_map(|part| part.get("name")?.as_str().map(str::to_owned))
+                            .collect()
+                    } else {
+                        other_parts(&mapped, written)
+                    };
                     if !halves.is_empty() {
                         halves.push(name.clone());
                         ctx.pattern_features.insert(id.to_owned(), halves);

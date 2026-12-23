@@ -698,12 +698,21 @@ pub(super) fn mirror(
                 )?);
             }
             Some("feature") => {
-                let mapped = seed
-                    .get("value")
-                    .and_then(Value::as_str)
+                let id = seed.get("value").and_then(Value::as_str);
+                let mapped = id
                     .and_then(|id| ctx.feature_names.get(id))
                     .ok_or("it mirrors a feature that did not map")?;
-                features.push(mapped.clone());
+                // A fillet written as several, for the order its edges were picked in.
+                let fillets = id.and_then(|id| ctx.pattern_features.get(id)).filter(|_| {
+                    ctx.arena("features").iter().any(|feature| {
+                        feature.get("id").and_then(Value::as_str) == id
+                            && super::operation_kind(feature) == Some("fillet")
+                    })
+                });
+                match fillets {
+                    Some(fillets) => features.extend(fillets.iter().cloned()),
+                    None => features.push(mapped.clone()),
+                }
             }
             _ => {
                 return Err("mirrors of faces or unresolved seeds are not supported yet".to_owned());
