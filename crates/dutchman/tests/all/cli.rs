@@ -5045,7 +5045,8 @@ fn a_conversion_the_machine_cannot_finish_stops_early_naming_the_largest_parts()
     // The override converts anyway; so does converting one part.
     let mut forced = args.to_vec();
     forced.push("--no-memory-check");
-    assert!(dutchman_with(&forced, &env).status.success());
+    // The design names a part file it does not come with, so the whole of it is incomplete.
+    assert_eq!(dutchman_with(&forced, &env).status.code(), Some(3));
     let mut one = args.to_vec();
     one.extend(["--part", leaf.as_str()]);
     assert!(dutchman_with(&one, &env).status.success());
@@ -5390,8 +5391,10 @@ fn automatic_assembly_workers_use_the_synthetic_free_memory_budget() {
         ],
         &[("DUTCHMAN_TEST_MEMORY", "100000000,500000000")],
     );
-    assert!(
-        out.status.success(),
+    // The design names a part file it does not come with.
+    assert_eq!(
+        out.status.code(),
+        Some(3),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

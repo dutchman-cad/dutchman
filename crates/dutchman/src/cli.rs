@@ -3508,6 +3508,7 @@ mod partial_body_exit_tests {
         let mut linked = dutchman_core::Report::default();
         linked.record_missing_links(&["Pin".into()]);
         let mut not_found = dutchman_core::Report::default();
+        not_found.record_not_supplied("pin.ipt");
         not_found.set_completeness(dutchman_core::Completeness {
             placed: 2,
             placed_empty: 0,

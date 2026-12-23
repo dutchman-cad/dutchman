@@ -1515,6 +1515,29 @@ impl Report {
         std::mem::take(&mut self.unsupplied)
     }
 
+    /// Keeps only what one part of an assembly lacks, once that part is converted alone:
+    /// `inside` is how much of the part's own assembly is placed, when it is converted with the
+    /// parts inside it. What the rest of the assembly lacks says nothing about it.
+    pub(crate) fn narrow_to_part(&mut self, inside: Option<Completeness>) {
+        self.completeness = None;
+        let Some(inside) = inside else {
+            self.unsupplied = Unsupplied::default();
+            self.missing_links = None;
+            self.missing_link_names.clear();
+            self.missing_link_designs.clear();
+            self.missing_link_design_count = 0;
+            return;
+        };
+        self.unsupplied.files.retain(|file| {
+            inside
+                .left_out
+                .iter()
+                .any(|group| group.file.as_ref() == Some(file))
+        });
+        // Linked components are not recorded per part, so they stay.
+        self.set_completeness(inside);
+    }
+
     pub(crate) fn add_unsupplied(&mut self, other: Unsupplied) {
         for file in other.files {
             self.record_not_supplied(&file);
@@ -1830,6 +1853,42 @@ mod tests {
              convert the whole export folder (or its zip) so the inserted designs come along, \
              or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Export."
         ));
+    }
+
+    #[test]
+    fn a_part_converted_alone_lacks_only_what_is_missing_inside_it() {
+        let group = |file: &str| LeftOutGroup {
+            file: Some(file.to_owned()),
+            reason: format!("{file}: not found"),
+            stage: Stage::Input,
+            count: 1,
+        };
+        let whole = || {
+            let mut report = Report::default();
+            report.record_not_supplied("pin.ipt");
+            report.record_not_supplied("nut.ipt");
+            report.set_completeness(Completeness {
+                placed: 4,
+                left_out: vec![group("pin.ipt"), group("nut.ipt")],
+                ..Completeness::default()
+            });
+            report
+        };
+        assert_eq!(whole().missing_parts().unwrap().count, 2);
+
+        let mut alone = whole();
+        alone.record_missing_links(&["Bolt".to_owned()]);
+        alone.narrow_to_part(None);
+        assert_eq!(alone.incomplete_message(), None);
+
+        let mut inside = whole();
+        inside.narrow_to_part(Some(Completeness {
+            placed: 1,
+            left_out: vec![group("nut.ipt")],
+            ..Completeness::default()
+        }));
+        assert_eq!(inside.missing_parts().unwrap().names, ["nut.ipt"]);
+        assert!(inside.parts_left_out().is_none());
     }
 
     #[test]
