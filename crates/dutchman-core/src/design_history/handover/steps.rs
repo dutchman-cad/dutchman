@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::geometry::{self, field3, number, P3};
-use super::{bodies, dress, loops, picks, sheet, Source, Values};
+use super::{bodies, coil, dress, loft, loops, picks, sheet, Source, Values};
 
 /// Every step of the timeline. A step the projection writes no row for is still listed.
 pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
@@ -172,6 +172,10 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         Some("sheet_metal_edge_flange") => sheet::edge_flange(source, id, value, raw),
         Some("sheet_metal_attached_plate") => sheet::attached_plate(source, id, value, raw),
         Some("sheet_metal_bend") => sheet::bend(source, id, value, raw),
+        Some("loft") => loft::loft(source, id, value, raw),
+        Some("sweep") => loft::sweep(source, id, value, raw),
+        Some("coil") => coil::coil(source, id, value, raw),
+        Some("helical_sweep") => coil::helical_sweep(source, id, value, raw),
         Some("datum_plane") => value
             .get("frame")
             .and_then(geometry::frame)

@@ -9,7 +9,9 @@
 
 mod bodies;
 mod dress;
+mod coil;
 mod geometry;
+mod loft;
 mod loops;
 mod picks;
 mod repeat;

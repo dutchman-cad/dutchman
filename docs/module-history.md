@@ -72,6 +72,7 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | `combine`, `split_body`, `move_bodies`, `delete_bodies` | See [Steps on whole bodies](#steps-on-whole-bodies). |
 | `thin_extrude`, `thin_revolve`, `variable_fillet` | An `extrude`, `revolve`, or `fillet` with a wall or a changing radius. See [Walls and changing radii](#walls-and-changing-radii). |
 | `draft` | Faces tilted about a neutral plane. See below. |
+| `loft`, `sweep`, `coil`, `helical_sweep` | See [Loft, sweep, and coil](#loft-sweep-and-coil). |
 | `box`, `cylinder`, `cone`, `sphere`, `torus` | A ready-made solid with its sizes and its position. |
 | `plane`, `axis`, `point` | Reference geometry, where it ended up. |
 | `stored_shape` | An imported or copied body. It has no recipe. |
@@ -317,6 +318,88 @@ A draft with several sets, two angles or a symmetric one, a varying angle, a pul
 parting line, fixed edges, or a neutral element that isn't one flat face of the shape before the
 step is `unread`.
 
+### Loft, sweep, and coil
+
+All four have `solid` (`true` for a solid, `false` for a surface; a coil has it only when the
+source states it) and an `effect`, as an extrude has. A step the source states more about than is
+described here is `unread`, with the reason. `source_options` lists the names of the source's own
+options that we kept without reading them.
+
+A **path** is one of:
+
+- `{"kind": "curves", "sketch", "curves"}`: curves of a sketch in `sketches`, in path order. A
+  path of one curve runs from the start of the curve to its end, as
+  [Where a piece of a curve begins and ends](#where-a-piece-of-a-curve-begins-and-ends) says.
+  The way a path of several curves runs is not stated.
+- `{"kind": "edges", "edges"}`: picked edges of the stored shape, each with how well it is known.
+  The way they run is not stated.
+
+A path in a 3D sketch, and a path that is a whole sketch of several curves, are `unread`.
+
+**`loft`** passes through its `sections` in order.
+
+- A section is `{"kind": "profile", "profile"}` (a [profile](#profiles)), `{"kind": "face",
+  "faces"}` (picked faces: the section is the face itself), or `{"kind": "point", "at"}`. A point
+  can only be the first or the last section.
+- `closed` is `true` when the loft joins its last section to its first. `ruled` is `true` when the
+  surface between neighboring sections is ruled. `max_degree` is the source's limit for the degree
+  of the surface. Each is `null` when the source doesn't state it.
+- `guides` lists the curves the surface follows besides its sections, each as `{"path"}`.
+- A loft with an end condition on a section or a point, a centerline, a section put at a frame
+  away from its sketch, sections in a second direction, a seam, a flipped section, a stated
+  correspondence, or shape controls other than the three above is `unread`.
+
+**`sweep`** moves its `section` (a profile) along `path`.
+
+- `path_extent` is `null` when the source states none. Otherwise `along_fraction` and
+  `against_fraction` are the fractions of the path the sweep covers from the section in the way
+  the path runs and against it. Each is `null` when not stated.
+- `orientation.kind` is `minimum_twist` (the section turns as little as it can), `frenet` (it
+  follows the Frenet frame of the path), `follow_path` (it keeps its angle to the path's tangent),
+  `fixed` (it keeps its orientation), or `not_stated`.
+- `twist` is the total twist over the whole path, in radians, positive right-handed about the way
+  the path runs. `end_scale` is the factor the section has at the end of the path: it is 1 at the
+  start and changes linearly between. Each is `null` when not stated.
+- `transition` is how the sweep passes a sharp corner of its path: `carried` (the section crosses
+  the corner without turning and nothing joins the pieces), `mitre` (the pieces swept along the two
+  sides extend until they meet), `round` (the section turns about the corner and a rounded piece
+  joins them), or `null`.
+- `guide` is only there when the source has a guide rail: its `path` and `path_extent`, which
+  read like the path's.
+- A twist, an end scale, or a part of a path or guide needs a path whose way is stated. Without
+  that the step is `unread`. So is a sweep that tapers the section (the source states the angle but
+  not which way it narrows), that holds an axis of the section along a direction, that is
+  oriented by a curve or by faces, that passes the corner with an open gap, or whose section is
+  given by size instead of a profile.
+
+**`coil`** winds a section given by size round a helix.
+
+- `axis.through` is a point on the axis, and `axis.direction` is the way the coil advances along
+  it. The helix starts in the plane through `through` normal to `direction`.
+- `start_direction` is the unit vector from the axis toward the start of the helix. `diameter` is
+  the diameter of the helix there.
+- `pitch` is the advance along the axis per turn, `height` the whole advance, and `turns` the
+  number of turns, without a unit. The source states two of them, named in `stated`, and the third
+  follows: `height` = `pitch` × `turns`.
+- With `r` = `diameter` / 2 and `t` from 0 to 2π × `turns`, a right-handed coil passes through
+  `through` + `r` (cos `t` · `start_direction` + sin `t` · (`direction` × `start_direction`)) +
+  `pitch` · `t` / 2π · `direction`. A left-handed coil is the same with the sine term negated.
+  `hand` says which one it is.
+- `section` is `{"kind": "circle", "diameter"}` or `{"kind": "triangle", "altitude", "apex"}`. It
+  lies in the plane through the axis and the start of the helix. A triangle has one side parallel
+  to the axis, and `apex` says whether the opposite vertex points `outward`, away from the axis, or
+  `inward`, toward it.
+- `section_placement` is `inside`, `center`, or `outside`: where the section lies relative to the
+  helix, toward the axis, on the helix, or away from it. For a triangle, `center` puts the middle
+  of its altitude on the helix.
+- A coil that widens or narrows, a flat spiral, a coil that starts at a point or on a circle, a
+  hollow section, a square section, and a triangle whose apex isn't stated are `unread`.
+
+**`helical_sweep`** sweeps a sketch `profile` (every closed boundary of the sketch) along a
+helix. `axis`, `pitch`, `height`, `turns`, `stated`, and `hand` read like a coil's. The helix
+starts where the profile lies, so its radius is the distance of the profile from the axis, and it
+advances from there along `axis.direction`. A helix that widens or narrows is `unread`.
+
 ## Picked edges and faces
 
 | `known` | Meaning | What you get |
@@ -450,7 +533,7 @@ Holes are rare in both. The ones we saw had plain heads or a countersink.
 
 These stay in the list as `unread`:
 
-- lofts and sweeps
+- the lofts, sweeps, and coils named under [Loft, sweep, and coil](#loft-sweep-and-coil)
 - the drafts, walls, and changing radii named under [Walls and changing radii](#walls-and-changing-radii) and [Draft](#draft)
 - hems, contour flanges, corners, unfolds, and refolds of sheet metal
 - tapered holes
