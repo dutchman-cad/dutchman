@@ -732,7 +732,12 @@ fn points_on(
         let kind = surface.and_then(|surface| surface.get("kind")?.as_str());
         let found = if matches!(kind, Some("cone" | "sphere" | "torus")) {
             // One circle around such a face is flat, but the face is not.
-            Err(if planar_only { NOT_FLAT } else { NOT_ROUND }.to_owned())
+            Err(if planar_only {
+                MOVE_NOT_FLAT
+            } else {
+                NOT_ROUND
+            }
+            .to_owned())
         } else {
             point_in(
                 face,
@@ -1618,7 +1623,7 @@ fn point_in(face: &Boundary, planar_only: bool, deep: bool) -> Result<V3, String
         .collect();
     match plane(std::slice::from_ref(face), &samples) {
         Ok((origin, normal)) => planar_point_with_clearance(face, origin, normal, deep),
-        Err(_) if planar_only => Err(NOT_FLAT.to_owned()),
+        Err(_) if planar_only => Err(MOVE_NOT_FLAT.to_owned()),
         Err(_) => cylinder_point(face),
     }
 }
@@ -1841,7 +1846,7 @@ struct Cylinder {
     curved: Vec<(V3, f64, V3, bool)>,
 }
 
-const NOT_FLAT: &str = "a face that is not planar cannot be moved yet";
+const MOVE_NOT_FLAT: &str = "a face that is not planar cannot be moved yet";
 const NOT_ROUND: &str = "a face other than a plane or a cylinder is not supported yet";
 
 fn cylinder_of(face: &Boundary) -> Result<Cylinder, String> {
@@ -3956,7 +3961,7 @@ mod tests {
         // One circle is flat, and the cone inside it is not.
         let rim = [ring_row(5.0, TAU, 2.0)];
         assert_at(round_point(&rim, cone(), false), [-2.5, 0.0, -3.0]);
-        assert_eq!(round_point(&rim, cone(), true).unwrap_err(), NOT_FLAT);
+        assert_eq!(round_point(&rim, cone(), true).unwrap_err(), MOVE_NOT_FLAT);
         let ball = surface("sphere", json!({"radius": 29.0_f64.sqrt()}));
         assert_eq!(round_point(&rim, ball, false).unwrap_err(), NOT_ROUND);
 
