@@ -155,6 +155,7 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         _ if matches!(kind(raw), Some("fillet" | "chamfer")) => blend(source, id, raw),
         Some("hole") => hole(source, id, value, raw),
         Some("shell") => shell(source, id, value, raw),
+        Some("pattern") => super::repeat::step(source, id, value, raw),
         Some("datum_plane") => value
             .get("frame")
             .and_then(geometry::frame)

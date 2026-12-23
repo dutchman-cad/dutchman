@@ -260,6 +260,32 @@
           },
           "required": ["thickness", "outward", "open_faces"]
         },
+        {
+          "properties": {
+            "kind": {"const": "pattern"},
+            "repeats": {"$ref": "#/$defs/repeats"},
+            "copies": {"enum": ["plain", "not_stated"], "description": "Only when `repeats` is steps. `plain`: each copy is the seed's result moved to its place, not rebuilt."},
+            "result": {"$ref": "#/$defs/repeat_result"},
+            "layout": {"$ref": "#/$defs/pattern_layout"},
+            "count_includes_original": {"const": true, "description": "Every count in `layout` includes the original, so a count of 3 makes 2 copies."}
+          },
+          "required": ["repeats", "result", "layout", "count_includes_original"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "mirror"},
+            "repeats": {"$ref": "#/$defs/repeats"},
+            "copies": {"enum": ["plain", "not_stated"]},
+            "result": {"$ref": "#/$defs/repeat_result"},
+            "plane": {
+              "type": "object",
+              "required": ["through", "normal"],
+              "properties": {"through": {"$ref": "#/$defs/vec3"}, "normal": {"$ref": "#/$defs/vec3"}}
+            },
+            "stitch_tolerance": {"$ref": "#/$defs/dimension", "description": "How closely the mirror joins the reflection to its original, when the source states it."}
+          },
+          "required": ["repeats", "result", "plane"]
+        },
         {"properties": {"kind": {"const": "plane"}, "plane": {"$ref": "#/$defs/frame"}}, "required": ["plane"]},
         {"properties": {"kind": {"const": "axis"}, "axis": {"$ref": "#/$defs/axis"}}, "required": ["axis"]},
         {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["at"]},
@@ -425,6 +451,103 @@
       "oneOf": [
         {"properties": {"kind": {"const": "angle"}, "angle": {"$ref": "#/$defs/dimension"}}, "required": ["angle"]},
         {"properties": {"kind": {"const": "next"}}}
+      ]
+    },
+    "repeats": {
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {"properties": {"kind": {"const": "steps"}, "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}}, "required": ["steps"]},
+        {"properties": {"kind": {"const": "bodies"}, "bodies": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}}, "required": ["bodies"]},
+        {"properties": {"kind": {"const": "faces"}, "faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}}}, "required": ["faces"]}
+      ]
+    },
+    "repeat_result": {
+      "enum": ["as_seed_steps", "merged_with_seed", "new_bodies", "faces_added_to_body", "not_stated"],
+      "description": "What the copies do to the bodies. `as_seed_steps`: each copy does what its seed step does (adds, joins, or cuts). `merged_with_seed` and `new_bodies`: the copies of whole bodies join the original or stay bodies of their own. `faces_added_to_body`: each copy of the faces is added to the body they are on."
+    },
+    "count": {
+      "type": "object",
+      "required": ["value"],
+      "description": "A number of instances, the original included. Like a size, with no unit.",
+      "properties": {
+        "value": {"type": "integer", "minimum": 1},
+        "parameter": {"$ref": "#/$defs/id"},
+        "factor": {"type": "number"}
+      }
+    },
+    "pattern_spacing": {
+      "type": "object",
+      "required": ["kind"],
+      "description": "In the form the source states. A distance in a linear or path layout is in mm, in a circular layout in rad. `pitch` is between neighbors, `span` from the first instance to the last.",
+      "oneOf": [
+        {"properties": {"kind": {"const": "pitch"}, "pitch": {"$ref": "#/$defs/dimension"}}, "required": ["pitch"]},
+        {"properties": {"kind": {"const": "span"}, "span": {"$ref": "#/$defs/dimension"}}, "required": ["span"]},
+        {"properties": {"kind": {"const": "pitch_and_span"}, "pitch": {"$ref": "#/$defs/dimension"}, "span": {"$ref": "#/$defs/dimension"}}, "required": ["pitch", "span"]},
+        {"properties": {"kind": {"const": "gaps"}, "gaps": {"type": "array", "items": {"$ref": "#/$defs/dimension"}}}, "required": ["gaps"]},
+        {"properties": {"kind": {"const": "full_turn"}}}
+      ]
+    },
+    "pattern_layout": {
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"const": "linear"},
+            "runs": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 2,
+              "items": {
+                "type": "object",
+                "required": ["direction", "count", "spacing"],
+                "properties": {
+                  "direction": {"$ref": "#/$defs/vec3"},
+                  "count": {"$ref": "#/$defs/count"},
+                  "spacing": {"$ref": "#/$defs/pattern_spacing"},
+                  "symmetric": {"const": true, "description": "The instances are centered on the original, whose count is odd: instance k lies at (k - (count - 1) / 2) times the pitch."}
+                }
+              }
+            },
+            "combine": {"const": "every_pair", "description": "With two runs: an instance for every step of the first run together with every step of the second."},
+            "skipped": {
+              "type": "array",
+              "description": "Instances the source leaves out. Each is its step along each run from the original, which is [0] or [0, 0].",
+              "items": {"type": "array", "items": {"type": "integer", "minimum": 0}}
+            }
+          },
+          "required": ["runs"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "circular"},
+            "axis": {"$ref": "#/$defs/axis"},
+            "count": {"$ref": "#/$defs/count"},
+            "spacing": {"$ref": "#/$defs/pattern_spacing"},
+            "orientation": {"enum": ["turns_with_axis", "not_stated"]}
+          },
+          "required": ["axis", "count", "spacing", "orientation"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "path"},
+            "path": {
+              "type": "object",
+              "required": ["kind", "sketch"],
+              "properties": {
+                "kind": {"enum": ["sketch", "curves"]},
+                "sketch": {"$ref": "#/$defs/id"},
+                "curves": {"type": "array", "items": {"$ref": "#/$defs/id"}}
+              }
+            },
+            "count": {"$ref": "#/$defs/count"},
+            "spacing": {"$ref": "#/$defs/pattern_spacing"},
+            "measured": {"const": "arc_length_from_seed"},
+            "orientation": {"enum": ["fixed", "not_stated"]}
+          },
+          "required": ["path", "count", "spacing", "measured", "orientation"]
+        }
       ]
     },
     "blend_size": {

@@ -63,7 +63,7 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | Kind | What it is |
 |---|---|
 | `sketch` | Names an entry in `sketches`. |
-| `extrude`, `revolve`, `fillet`, `chamfer`, `hole`, `shell` | See below. |
+| `extrude`, `revolve`, `fillet`, `chamfer`, `hole`, `shell`, `pattern`, `mirror` | See below. |
 | `box`, `cylinder`, `cone`, `sphere`, `torus` | A ready-made solid with its sizes and its position. |
 | `plane`, `axis`, `point` | Reference geometry, where it ended up. |
 | `stored_shape` | An imported or copied body. It has no recipe. |
@@ -125,6 +125,61 @@ it is known.
 names a face it starts on, `start_faces` has it, and the depth counts from there. `end`, `head`, and
 `bottom` give the depth, a counterbore or countersink, and the shape of the bottom.
 `depth_includes_cone` says whether the depth goes to the tip of the cone.
+
+### Pattern and mirror
+
+`repeats` says what is repeated: `steps` (the listed earlier steps, so each copy does again what
+they did), `bodies` (whole bodies, by id), or `faces` (picked faces, as in a fillet's edges).
+`result` says what the copies do to the bodies:
+
+| `result` | Meaning |
+|---|---|
+| `as_seed_steps` | Each copy does what its seed step does: it adds, joins, or cuts. |
+| `merged_with_seed` | Copies of bodies join the body they came from. |
+| `new_bodies` | Copies of bodies are bodies of their own. |
+| `faces_added_to_body` | Each copy of the faces is added to the body they are on. |
+| `not_stated` | The source doesn't say. |
+
+With `steps`, `copies` is `plain` when the source says each copy is the seed's result moved to its
+place, and `not_stated` otherwise. A pattern that rebuilds each copy against the model is `unread`.
+
+`layout` is one of:
+
+- **`linear`** has one or two `runs`. Each has a `direction` (length 1), a `count`, and a `spacing`.
+  Instance k of a run lies k steps along its direction from the original. With two runs,
+  `combine: "every_pair"` means every step of the first run together with every step of the
+  second, so a 3 by 2 pattern has 6 instances. `symmetric: true` centers a run on the original: its
+  count is odd, and instance k lies at (k - (count - 1) / 2) times the pitch. `skipped` lists the
+  instances the source leaves out, each by its step along every run, where the original is `[0]` or
+  `[0, 0]`.
+- **`circular`** has an `axis` (a point and a direction) and a `count` and `spacing` in radians.
+  Instance k is the original turned k steps right-handed about the axis direction.
+  `orientation` is `turns_with_axis` when the source says each copy turns with the layout.
+- **`path`** has the `path` (a whole `sketch`, or some of its `curves`), a `count`, and a `spacing`
+  in mm measured along the path's arc length from the original, in the path's own direction.
+  `orientation` is `fixed` when each copy keeps the original's orientation.
+
+`count` always includes the original (`count_includes_original` says so), so a count of 3 makes 2
+copies. It has a `parameter` and `factor` like a size when the source binds one. The `spacing` is
+in the form the source states:
+
+| `spacing.kind` | Meaning |
+|---|---|
+| `pitch` | `pitch` is the distance between neighbors. |
+| `span` | `span` is the distance from the first instance to the last, so the pitch is `span` / (`count` - 1). |
+| `pitch_and_span` | Both are stated. `count` is then 1 + `span` / `pitch`. |
+| `gaps` | `gaps` lists the distance from each instance to the next, so `count` is one more than the list. |
+| `full_turn` | Circular only: `count` instances evenly around a full turn, 2π / `count` apart. |
+
+A `mirror` has a `plane` (`through` a point, with a `normal` of length 1). The original stays, and
+the one copy is its reflection. `stitch_tolerance` is there when the source states how closely the
+reflection is joined to the original.
+
+Suppressed patterns are marked in `suppressed`, as for any step. These stay `unread` with a
+reason: patterns with several stages, scaled, point, table, and dimension-driven patterns, a
+radial run, copies that keep their orientation around a circle or turn with a path, copies that
+change a seed's sizes, runs against their direction or with a second arm, and a symmetric run of an
+even count.
 
 ## Picked edges and faces
 
@@ -225,9 +280,9 @@ Holes are rare in both. The ones we saw had plain heads or a countersink.
 
 ## Not in version 1 yet
 
-These stay in the list as `unread`: lofts, sweeps, patterns, mirrors, drafts, combines, splits,
-sheet metal, thin extrusions, tapered holes, fillets with a changing radius, and 3D sketches. A thread on a hole
-says `not_described`. Assemblies aren't handed over yet.
+These stay in the list as `unread`: lofts, sweeps, drafts, combines, splits, sheet metal, thin
+extrusions, tapered holes, fillets with a changing radius, 3D sketches, and the patterns named
+under [Pattern and mirror](#pattern-and-mirror). A thread on a hole says `not_described`. Assemblies aren't handed over yet.
 
 ## Questions for module authors
 
