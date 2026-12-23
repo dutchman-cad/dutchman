@@ -793,6 +793,10 @@ pub enum VersionGate {
     /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
     /// 0.51.0; the gate starts at the default target, which is inside the support window.
     CornerJoin,
+    /// Driven sketch dimensions that publish their measured length under a name
+    /// (`driven_param`), which point patterns follow. The gate starts at the oldest release of
+    /// the support window; older targets keep the original geometry.
+    MeasuredDimension,
 }
 
 impl VersionGate {
@@ -829,7 +833,7 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::CornerJoin | Self::MeasuredDimension => SolidCraftVersion::V0_60_0,
         }
     }
 

@@ -30,8 +30,8 @@ history, with no flattened-history warning.
     0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
     when that face contains the hole's boundary and placements;
   - sweeps, lofts, and coils;
-  - linear, circular, and path patterns of features or bodies, body mirrors, and body
-    booleans;
+  - linear, circular, and path patterns of features or bodies, patterns at picked sketch
+    points, body mirrors, and body booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
   - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces and
     cylindrical faces, each written as a point inside the face, with the heal setting kept. A
@@ -539,6 +539,17 @@ skipped instances, progressive scaling, face seeds, and unresolved body or path 
 stop editable body-building history with a specific reason. This CADIR version has no solid-pattern symmetry
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.
+
+A pattern that puts one instance on each picked sketch point becomes one two-instance
+SolidCraft pattern per point, because SolidCraft has no pattern over points. Each follows a
+construction line that Dutchman adds to the points' own sketch, from the seed's reference point
+to the picked point, for as long as a driven dimension measures the line. Moving a point in
+that sketch moves its instance. Every instance keeps the seed's orientation, and a point where
+the seed already is adds none. When the reference point is not in the sketch's plane, the
+instances keep fixed distances instead and do not follow the sketch. These patterns need
+SolidCraft 0.60 or newer and take up to 256 points. A reference point without a stated position
+(the seed's centroid, for example), a pick that is not a point of its sketch, points of several
+sketches, and skipped instances stop the history there with a reason that names them.
 
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
