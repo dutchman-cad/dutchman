@@ -2779,11 +2779,14 @@ pub(super) fn chain_adds_edges(
         }
         edges.iter().filter(|edge| picked(edge)).any(|edge| {
             let mut adds = false;
+            let mut visited = 0;
             walk_chain(edge, edges, |other| {
+                visited += 1;
                 adds = !picked(other) && !covered.iter().any(|known| std::ptr::eq(*known, other));
                 !adds
             });
-            adds
+            // A walk that ended at the limit has not shown that the rest of the chain is picked.
+            adds || visited >= LIMIT
         })
     })
 }
@@ -4369,6 +4372,35 @@ mod tests {
         pending.unequal = None;
         pending.angle_chamfer = true;
         assert!(super::prove(&pending, &bodies, &[]).is_err());
+    }
+
+    #[test]
+    fn a_chain_longer_than_the_walk_counts_as_adding_an_edge() {
+        let pieces = |n: usize| -> Vec<super::ReplayedEdge> {
+            (0..n)
+                .map(|i| super::ReplayedEdge {
+                    start: [i as f64, 0.0, 0.0],
+                    end: [(i + 1) as f64, 0.0, 0.0],
+                    mid: [i as f64 + 0.5, 0.0, 0.0],
+                    length: 1.0,
+                    name: format!("A{i}|B{i}"),
+                    index: None,
+                    circle: None,
+                })
+                .collect()
+        };
+        let adds = |edges: Vec<super::ReplayedEdge>, picked: usize| {
+            let selection = super::Selection {
+                body: "B".to_owned(),
+                points: edges.iter().take(picked).map(|e| e.mid).collect(),
+            };
+            super::chain_adds_edges(&[selection], &vec![("B".to_owned(), edges)], &[])
+        };
+        assert!(!adds(pieces(3), 3));
+        assert!(adds(pieces(3), 2));
+        // From any piece the walk visits every other one: 255 are seen to the end, 256 are not.
+        assert!(!adds(pieces(super::LIMIT), super::LIMIT));
+        assert!(adds(pieces(super::LIMIT + 1), super::LIMIT + 1));
     }
 
     #[test]
