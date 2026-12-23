@@ -19,6 +19,9 @@ mod document;
 pub mod drawing;
 mod evaluator;
 mod linked;
+mod linked_copy;
+#[cfg(test)]
+mod linked_copy_tests;
 mod mesh;
 mod missing;
 mod opening;
@@ -3057,29 +3060,38 @@ impl SolidCraftWriter {
                 outcome,
             )
         } else {
-            let mut history_report = Report::default();
-            let mut mapping = history::map_with_source_profile_check(
-                model,
-                &mut history_report,
-                self.resolved_version(),
-                self.sketches,
-                &mut Measuring {
-                    writer: self,
-                    model,
-                    step: &step,
-                    progress,
-                },
-                progress,
-                report.losses(),
-            );
-            if let Ok(history) = &mut mapping.result {
-                if let Err(why) = history::base::restate(history, model) {
-                    mapping.result = Err(why);
-                }
-            }
-            self.prove_blends(model, &mut mapping, &step, progress)?;
+            let linked = self.try_linked_copies(model, &step, progress, report.losses())?;
             let mut checked = None;
-            if let Ok(history) = &mapping.result {
+            let (mut mapping, mut history_report) =
+                if let linked_copy::Trial::Confirmed(confirmed) = linked {
+                    checked = Some(verify::Outcome::Matches);
+                    *confirmed
+                } else {
+                    let mut history_report = Report::default();
+                    let mut mapping = history::map_with_source_profile_check(
+                        model,
+                        &mut history_report,
+                        self.resolved_version(),
+                        self.sketches,
+                        &mut Measuring {
+                            writer: self,
+                            model,
+                            step: &step,
+                            progress,
+                        },
+                        progress,
+                        report.losses(),
+                        linked.refusal(),
+                    );
+                    if let Ok(history) = &mut mapping.result {
+                        if let Err(why) = history::base::restate(history, model) {
+                            mapping.result = Err(why);
+                        }
+                    }
+                    self.prove_blends(model, &mut mapping, &step, progress)?;
+                    (mapping, history_report)
+                };
+            if let (None, Ok(history)) = (&checked, &mapping.result) {
                 if history.stop.is_none() && !only_stored_geometry(&mapping.features) {
                     let written =
                         self.history_design(model, history, &step, Live::History, false)?;
@@ -3595,6 +3607,7 @@ mod mesh_only_tests {
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         };

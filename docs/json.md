@@ -525,6 +525,10 @@ history was cut on request"), and no kept feature is compared with the finished 
 partial history's feature counts are those of the kept history. A cut that leaves out only
 sketches or other features that build nothing is still written as partial.
 
+A part whose first body came from the file it was copied from has an `Info` loss with code
+`history/linked-body`. The rebuilt part matched the stored one, and later edits of the linked
+file are not followed. See [Part copies](solidedge.md#part-copies).
+
 A partial history that replays but whose bodies differ from what the source stores at the same
 point adds a `Degraded` loss with code `history/body-mismatch`, and `verification.reason` says
 so: fewer bodies, or a body the source has with no replayed body whose box center is near

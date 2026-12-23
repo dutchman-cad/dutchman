@@ -9,6 +9,7 @@
 mod export;
 mod freecad;
 mod history_slice;
+mod linked_copy;
 mod poses;
 mod position_bounds;
 mod position_skeleton;
@@ -27,6 +28,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+
+pub use linked_copy::{LinkedBody, LinkedCopy, MirrorPlane};
 
 use crate::locate::Finder;
 #[cfg(test)]
@@ -565,6 +568,9 @@ fn read_cached(
         reads
             .entry(cache_key)
             .or_insert_with(|| Ok(std::rc::Rc::new(model.clone())));
+    }
+    if matches!(format, Format::SolidEdgePart | Format::SolidEdgeSheetMetal) {
+        linked_copy::attach(&mut model, input, report, decode, finder);
     }
     if format.is_assembly() || format == Format::FreeCadDocument {
         if open.contains(&key) {
@@ -4655,6 +4661,11 @@ fn slice(
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        linked_copies: if history {
+            model.linked_copies.clone()
+        } else {
+            Default::default()
+        },
         merge_bodies: false,
         openscad: None,
     })
@@ -5086,6 +5097,7 @@ mod tests {
                 source_file: Some(name),
                 source_step: None,
                 configuration_geometry: Default::default(),
+                linked_copies: Default::default(),
                 merge_bodies: false,
                 openscad: None,
                 assembly: None,
@@ -6192,6 +6204,7 @@ mod tests {
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -6435,6 +6448,7 @@ mod tests {
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }

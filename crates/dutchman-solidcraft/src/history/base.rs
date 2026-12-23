@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use dutchman_core::{Model, Report, Severity};
+use dutchman_core::{LinkedBody, LinkedCopy, Model, Report, Severity};
 
-use super::{describe, name, Context, History};
+use super::{describe, name, Context, History, Linked};
 use crate::container::Container;
 use crate::step;
 
@@ -52,6 +52,9 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         // selection to resolve to; the source still keeps it as this feature's history body.
         if let Some(nest) = produced(feature, ctx) {
             return import_produced(feature, &nest, ctx);
+        }
+        if let Some(copy) = linked(feature, ctx) {
+            return copy.and_then(|(id, body)| import_linked(feature, id, body, ctx));
         }
         return Err(super::unsupported_selection("body", found));
     }
@@ -366,6 +369,75 @@ fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
     unique(states.made_by_tool(id).into_iter()).or_else(|| unique(states.made_by(id).into_iter()))
 }
 
+/// The body a part copy starts from in its linked file, by the copy's id, or why it is not
+/// used. `None` for a feature that copies no body from another file.
+fn linked<'a>(
+    feature: &Value,
+    ctx: &Context<'a>,
+) -> Option<Result<(&'a str, &'a LinkedBody), String>> {
+    let (copies, using) = ctx.linked?;
+    let (id, copy) = copies.get_key_value(feature.get("id").and_then(Value::as_str)?)?;
+    Some(match (copy, using) {
+        (LinkedCopy::Unavailable(why), _) => Err(why.clone()),
+        (LinkedCopy::Found(body), Linked::Trial) => Ok((id.as_str(), body)),
+        (LinkedCopy::Found(_), Linked::Refused(why)) => Err(why.to_owned()),
+        (LinkedCopy::Found(_), Linked::Planned) => Err(
+            "its body is in a linked file; it is used only once SolidCraft confirms that the rebuilt part matches the stored one"
+                .to_owned(),
+        ),
+    })
+}
+
+/// Imports the body of a linked file as the body part copy `id` starts from. A mirrored copy
+/// is the imported body, its mirror about the stated plane, and the removal of the first.
+fn import_linked(
+    feature: &Value,
+    id: &str,
+    linked: &LinkedBody,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    require_history_version(ctx)?;
+    let number = ctx.id();
+    let name = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Part Copy{number}"));
+    let unusable = |why: String| format!("the body in its linked file cannot be used: {why}");
+    let part = linked.placed(name.clone()).map_err(unusable)?;
+    let text =
+        step::restate(&part, &mut Report::default()).map_err(|err| unusable(err.to_string()))?;
+    if super::faces::shape_count(&text) != 1 {
+        return Err(unusable(
+            "it does not restate as exactly one solid".to_owned(),
+        ));
+    }
+    let body = unique_name(None, ctx);
+    let import = |body: &str| {
+        json!({
+            "id": number,
+            "name": name,
+            "type": "import",
+            "suppressed": false,
+            "file": format!("{name}.step"),
+            "step": "",
+            STEP: text,
+            "body_names": [body],
+        })
+    };
+    let mapped = if let Some(plane) = &linked.mirror {
+        let unmirrored = unique_name(Some(&format!("Linked body {number}")), ctx);
+        let [mirror, remove] =
+            super::modify::replace_with_mirror(&name, ctx, &unmirrored, &body, plane)?;
+        ctx.extra.extend([import(&unmirrored), mirror]);
+        remove
+    } else {
+        import(&body)
+    };
+    // Body ids of two files can be the same, so this one never passes for a body of the part.
+    ctx.named_bodies.push((format!("linked-copy:{id}"), body));
+    ctx.builds = true;
+    Ok(mapped)
+}
+
 /// Imports a base feature's own body, `nest`, in place of the design's final body `body`.
 /// Later features then rebuild on it as they did in the source, so none is re-applied, and
 /// the replay right after it is compared with the bodies the source stores at that point.
@@ -436,6 +508,7 @@ fn nested_model(
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     })
@@ -443,10 +516,8 @@ fn nested_model(
 
 /// The name a history body is imported under: its own, or `Body`, made unique among the bodies
 /// already named.
-fn unique_name(nest: &StoredBody, ctx: &Context) -> String {
-    let base = nest
-        .name
-        .as_deref()
+fn unique_name(own: Option<&str>, ctx: &Context) -> String {
+    let base = own
         .filter(|body| !body.trim().is_empty())
         .unwrap_or("Body")
         .to_owned();
@@ -465,7 +536,7 @@ fn import_produced(feature: &Value, nest: &StoredBody, ctx: &mut Context) -> Res
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Base Feature{id}"));
     let text = nest_step("base feature", &name, nest, ctx)?;
-    let body = unique_name(nest, ctx);
+    let body = unique_name(nest.name.as_deref(), ctx);
     ctx.named_bodies.push((nest.id.clone(), body.clone()));
     ctx.builds = true;
     Ok(json!({
@@ -548,7 +619,7 @@ pub(super) fn import_consumed(
     let feature_id = ctx.id();
     let label = format!("{} import", name(feature).unwrap_or("Split"));
     let text = nest_step("split", &label, &nest, ctx)?;
-    let body = unique_name(&nest, ctx);
+    let body = unique_name(nest.name.as_deref(), ctx);
     ctx.builds = true;
     ctx.extra.push(json!({
         "id": feature_id,

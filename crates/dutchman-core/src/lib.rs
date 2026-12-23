@@ -82,7 +82,8 @@ use std::path::Path;
 
 pub use assembly::{
     frame_aligned, local_assembly, local_assembly_with_positions, Assembly, Joint, JointNote,
-    LeftOut, Motion, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
+    LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion, Placement, MAX_DEPTH, MAX_PARTS,
+    MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
@@ -121,6 +122,9 @@ pub struct Model {
     /// Resolved configuration geometry retained before selecting the saved state.
     pub configuration_geometry:
         std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>>,
+    /// The body each part copy whose own body the file doesn't store starts from, by the
+    /// copy's feature id: read from the file it is linked to.
+    pub linked_copies: std::collections::BTreeMap<String, LinkedCopy>,
 }
 
 impl Model {

@@ -895,10 +895,10 @@ struct PreparedPart {
     references: Option<(history::History, Report)>,
 }
 
-struct PreparedHistory {
-    mapping: history::Mapping,
-    report: Report,
-    checked: Option<verify::Outcome>,
+pub(crate) struct PreparedHistory {
+    pub(crate) mapping: history::Mapping,
+    pub(crate) report: Report,
+    pub(crate) checked: Option<verify::Outcome>,
     partial_check: Option<Check>,
 }
 
@@ -913,35 +913,48 @@ fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::
         .collect()
 }
 
-fn prepare_history(
+pub(crate) fn prepare_history(
     writer: &SolidCraftWriter,
     part: &Model,
     step: &str,
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedHistory, Error> {
-    let mut part_report = Report::default();
-    let mut mapping = history::map_with_source_profile_check(
-        part,
-        &mut part_report,
-        writer.resolved_version(),
-        writer.sketches,
-        &mut crate::Measuring {
-            writer,
-            model: part,
-            step,
+    let losses = own_losses(&part.name, source_losses);
+    let linked = writer.try_linked_copies(part, step, progress, &losses)?;
+    let mut confirmed = false;
+    let (mut mapping, mut part_report) = if let crate::linked_copy::Trial::Confirmed(trial) = linked
+    {
+        confirmed = true;
+        *trial
+    } else {
+        let mut part_report = Report::default();
+        let mut mapping = history::map_with_source_profile_check(
+            part,
+            &mut part_report,
+            writer.resolved_version(),
+            writer.sketches,
+            &mut crate::Measuring {
+                writer,
+                model: part,
+                step,
+                progress,
+            },
             progress,
-        },
-        progress,
-        &own_losses(&part.name, source_losses),
-    );
-    if let Ok(history) = &mut mapping.result {
-        if let Err(why) = history::base::restate(history, part) {
-            mapping.result = Err(why);
+            &losses,
+            linked.refusal(),
+        );
+        if let Ok(history) = &mut mapping.result {
+            if let Err(why) = history::base::restate(history, part) {
+                mapping.result = Err(why);
+            }
         }
-    }
-    writer.prove_blends(part, &mut mapping, step, progress)?;
-    let mut checked = if let Ok(history) = &mapping.result {
+        writer.prove_blends(part, &mut mapping, step, progress)?;
+        (mapping, part_report)
+    };
+    let mut checked = if confirmed {
+        Some(verify::Outcome::Matches)
+    } else if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
             None
         } else {
@@ -2314,6 +2327,7 @@ fn a_sketch_belongs_to_the_scope_whose_timeline_holds_its_owning_feature() {
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     };

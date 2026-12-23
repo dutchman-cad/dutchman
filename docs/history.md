@@ -739,6 +739,10 @@ history body for that feature, or its final body when no later feature changes i
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts, and extrudes with no stored result still stop there.
 
+A Solid Edge part copy whose own body the part does not store can start from the body in the
+linked file instead, with the placement or mirror the copy states. A copy whose placement is not
+stated stops the history. See [Part copies](solidedge.md#part-copies).
+
 A sketch whose plane or 3D curves the source does not state (a Fusion sketch on a non-planar
 face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
 of stopping the history. Later features that name the sketch's curves directly still map with

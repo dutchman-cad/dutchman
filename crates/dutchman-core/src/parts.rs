@@ -563,6 +563,7 @@ mod tests {
             merge_bodies: false,
             openscad: None,
             configuration_geometry: Default::default(),
+            linked_copies: Default::default(),
         }
     }
 
