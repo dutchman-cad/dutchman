@@ -757,8 +757,8 @@ the angle. Partial widths,
 object-ended heights, adjacent/tangent bend placement, and picks on already modified sheets
 keep the geometry and report the reason. Final-body edges alone never select a flange.
 A flange's height, angle, and radius can be read from a file whose edge for it was not. Dutchman
-then builds the flange along each edge of the base sheet's two faces, inside and outside when
-the bend position was not read either, over the whole edge when the width was not. It keeps a
+then builds the flange along each edge of the base sheet's two faces. It tries both bend positions
+if the position was not read either, and uses the whole edge if the width was not. It keeps a
 flange only when the source's final solid matches exactly one of them, so no later step may
 change the body, the body must be a single solid, and every candidate must be measured. The
 height, angle, radius, and the faces the height is measured from must have been read. The report
