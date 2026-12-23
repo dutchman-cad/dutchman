@@ -598,6 +598,11 @@ fn round_trip_parameter_diagnostics() {
     }
 }
 
+/// A typed reference needs an identity that cadmpeg accepts.
+fn full_id(key: &str) -> String {
+    format!("test:design:parameter#{key}")
+}
+
 fn neutral_parameter(id: &str, expression: &str, refs: Value) -> Value {
     let mut row = parameter(id, 0, None);
     row["name"] = json!(id);
@@ -646,20 +651,20 @@ fn evaluates_neutral_length_and_angle_units() {
 
 #[test]
 fn evaluates_variable_chain_and_integer_count() {
-    let reference = |id| json!([{"target":{"kind":"parameter","value":id}}]);
-    let mut count = neutral_parameter("count", "2 + 3", json!([]));
+    let reference = |id| json!([{"target":{"kind":"parameter","value":full_id(id)}}]);
+    let mut count = neutral_parameter(&full_id("count"), "2 + 3", json!([]));
     count["kind"] = json!({"kind":"integer"});
     count.as_object_mut().unwrap().remove("unit");
     let design = json!({"parameters":[
-        neutral_parameter("a", "20[mm]", json!([])),
-        neutral_parameter("b", "$0 / 2", reference("a")),
-        neutral_parameter("c", "$0 / 2", reference("b")), count
+        neutral_parameter(&full_id("a"), "20[mm]", json!([])),
+        neutral_parameter(&full_id("b"), "$0 / 2", reference("a")),
+        neutral_parameter(&full_id("c"), "$0 / 2", reference("b")), count
     ]});
     let binder = Binder::new(&design);
     for (id, expected) in [("b", 10.0), ("c", 5.0), ("count", 5.0)] {
         assert_eq!(
             binder
-                .number(&json!({"kind":"parameter","value":id}))
+                .number(&json!({"kind":"parameter","value":full_id(id)}))
                 .unwrap(),
             expected
         );
@@ -668,32 +673,32 @@ fn evaluates_variable_chain_and_integer_count() {
 
 #[test]
 fn refuses_unresolved_expressions_without_replacing_stored_values() {
-    let mut source = parameter("source", 0, None);
+    let mut source = parameter(&full_id("source"), 0, None);
     source.as_object_mut().unwrap().remove("value");
-    let mut driven = neutral_parameter("driven", "1[mm]", json!([]));
+    let mut driven = neutral_parameter(&full_id("driven"), "1[mm]", json!([]));
     driven["definition"] = json!({"kind":"driven"});
-    let reference = |id| json!([{"target":{"kind":"parameter","value":id}}]);
+    let reference = |id| json!([{"target":{"kind":"parameter","value":full_id(id)}}]);
     let design = json!({"parameters":[source, driven,
-        neutral_parameter("missing", "$0", reference("absent")),
-        neutral_parameter("cycle", "$0", reference("cycle")),
-        neutral_parameter("domain", "1[mm] / 0", json!([])),
-        neutral_parameter("overflow", "1e300[mm] * 1e300", json!([])),
-        neutral_parameter("kind", "1[rad]", json!([])),
-        parameter("stored", 0, None)]});
+        neutral_parameter(&full_id("missing"), "$0", reference("absent")),
+        neutral_parameter(&full_id("cycle"), "$0", reference("cycle")),
+        neutral_parameter(&full_id("domain"), "1[mm] / 0", json!([])),
+        neutral_parameter(&full_id("overflow"), "1e300[mm] * 1e300", json!([])),
+        neutral_parameter(&full_id("kind"), "1[rad]", json!([])),
+        parameter(&full_id("stored"), 0, None)]});
     let binder = Binder::new(&design);
     for id in [
         "source", "driven", "missing", "cycle", "domain", "overflow", "kind",
     ] {
         assert!(
             binder
-                .number(&json!({"kind":"parameter","value":id}))
+                .number(&json!({"kind":"parameter","value":full_id(id)}))
                 .is_err(),
             "{id}"
         );
     }
     assert_eq!(
         binder
-            .number(&json!({"kind":"parameter","value":"stored"}))
+            .number(&json!({"kind":"parameter","value":full_id("stored")}))
             .unwrap(),
         7.0
     );
@@ -702,18 +707,18 @@ fn refuses_unresolved_expressions_without_replacing_stored_values() {
 #[test]
 fn evaluated_reassignment_uses_the_bound_assignment_identity() {
     // The decoder binds each use to an assignment identity, rather than a spelling.
-    let old = neutral_parameter("old", "4[mm]", json!([]));
-    let mut latest = neutral_parameter("latest", "12[mm]", json!([]));
+    let old = neutral_parameter(&full_id("old"), "4[mm]", json!([]));
+    let mut latest = neutral_parameter(&full_id("latest"), "12[mm]", json!([]));
     latest["name"] = json!("width");
     let depth = neutral_parameter(
-        "depth",
+        &full_id("depth"),
         "$0 / 2",
-        json!([{"target":{"kind":"parameter","value":"latest"}}]),
+        json!([{"target":{"kind":"parameter","value":full_id("latest")}}]),
     );
     let design = json!({"parameters":[old, latest, depth]});
     assert_eq!(
         Binder::new(&design)
-            .number(&json!({"kind":"parameter","value":"depth"}))
+            .number(&json!({"kind":"parameter","value":full_id("depth")}))
             .unwrap(),
         6.0
     );
@@ -721,21 +726,21 @@ fn evaluated_reassignment_uses_the_bound_assignment_identity() {
 
 #[test]
 fn measures_and_suppressed_variables_keep_the_named_refusal() {
-    let mut measure = neutral_parameter("measure", "1[mm]", json!([]));
+    let mut measure = neutral_parameter(&full_id("measure"), "1[mm]", json!([]));
     measure["definition"]["value"]["value"]["measures"] = json!([{}]);
-    let mut variable = neutral_parameter("variable", "2[mm]", json!([]));
+    let mut variable = neutral_parameter(&full_id("variable"), "2[mm]", json!([]));
     variable["owner"] = json!({"kind":"feature","value":"suppressed"});
     let depth = neutral_parameter(
-        "depth",
+        &full_id("depth"),
         "$0",
-        json!([{"target":{"kind":"parameter","value":"variable"}}]),
+        json!([{"target":{"kind":"parameter","value":full_id("variable")}}]),
     );
     let design = json!({"parameters":[measure, variable, depth],
         "features":[{"id":"suppressed","suppressed":{"kind":"literal","value":true}}]});
     let binder = Binder::new(&design);
     for name in ["measure", "depth"] {
         let reason = binder
-            .number(&json!({"kind":"parameter","value":name}))
+            .number(&json!({"kind":"parameter","value":full_id(name)}))
             .unwrap_err();
         assert!(reason.contains(name), "{reason}");
         assert!(reason.contains("no resolved value"), "{reason}");
