@@ -4855,7 +4855,7 @@ impl SolidCraftWriter {
         let mut surfaces_not_compared = None;
         let short = missing::surface_shortage(&parts, &totals, opened).unwrap_or_else(|why| {
             // Parts in doubt are each compared by themselves.
-            surfaces_not_compared = Some(why.to_owned()).filter(|_| !doubt);
+            surfaces_not_compared = (!doubt).then(|| why.to_owned());
             None
         });
         let surfaces = short
