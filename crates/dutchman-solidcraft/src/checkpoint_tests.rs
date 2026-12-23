@@ -590,6 +590,7 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
                     None,
                     &mut Report::default(),
                     None,
+                    None,
                 )
             })
             .unwrap();
@@ -605,6 +606,7 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
                     &step,
                     None,
                     &mut Report::default(),
+                    None,
                     None,
                 )
             })

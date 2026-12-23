@@ -894,6 +894,12 @@ impl History {
         self.features.get(..end).unwrap_or(&self.features)
     }
 
+    /// Whether none of the features builds or changes a body: there are only sketches, datums
+    /// and the like. A stored body's import counts as building one.
+    pub(crate) fn builds_no_body(&self) -> bool {
+        self.features.iter().all(keeps_bodies)
+    }
+
     /// What the source features after this history's last body-building feature can do to its
     /// extent, when none of them can build beyond it: `Some(true)` when they only remove
     /// material, `Some(false)` when some round edges. `None` when a later feature may build,
@@ -6488,6 +6494,23 @@ mod tests {
         );
         let remove = json!({"type": "remove", "name": "Copy"});
         assert!(other_parts(&remove, written.iter()).is_empty());
+    }
+
+    #[test]
+    fn only_sketches_and_datums_build_no_body() {
+        let of = |kinds: &[&str]| History {
+            features: kinds.iter().map(|kind| json!({"type": kind})).collect(),
+            ..History::default()
+        };
+        assert!(of(&["sketch", "sketch", "datum_plane"]).builds_no_body());
+        for kind in ["extrude", "fillet", "import", "remove", "not known"] {
+            assert!(!of(&["sketch", kind]).builds_no_body(), "{kind}");
+        }
+        let untyped = History {
+            features: vec![json!({"id": 1})],
+            ..History::default()
+        };
+        assert!(!untyped.builds_no_body());
     }
 
     #[test]
