@@ -1737,6 +1737,35 @@ fn a_hole_to_a_plane_square_to_its_axis_takes_the_distance_from_each_start() {
     assert!(why.contains("aslant"), "{why}");
 }
 
+/// Two sides through everything are two holes, also when the positions are placed.
+#[test]
+fn a_placed_solid_edge_hole_through_both_sides_keeps_both() {
+    for extent in ["through_all", "next"] {
+        let mut operation = hole_side(json!({"kind": "text", "value": lit(json!("both"))}));
+        operation["value"]["positions"] = json!({"kind": "placed", "value": [
+            {"inputs": [], "after": [], "resolved_in": {}, "resolved": xyz([5.0, 5.0, 8.0])}]});
+        operation["value"]["extent"] = json!({"kind": extent});
+        let mut feature_row = feature(2, "Hole", operation);
+        feature_row["id"] = json!("solidedge:model:feature#2");
+        let ir = design_only(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+                feature_row,
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        super::super::project(&ir, &mut Report::default());
+        let model = crate::ir_wire::to_value(&ir).unwrap();
+        let rows = model["model"]["features"].as_array().unwrap();
+        let hole = rows
+            .iter()
+            .find(|row| row["id"] == "solidedge:model:feature#2")
+            .unwrap();
+        assert!(hole.to_string().contains("\"both_sides\":true"), "{hole}");
+    }
+}
+
 #[test]
 fn a_solid_edge_hole_of_fixed_depth_to_both_sides_runs_from_its_placed_start() {
     let mut operation = hole_side(json!({"kind": "text", "value": lit(json!("both"))}));

@@ -1877,8 +1877,9 @@ Dutchman replays the two holes and turns one when it drilled the wrong side. A c
 countersink that still does not start at the sketch plane stops the history with a reason, and
 so does a counterbore, countersink, or thread when no replay shows the side it drills. Both
 sides can run through all, or to the next face when the stored cylindrical walls prove where
-each side ends; a side without a wall gets no hole. A fixed depth to both sides, an end at a
-chosen face, and older targets keep the original geometry, with a reason.
+each side ends; a side without a wall gets no hole. A plain hole of a fixed depth whose
+positions the file states at one end is one hole from there. Any other fixed depth to both
+sides, an end at a chosen face, and older targets keep the original geometry, with a reason.
 
 A Solid Edge hole that starts away from its sketch starts at the point the file states, for
 SolidCraft 0.60 and newer: Dutchman writes one hole for each point and measures its depth from
@@ -1916,7 +1917,8 @@ its circle until it is clear of the box of the body, and straight from there. Fo
 of one arc whose two ends meet on the circle before that, the outline is the whole circle;
 when the file stores no result for the step, a part of that circle must lie outside the box
 of the measured body. A chain of several curves whose end arc does not get clear of the body
-is refused. The report cannot compare a wall that follows a circle with a second part of the
+is refused. The body before the cut is always measured on the replay for a profile with an arc
+at a free end; an estimate of its size decides nothing. The report cannot compare a wall that follows a circle with a second part of the
 body, and says so.
 
 The helper region is rebuilt when the input body grows, with the same containment
@@ -1979,15 +1981,17 @@ in the half plane of the axis that holds the profile. The axis bounds the region
 extension stops there, a profile that ends on the axis closes along it, and a profile that
 reaches both sides of the axis is refused. A cut closes against a helper rectangle that holds
 the body measured around the axis (its largest radius and axial range), and the replay proves
-that size. A region that is too small is rebuilt around the axis from the measured body. Extensions that cross each other are refused. A join closes
+that size. A region that is too small is rebuilt around the axis from the measured body. An arc
+at a free end runs on along its circle until it leaves the measured body or meets the axis, and
+a circle that never leaves the body is refused. When the circle stays inside the corners of the
+body's box and leaves only a round body, the source's own result has to agree. Extensions that cross each other are refused. A join closes
 inside one earlier rebuilt body of revolution about the same axis: a full revolve, or an
 extrusion along the axis of circles centered on it. Full and partial turns keep their angle.
 A revolve of selected open curves is not supported.
 
 For an open join of an older Solid Edge part, the file can state the box of the body after the
-step, and that the step created no face that closes its profile. With a stored box, a closing
-counts only when the whole region that the join sweeps lies in it, and two different closings
-that both fit are refused. After the replay, the box around the rebuilt bodies after the step
+step. With a stored box, a closing counts only when the whole region that the join sweeps lies
+in it, and two different closings on single earlier steps that both fit are refused. After the replay, the box around the rebuilt bodies after the step
 must be the stored one. A box that matches proves no join: other shapes can fill the same box.
 Without these values the rules above are unchanged.
 

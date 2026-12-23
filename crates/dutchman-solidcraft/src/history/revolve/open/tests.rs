@@ -35,7 +35,19 @@ fn region(entities: &[Value], side: &str) -> Result<Vec<Value>, String> {
         high: 25.0,
         radius: 15.0,
     };
-    enclose(&off_axis(entities, &meridian), &meridian, size, Some(side))
+    let body = Size {
+        low: 0.0,
+        high: LENGTH,
+        radius: RADIUS,
+    };
+    enclose(
+        &off_axis(entities, &meridian),
+        &meridian,
+        size,
+        Some(body),
+        Some(side),
+    )
+    .map(|closed| closed.rows)
 }
 
 /// The closed boundary of `rows` as one polygon, arcs finely divided.
@@ -156,6 +168,86 @@ fn an_arc_profile_cuts_a_round_groove() {
         "center":{"u":10.0,"v":10.0},"radius":2.0,"start_angle":PI,"end_angle":TAU}})];
     // Half a disc of radius 2, its centroid 8 / 3 pi below the surface.
     close_to(removed(&arc, "left"), 40.0 * PI * PI - 32.0 * PI / 3.0);
+}
+
+fn cylinder() -> crate::verify::Placed {
+    crate::verify::Placed {
+        center: Some([10.0, 0.0, 0.0]),
+        lengths: Some([LENGTH, 2.0 * RADIUS, 2.0 * RADIUS]),
+        size: None,
+        volume: None,
+        faces: None,
+    }
+}
+
+fn arc(center: P, radius: f64, start: f64, end: f64) -> Value {
+    json!({"id":"arc","sketch":"profile","geometry":{"kind":"arc",
+        "center":{"u":center[0],"v":center[1]},"radius":radius,
+        "start_angle":start,"end_angle":end}})
+}
+
+/// The region of the mapped cut after the cylinder before it was measured.
+fn measured(cut: &Value) -> Result<Value, String> {
+    let bounds = &cut[extrude::OUTSIDE_BOUNDS];
+    let entities = bounds["entities"].as_array().unwrap();
+    rebuilt(1, FRAME, entities, bounds, &[cylinder()])
+}
+
+/// A groove 2 deep that ends in an arc of radius 3. The arc stops inside the cylinder and its
+/// circle leaves it, but not the corners of the cylinder's box.
+#[test]
+fn a_groove_with_a_rounded_end_is_cut_on_the_measured_body() {
+    let groove = vec![
+        line(0, [-1.0, 8.0], [10.0, 8.0]),
+        arc([10.0, 11.0], 3.0, -PI / 2.0, -(2.0_f64 / 3.0).asin()),
+    ];
+    // The ring over the line, and the rest under the arc from u = 10 to where it leaves.
+    let end = 8.0_f64.sqrt();
+    let under = 0.5 * (end + 9.0 * (end / 3.0).asin());
+    let rounded = PI * (22.0 * under - 21.0 * end - (9.0 * end - end.powi(3) / 3.0));
+    close_to(removed(&groove, "left"), PI * 36.0 * 10.0 + rounded);
+
+    let (result, _) = revolve(&groove, "cut", "left", TAU, true);
+    let cut = result.unwrap();
+    assert!(extrude::is_unmeasured(&cut));
+    let region = measured(&cut).unwrap();
+    assert!(!extrude::is_unmeasured(&region));
+    // Only a round body leaves the corners of its box empty.
+    assert!(needs_result(&region));
+    // A cut without an arc at its ends needs no second look.
+    let across = lines(&[[5.0, 8.0], [5.0, 12.0]]);
+    let (result, _) = revolve(&across, "cut", "left", TAU, true);
+    let cut = result.unwrap();
+    assert!(!extrude::is_unmeasured(&cut) && !needs_result(&measured(&cut).unwrap()));
+}
+
+#[test]
+fn an_arc_whose_circle_stays_inside_cuts_no_ring() {
+    let buried = vec![arc([10.0, 5.0], 2.0, 0.0, PI)];
+    let (result, _) = revolve(&buried, "cut", "left", TAU, true);
+    let cut = result.unwrap();
+    assert!(extrude::is_unmeasured(&cut));
+    assert_eq!(
+        measured(&cut).unwrap_err(),
+        crate::verify::CIRCLE_INSIDE.to_owned()
+    );
+}
+
+#[test]
+fn an_arc_stops_at_the_axis() {
+    let over = vec![arc([10.0, 1.0], 3.0, PI / 4.0, 3.0 * PI / 4.0)];
+    let rows = region(&over, "left").unwrap();
+    let ends: Vec<P> = polygon(&rows);
+    assert!(ends.iter().all(|p| p[1] > -1e-9));
+    for u in [10.0 - 8.0_f64.sqrt(), 10.0 + 8.0_f64.sqrt()] {
+        assert!(
+            ends.iter().any(|p| (p[0] - u).hypot(p[1]) < 1e-9),
+            "{u} {rows:?}"
+        );
+    }
+    // Everything of the circle on the profile's side of the axis, and nothing else.
+    let highest = ends.iter().map(|p| p[1]).fold(0.0, f64::max);
+    assert!((highest - 4.0).abs() < 1e-5);
 }
 
 #[test]

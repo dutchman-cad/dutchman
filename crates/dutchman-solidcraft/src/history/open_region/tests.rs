@@ -1,7 +1,7 @@
 use super::*;
 fn enclose(rows: &[Value], corners: [P; 4], side: Option<&str>) -> Result<Vec<Value>, String> {
     // A body of one point: every arc end is already clear of it.
-    super::enclose(rows, corners, [[0.0; 2]; 2], side).map(|closed| closed.rows)
+    super::enclose(rows, corners, Some(Clear::boxed([[0.0; 2]; 2])), side).map(|closed| closed.rows)
 }
 const BOX: [P; 4] = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
 fn assert_crossing_sides(rows: &[Value], expected: f64) {
@@ -63,13 +63,15 @@ mod round {
     fn an_arc_whose_circle_stays_in_the_body_box_closes_to_its_circle() {
         let body = [[-4.0, -4.0], [4.0, 4.0]];
         for (side, rectangle) in [("left", 0), ("right", 4)] {
-            let closed = super::super::enclose(&[half_turn()], BOX, body, Some(side)).unwrap();
+            let closed =
+                super::super::enclose(&[half_turn()], BOX, Some(Clear::boxed(body)), Some(side))
+                    .unwrap();
             assert_eq!(closed.rows.len(), 1 + rectangle);
             assert_eq!(closed.rows[0]["geometry"]["kind"], "circle");
             assert_eq!(closed.rows[0]["geometry"]["radius"], 2.0);
             // The lower half has to leave the body.
             assert!(closed.gap.iter().all(|[_, v]| *v < EPS), "{:?}", closed.gap);
-            assert!(closed.round);
+            assert!(closed.round && closed.sized);
         }
     }
 
@@ -77,7 +79,9 @@ mod round {
     #[test]
     fn an_arc_runs_on_along_its_circle_until_it_is_clear_of_the_body() {
         let body = [[-4.0, -1.0], [4.0, 4.0]];
-        let closed = super::super::enclose(&[half_turn()], BOX, body, Some("left")).unwrap();
+        let closed =
+            super::super::enclose(&[half_turn()], BOX, Some(Clear::boxed(body)), Some("left"))
+                .unwrap();
         let arc = closed
             .rows
             .iter()
@@ -98,8 +102,12 @@ mod round {
         // The line ends where the arc starts, and the circle comes back to that point.
         let rows = [line([-1.0, 2.0], [2.0, 0.0], 0).row, half_turn()];
         let body = [[-4.0, -4.0], [4.0, 4.0]];
-        let why = super::super::enclose(&rows, BOX, body, Some("left")).unwrap_err();
+        let why =
+            super::super::enclose(&rows, BOX, Some(Clear::boxed(body)), Some("left")).unwrap_err();
         assert!(why.contains("never leaves"), "{why}");
+        // Without a measured body the arc runs on straight, and the region is not final.
+        let closed = super::super::enclose(&rows, BOX, None, Some("left"));
+        assert!(closed.is_ok_and(|closed| closed.sized));
     }
 }
 /// The area `enclose` leaves inside its one closed loop.

@@ -75,9 +75,9 @@ mod wire;
 
 pub(crate) use blend::{blend_listed_edges, with_listed_blends};
 pub(crate) use extrude::{
-    is_open_cut, open_region_edges, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART,
-    OUTSIDE_BOUNDS, OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT,
-    STOPS_AT_FIRST_EXIT,
+    is_open_cut, is_unmeasured, open_region_edges, rebuild_outside, stop_at_first_exit,
+    CUTS_SECOND_PART, OUTSIDE_BOUNDS, OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED,
+    SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
 };
 pub(crate) use next_end::{
     end_at_next, end_to, exit_point, first_face, first_stretch_differs, group_differs,
@@ -87,6 +87,7 @@ pub(crate) use next_end::{
 pub(crate) use open_region::{second_parts, Stop};
 pub(crate) use revolve::open::{
     contains as revolved_region_contains, is_region as is_revolved_region,
+    needs_result as region_needs_result,
 };
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -127,6 +128,8 @@ pub(crate) struct History {
     pub(crate) rest_from: Option<String>,
     /// The source row that emitted each feature, including auxiliary features.
     pub(crate) sources: BTreeMap<u64, usize>,
+    /// The source rows written into earlier features, with the fields they changed there.
+    pub(crate) consumed: BTreeMap<usize, Vec<Edit>>,
     /// Native sketch identities for emitted sketches, including independent references.
     pub(crate) sketch_sources: BTreeMap<u64, String>,
     /// Each mapped sketch's frame in model space (origin, x axis, y axis), by the id of its
@@ -1805,6 +1808,8 @@ pub(crate) struct Context<'a> {
     feature_ids: BTreeMap<String, u64>,
     /// Source features written as one sweep for each of their sketches.
     composite_sweeps: BTreeSet<String>,
+    /// The fields that the step being mapped changed in earlier features.
+    edits: Vec<Edit>,
     /// Source ids of bends written with their attached plate.
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
@@ -2003,6 +2008,7 @@ impl<'a> Context<'a> {
             feature_names: BTreeMap::new(),
             feature_ids: BTreeMap::new(),
             composite_sweeps: BTreeSet::new(),
+            edits: Vec::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             hollow_coils: BTreeSet::new(),
@@ -3766,6 +3772,9 @@ fn map_into(
             Ok(Mapped::Consumed(how)) => {
                 history.mapped += 1;
                 history.not_needed += 1;
+                history
+                    .consumed
+                    .insert(out.len(), std::mem::take(&mut ctx.edits));
                 out.push(outcome(FeatureStatus::NotNeeded, Some(how.to_owned())));
             }
             Ok(Mapped::Feature(mut mapped)) => {
@@ -5956,34 +5965,96 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> us
     count
 }
 
-/// The source rows before the first stop that a corner read as changing no shape has.
+/// A field that a later source row changed in a feature written before it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Edit {
+    feature: u64,
+    key: String,
+    held: Option<Value>,
+}
+
+impl Edit {
+    /// The top-level fields that differ between `before` and `after`, two lists of one length.
+    fn between(before: &[Value], after: &[Value]) -> Vec<Self> {
+        let mut edits = Vec::new();
+        for (old, new) in before.iter().zip(after) {
+            let (Some(id), Some(old), Some(new)) = (
+                new.get("id").and_then(Value::as_u64),
+                old.as_object(),
+                new.as_object(),
+            ) else {
+                continue;
+            };
+            let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+            for key in keys {
+                if old.get(key) != new.get(key) {
+                    edits.push(Self {
+                        feature: id,
+                        key: key.clone(),
+                        held: old.get(key).cloned(),
+                    });
+                }
+            }
+        }
+        edits
+    }
+
+    fn undo(self, features: &mut [Value]) {
+        let fields = features
+            .iter_mut()
+            .find(|row| row.get("id").and_then(Value::as_u64) == Some(self.feature))
+            .and_then(Value::as_object_mut);
+        if let Some(fields) = fields {
+            match self.held {
+                Some(held) => fields.insert(self.key, held),
+                None => fields.remove(&self.key),
+            };
+        }
+    }
+}
+
+/// The source rows before the first stop of the corners that made no feature of their own.
 pub(crate) fn unchanged_corners(mapping: &Mapping) -> Vec<usize> {
+    let mut rows = corners(mapping, "sheet_metal_corner");
+    rows.extend(corners(mapping, "sheet_metal_closed_corner"));
+    rows
+}
+
+fn corners(mapping: &Mapping, kind: &str) -> Vec<usize> {
     mapping
         .features
         .iter()
         .take_while(|feature| feature.status != FeatureStatus::Blocked)
         .enumerate()
-        .filter(|(_, feature)| {
-            feature.kind == "sheet_metal_corner" && feature.status == FeatureStatus::NotNeeded
-        })
+        .filter(|(_, feature)| feature.kind == kind && feature.status == FeatureStatus::NotNeeded)
         .map(|(index, _)| index)
         .collect()
 }
 
-/// Marks each corner of [`unchanged_corners`] whose body no check compared, and counts them.
+/// Marks each corner read as changing no shape whose body no check compared, and counts them.
 pub(crate) fn mark_unchecked_corners(mapping: &mut Mapping, confirmed: &Confirmed) -> usize {
+    let why = "read as changing no shape; its body was not compared";
+    mark_corners(mapping, confirmed, "sheet_metal_corner", why)
+}
+
+/// Marks each corner written with its flanges whose body no check compared, and counts them.
+pub(crate) fn mark_unchecked_closed_corners(mapping: &mut Mapping, confirmed: &Confirmed) -> usize {
+    let why = "written with its flanges; its body was not compared";
+    mark_corners(mapping, confirmed, "sheet_metal_closed_corner", why)
+}
+
+fn mark_corners(mapping: &mut Mapping, confirmed: &Confirmed, kind: &str, why: &str) -> usize {
     if mapping.result.is_err() {
         return 0;
     }
     let mut count = 0;
-    for index in unchanged_corners(mapping) {
+    for index in corners(mapping, kind) {
         if confirmed.contains(&index) {
             continue;
         }
         if let Some(feature) = mapping.features.get_mut(index) {
             feature.body_unchecked = true;
-            feature.reason =
-                Some("read as changing no shape; its body was not compared".to_owned());
+            feature.reason = Some(why.to_owned());
             count += 1;
         }
     }
@@ -6119,6 +6190,21 @@ fn cut_at(mapping: &mut Mapping, source: usize, reason: String) {
                 .is_some_and(|row| *row < source)
     });
     history.unname_split_bodies();
+    // A step written into the features before it goes with the steps after the stop.
+    let consumed = history.consumed.split_off(&source);
+    for (index, edits) in consumed.into_iter().rev() {
+        for edit in edits.into_iter().rev() {
+            edit.undo(&mut history.features);
+        }
+        if let Some(feature) = mapping
+            .features
+            .get_mut(index)
+            .filter(|feature| feature.status == FeatureStatus::NotNeeded)
+        {
+            feature.status = FeatureStatus::Blocked;
+            feature.reason = Some(reason.clone());
+        }
+    }
     // Only the 0.44 writer emits wire_constraints. Keep its independent/repaired spatial
     // sketches as reference rows, just like planar sketches, when body history stops.
     let spatial: BTreeSet<usize> = history
@@ -7363,8 +7449,10 @@ fn map_feature(
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding, report),
         Some("sheet_metal_closed_corner") => {
-            sheet::closed_corner(feature, definition, ctx, preceding, report)
-                .map(|()| Mapped::Consumed("written with its flanges"))
+            let before = preceding.to_vec();
+            sheet::closed_corner(feature, definition, ctx, preceding, report)?;
+            ctx.edits = Edit::between(&before, preceding);
+            Ok(Mapped::Consumed("written with its flanges"))
         }
         Some("sheet_metal_base_flange") => {
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
@@ -8360,6 +8448,82 @@ mod tests {
         assert_eq!(mark_unchecked_corners(&mut mapping, &[1].into()), 0);
         assert_eq!(mark_unchecked_corners(&mut mapping, &Confirmed::new()), 1);
         assert!(mapping.features[1].body_unchecked);
+        // A corner written with its flanges is not compared on its own either.
+        mapping.features[1].kind = "sheet_metal_closed_corner".into();
+        mapping.features[1].body_unchecked = false;
+        assert_eq!(unchanged_corners(&mapping), [1]);
+        assert_eq!(mark_unchecked_corners(&mut mapping, &Confirmed::new()), 0);
+        assert_eq!(
+            mark_unchecked_closed_corners(&mut mapping, &Confirmed::new()),
+            1
+        );
+        assert!(mapping.features[1].body_unchecked);
+    }
+
+    /// A closed corner is written into its flanges. A stop at a flange, or between the flanges
+    /// and the corner, takes the corner and what it changed out of the history.
+    #[test]
+    fn a_stop_before_a_closed_corner_takes_its_changes_back() {
+        let row = |kind: &str, status| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+            stated: None,
+        };
+        let before = vec![
+            json!({"id": 1, "type": "sheet_base", "rule": "Sheet"}),
+            json!({"id": 2, "type": "sheet_flange"}),
+            json!({"id": 3, "type": "sheet_flange"}),
+        ];
+        let mut after = before.clone();
+        after[0]["rule"] = json!("Sheet gap");
+        after[2]["corner_relief_shape"] = json!("round");
+        after.push(json!({"id": 4, "type": "fillet"}));
+        let mapping = || Mapping {
+            notes: Report::default(),
+            result: Ok(History {
+                features: after.clone(),
+                sources: [(1, 0), (2, 1), (3, 2), (4, 4)].into(),
+                consumed: [(3, Edit::between(&before, &after))].into(),
+                ..History::default()
+            }),
+            features: vec![
+                row("sheet_metal_base_flange", FeatureStatus::Mapped),
+                row("sheet_metal_edge_flange", FeatureStatus::Mapped),
+                row("sheet_metal_edge_flange", FeatureStatus::Mapped),
+                row("sheet_metal_closed_corner", FeatureStatus::NotNeeded),
+                row("fillet", FeatureStatus::Mapped),
+            ],
+            references: History::default(),
+            keep_sketches: true,
+            withdrawn: Vec::new(),
+        };
+        for (stop, kept) in [(2, 2), (3, 3)] {
+            let mut mapping = mapping();
+            shorten(&mut mapping, stop, "it failed".to_owned());
+            assert_eq!(mapping.features[3].status, FeatureStatus::Blocked);
+            let history = mapping.result.unwrap();
+            assert_eq!(history.features, before[..kept]);
+            assert_eq!(history.mapped, stop);
+        }
+        // A stop after the corner keeps it.
+        let mut mapping = mapping();
+        shorten(&mut mapping, 4, "it failed".to_owned());
+        assert_eq!(mapping.features[3].status, FeatureStatus::NotNeeded);
+        assert_eq!(mapping.result.unwrap().features, after[..3]);
     }
 
     /// The reference sketches map the same from the arenas they read as from the whole
