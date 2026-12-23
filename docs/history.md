@@ -40,8 +40,11 @@ no stored body between the steps. Dutchman follows those bodies through the time
 - A body that a later step joined to another one is followed to the joined body. Choosing the
   joined body beside a third one is not supported yet.
 - When the stored shape before the step holds several bodies, each picked body is named by the one
-  earlier step whose stored result lists it and that did not have it before. With no such step, or
-  with more than one, the history stops.
+  earlier step whose stored result lists it and that did not have it before. When a later step's
+  result lists the body too, the first step still names it if the stored states prove that the
+  later one only received it: the state right before the later step holds the body, or, where none
+  is stored there, the body has the same stored shape after both steps. With no such step, or
+  without that proof, the history stops and says which of the two is missing.
 - Copies that a pattern or mirror made of the only body count as that body, and the Info code
   `design-history/target-with-copies` says so.
 - When the design does not state what an earlier step does to the bodies, the history stops at

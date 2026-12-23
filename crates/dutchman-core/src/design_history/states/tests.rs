@@ -2686,6 +2686,32 @@ fn changed_bodies_need_both_states_and_the_same_bodies_on_each_side() {
     }
 }
 
+#[test]
+fn the_records_of_one_body_are_those_the_whole_state_gives_it() {
+    let ir = history(|earlier, _| {
+        let both = with_second(earlier, "synthetic:earlier:");
+        let mut moved = both.clone();
+        move_body(&mut moved, "synthetic:second:");
+        vec![state(1, 1, &both), state(2, 2, &moved)]
+    });
+    let index = super::StateIndex::new(&ir);
+    let [before, after] = [1, 2].map(|n| index.records_after(&feature_id(n)).unwrap());
+    let of = |topology: &cadmpeg_ir::document::Topology, body: &str| {
+        super::one_body_records(topology, body).unwrap()
+    };
+    for topology in [&before, &after] {
+        let whole = super::body_records(topology).unwrap();
+        assert_eq!(whole.len(), 2);
+        for (body, records) in &whole {
+            assert_eq!(&of(topology, body), records);
+        }
+    }
+    let [kept, changed] = ["synthetic:earlier:body#0", "synthetic:second:body#0"];
+    assert_eq!(of(&before, kept), of(&after, kept));
+    assert_ne!(of(&before, changed), of(&after, changed));
+    assert!(super::one_body_records(&before, "synthetic:third:body#0").is_none());
+}
+
 /// A loft between two sketches whose sections name only their sketch, and the solid stored
 /// right after it. Each sketch holds the solid's outline, a smaller ring inside it, one side
 /// drawn twice and one drawn past its corners.

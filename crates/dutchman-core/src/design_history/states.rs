@@ -1460,6 +1460,35 @@ impl<'a> StateIndex<'a> {
         Ok(changed)
     }
 
+    /// Whether the later step `later` only received `body`, which the result of the step `earlier`
+    /// holds: the state right before `later` holds it already, or, where no such state is stored,
+    /// the states right after the two steps hold it with the same records. A stored state before
+    /// `later` without the body, and any state that is not current, prove nothing.
+    pub fn carries(&self, earlier: &str, later: &str, body: &str) -> bool {
+        let (Some(from), Some(to)) = (
+            self.outputs.places.get(earlier),
+            self.outputs.places.get(later),
+        ) else {
+            return false;
+        };
+        let rank = |place: &Place<'_>| self.outputs.positions.get(&place.after).copied();
+        let ordered = matches!((rank(from), rank(to)), (Some(from), Some(to)) if from < to);
+        if !ordered
+            || from.scope.definition != to.scope.definition
+            || self.evaluations.any_stale(to.scope)
+        {
+            return false;
+        }
+        if let Some(held) = self.held_before(to) {
+            return held.contains(body) && self.step_state(to, false).is_ok();
+        }
+        let (Ok((_, then)), Ok((_, now))) = (self.state_after(from), self.state_after(to)) else {
+            return false;
+        };
+        one_body_records(then.state.records(), body)
+            .is_some_and(|then| one_body_records(now.state.records(), body) == Some(then))
+    }
+
     /// The state just before a step, or just after it. Only steps that never change a body
     /// may lie between the step and the state read.
     fn step_state(&self, place: &Place<'a>, after: bool) -> Result<Rc<ResolvedState>, String> {
@@ -2508,25 +2537,7 @@ fn body_records(topology: &Topology) -> Option<BTreeMap<String, BTreeMap<String,
             }
         }
     }
-    let arena = DecodeArena::new();
-    let policy = crate::decode::policy();
-    let ctx = DecodeContext::for_loaded_input(&arena, &policy, 0).ok()?;
-    let mut links = BTreeMap::new();
-    reference_links(&ctx, &topology.bodies, &mut links)?;
-    reference_links(&ctx, &topology.regions, &mut links)?;
-    reference_links(&ctx, &topology.shells, &mut links)?;
-    reference_links(&ctx, &topology.faces, &mut links)?;
-    reference_links(&ctx, &topology.loops, &mut links)?;
-    reference_links(&ctx, &topology.coedges, &mut links)?;
-    reference_links(&ctx, &topology.edges, &mut links)?;
-    reference_links(&ctx, &topology.vertices, &mut links)?;
-    reference_links(&ctx, &topology.points, &mut links)?;
-    reference_links(&ctx, &topology.surfaces, &mut links)?;
-    reference_links(&ctx, &topology.curves, &mut links)?;
-    reference_links(&ctx, &topology.subds, &mut links)?;
-    reference_links(&ctx, &topology.pcurves, &mut links)?;
-    reference_links(&ctx, &topology.procedural_surfaces, &mut links)?;
-    reference_links(&ctx, &topology.procedural_curves, &mut links)?;
+    let links = topology_links(topology)?;
     let mut result = BTreeMap::new();
     for body in &topology.bodies {
         let mut queue = vec![body.id.as_str()];
@@ -2551,6 +2562,78 @@ fn body_records(topology: &Topology) -> Option<BTreeMap<String, BTreeMap<String,
         result.insert(body.id.as_str().to_owned(), records);
     }
     Some(result)
+}
+
+/// The identities each record of `topology` names in its typed reference fields.
+fn topology_links(topology: &Topology) -> Option<BTreeMap<&str, Vec<String>>> {
+    let arena = DecodeArena::new();
+    let policy = crate::decode::policy();
+    let ctx = DecodeContext::for_loaded_input(&arena, &policy, 0).ok()?;
+    let mut links = BTreeMap::new();
+    reference_links(&ctx, &topology.bodies, &mut links)?;
+    reference_links(&ctx, &topology.regions, &mut links)?;
+    reference_links(&ctx, &topology.shells, &mut links)?;
+    reference_links(&ctx, &topology.faces, &mut links)?;
+    reference_links(&ctx, &topology.loops, &mut links)?;
+    reference_links(&ctx, &topology.coedges, &mut links)?;
+    reference_links(&ctx, &topology.edges, &mut links)?;
+    reference_links(&ctx, &topology.vertices, &mut links)?;
+    reference_links(&ctx, &topology.points, &mut links)?;
+    reference_links(&ctx, &topology.surfaces, &mut links)?;
+    reference_links(&ctx, &topology.curves, &mut links)?;
+    reference_links(&ctx, &topology.subds, &mut links)?;
+    reference_links(&ctx, &topology.pcurves, &mut links)?;
+    reference_links(&ctx, &topology.procedural_surfaces, &mut links)?;
+    reference_links(&ctx, &topology.procedural_curves, &mut links)?;
+    Some(links)
+}
+
+/// [`body_records`] of `body` alone. Only its own records are copied, so asking for one body of a
+/// large state stays cheap. `None` when the state holds no such body, or one without a face.
+fn one_body_records(topology: &Topology, body: &str) -> Option<BTreeMap<String, Value>> {
+    if faces(topology, body).is_empty() {
+        return None;
+    }
+    // Every record joined to the body in either direction: at least all that it reaches.
+    let links = topology_links(topology)?;
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    for region in &topology.regions {
+        pairs.push((region.id.as_str(), region.body.as_str()));
+    }
+    for shell in &topology.shells {
+        pairs.push((shell.id.as_str(), shell.region.as_str()));
+    }
+    for face in &topology.faces {
+        pairs.push((face.id.as_str(), face.shell.as_str()));
+    }
+    for ring in &topology.loops {
+        pairs.push((ring.id.as_str(), ring.face.as_str()));
+    }
+    for coedge in &topology.coedges {
+        pairs.push((coedge.id.as_str(), coedge.owner_loop.as_str()));
+    }
+    for (id, targets) in &links {
+        for target in targets {
+            // What is no record of this state joins no two bodies of it.
+            if links.contains_key(target.as_str()) {
+                pairs.push((*id, target.as_str()));
+            }
+        }
+    }
+    let mut beside: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (id, other) in pairs {
+        beside.entry(id).or_default().push(other);
+        beside.entry(other).or_default().push(id);
+    }
+    let mut own = BTreeSet::new();
+    let mut queue = vec![body];
+    while let Some(id) = queue.pop() {
+        if own.insert(id) {
+            queue.extend(beside.get(id).into_iter().flatten().copied());
+        }
+    }
+    let part = crate::ir_retain::geometry(topology, &|id| own.contains(id));
+    body_records(&part)?.remove(body)
 }
 
 /// The identities each record's typed reference fields name. Names and other text are

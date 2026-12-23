@@ -250,9 +250,11 @@ fn input_state_body(
         }
     }
     if held_bodies.len() > 1 {
-        return slot_bodies(source, held_bodies, selection, ctx)
-            .or_else(|| made_bodies(source, held_bodies, selection, ctx))
-            .ok_or_else(|| UNSUPPORTED.to_owned());
+        return match slot_bodies(source, held_bodies, selection, ctx) {
+            Some(named) => Ok(named),
+            None => made_bodies(source, held_bodies, selection, ctx)
+                .map_err(|why| format!("{UNSUPPORTED}: {why}")),
+        };
     }
     let [held] = held_bodies else {
         return Err(UNSUPPORTED.to_owned());
@@ -293,23 +295,25 @@ fn input_state_body(
 
 /// The selected bodies of a several-body input state, each named by the one earlier step that
 /// made it. Other bodies in the state don't matter: the step's own stored result lists the
-/// picked body by the same id. `None` when a body has no such step, or more than one.
+/// picked body by the same id. `Err` says why a body has no such step or name.
 fn made_bodies(
     source: &Value,
     held: &[Value],
     selection: &Value,
     ctx: &Context,
-) -> Option<Vec<(Option<String>, String)>> {
+) -> Result<Vec<(Option<String>, String)>, String> {
+    const SHARED: &str = "its name does not tell it from another body";
     let selected = selection
-        .pointer("/value/bodies")?
-        .as_array()
-        .filter(|bodies| !bodies.is_empty() && bodies.len() <= 256)?;
+        .pointer("/value/bodies")
+        .and_then(Value::as_array)
+        .filter(|bodies| !bodies.is_empty() && bodies.len() <= 256)
+        .ok_or("its selected bodies are missing or too many")?;
     let mut found: Vec<(Option<String>, String)> = Vec::new();
     for body in selected {
-        if !held.contains(body) {
-            return None;
-        }
-        let id = body.as_str()?;
+        let id = body
+            .as_str()
+            .filter(|_| held.contains(body))
+            .ok_or("that state does not hold the selected body")?;
         let names: std::collections::BTreeSet<_> = ctx
             .generated_bodies
             .iter()
@@ -318,32 +322,40 @@ fn made_bodies(
             .collect();
         let named = match (names.len(), names.first()) {
             // A body with a name of its own was refused above because that name is shared.
-            _ if ctx.named_bodies.iter().any(|(known, _)| known == id) => return None,
+            _ if ctx.named_bodies.iter().any(|(known, _)| known == id) => {
+                return Err(SHARED.to_owned())
+            }
             (1, Some(name)) if !ctx.named_bodies.iter().any(|(_, known)| known == *name) => {
                 (None, (*name).clone())
             }
             (0, _) => {
                 let made = json!({"kind": "generated", "value": {"bodies": [
                     {"feature": maker(source, id, ctx)?, "local_id": id}]}});
-                generated_names(source, &made, ctx)
-                    .ok()?
+                generated_names(source, &made, ctx)?
                     .into_iter()
-                    .next()?
+                    .next()
+                    .ok_or("it selects no bodies")?
             }
-            _ => return None,
+            _ => return Err(SHARED.to_owned()),
         };
         if found.iter().any(|(_, name)| name == &named.1) {
-            return None;
+            return Err("it selects one body twice".to_owned());
         }
         found.push(named);
     }
-    Some(found)
+    Ok(found)
 }
 
 /// The one step before `source` whose stored result lists `body` and that did not have it
-/// before.
-fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
-    let own = source.get("ordinal").and_then(Value::as_u64)?;
+/// before. Where several steps list it, each later one must be proven to have only received it
+/// from the one before: by its stored identity in the state right before that step, or else by
+/// its unchanged stored shape.
+fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Result<&'a str, &'static str> {
+    const UNLISTED: &str = "no earlier step's stored result lists it as a new body";
+    let own = source
+        .get("ordinal")
+        .and_then(Value::as_u64)
+        .ok_or(UNLISTED)?;
     let mut makers = std::collections::BTreeSet::new();
     for state in ctx.arena("feature_result_topologies") {
         let lists = state
@@ -368,7 +380,7 @@ fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
         let earlier = row
             .get("ordinal")
             .and_then(Value::as_u64)
-            .is_some_and(|ordinal| ordinal < own);
+            .filter(|ordinal| *ordinal < own);
         // A step's result also lists the bodies it only changed.
         let had_it = ctx.implicit_input_states(row).any(|input| {
             input
@@ -378,12 +390,25 @@ fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
                 .flatten()
                 .any(|held| held.as_str() == Some(body))
         });
-        if earlier && !had_it {
-            makers.insert(step);
+        if let Some(ordinal) = earlier.filter(|_| !had_it) {
+            makers.insert((ordinal, step));
         }
     }
-    let first = makers.pop_first()?;
-    makers.is_empty().then_some(first)
+    let (_, first) = makers.pop_first().ok_or(UNLISTED)?;
+    let mut last = first;
+    for (_, later) in makers {
+        if !ctx
+            .states()
+            .is_some_and(|states| states.carries(last, later, body))
+        {
+            return Err(
+                "several earlier steps list it, and the stored states do not prove that \
+                 it stayed the same body between them",
+            );
+        }
+        last = later;
+    }
+    Ok(first)
 }
 
 /// The names of bodies an input state holds under the ids their producers' results list: a body
@@ -2485,6 +2510,155 @@ mod tests {
         assert!(picked(&never, "one")
             .unwrap_err()
             .contains("several bodies"));
+    }
+
+    /// Two cubes, made by the first two steps, and a cut of the first one as the fifth step. The
+    /// fourth step's result lists both cubes too. `states` holds the records right after steps,
+    /// by the number of the step.
+    fn cut_of_a_carried_body(
+        states: impl FnOnce(&Value, &Value) -> Vec<(u32, Value)>,
+        status: &str,
+    ) -> Result<Option<Vec<String>>, String> {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        const FIRST: &str = "synthetic:cube:body#0";
+        const SECOND: &str = "synthetic:second:body#0";
+        let step = |n: u32| format!("test:design:feature#{n}");
+        let mut source = designed(
+            cube(),
+            (1..=5)
+                .map(|n| design_feature(n, &format!("Step {n}"), native_operation()))
+                .collect(),
+            vec![],
+            vec![],
+        );
+        *source.ir = {
+            let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+            let one = dutchman_core::ir_wire::to_value(&cadmpeg_ir::examples::unit_cube().unwrap())
+                .unwrap()["geometry"]
+                .clone();
+            let text = one
+                .to_string()
+                .replace("synthetic:cube:", "synthetic:second:");
+            let other: Value = serde_json::from_str(&text).unwrap();
+            let mut both = one.clone();
+            for (arena, rows) in both.as_object_mut().unwrap() {
+                let more = other[arena].as_array().unwrap().iter().cloned();
+                rows.as_array_mut().unwrap().extend(more);
+            }
+            let scope = wire["design"]["scopes"][0]["definition"].clone();
+            wire["design"]["evaluations"] = states(&one, &both)
+                .into_iter()
+                .map(|(n, records)| {
+                    json!({
+                    "id": format!("test:design:evaluation#{n}"), "scope": scope,
+                    "status": if n == 4 { status } else { "current" },
+                    "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": step(n)}}},
+                    "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                        "removed": [], "names": [], "owners": {}, "members": {},
+                        "instance_bodies": [], "poses": []}}})
+                })
+                .collect();
+            dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap()
+        };
+        let row = |n: u32, outputs: Value| json!({"id": step(n), "ordinal": n, "outputs": outputs});
+        let made = |n: u32, bodies: &[&str]| {
+            let members: Vec<Value> = bodies
+                .iter()
+                .map(|id| json!({"kind": "body", "id": id}))
+                .collect();
+            json!({"id": format!("r:{n}"), "output_of": step(n), "members": members})
+        };
+        let model = json!({
+            "features": [row(1, json!(["end-one"])), row(2, json!(["end-two"])),
+                row(3, json!([])), row(4, json!([])), row(5, json!([]))],
+            "bodies": [{"id": "end-one"}, {"id": "end-two"}],
+            "feature_input_topologies": [
+                {"id": "input", "input_of": step(5), "bodies": [FIRST, SECOND]}],
+            "feature_result_topologies": [made(1, &[FIRST]), made(2, &[SECOND]),
+                made(4, &[FIRST, SECOND])]});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+        for (n, body, name) in [(1, "end-one", "Body 1"), (2, "end-two", "Body 2")] {
+            ctx.feature_names.insert(step(n), step(n));
+            ctx.named_bodies.push((body.into(), name.into()));
+        }
+        let definition = json!({"op": "cut", "targets": {"kind": "historical",
+            "value": {"state": "input", "bodies": [FIRST], "native": "n"}}});
+        super::super::extrude::boolean_targets(&row(5, json!([])), &definition, &ctx)
+    }
+
+    /// `records` with the first cube's points moved along X, under the same ids.
+    fn first_moved(records: &Value) -> Value {
+        let mut moved = records.clone();
+        for point in moved["points"].as_array_mut().unwrap() {
+            if point["id"].as_str().unwrap().starts_with("synthetic:cube:") {
+                let x = point["position"]["x"].as_f64().unwrap();
+                point["position"]["x"] = json!(x + 3.0);
+            }
+        }
+        moved
+    }
+
+    #[test]
+    fn a_boolean_target_is_carried_from_an_older_state_by_its_unchanged_shape() {
+        // No state is stored right before the fourth step, so its result lists both cubes.
+        let target = cut_of_a_carried_body(
+            |one, both| vec![(1, one.clone()), (4, both.clone())],
+            "current",
+        );
+        assert_eq!(target.unwrap(), Some(vec!["Body 1".to_owned()]));
+    }
+
+    #[test]
+    fn a_boolean_target_the_state_before_a_step_holds_was_not_made_by_that_step() {
+        // The fourth step changes the first cube, which the state right before it holds.
+        let target = cut_of_a_carried_body(
+            |one, both| vec![(1, one.clone()), (3, both.clone()), (4, first_moved(both))],
+            "current",
+        );
+        assert_eq!(target.unwrap(), Some(vec!["Body 1".to_owned()]));
+    }
+
+    #[test]
+    fn a_boolean_target_without_proof_that_it_stayed_the_same_body_is_refused() {
+        type States = fn(&Value, &Value) -> Vec<(u32, Value)>;
+        let cases: [(&str, States, &str); 4] = [
+            (
+                "another shape",
+                |one, both| vec![(1, one.clone()), (4, first_moved(both))],
+                "current",
+            ),
+            (
+                "no older state",
+                |_, both| vec![(4, both.clone())],
+                "current",
+            ),
+            (
+                "gone in between",
+                |one, both| {
+                    let mut left = both.clone();
+                    for rows in left.as_object_mut().unwrap().values_mut() {
+                        rows.as_array_mut().unwrap().retain(|row| {
+                            !row["id"].as_str().unwrap().starts_with("synthetic:cube:")
+                        });
+                    }
+                    vec![(1, one.clone()), (3, left), (4, both.clone())]
+                },
+                "current",
+            ),
+            (
+                "out of date",
+                |one, both| vec![(1, one.clone()), (4, both.clone())],
+                "stale",
+            ),
+        ];
+        for (case, states, status) in cases {
+            let why = cut_of_a_carried_body(states, status).unwrap_err();
+            assert!(why.contains("several bodies"), "{case}: {why}");
+            assert!(why.contains("stayed the same body"), "{case}: {why}");
+        }
     }
 
     #[test]

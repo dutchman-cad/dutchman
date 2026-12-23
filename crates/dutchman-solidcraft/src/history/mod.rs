@@ -8530,7 +8530,7 @@ mod tests {
             )
             .unwrap_err(),
             "a body from an earlier history state is not supported yet when that state holds \
-             several bodies"
+             several bodies: no earlier step's stored result lists it as a new body"
         );
         assert_eq!(
             run(
