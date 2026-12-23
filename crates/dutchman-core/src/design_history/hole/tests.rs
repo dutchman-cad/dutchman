@@ -1691,3 +1691,35 @@ fn a_picked_sketch_point_gives_the_axis_of_a_hole() {
     );
     assert_eq!(sketches.point_in_model("test:design:sketch-entity#9"), None);
 }
+
+#[test]
+fn an_onshape_hole_through_only_some_of_the_bodies_is_refused() {
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature(2, "Hole", hole(bore(4.0), |_| {})),
+        ],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let consumer = "onshape:model:feature#hole";
+    let body = "test:geometry:body#block";
+    let mut plan = super::Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id":"test:design:input-topology#hole",
+        "input_of":consumer,"bodies":[body, "test:geometry:body#other"]})];
+    let mut operation = hole(bore(4.0), |_| {});
+    operation["value"]["targets"] = json!({"kind":"selected","at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":feature_id(1)},
+            "resolved":[{"kind":"body","value":body}]}]}});
+    let refused = super::project(
+        &operation["value"],
+        consumer,
+        &plan,
+        &super::Sketches::new(&design),
+        &super::Binder::new(&design),
+    )
+    .unwrap_err();
+    assert!(refused.contains("some input bodies"), "{refused}");
+}

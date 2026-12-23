@@ -977,8 +977,12 @@ fn holes_use_locations_and_retain_entry_forms() {
 }
 
 #[test]
-fn a_versioned_hole_is_read_from_its_current_rows() {
-    for (version, expected) in [(true, 1.5), (false, 1.0)] {
+fn a_versioned_hole_whose_current_rows_differ_is_refused() {
+    for (version, current, converted) in [
+        (true, "3 mm", false),
+        (true, "2 mm", true),
+        (false, "3 mm", true),
+    ] {
         let bytes = changed(&fixture("hole"), |path, value| {
             if path.ends_with("features.json") {
                 let params = value["features"][3]["parameters"].as_array_mut().unwrap();
@@ -991,23 +995,17 @@ fn a_versioned_hole_is_read_from_its_current_rows() {
                 params.extend([
                     json!({"parameterId":"isV2","value":version}),
                     json!({"parameterId":"holeDiameter","expression":"2 mm"}),
-                    json!({"parameterId":"holeDiameterV2","expression":"3 mm"}),
+                    json!({"parameterId":"holeDiameterV2","expression":current}),
                 ]);
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        let wire = timeline(&model);
         assert_eq!(
             kinds(&model).last().unwrap(),
-            "hole",
+            if converted { "hole" } else { "native" },
             "{:?}",
             report.losses()
         );
-        let diameter = wire["model"]["features"][3]["definition"]["value"]["value"]["shape"]
-            ["diameter"]
-            .as_f64()
-            .unwrap();
-        assert!((diameter - 2.0 * expected).abs() < 1e-9, "{diameter}");
     }
 }
 

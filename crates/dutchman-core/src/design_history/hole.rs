@@ -116,8 +116,13 @@ pub(super) fn project(
                 unproven_timeline(plan)
             ));
         }
-        // SolidCraft drills every body unless the hole names the ones it is meant for.
-        scoped = super::ops::input_subset(targets, feature, plan)?;
+        if feature.starts_with("onshape:") {
+            // An Onshape hole is converted only where it drills every body there.
+            super::ops::all_input_bodies(targets, feature, plan)?;
+        } else {
+            // SolidCraft drills every body unless the hole names the ones it is meant for.
+            scoped = super::ops::input_subset(targets, feature, plan)?;
+        }
     }
     let mut row = Map::new();
     if let Some(bodies) = scoped

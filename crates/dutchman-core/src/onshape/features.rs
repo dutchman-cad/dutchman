@@ -614,11 +614,9 @@ fn full_revolve(feature: &Value) -> Mapping<bool> {
     Ok(enabled(feature, "fullRevolve")? || value(feature, "revolveType") == Some("FULL"))
 }
 
-/// `feature` as its current definition states it. A versioned hole keeps the rows of its old
-/// definition beside the ones in use, which carry a `V2` suffix: each of those takes the
-/// place of its old row.
-fn current_definition(feature: &Value) -> Mapping<std::borrow::Cow<'_, Value>> {
-    use std::borrow::Cow;
+/// Whether a versioned hole's current rows, which carry a `V2` suffix, say what its old rows
+/// say. The old rows are the ones read, so a hole whose rows differ is not converted.
+fn current_rows_agree(feature: &Value) -> Mapping<bool> {
     const VERSIONED: [&str; 14] = [
         "style",
         "endStyle",
@@ -638,37 +636,29 @@ fn current_definition(feature: &Value) -> Mapping<std::borrow::Cow<'_, Value>> {
     if text(feature, "featureType")? != "hole"
         || !(enabled(feature, "isV2")? || value(feature, "holeVersion") == Some("V3"))
     {
-        return Ok(Cow::Borrowed(feature));
+        return Ok(true);
     }
     let stored = rows(feature, "parameters")?;
-    let replaced = |row: &Value| {
+    let key = |row: &Value| {
         row.get("parameterId")
             .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    Ok(stored.iter().all(|current| {
+        let Some(old_key) = key(current)
+            .as_deref()
             .and_then(|key| key.strip_suffix("V2"))
             .filter(|key| VERSIONED.contains(key))
             .map(str::to_owned)
-    };
-    let current: BTreeSet<String> = stored.iter().filter_map(replaced).collect();
-    let parameters: Vec<Value> = stored
-        .iter()
-        .filter(|row| {
-            row.get("parameterId")
-                .and_then(Value::as_str)
-                .is_none_or(|key| !current.contains(key))
+        else {
+            return true;
+        };
+        stored.iter().any(|old| {
+            key(old).as_deref() == Some(old_key.as_str())
+                && old.get("value") == current.get("value")
+                && old.get("expression") == current.get("expression")
         })
-        .map(|row| {
-            let mut row = row.clone();
-            if let (Some(key), Some(fields)) = (replaced(&row), row.as_object_mut()) {
-                fields.insert("parameterId".to_owned(), json!(key));
-            }
-            row
-        })
-        .collect();
-    let mut feature = feature.clone();
-    if let Some(fields) = feature.as_object_mut() {
-        fields.insert("parameters".to_owned(), Value::Array(parameters));
-    }
-    Ok(Cow::Owned(feature))
+    }))
 }
 
 // Every true option must have a feature-specific interpretation. Inactive
@@ -899,8 +889,12 @@ pub(super) fn map(
             return Err("feature parameter keys repeat".into());
         }
     }
-    let current = current_definition(feature)?;
-    let feature = current.as_ref();
+    if !current_rows_agree(feature)? {
+        return Err(
+            "an Onshape hole whose current settings differ from its stored ones is not supported yet"
+                .into(),
+        );
+    }
     for key in [
         "hasSecondDirection",
         "hasDraft",
