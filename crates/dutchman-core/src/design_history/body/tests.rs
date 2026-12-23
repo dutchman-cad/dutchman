@@ -1570,3 +1570,81 @@ fn a_split_body_with_the_sources_record_beside_it_binds_in_the_input_state() {
     plan.input_topologies[0]["bodies"] = json!(["test:model:body#2"]);
     assert!(project(&operation, "split", &plan, &sketches, &binder).is_err());
 }
+
+#[test]
+fn a_producer_of_several_bodies_is_settled_only_by_the_bodies_the_step_changed() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.positions = [("maker", 0), ("other", 1), ("consumer", 2), ("later", 3)]
+        .map(|(id, at)| (id.to_owned(), at))
+        .into();
+    plan.target_producers = [
+        ("maker", vec!["a", "b"]),
+        ("other", vec!["c"]),
+        ("later", vec!["a"]),
+    ]
+    .map(|(id, made)| (id.to_owned(), made.into_iter().map(str::to_owned).collect()))
+    .into();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"consumer","bodies":["a","b","c"]})];
+    let selection = |producers: &[&str]| {
+        let picks: Vec<_> = producers
+            .iter()
+            .map(|id| json!({"target":{"kind":"feature_result","value":id}}))
+            .collect();
+        json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+    };
+    let mut proof = |changed: Result<&[&str], &str>, producers: &[&str]| {
+        plan.step_changes.insert(
+            "consumer".into(),
+            changed
+                .map(|bodies| bodies.iter().map(|body| (*body).to_owned()).collect())
+                .map_err(str::to_owned),
+        );
+        changed_targets(&selection(producers), "consumer", &plan).unwrap()
+    };
+    assert_eq!(
+        proof(Ok(&["b"]), &["maker"]),
+        Ok(Some(vec!["b".to_owned()]))
+    );
+    assert_eq!(
+        proof(Ok(&["a", "b", "c"]), &["maker", "other", "maker"]),
+        Ok(None)
+    );
+    for (changed, producers, reason) in [
+        (
+            Err("no state"),
+            &["maker"][..],
+            "made 2 bodies, and no state",
+        ),
+        (Ok(&["a", "b"][..]), &["maker"][..], "name 1 bodies"),
+        (Ok(&["c"][..]), &["maker"][..], "are not the ones"),
+        (Ok(&["gone"][..]), &["maker"][..], "not in its input"),
+        (
+            Ok(&["a", "b"][..]),
+            &["maker", "later"][..],
+            "does not come earlier",
+        ),
+        (
+            Ok(&["a", "b"][..]),
+            &["maker", "unknown"][..],
+            "does not come earlier",
+        ),
+    ] {
+        let error = proof(changed, producers).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+    let many = proof(Ok(&["a"]), &["maker"; 17]).unwrap_err();
+    assert!(many.contains("at most 16"), "{many}");
+    plan.positions.insert("unstored".into(), 0);
+    plan.step_changes
+        .insert("consumer".into(), Ok(vec!["a".into(), "c".into()]));
+    let error = changed_targets(&selection(&["maker", "unstored"]), "consumer", &plan)
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("no stored result"), "{error}");
+    // Without the states of a step, the earlier reading stands.
+    plan.step_changes.clear();
+    assert!(changed_targets(&selection(&["maker"]), "consumer", &plan).is_none());
+}

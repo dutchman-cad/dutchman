@@ -2151,7 +2151,26 @@ fn extrude(
             row.insert("direction".to_owned(), json!({"kind": "unresolved"}));
         }
     }
-    row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
+    let changed = output
+        .pointer("/boolean/targets")
+        .and_then(|targets| super::body::changed_targets(targets, feature, plan));
+    let op = match changed {
+        Some(proof) => {
+            if let Some(bodies) = proof? {
+                row.insert(
+                    "proven_targets".to_owned(),
+                    json!({"kind":"bodies","value":bodies}),
+                );
+            }
+            let mut unscoped = output.clone();
+            if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
+                fields.remove("targets");
+            }
+            required_op(&unscoped)?
+        }
+        None => extrude_op(output, feature, plan)?,
+    };
+    row.insert("op".to_owned(), json!(op));
     if let Some(solid) = solid(output)? {
         row.insert("solid".to_owned(), json!(solid));
     }

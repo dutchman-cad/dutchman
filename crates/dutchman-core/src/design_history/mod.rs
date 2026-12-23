@@ -869,6 +869,9 @@ struct Plan<'a> {
     hole_targets: BTreeMap<String, Result<String, String>>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
+    /// The bodies each extrude changed, for one whose target names a feature that made
+    /// several bodies, or why its stored states do not show them.
+    step_changes: BTreeMap<String, Result<Vec<String>, String>>,
     /// What each of those features can have made when its own result does not tell.
     target_windows: BTreeMap<String, states::BodyWindow>,
     datum_inputs: BTreeSet<String>,
@@ -965,6 +968,30 @@ impl<'a> Plan<'a> {
         self.target_producers = named
             .into_iter()
             .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
+            .collect();
+        self.step_changes = self
+            .features
+            .iter()
+            .filter(|(_, feature)| {
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str)
+                    == Some("extrude")
+                    && feature
+                        .pointer("/definition/operation/value/output/boolean/targets/picks/value")
+                        .and_then(Value::as_array)
+                        .is_some_and(|picks| {
+                            picks
+                                .iter()
+                                .filter_map(body::named_feature)
+                                .any(|producer| {
+                                    self.target_producers
+                                        .get(producer)
+                                        .is_some_and(|made| made.len() > 1)
+                                })
+                        })
+            })
+            .map(|(id, _)| (id.clone(), index.changed_bodies(id)))
             .collect();
     }
 
@@ -1188,6 +1215,7 @@ impl<'a> Plan<'a> {
             proven_joins: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             target_producers: BTreeMap::new(),
+            step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated: BTreeSet::new(),

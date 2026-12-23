@@ -251,6 +251,12 @@ feature has to work on. It is then written without a target list. Otherwise the 
 feature and the report says why. An operation that needs one particular body is not mapped from such
 a match, because which body belongs to which feature stays unknown.
 
+An extrusion whose target names a feature that made several bodies takes the bodies that the
+source's stored states show it changed, when they are as many as its targets and each target names
+the feature of a different one. A body that appears or vanishes across the step, or a missing
+stored state, stops the history there. When the step changed only some of the bodies, it is written
+with a target list (SolidCraft 0.60 or newer).
+
 Sketch entity distances carry line lengths, point pairs, point-to-line distances, and
 spacing between parallel lines (a parallel relation plus a point-to-line dimension).
 Point-on-curve coincidences carry across alongside point coincidences. Resolved construction

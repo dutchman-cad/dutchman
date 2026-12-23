@@ -1018,6 +1018,10 @@ fn unresolved(feature: &Value, ctx: &Context) -> Option<Vec<(String, Value)>> {
 /// outputs need not name every consumed input, so even resolved identities require replay
 /// against the source state before this candidate can be used. Never interpret native ids.
 fn body_scope(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
+    // Targets the stored states proved are not one more candidate to try.
+    if super::operation(feature).get("proven_targets").is_some() {
+        return None;
+    }
     if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
         || super::operation_kind(feature) != Some("extrude")
         || !matches!(
