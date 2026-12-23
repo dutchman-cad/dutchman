@@ -1444,8 +1444,15 @@ fn every_result_states_solid(plan: &Plan) -> bool {
         step_operation(id, plan).is_none_or(|operation| {
             operation.pointer("/value/output/boolean").and_then(kind) != Some("new_body")
                 || operation.pointer("/value/output/body").and_then(kind) == Some("solid")
+                || thin_loft(operation)
         })
     })
+}
+
+/// Whether a step is a thin-wall loft. Its result is a solid wall, not a sheet.
+fn thin_loft(operation: &Value) -> bool {
+    kind(operation) == Some("loft")
+        && operation.pointer("/value/output/body").and_then(kind) == Some("thin")
 }
 
 /// The Boolean that a feature applies to the bodies before it.
@@ -1532,6 +1539,7 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
                 if operation
                     .pointer("/value/output/body")
                     .is_some_and(|body| kind(body) != Some("solid"))
+                    && !thin_loft(operation)
                 {
                     return None;
                 }

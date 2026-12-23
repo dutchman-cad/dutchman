@@ -556,7 +556,11 @@ Solid Edge stores every edge a round or chamfer takes. When SolidCraft refuses s
 because its tangent chains reach past those edges, the blend is tried again with only its listed
 edges (`tangent_chain: false`, targets 0.69 or newer) and reported with the Degraded loss
 `history/blend-listed-edges`. This needs more than one edge, and does not apply to a
-variable-radius fillet.
+variable-radius fillet. The other blends of the same source step, one for each further body,
+take their listed edges only too. The replays that prove an earlier step, such as an outside cut
+or a cut to the next face, make the same retry. If the replay still differs after the retry and
+nothing names the step that differs, the history stops at the refused blend and keeps the steps
+before it.
 
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
@@ -841,15 +845,17 @@ differ slightly in volume in SolidCraft, which matches points around a circle di
 [Inventor page](inventor.md).
 A loft of a thin wall between two open sections, such as a Solid Edge lofted flange, rebuilds as a
 loft between two closed section sketches that Dutchman writes just before it. Each sketch is the
-outline of the wall: the section's lines, their copies one thickness to the stated side, and
-rounded corners with the inside radius on the inner face and that radius plus the thickness on the
-outer face. The thickness and the inside radius are dimensions in each of the two sketches, so
-change both sketches to edit the wall; they don't follow later edits of the source's own sketches.
-Sections can have any number of corners up to 50 lines, but both need the same number, lie in
-parallel planes, and run in the same directions line by line. Other thin lofts keep the original
-geometry with the reason. The thickness is laid out in the section planes, so the rebuilt body must
-match the original; without that check the original stays visible. This needs SolidCraft 0.69 or
-newer.
+outline of the wall: the section's lines, their copies one thickness to the stated side, and rounded
+corners with the inside radius on the inner face and that radius plus the thickness on the outer
+face. The stated side is relative to the direction of the first line the section lists; the other
+lines may be stored in either direction. The wall joins the part's only body where the source
+doesn't say which body it joins; with more bodies it stays as final geometry. The thickness and the
+inside radius are dimensions in each of the two sketches, so change both sketches to edit the wall;
+they don't follow later edits of the source's own sketches. Sections can have any number of corners
+up to 50 lines, but both need the same number, lie in parallel planes, and run in the same
+directions line by line. Other thin lofts keep the original geometry with the reason. The thickness
+is laid out in the section planes, so the rebuilt body must match the original; without that check
+the original stays visible. This needs SolidCraft 0.69 or newer.
 Selected multi-piece elliptical arcs, unbounded conics, and other weighted splines still
 prevent history replay.
 Sketch text stays editable: SolidCraft sets the letters from the content, font, height,
@@ -1026,6 +1032,13 @@ the failed check and its measured difference. Earlier source imports and indepen
 sketches remain available; a successfully replayed body cannot stay merely because
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
+
+A replay that makes fewer bodies than the original keeps every step when each body it makes is
+one of the original's, no two the same one, and no step took a body away without the source
+saying so. A missing body means that some step is wrong, so none of the steps counts as
+confirmed. The part then shows the imported final shape, and the report says how many bodies
+only that shape holds. An original that opens as an open shell proves nothing against a replay:
+the steps stay as not checked, and the part shows the imported shape.
 
 Each kept step comes after what it uses. A sketch that a kept step uses for its profile, path,
 guide rail, loft section, hole points, or pattern path stays before that step; when it would come

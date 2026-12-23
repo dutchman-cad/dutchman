@@ -1793,6 +1793,13 @@ pub(crate) fn compare_recorded(
     match_complete_bodies(&replayed.bodies, &expected.bodies)
 }
 
+/// Whether a comparison failed with `why` because no solid of the original opens as a closed
+/// one. An inside-out body is reported first, so it is not taken for one.
+pub(crate) fn original_is_open(why: &str) -> bool {
+    why.starts_with("the original geometry cannot be compared with: SolidCraft gives 0 of its ")
+        && why.contains("the others open as empty shells")
+}
+
 /// A successful replay is not evidence that it can replace an unmeasurable source.
 fn unavailable_source(bodies: Expected, why: String) -> Outcome {
     if bodies.solids > 0 {
