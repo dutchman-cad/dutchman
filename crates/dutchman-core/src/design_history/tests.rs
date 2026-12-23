@@ -2669,7 +2669,7 @@ fn stored_plane_with_unread_members_projects_with_a_warning() {
     let mut report = Report::default();
     let (rows, _) = super::project(&ir, &mut report).unwrap();
     assert_eq!(operation(&rows["features"][0])["kind"], "datum_plane");
-    assert!(report.losses.iter().any(|loss| {
+    assert!(report.losses().iter().any(|loss| {
         loss.code.as_deref() == Some("design-history/datum-members-unread")
             && loss.severity == crate::report::Severity::Degraded
     }));
@@ -5356,7 +5356,8 @@ fn solidworks_imported_uses_ordinal_state_or_safe_final_body() {
         design_only(vec![imported()], vec![], None),
         with_final_cube(design_only(vec![imported()], vec![], None)),
     ] {
-        let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+        let design = serde_json::to_value(&ir.design).unwrap();
+        let mut plan = super::Plan::new(&design).unwrap();
         super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
         assert_eq!(
             plan.imported[&feature_id(1)].as_ref().unwrap()["kind"],
@@ -5379,7 +5380,8 @@ fn solidworks_imported_refuses_a_changed_final_body() {
         vec![],
         None,
     );
-    let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
     super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
     let reason = plan.imported[&feature_id(1)].as_ref().unwrap_err();
     assert!(reason.contains("no feature body payload or unique body state"));
@@ -5422,14 +5424,14 @@ fn solidworks_imported_final_body_survives_later_independent_body() {
         None,
     );
     let mut second = ir.geometry.bodies.first().unwrap().clone();
-    second.id = "test:body#second".into();
+    second.id = "test:model:body#second".try_into().unwrap();
     let mut entries = ir.design.names.entries().clone();
     entries.insert(
         EntityRef::Body(second.id.clone()),
         NameEntry {
             name: Some(TopoName::Generated {
                 kind: NameKind::Body,
-                feature: feature_id(2).into(),
+                feature: feature_id(2).try_into().unwrap(),
                 role: Some(GenerationRole::Body),
                 generator: None,
                 index: None,
@@ -5439,7 +5441,8 @@ fn solidworks_imported_final_body_survives_later_independent_body() {
     );
     ir.design.names = entries.into();
     ir.geometry.bodies.push(second);
-    let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
     super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
     let row = plan.imported[&feature_id(1)].as_ref().unwrap();
     assert_eq!(
@@ -5470,7 +5473,7 @@ fn solidworks_imported_identity_proof_checks_later_edge_picks() {
         None,
     );
     let mut separate = ir.geometry.bodies.first().unwrap().clone();
-    separate.id = "test:body#separate".into();
+    separate.id = "test:model:body#separate".try_into().unwrap();
     ir.geometry.bodies.push(separate);
     let body = ir.geometry.bodies.first().unwrap().id.clone();
     let mut entries = ir.design.names.entries().clone();
@@ -5479,7 +5482,7 @@ fn solidworks_imported_identity_proof_checks_later_edge_picks() {
         NameEntry {
             name: Some(TopoName::Generated {
                 kind: NameKind::Body,
-                feature: feature_id(1).into(),
+                feature: feature_id(1).try_into().unwrap(),
                 role: Some(GenerationRole::Body),
                 generator: None,
                 index: None,
@@ -5576,7 +5579,8 @@ fn solidworks_imported_accounts_for_complete_mixed_output() {
         ir = crate::ir_wire::from_value(wire).unwrap();
         let states = super::states::StateIndex::new(&ir);
         assert_eq!(states.made_by(&feature_id(1)).len(), 1);
-        let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+        let design = serde_json::to_value(&ir.design).unwrap();
+        let mut plan = super::Plan::new(&design).unwrap();
         super::imported::prepare(&mut plan, &ir, &states);
         let result = &plan.imported[&feature_id(1)];
         if mixed {
