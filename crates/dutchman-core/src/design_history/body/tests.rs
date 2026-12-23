@@ -56,12 +56,12 @@ fn fixed(matrix: &Value) -> Value {
 #[test]
 fn a_fixed_translation_keeps_its_stored_coordinates() {
     let matrix = json!([
-        [1.0, 0.0, 0.0, 12.300_000_000_000_001],
+        [1.0, 0.0, 0.0, 12.3],
         [0.0, 1.0, 0.0, -4.7],
         [0.0, 0.0, 1.0, 0.0]
     ]);
     let (delta, rotation) = motion(&fixed(&matrix)).unwrap();
-    assert_eq!(delta, [12.300_000_000_000_001, -4.7, 0.0]);
+    assert_eq!(delta, [12.3, -4.7, 0.0]);
     assert!(rotation.is_none());
 }
 
@@ -840,7 +840,7 @@ fn body_operands_bind_only_to_the_consumers_evaluation() {
         "target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"test:model:body#later"}]}]}});
     assert!(input_bodies(&selection, "consumer", &plan)
         .unwrap_err()
-        .contains("not resolved"));
+        .contains("names a body that this step's input does not hold"));
 }
 
 #[test]

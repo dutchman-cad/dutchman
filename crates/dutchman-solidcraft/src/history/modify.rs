@@ -2373,7 +2373,11 @@ mod tests {
         let (body, piece, names) = split_by("s", json!("all"), true).unwrap();
         assert_eq!((body, piece), (json!("Body 1"), json!("T (split)")));
         assert_eq!(names, [("Body 1".to_owned(), "T".to_owned())]);
-        assert!(split_by("s", Value::Null, true).is_err());
+        // The extrude's result lists the picked body's id, so it is found by that id, but a
+        // split that does not state its pieces gives it no new name.
+        let (body, piece, names) = split_by("s", Value::Null, true).unwrap();
+        assert_eq!((body, piece), (json!("Body 1"), json!("Body 1 (split)")));
+        assert!(names.is_empty());
         let (body, piece, names) = split_by("one", Value::Null, false).unwrap();
         assert_eq!((body, piece), (json!("Body 1"), json!("Body 1 (split)")));
         assert!(names.is_empty());

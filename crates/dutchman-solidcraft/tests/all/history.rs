@@ -519,7 +519,8 @@ fn a_spatial_sketch_keeps_its_curves_when_its_relations_are_not_carried() {
         .map(|loss| loss.detail.as_str())
         .collect();
     assert_eq!(counted.len(), 2, "{report:?}");
-    for kind in ["(distance)", "(native sldprt:along_z)"] {
+    // A Fusion source names a relation it has no projected form for by its own word.
+    for kind in ["(distance)", "(along z)"] {
         assert!(
             counted.iter().any(
                 |detail| detail.starts_with("1 3D sketch constraint not carried")
@@ -2618,7 +2619,8 @@ fn unstated_loops(circles: &[(f64, f64, f64)], revolve: bool) -> Model {
         ring_history(json!({"kind": "one_sided",
             "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}))
     } else {
-        cube_with_history(10.0, whole_sketch(), None)
+        // It ends where the stored cube, which has no holes, has no face to measure it by.
+        cube_with_history(4.0, whole_sketch(), None)
     };
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     let mut curves = vec![
@@ -15677,17 +15679,25 @@ fn attached_plates_refuse_unproven_nonrectangular_base_picks() {
 #[test]
 fn attached_plates_name_base_profiles_that_cannot_be_proven() {
     let _integration_test = crate::parallel_test();
-    for points in [
-        // Crossing perimeter.
-        vec![[0.0, 0.0], [30.0, 30.0], [0.0, 30.0], [30.0, 0.0]],
+    const PERIMETER: &str = "one closed, non-crossing base perimeter with distinct straight edges";
+    for (points, reason) in [
+        // Crossing perimeter. Its curves don't settle the base's holes either, so with nothing
+        // to check the result the base is cut too, and its reason is the one shown.
+        (
+            vec![[0.0, 0.0], [30.0, 30.0], [0.0, 30.0], [30.0, 0.0]],
+            "its sketch doesn't say which of its loops are holes",
+        ),
         // Two consecutive collinear sides would merge in SolidCraft.
-        vec![
-            [0.0, 0.0],
-            [15.0, 0.0],
-            [30.0, 0.0],
-            [30.0, 30.0],
-            [0.0, 30.0],
-        ],
+        (
+            vec![
+                [0.0, 0.0],
+                [15.0, 0.0],
+                [30.0, 0.0],
+                [30.0, 30.0],
+                [0.0, 30.0],
+            ],
+            PERIMETER,
+        ),
     ] {
         let model = polygon_attached_plate(&points, 0, true);
         let (_, report) = convert(
@@ -15695,8 +15705,7 @@ fn attached_plates_name_base_profiles_that_cannot_be_proven() {
             &SolidCraftWriter::new().verification(Verification::Off),
         );
         assert!(
-            history_line(&report)
-                .contains("one closed, non-crossing base perimeter with distinct straight edges"),
+            history_line(&report).contains(reason),
             "{}",
             history_line(&report)
         );
@@ -16205,9 +16214,7 @@ fn notes_a_fixed_point_end(report: &Report) -> bool {
     report.losses().iter().any(|loss| {
         loss.code.as_deref() == Some("history/point-end-fixed")
             && loss.subject.contains("Block")
-            && loss
-                .detail
-                .contains("fixed distance and no longer follows the point")
+            && loss.detail.contains("it is now a fixed length")
     })
 }
 
@@ -16295,7 +16302,8 @@ fn a_point_behind_the_start_keeps_the_extrude_refused() {
     );
     let line = history_line(&report);
     assert!(
-        line.contains("Block") && line.contains("to-vertex extrude needs a resolved input vertex"),
+        line.contains("Block")
+            && line.contains("its limiting vertex is not along the selected extrude side"),
         "{line}"
     );
     assert!(!notes_a_fixed_point_end(&report));
@@ -16690,7 +16698,8 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
                 "normal": {"x": 0.0, "y": 1.0, "z": 1.0},
                 "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}
             }}),
-            "terminating plane not parallel",
+            // From SolidCraft 0.69 a slanted plane end is rebuilt; older targets refuse it.
+            "a plane at a slant to its sketch needs SolidCraft 0.69 or newer",
         ),
         (
             json!({"kind": "to_vertex", "vertex": {"kind": "native", "value": "synthetic vertex"}}),
@@ -16702,7 +16711,9 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
         });
         let (_, report) = convert(
             &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.68.0".parse().unwrap())),
         );
         let line = history_line(&report);
         assert!(line.contains("Block") && line.contains(reason), "{line}");
@@ -31189,8 +31200,8 @@ fn dividing_line() -> Model {
 }
 
 /// A projected row takes no shortcut: with the design-silent line read as geometry the
-/// profile region may be wrong, so the extrude is unconfirmed without a source body check
-/// and refused when the check finds the replay differs.
+/// profile region may be wrong, so the extrude is cut without a source body check and
+/// refused when the check finds the replay differs.
 #[test]
 fn a_projected_sketch_goes_through_the_same_region_check_as_model_rows() {
     let _integration_test = crate::parallel_test();
@@ -31200,8 +31211,10 @@ fn a_projected_sketch_goes_through_the_same_region_check_as_model_rows() {
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
     );
+    // The line meets the square partway along its sides, so the curves don't settle which
+    // loops are holes, and nothing checks the result.
     assert!(
-        history_line(&unchecked).contains("unverified: verification turned off"),
+        history_line(&unchecked).contains("its sketch doesn't say which of its loops are holes"),
         "{}",
         history_line(&unchecked)
     );
@@ -42123,7 +42136,7 @@ fn first_join_sweeps_and_lofts_preserve_other_target_refusals() {
     ] {
         for (op, bodies, works) in [
             ("join", json!([]), true),
-            ("join", json!(["synthetic:body#1"]), false),
+            ("join", json!(["synthetic:history:body#1"]), false),
             ("cut", json!([]), false),
             ("intersect", json!([]), false),
         ] {
@@ -44981,7 +44994,7 @@ fn custom_feature_first(stored: bool) -> Model {
     features.insert(
         0,
         json!({
-            "id": "synthetic:unsupported", "ordinal": 0, "name": "Unsupported step",
+            "id": "synthetic:history:feature#unsupported", "ordinal": 0, "name": "Unsupported step",
             "suppressed": false, "definition": {"kind": "operation", "value": {
                 "kind": "native", "value": {"kind": "Synthetic edit", "parameters": {}}
             }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
@@ -45375,12 +45388,14 @@ fn an_earlier_base_face_extrude_names_its_stored_result_difference() {
 }
 
 #[test]
-fn an_earlier_base_face_extrude_requires_a_stored_result() {
+fn an_earlier_base_face_extrude_without_a_stored_result_takes_the_last_check() {
     let _integration_test = crate::parallel_test();
+    // The last face extrude's check against the final shape judges it, both ways.
+    check_earlier_face_result(false, false, None);
     check_earlier_face_result(
         false,
-        false,
-        Some("the source states no result after this feature"),
+        true,
+        Some("without a matching source result check"),
     );
 }
 

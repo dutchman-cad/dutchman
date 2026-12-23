@@ -8884,7 +8884,8 @@ mod timeline_body_tests {
         // A surface is no body, before the hole or after it.
         assert!(!sole_body_without_state("hole", &plan(vec![sheet.clone()])));
         let cut = extrude(json!({"kind":"apply","op":{"kind":"cut"}}));
-        for later in [sheet, block()] {
+        // A second solid block accounts for the second saved body; a surface does not.
+        for (later, proven) in [(sheet, false), (block(), true)] {
             let mut design = plan(vec![block(), cut.clone()]);
             let at = design.positions.len();
             design.positions.insert("later".to_owned(), at);
@@ -8893,7 +8894,7 @@ mod timeline_body_tests {
                 .features
                 .insert("later".to_owned(), Box::leak(Box::new(later)));
             design.final_body_count = Some(2);
-            assert!(!sole_body_without_state("hole", &design));
+            assert_eq!(sole_body_without_state("hole", &design), proven);
         }
         // A general body can be a solid the steps do not explain, or a piece of a split one.
         let mut general = plan(vec![block()]);

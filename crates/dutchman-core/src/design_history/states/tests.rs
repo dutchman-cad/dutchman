@@ -139,7 +139,7 @@ fn a_step_after_a_sketch_makes_only_the_bodies_the_step_before_the_sketch_did_no
         .into_iter()
         .map(|body| body.id)
         .collect();
-    assert_eq!(made, [second.clone()]);
+    assert_eq!(made, std::slice::from_ref(&second));
     let index = super::StateIndex::new(&ir);
     assert_eq!(index.new_bodies(&feature_id(3)), Some(vec![second]));
     assert_eq!(index.final_outputs(&feature_id(1)), [first]);
@@ -1230,7 +1230,7 @@ fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
     };
     let several = refusal(&first, both);
     assert!(
-        several.contains("named by 1 features and its input holds 2 bodies"),
+        several.contains("named by a feature that made 2 bodies"),
         "{several}"
     );
     let own = refusal(&itself, Value::clone);
@@ -1773,6 +1773,14 @@ fn the_history_readers_get_no_stored_records_of_an_evaluation() {
     assert_eq!(read, stated);
 }
 
+/// The input row of `feature` as the written design states it: without what proves a shell's
+/// side.
+fn written_input(ir: &CadIr, feature: &str) -> Option<Value> {
+    let mut row = input_topology(ir, feature)?;
+    row.as_object_mut()?.remove("shell_complete");
+    Some(row)
+}
+
 /// What the reads since the last call did.
 fn work() -> super::StateWork {
     super::STATE_WORK.take()
@@ -1934,7 +1942,8 @@ fn a_projection_composes_and_samples_each_state_of_a_long_history_once() {
         let inputs = implicit_inputs(&rows);
         for row in [inputs[0], inputs[70], inputs[inputs.len() - 1]] {
             let id = row["input_of"].as_str().unwrap();
-            assert_eq!(input_topology(&ir, id).as_ref(), Some(row), "{stored:?}");
+            let row = crate::state_parts::whole(&rows, row);
+            assert_eq!(written_input(&ir, id).as_ref(), Some(&*row), "{stored:?}");
         }
         // Each blend has the two positions it pins, one of them named twice.
         let pinned: Vec<&Value> = rows["feature_input_topologies"]
@@ -1968,7 +1977,11 @@ fn a_projection_composes_and_samples_each_state_of_a_long_history_once() {
 fn a_missing_state_ends_the_states_built_on_it_and_is_not_tried_again() {
     // The state after step 40 is stated without content.
     let mut ir = long_history(Stored::Forward);
-    ir.design.evaluations[39].content = None;
+    for evaluation in &mut ir.design.evaluations {
+        if evaluation.id.as_str() == "test:design:evaluation#40" {
+            evaluation.content = None;
+        }
+    }
     work();
     let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
     let done = work();
@@ -1979,7 +1992,8 @@ fn a_missing_state_ends_the_states_built_on_it_and_is_not_tried_again() {
     let inputs = implicit_inputs(&rows);
     let last = inputs[inputs.len() - 1];
     assert_eq!(last["input_of"], feature_id(41));
-    assert_eq!(Some(last), input_topology(&ir, &feature_id(41)).as_ref());
+    let last = crate::state_parts::whole(&rows, last);
+    assert_eq!(Some(&*last), written_input(&ir, &feature_id(41)).as_ref());
 
     // The first state builds on a position the design does not have: composing it fails, once.
     let mut wire = serde_json::to_value(&long_history(Stored::Forward)).unwrap();
@@ -2665,7 +2679,7 @@ fn loft_between_nested_rings(change: impl FnOnce(&mut Value)) -> Result<Value, S
         json!({"form": {"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named",
             "value": [{"target": {"kind": "native", "value": {"within": {"kind": "sketch",
                 "value": sketch_id(n)}}},
-                "native": {"codec": "test", "value": {"kind": "integer", "value": 7}}}]}}})
+                "native": {"codec": "test", "value": {"kind": "integers", "value": [7]}}}]}}})
     };
     let sketch_step = |n: u32| {
         feature(
@@ -3078,7 +3092,7 @@ fn steps_on_an_unchanged_body_share_the_entries_of_their_input_rows() {
     let mut held = None;
     for row in rows {
         let feature = row["input_of"].as_str().unwrap();
-        let sampled = input_topology(&ir, feature).unwrap();
+        let sampled = written_input(&ir, feature).unwrap();
         // A reader sees the row as it was sampled.
         assert_eq!(*crate::state_parts::whole(&model, row), sampled);
         let entries: usize = [
@@ -3262,7 +3276,13 @@ fn the_pass_marks_a_corner_whose_step_changes_the_stored_body() {
 fn a_window_ends_at_the_next_state_that_resolves() {
     let mut ir = long_history(Stored::Whole);
     // The states after steps 3 to 6 build on a position the design does not have.
-    for evaluation in &mut ir.design.evaluations[2..6] {
+    let unresolved = [3, 4, 5, 6].map(|n| format!("test:design:evaluation#{n}"));
+    for evaluation in ir
+        .design
+        .evaluations
+        .iter_mut()
+        .filter(|evaluation| unresolved.iter().any(|id| id == evaluation.id.as_str()))
+    {
         evaluation.content.as_mut().unwrap().base =
             serde_json::from_value(json!({"kind":"current","value":
                 {"kind":"after","value":{"kind":"feature","value":feature_id(999)}}}))
