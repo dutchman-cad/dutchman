@@ -1249,6 +1249,28 @@ fn extrude(
     Ok((json!({"kind": "extrude", "value": row}), dependencies))
 }
 
+/// A thin-wall revolve as the row of an ordinary revolve. [`project`] still refuses it, so no
+/// other reader builds a solid where the design states a wall.
+pub(super) fn thin_revolve(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> Projection {
+    let (operands, profile) = super::dress_up::thin_operands(operation, feature, plan, sketches)?;
+    let (mut row, dependencies) = revolve(&operands, feature, plan, sketches, binder)?;
+    if let Some(profile) = profile {
+        if let Some(fields) = row
+            .pointer_mut("/value/construction/value")
+            .and_then(Value::as_object_mut)
+        {
+            fields.insert("profile".into(), profile);
+        }
+    }
+    Ok((row, dependencies))
+}
+
 fn revolve(
     operation: &Value,
     feature: &str,
@@ -1692,7 +1714,7 @@ fn variable_stations(
 }
 
 /// The one vertex a chain start picks, in the same state as the set's edges.
-fn stated_vertex(start: &Value, edges: Option<&Value>) -> Option<String> {
+pub(super) fn stated_vertex(start: &Value, edges: Option<&Value>) -> Option<String> {
     if start.get("at")? != edges?.get("at")? {
         return None;
     }

@@ -8,6 +8,7 @@
 //! its reason, and a picked face or edge says how it is known.
 
 mod bodies;
+mod dress;
 mod geometry;
 mod loops;
 mod picks;

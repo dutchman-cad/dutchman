@@ -70,6 +70,8 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | `pattern`, `mirror` | See [Pattern and mirror](#pattern-and-mirror). |
 | `sheet_base`, `sheet_edge_flange`, `sheet_attached_plate`, `sheet_bend` | See [Sheet metal](#sheet-metal). |
 | `combine`, `split_body`, `move_bodies`, `delete_bodies` | See [Steps on whole bodies](#steps-on-whole-bodies). |
+| `thin_extrude`, `thin_revolve`, `variable_fillet` | An `extrude`, `revolve`, or `fillet` with a wall or a changing radius. See [Walls and changing radii](#walls-and-changing-radii). |
+| `draft` | Faces tilted about a neutral plane. See below. |
 | `box`, `cylinder`, `cone`, `sphere`, `torus` | A ready-made solid with its sizes and its position. |
 | `plane`, `axis`, `point` | Reference geometry, where it ended up. |
 | `stored_shape` | An imported or copied body. It has no recipe. |
@@ -150,6 +152,11 @@ names a face it starts on, `start_faces` has it, and the depth counts from there
 `bottom` give the depth, a counterbore or countersink, and the shape of the bottom.
 `depth_includes_cone` says whether the depth goes to the tip of the cone.
 
+A tapered bore is `unread`. The design states its angle, and that a positive angle narrows the bore toward
+the bottom, but not at which end the stated diameter is measured, and the bore can't be rebuilt without it.
+A design that states the end will be handed over as its own kind, `tapered_hole`, and never as an extra
+field of `hole`: a reader of this draft takes an unknown kind as `unread` instead of drilling a straight hole.
+
 ### Pattern and mirror
 
 `repeats` says what is repeated: `steps` (the listed earlier steps, so each copy does again what
@@ -206,10 +213,7 @@ reason: patterns with several stages, scaled, point, table, and dimension-driven
 radial run, copies that keep their orientation around a circle or turn with a path, copies that
 change a seed's sizes, runs against their direction or with a second arm, and a symmetric run of an
 even count.
-A tapered bore is `unread`. The design states its angle, and that a positive angle narrows the bore toward
-the bottom, but not at which end the stated diameter is measured, and the bore can't be rebuilt without it.
-A design that states the end will be handed over as its own kind, `tapered_hole`, and never as an extra
-field of `hole`: a reader of this draft takes an unknown kind as `unread` instead of drilling a straight hole.
+
 
 ### Sheet metal
 
@@ -244,6 +248,69 @@ the stored shape is `unread`, and so is one that has sheet-metal options we don'
 
 Hems, contour flanges, corners, bends of a sheet along a line, unfolds, refolds, and flat patterns are still
 `unread`. The design layer has no readable unfold or refold yet.
+
+### Walls and changing radii
+
+A wall about a profile and a radius that changes along an edge are not new fields on `extrude`,
+`revolve`, and `fillet`. A reader written for the plain step would skip the field it doesn't know
+and build a solid, or round every edge with one radius. So each has a `kind` of its own, and such
+a reader takes it as `unread`. A step that has neither is written exactly as before.
+
+**`thin_extrude` and `thin_revolve`** have every field of `extrude` and `revolve`, with the same
+meaning, and one more, `wall`. The `profile` is usually `curves`, and the wall is built about them
+instead of filling them. A module that doesn't know walls must not use these steps as a solid.
+
+| `wall` field | Meaning |
+|---|---|
+| `thickness` | One of the three forms below. |
+| `ends` | Where the profile is open: `{"kind": "capped", "thickness": …}` closes each end with that thickness, `{"kind": "merged"}` merges them. `null` when the source doesn't say. |
+| `corners` | `{"kind": "sharp"}`, `{"kind": "round", "radius": …}`, or `null` when the source doesn't say. |
+
+| `thickness.kind` | Meaning |
+|---|---|
+| `one_side` | The whole `thickness` lies on one `side` of the profile. `inside` is into the material a closed profile bounds, and `outside` is away from it. `left` and `right` are for one open curve: walk it from its `start` to its `end`, seen with the sketch's normal pointing at you. |
+| `both_sides` | The `total` thickness is split equally: half on each side of the profile. |
+| `two_sides` | A thickness on each side: `outside` and `inside`, with the same meaning as above. |
+
+A wall that is thicker on one side of its start than on the other, and a left or right wall about
+more than one curve, make the step `unread`.
+
+**`variable_fillet`** has the `sets` of a `fillet`. A set whose radius changes has this `size`,
+and any other set keeps its usual `size`:
+
+```json
+{"kind": "variable", "between": "linear", "start": {"kind": "first_edge_start"},
+ "stations": [{"at": {"along": "chain", "fraction": 0}, "radius": {"value": 2, "unit": "mm"}},
+              {"at": {"along": "chain", "fraction": 1}, "radius": {"value": 5, "unit": "mm"}}]}
+```
+
+- Each station has a `radius` and a place, `at`. With `"along": "chain"`, `fraction` is a position
+  on the whole chain of the set's edges, 0 at its start and 1 at its end. With `"along": "edge"`,
+  the station names that one `edge` (as in `edges`), and `fraction` is a position on it, 0 at its
+  start and 1 at its end, in the edge's own direction.
+- `start` says where the chain begins. `first_edge_start` is the start of the first edge of the
+  set, in that edge's own direction. `{"kind": "vertex", "at": [x, y, z]}` is the vertex the source
+  names, which comes from the stored shape.
+- `between` is how the radius runs from one station to the next: `linear` (a straight blend between
+  stations) or `smooth` (one smooth surface through all of them). It is `not_stated` when the
+  source doesn't say.
+
+A station at a constructed point, a station outside 0 to 1, and a start vertex that we can't place
+make the step `unread`.
+
+### Draft
+
+A `draft` tilts `faces` about a flat neutral face, `neutral`, which stays where it is.
+
+- `pull` is the direction of the draft, a unit vector.
+- `angle` is signed, in radians. A positive angle removes material on the side of the neutral
+  plane that `pull` points to: there the drafted faces lean in, so the body gets narrower the farther
+  along `pull` you go. A negative angle does the opposite.
+- `neutral.faces` has one face, with its plane and a point on it.
+
+A draft with several sets, two angles or a symmetric one, a varying angle, a pull of its own, a
+parting line, fixed edges, or a neutral element that isn't one flat face of the shape before the
+step is `unread`.
 
 ## Picked edges and faces
 
@@ -379,7 +446,7 @@ Holes are rare in both. The ones we saw had plain heads or a countersink.
 These stay in the list as `unread`:
 
 - lofts and sweeps
-- drafts, thin extrusions, and fillets with a changing radius
+- the drafts, walls, and changing radii named under [Walls and changing radii](#walls-and-changing-radii) and [Draft](#draft)
 - hems, contour flanges, corners, unfolds, and refolds of sheet metal
 - tapered holes
 - 3D sketches

@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::geometry::{self, field3, number, P3};
-use super::{bodies, loops, picks, sheet, Source, Values};
+use super::{bodies, dress, loops, picks, sheet, Source, Values};
 
 /// Every step of the timeline. A step the projection writes no row for is still listed.
 pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
@@ -148,8 +148,15 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
             .pointer("/sketch/sketch")
             .map(|sketch| json!({"kind": "sketch", "sketch": sketch}))
             .ok_or_else(|| "its sketch is not resolved".to_owned()),
+        // A wall about the profile is its own kind: a reader of the plain `extrude` or `revolve`
+        // would build a solid.
+        Some("extrude") if dress::is_thin(raw) => dress::thin_extrude(source, id, value, raw),
+        _ if dress::is_thin(raw) && kind(raw) == Some("revolve") => {
+            dress::thin_revolve(source, id, raw)
+        }
         Some("extrude") => extrude(source, id, value, raw),
         Some("revolve") => revolve(source, id, value, raw),
+        Some("draft") => dress::draft(source, id, value, raw),
         // Read from the design, not from the row: a pick that finds no stored edge is handed
         // over with what is known about it, where the row would refuse the whole step.
         _ if matches!(kind(raw), Some("fillet" | "chamfer")) => blend(source, id, raw),
@@ -374,7 +381,12 @@ fn end(
     Ok(out)
 }
 
-fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
+pub(super) fn extrude(
+    source: &Source<'_>,
+    id: &str,
+    row: &Value,
+    raw: &Value,
+) -> Result<Value, String> {
     let raw = payload(raw);
     let outside = row.get("outside").filter(|outside| !outside.is_null());
     if outside.is_some_and(|outside| super::super::json::literal(outside) != Some(&json!(false))) {
@@ -470,11 +482,6 @@ fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
             raw.pointer("/output/boolean/targets"),
         ),
     );
-    if raw.pointer("/output/body/kind").and_then(Value::as_str) == Some("thin") {
-        return Err(
-            "a thin wall extrusion has no description in dutchman.history/1 yet".to_owned(),
-        );
-    }
     Ok(Value::Object(out))
 }
 
@@ -503,7 +510,12 @@ fn start(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Valu
     }
 }
 
-fn revolve(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
+pub(super) fn revolve(
+    source: &Source<'_>,
+    id: &str,
+    row: &Value,
+    raw: &Value,
+) -> Result<Value, String> {
     let raw = payload(raw);
     let built = row
         .pointer("/construction/value")
@@ -702,7 +714,12 @@ fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
             } else {
                 set.get("size")
             };
-            out.insert("size".into(), blend_size(source, size)?);
+            let size =
+                match size.filter(|size| family == "fillet" && kind(size) == Some("variable")) {
+                    Some(size) => dress::variable_radius(source, id, set.get("edges"), size)?,
+                    None => blend_size(source, size)?,
+                };
+            out.insert("size".into(), size);
             if let Some(flip) = set.get("flip").filter(|flip| !flip.is_null()) {
                 let flip = super::super::json::literal(flip)
                     .and_then(Value::as_bool)
@@ -712,6 +729,12 @@ fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
             Ok(Value::Object(out))
         })
         .collect::<Result<Vec<_>, String>>()?;
+    // A changing radius is its own kind: a reader of the plain `fillet` would round every edge
+    // with a constant radius.
+    let changing = sets
+        .iter()
+        .any(|set| set.pointer("/size/kind").and_then(Value::as_str) == Some("variable"));
+    let family = if changing { "variable_fillet" } else { family };
     Ok(json!({"kind": family, "sets": sets}))
 }
 

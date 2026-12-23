@@ -234,6 +234,36 @@
         },
         {
           "properties": {
+            "kind": {"const": "thin_extrude"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "direction": {"oneOf": [{"$ref": "#/$defs/vec3"}, {"type": "null"}]},
+            "start": {"$ref": "#/$defs/extrude_start"},
+            "first": {"$ref": "#/$defs/extrude_end"},
+            "second": {"$ref": "#/$defs/extrude_end"},
+            "symmetric": {"const": true},
+            "solid": {"type": "boolean"},
+            "holes_taper_with_outside": {"const": true},
+            "wall": {"$ref": "#/$defs/wall"},
+            "effect": {"$ref": "#/$defs/effect"}
+          },
+          "required": ["profile", "direction", "start", "first", "wall", "effect"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "thin_revolve"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "axis": {"$ref": "#/$defs/axis"},
+            "first": {"$ref": "#/$defs/turn"},
+            "second": {"$ref": "#/$defs/turn"},
+            "symmetric": {"const": true},
+            "solid": {"type": "boolean"},
+            "wall": {"$ref": "#/$defs/wall"},
+            "effect": {"$ref": "#/$defs/effect"}
+          },
+          "required": ["profile", "axis", "first", "wall", "effect"]
+        },
+        {
+          "properties": {
             "kind": {"enum": ["fillet", "chamfer"]},
             "sets": {
               "type": "array",
@@ -251,6 +281,40 @@
             }
           },
           "required": ["sets"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "variable_fillet"},
+            "sets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["edges", "along_tangent_edges", "size"],
+                "properties": {
+                  "edges": {"type": "array", "items": {"$ref": "#/$defs/pick"}},
+                  "along_tangent_edges": {"type": "boolean"},
+                  "size": {"oneOf": [{"$ref": "#/$defs/blend_size"}, {"$ref": "#/$defs/variable_radius"}]},
+                  "flipped": {"type": "boolean"}
+                }
+              }
+            }
+          },
+          "required": ["sets"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "draft"},
+            "faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}},
+            "neutral": {
+              "type": "object",
+              "required": ["kind", "faces"],
+              "properties": {"kind": {"const": "plane"}, "faces": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/pick"}}}
+            },
+            "pull": {"$ref": "#/$defs/vec3"},
+            "angle": {"$ref": "#/$defs/dimension"}
+          },
+          "required": ["faces", "neutral", "pull", "angle"]
         },
         {
           "properties": {
@@ -710,6 +774,71 @@
         {"properties": {"kind": {"const": "two_distances"}, "first": {"$ref": "#/$defs/dimension"}, "second": {"$ref": "#/$defs/dimension"}}, "required": ["first", "second"]},
         {"properties": {"kind": {"const": "distance_and_angle"}, "distance": {"$ref": "#/$defs/dimension"}, "angle": {"$ref": "#/$defs/dimension"}}, "required": ["distance", "angle"]}
       ]
+    },
+    "variable_radius": {
+      "type": "object",
+      "required": ["kind", "stations", "between", "start"],
+      "properties": {
+        "kind": {"const": "variable"},
+        "stations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["at", "radius"],
+            "properties": {
+              "at": {
+                "type": "object",
+                "required": ["along", "fraction"],
+                "properties": {
+                  "along": {"enum": ["chain", "edge"]},
+                  "fraction": {"type": "number", "minimum": 0, "maximum": 1},
+                  "edge": {"$ref": "#/$defs/pick"}
+                },
+                "if": {"properties": {"along": {"const": "edge"}}},
+                "then": {"required": ["edge"]}
+              },
+              "radius": {"$ref": "#/$defs/dimension"}
+            }
+          }
+        },
+        "between": {"enum": ["linear", "smooth", "not_stated"]},
+        "start": {
+          "oneOf": [
+            {"properties": {"kind": {"const": "first_edge_start"}}, "required": ["kind"]},
+            {"properties": {"kind": {"const": "vertex"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["kind", "at"]}
+          ]
+        }
+      }
+    },
+    "wall": {
+      "type": "object",
+      "required": ["thickness", "ends", "corners"],
+      "properties": {
+        "thickness": {
+          "type": "object",
+          "required": ["kind"],
+          "oneOf": [
+            {"properties": {"kind": {"const": "one_side"}, "side": {"enum": ["inside", "outside", "left", "right"]}, "thickness": {"$ref": "#/$defs/dimension"}}, "required": ["side", "thickness"]},
+            {"properties": {"kind": {"const": "both_sides"}, "total": {"$ref": "#/$defs/dimension"}}, "required": ["total"]},
+            {"properties": {"kind": {"const": "two_sides"}, "outside": {"$ref": "#/$defs/dimension"}, "inside": {"$ref": "#/$defs/dimension"}}, "required": ["outside", "inside"]}
+          ]
+        },
+        "ends": {
+          "oneOf": [
+            {"type": "null"},
+            {"properties": {"kind": {"const": "capped"}, "thickness": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "thickness"]},
+            {"properties": {"kind": {"const": "merged"}}, "required": ["kind"]}
+          ]
+        },
+        "corners": {
+          "oneOf": [
+            {"type": "null"},
+            {"properties": {"kind": {"const": "sharp"}}, "required": ["kind"]},
+            {"properties": {"kind": {"const": "round"}, "radius": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "radius"]}
+          ]
+        }
+      }
     },
     "pick": {
       "type": "object",
