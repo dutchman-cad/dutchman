@@ -2560,9 +2560,9 @@ fn map_checked_until(
     // Older engines ignore explicit import body names. Keeping a linked-root
     // prefix beside that import would lose the namespace separating its bodies.
     if target_version < crate::SolidCraftVersion::V0_69_0
-        && result.as_ref().is_ok_and(|history| {
-            history.stop.is_some() && history.other_timelines
-        })
+        && result
+            .as_ref()
+            .is_ok_and(|history| history.stop.is_some() && history.other_timelines)
     {
         result = Err("partial history with independent roots needs SolidCraft 0.69 or newer to preserve imported body names; the original geometry is retained".to_owned());
     }

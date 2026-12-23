@@ -3548,9 +3548,11 @@ mod tests {
             ctx.target_version = version.parse().unwrap();
             ctx.feature_names
                 .insert("box".to_owned(), "Box1".to_owned());
-            let definition = hole(json!({"profile":null,"infer_target_face":true,"extent":extent,
+            let definition = hole(
+                json!({"profile":null,"infer_target_face":true,"extent":extent,
                 "placements":[{"kind":"directed","position":{"x":3.0,"y":4.0,"z":10.0},
-                    "direction":{"x":0.0,"y":0.0,"z":1.0}}]}));
+                    "direction":{"x":0.0,"y":0.0,"z":1.0}}]}),
+            );
             let out = map(
                 &json!({"name":"Hole","ordinal":1}),
                 &definition,

@@ -10214,8 +10214,10 @@ mod tests {
             wire["model"]["product_definitions"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!({"id": format!("f3d:model:component#{name}"), "kind": "part",
-                    "label": name, "bom_properties": {}, "bodies": []}));
+                .push(
+                    json!({"id": format!("f3d:model:component#{name}"), "kind": "part",
+                    "label": name, "bom_properties": {}, "bodies": []}),
+                );
             wire["model"]["occurrences"].as_array_mut().unwrap().push(json!({
                 "id": format!("f3d:model:occurrence#{key}"),
                 "prototype": {"kind": "local", "definition": format!("f3d:model:component#{name}")},
@@ -10247,7 +10249,10 @@ mod tests {
             .unwrap()
             .with_of(Meshed::definition(scan)),
         );
-        let mut model = Model { ir: ir.into(), ..model };
+        let mut model = Model {
+            ir: ir.into(),
+            ..model
+        };
         model.assembly = local_assembly(&model).unwrap();
         let found: Vec<_> = empty_parts(&model)
             .into_iter()
