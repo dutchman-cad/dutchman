@@ -426,29 +426,31 @@ fn freecad_techdraw_section_and_detail_views_are_written_where_the_source_has_th
         serde_json::json!({"command": "drawing.view.inspect", "params": {"view": view["id"]}})
     }));
     let inspected = run(steps.into());
-    let mut centers: Vec<(String, [i64; 2])> = inspected
+    // Each view's kind, the center of what it draws, and how high that is.
+    let mut drawn: Vec<(String, [i64; 2], i64)> = inspected
         .as_array()
         .unwrap()
         .iter()
         .skip(1)
         .map(|view| {
-            let middle = |axis: usize| {
-                let end = |key: &str| view["boundary_mm"][key][axis].as_f64().unwrap();
-                ((end("min") + end("max")) / 2.0).round() as i64
-            };
+            let end = |key: &str, axis: usize| view["boundary_mm"][key][axis].as_f64().unwrap();
+            let middle = |axis| ((end("min", axis) + end("max", axis)) / 2.0).round() as i64;
             (
                 view["kind"].as_str().unwrap().to_owned(),
                 [middle(0), middle(1)],
+                (end("max", 1) - end("min", 1)).round() as i64,
             )
         })
         .collect();
-    centers.sort();
+    drawn.sort();
+    // The section keeps the low step past x = 35: 5 mm high at 2:1, its center above and
+    // left of where the section origin falls, at the source's (160, 150).
     assert_eq!(
-        centers,
+        drawn,
         [
-            ("base".to_owned(), [80, 150]),
-            ("detail".to_owned(), [230, 70]),
-            ("section".to_owned(), [160, 150]),
+            ("base".to_owned(), [80, 150], 20),
+            ("detail".to_owned(), [230, 70], 64),
+            ("section".to_owned(), [140, 155], 10),
         ]
     );
 }

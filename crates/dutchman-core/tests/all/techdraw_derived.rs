@@ -3,17 +3,52 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use std::path::Path;
 
-use dutchman_core::drawing::{code, plan, CutLine, DerivedKind};
+use dutchman_core::drawing::{code, plan, CutLine, DerivedKind, Plan};
 use dutchman_core::{read_drawings, Report};
 
-#[test]
-fn a_section_and_a_detail_are_planned_from_their_front_view() {
+fn planned(fixture: &str) -> (Plan, Report) {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
-        .join("techdraw-derived.FCStd");
+        .join(fixture);
     let model = read_drawings(&input, &mut Report::default()).unwrap();
     let mut report = Report::default();
     let plan = plan(&model, &mut report);
+    (plan, report)
+}
+
+#[test]
+fn hidden_boolean_inputs_do_not_count_as_parts_of_the_model() {
+    let (plan, report) = planned("techdraw-derived-hidden.FCStd");
+    let [section] = plan.sheets[0].derived.as_slice() else {
+        panic!("{:?} {:?}", plan.sheets[0].derived, report.losses());
+    };
+    assert_eq!(
+        section.kind,
+        DerivedKind::Section {
+            line: CutLine::Up(10.0),
+            arrows_right: true,
+            anchor: [-10.0, 5.0],
+        }
+    );
+}
+
+#[test]
+fn a_link_copy_the_view_does_not_show_leaves_the_section_out() {
+    let (plan, report) = planned("techdraw-derived-copy.FCStd");
+    assert!(plan.sheets[0].derived.is_empty(), "{:?}", report.losses());
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|l| l.subject == "Section" && l.detail.contains("linked or repeated copy")),
+        "{:?}",
+        report.losses()
+    );
+}
+
+#[test]
+fn a_section_and_a_detail_are_planned_from_their_front_view() {
+    let (plan, report) = planned("techdraw-derived.FCStd");
     let sheet = &plan.sheets[0];
     assert_eq!(sheet.views.len(), 1, "{:?}", report.losses());
     assert_eq!(plan.views_read, 3);
@@ -28,9 +63,9 @@ fn a_section_and_a_detail_are_planned_from_their_front_view() {
     assert_eq!(
         section.kind,
         DerivedKind::Section {
-            line: CutLine::Up(10.0),
+            line: CutLine::Up(35.0),
             arrows_right: true,
-            anchor: [-10.0, 5.0],
+            anchor: [0.0, 0.0],
         }
     );
     assert_eq!((detail.name.as_str(), detail.parent), ("Detail", 0));

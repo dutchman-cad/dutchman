@@ -592,11 +592,28 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
 /// [`plan`] with rollout settings.
 pub fn plan_with(model: &Model, report: &mut Report, options: Options) -> Plan {
     let shapes = options.dimensions.then(|| dimension::Shapes::of(&model.ir));
-    plan_records(&model.ir, shapes.as_ref(), report, options)
+    // Sections and details cut what is converted, which leaves out what the file hides.
+    // Working that out copies the model, so only a file with such a view pays for it.
+    let derives = model.ir.model.drawings.iter().any(|drawing| {
+        matches!(&drawing.definition, DrawingDefinition::View(view) if matches!(
+            view.derivation,
+            Some(ViewDerivation::Section { .. } | ViewDerivation::Detail { .. })
+        ))
+    });
+    // As conversion does, a model whose hidden bodies cannot be told is taken as stored.
+    let shown = if derives {
+        crate::hidden::shown(model).ok().flatten()
+    } else {
+        None
+    };
+    let converted = shown.as_ref().map_or(&model.ir, |(shown, _)| &shown.ir);
+    let whole = derived::Whole::of(&model.ir, converted);
+    plan_records(&model.ir, &whole, shapes.as_ref(), report, options)
 }
 
 fn plan_records(
     ir: &cadmpeg_ir::CadIr,
+    whole: &derived::Whole,
     shapes: Option<&dimension::Shapes>,
     report: &mut Report,
     options: Options,
@@ -658,7 +675,6 @@ fn plan_records(
     let mut source_noted = false;
     let mut style_noted = false;
     let mut sights = dimension::Sights::new();
-    let whole = derived::Whole::of(ir);
     for page in pages {
         let DrawingDefinition::Sheet(stated) = &page.definition else {
             continue;
@@ -896,7 +912,7 @@ fn plan_records(
             &listings,
             &index_of,
             &sheet_plan.views,
-            &whole,
+            whole,
             derived::MAX_DERIVED.saturating_sub(written),
             report,
         );

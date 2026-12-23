@@ -67,30 +67,85 @@ pub struct DerivedPlan {
     pub kind: DerivedKind,
 }
 
-/// The source objects of a model, to tell whether a view shows all of it. SolidCraft cuts
-/// and enlarges everything its parent view draws, which is the whole converted model.
+/// The source objects of a model as it is converted, to tell whether a view shows all of it.
+/// SolidCraft cuts and enlarges everything its parent view draws, which is the whole
+/// converted model.
 pub(super) struct Whole {
+    /// The objects the converted model's geometry comes from.
     objects: BTreeSet<String>,
+    /// The objects the file has geometry for that are not converted, as hidden ones are.
+    left_out: BTreeSet<String>,
     features: BTreeMap<String, String>,
+    /// Whether an object is placed a second time, or placed by a link to it.
+    copied: bool,
 }
 
 fn tail(identity: &str) -> &str {
     identity.rsplit('#').next().unwrap_or(identity)
 }
 
+/// The objects the meshes of a model come from.
+fn meshed(ir: &CadIr) -> impl Iterator<Item = String> + '_ {
+    ir.model
+        .tessellations
+        .iter()
+        .filter_map(|mesh| mesh.source_object.as_ref())
+        .map(|source| tail(source.object_id.as_str()).to_owned())
+}
+
+/// The objects a model's curves, surfaces and meshes come from.
+fn sources(ir: &CadIr) -> BTreeSet<String> {
+    let geometry = &ir.geometry;
+    geometry
+        .curves
+        .iter()
+        .map(|curve| &curve.source_object)
+        .chain(geometry.surfaces.iter().map(|s| &s.source_object))
+        .flatten()
+        .map(|source| tail(source.object_id.as_str()).to_owned())
+        .chain(meshed(ir))
+        .collect()
+}
+
+/// Whether the model holds a copy: something with geometry placed twice, or placed by
+/// another object than itself, as a link does. A copy carries its original's names, so the
+/// objects a view lists do not tell whether it shows the copy.
+fn has_copy(ir: &CadIr) -> bool {
+    let bodies: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
+    let meshes: BTreeSet<String> = meshed(ir).collect();
+    let definitions: BTreeMap<&str, _> = ir
+        .model
+        .product_definitions
+        .iter()
+        .map(|d| (d.id.as_str(), d))
+        .collect();
+    let mut placed = BTreeSet::new();
+    ir.model.occurrences.iter().any(|occurrence| {
+        let Some(definition) = definitions.get(occurrence.prototype.as_str()) else {
+            return false;
+        };
+        let object = definition.native_ref.as_ref().map(|n| tail(n.as_str()));
+        let holds = !definition.occurrences.is_empty()
+            || definition
+                .bodies
+                .iter()
+                .any(|b| bodies.contains(b.as_str()))
+            || object.is_some_and(|o| meshes.contains(o));
+        holds
+            && (!placed.insert(definition.id.as_str())
+                || occurrence
+                    .native_ref
+                    .as_ref()
+                    .is_some_and(|source| object != Some(tail(source.as_str()))))
+    })
+}
+
 impl Whole {
-    /// Reads which source objects the model's curves and surfaces come from.
-    pub(super) fn of(ir: &CadIr) -> Self {
-        let geometry = &ir.geometry;
-        let objects = geometry
-            .curves
-            .iter()
-            .map(|curve| &curve.source_object)
-            .chain(geometry.surfaces.iter().map(|s| &s.source_object))
-            .flatten()
-            .map(|source| tail(source.object_id.as_str()).to_owned())
-            .collect();
-        let features = ir
+    /// Reads what of `stored`, the model as the file has it, `converted` keeps.
+    pub(super) fn of(stored: &CadIr, converted: &CadIr) -> Self {
+        let objects = sources(converted);
+        let left_out = sources(stored).difference(&objects).cloned().collect();
+        let features = converted
             .design
             .features
             .iter()
@@ -102,12 +157,25 @@ impl Whole {
                 ))
             })
             .collect();
-        Whole { objects, features }
+        Whole {
+            objects,
+            left_out,
+            features,
+            copied: has_copy(converted),
+        }
     }
 
-    /// Whether `shows` names every object the model has. An object a part or an assembly
-    /// holds is named by its place there, which is not matched.
-    fn is_all(&self, shows: &[cadmpeg_ir::references::InstanceTarget<PmiTarget>]) -> bool {
+    /// Whether a view listing `shows` shows what the converted model holds, no less and no
+    /// more. An object a part or an assembly holds is named by its place there, which is
+    /// not matched.
+    fn check(
+        &self,
+        shows: &[cadmpeg_ir::references::InstanceTarget<PmiTarget>],
+    ) -> Result<(), &'static str> {
+        const NOT_ALL: &str = "it or its parent view does not show the whole converted model, and a written section or detail would show more than the source does";
+        if self.copied {
+            return Err("the converted model holds a linked or repeated copy, and section and detail views of such a model are not supported yet");
+        }
         let mut shown = BTreeSet::new();
         for target in shows {
             let name = match &target.entity {
@@ -119,10 +187,16 @@ impl Whole {
             };
             match name {
                 Some(name) => shown.insert(name),
-                None => return false,
+                None => return Err(NOT_ALL),
             };
         }
-        !self.objects.is_empty() && self.objects.iter().all(|o| shown.contains(o.as_str()))
+        if shown.iter().any(|name| self.left_out.contains(*name)) {
+            return Err("it or its parent view shows an object that is not converted, as a hidden one is not");
+        }
+        if self.objects.is_empty() || !self.objects.iter().all(|o| shown.contains(o.as_str())) {
+            return Err(NOT_ALL);
+        }
+        Ok(())
     }
 }
 
@@ -163,16 +237,16 @@ fn turned(turn: f64) -> bool {
     !turn.is_finite() || turn.abs() > 1e-9
 }
 
-/// Whether a listed view shows the whole model, by its own list or its group's.
-fn shows_all(whole: &Whole, listed: &Listed) -> bool {
+/// Whether a listed view shows the converted model, by its own list or its group's.
+fn check_shows(whole: &Whole, listed: &Listed) -> Result<(), &'static str> {
     let DrawingDefinition::View(view) = &listed.drawing.definition else {
-        return false;
+        return Err("it is not a view");
     };
     let shows = match listed.group.map(|g| &g.definition) {
         Some(DrawingDefinition::ProjectionGroup(group)) if view.shows.is_empty() => &group.shows,
         _ => &view.shows,
     };
-    whole.is_all(shows)
+    whole.check(shows)
 }
 
 /// The section or detail view `listed` is written as, or why it is not.
@@ -209,10 +283,9 @@ fn derive(
     // A detail may state no objects of its own and show its parent's.
     let inherits =
         matches!(view.derivation, Some(ViewDerivation::Detail { .. })) && view.shows.is_empty();
-    if !shows_all(whole, parent) || !(inherits || shows_all(whole, listed)) {
-        return Err(
-            "it or its parent view does not show the whole converted model, and a written section or detail would show more than the source does",
-        );
+    check_shows(whole, parent)?;
+    if !inherits {
+        check_shows(whole, listed)?;
     }
     let right = cross(parent_direction, parent_up);
     match &view.derivation {

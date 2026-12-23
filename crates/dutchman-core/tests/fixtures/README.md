@@ -148,7 +148,9 @@ of its own template from the saved document.
 
 `techdraw-derived.FCStd` was made the same way, with FreeCAD 26.3.0 and `techdraw-derived.py`:
 a stepped block with a hole, its front view, a section and a detail of that view, a balloon,
-and a leader line.
+and a leader line. The same script makes `techdraw-derived-hidden.FCStd`, a drilled box whose
+two inputs are hidden (with the `GuiDocument.xml` it writes itself, as FreeCAD's window would),
+and `techdraw-derived-copy.FCStd`, the block with a link copy its views do not show.
 
 ### Neutral TechDraw content fixtures
 

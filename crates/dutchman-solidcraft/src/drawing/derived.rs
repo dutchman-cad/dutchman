@@ -125,7 +125,8 @@ fn command(job: &Job) -> Result<Value, &'static str> {
         DerivedKind::Detail { center, radius } => {
             let x = (x0 + x1) / 2.0 + center[0];
             let y = (y0 + y1) / 2.0 + center[1];
-            // SolidCraft takes a circle that misses the part and draws nothing in it.
+            // SolidCraft takes a circle that misses the part and draws nothing in it. Only
+            // the outline box is known here, so a circle in an empty corner of it passes.
             if (x - x.clamp(x0, x1)).hypot(y - y.clamp(y0, y1)) >= radius {
                 return Err("its circle holds nothing of the model");
             }

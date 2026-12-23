@@ -322,13 +322,15 @@ written only when all of this holds:
 
 - its parent view is written on the same page, is not itself a section or detail, and looks
   along a model axis with another axis up,
-- it and its parent show every object of the converted model, since SolidCraft would
-  otherwise draw more than the source does,
+- it and its parent show every object of the converted model and no hidden one, since
+  SolidCraft would otherwise draw something else than the source does,
+- the model holds no linked or repeated copy,
 - neither is rotated on the page or drawn in perspective,
 - a section cuts with one flat plane, straight up or across its parent view, looks straight
   at the cut, is turned on the paper the way SolidCraft draws that section, and the cut
   passes through the model, and
-- a detail looks the way its parent does and its circle holds some of the model.
+- a detail looks the way its parent does and its circle reaches the box around what its
+  parent draws (a circle in an empty corner of that box gives an empty detail).
 
 A section keeps its parent's scale unless it has its own. Its place on the page is the one
 the file gives, taken as the point where the section origin falls; this is how FreeCAD 26.3
