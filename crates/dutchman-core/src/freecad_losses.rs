@@ -81,10 +81,14 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
                                 .left_out(object.id(), &values)
                         });
                     if !paths.is_empty() {
-                        emit(
+                        // Not `emit`: the saved values convert, so nothing is left out.
+                        report.push_coded(
+                            Severity::Dropped,
+                            &name,
                             "freecad/expression-binding",
-                            &format!(
-                                "the expressions that set {} (we keep the saved values)",
+                            format!(
+                                "{name}: keeping the expressions that set {} is not supported \
+                                 yet, so their saved values convert",
                                 bindings::listed(&paths)
                             ),
                         );

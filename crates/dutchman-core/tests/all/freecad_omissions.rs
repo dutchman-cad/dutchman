@@ -69,5 +69,15 @@ fn unsupported_relationships_are_named_even_without_shapes() {
             "{code}: {:?}",
             report.losses()
         );
+        // The saved values convert, so the message does not say anything is left out.
+        if code == "freecad/expression-binding" {
+            assert!(
+                !report.losses().iter().any(|loss| {
+                    loss.code.as_deref() == Some(code) && loss.detail.contains("left out")
+                }),
+                "{:?}",
+                report.losses()
+            );
+        }
     }
 }

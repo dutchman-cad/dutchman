@@ -48,12 +48,27 @@ impl Bindings {
             .collect();
         expressions(values)
             .filter(|(path, expression)| {
-                !features
-                    .iter()
-                    .any(|feature| self.keeps(feature, &sizes, path, expression))
+                !self.keeps_added(object, path, expression)
+                    && !features
+                        .iter()
+                        .any(|feature| self.keeps(feature, &sizes, path, expression))
             })
             .map(|(path, _)| path.trim_start_matches('.').to_owned())
             .collect()
+    }
+
+    /// Whether `path` is a property someone added to the object, which the design states as a
+    /// variable with its expression.
+    fn keeps_added(&self, object: &str, path: &str, expression: &str) -> bool {
+        let id = crate::freecad_variables::parameter_id(object, path.trim_start_matches('.'));
+        self.design
+            .get("parameters")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|row| row.get("owner").is_none_or(Value::is_null))
+            .filter(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .any(|row| !names_object(expression) || references(row.get("definition")))
     }
 
     fn keeps(&self, feature: &Value, sizes: &[String], path: &str, expression: &str) -> bool {
@@ -247,6 +262,27 @@ mod tests {
         let depth = |text: &str| held.left_out("Hole", &json!([expression("Depth", text)]));
         assert_eq!(depth("Sheet.Gone"), ["Depth"]);
         assert_eq!(depth("2.5 mm * 4").len(), 0);
+    }
+
+    #[test]
+    fn an_added_property_stated_as_a_variable_is_not_named() {
+        let mut held = bindings();
+        let mut added = parameter("Sketch:Extra", "", "Extra", 0, true);
+        added.as_object_mut().unwrap().remove("owner");
+        let mut unresolved = parameter("Pad:MyGap", "", "MyGap", 1, false);
+        unresolved.as_object_mut().unwrap().remove("owner");
+        held.design["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .extend([added, unresolved]);
+        let left_out = |object: &str, path: &str| {
+            let object = format!("fcstd:document:object#{object}");
+            held.left_out(&object, &json!([expression(path, "V.Size * 2")]))
+        };
+        assert_eq!(left_out("Sketch", "Extra").len(), 0);
+        assert_eq!(left_out("Sketch", ".Extra").len(), 0);
+        assert_eq!(left_out("Pad", "MyGap"), ["MyGap"]);
+        assert_eq!(left_out("Pad", "Extra"), ["Extra"]);
     }
 
     #[test]
