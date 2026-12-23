@@ -45193,6 +45193,36 @@ fn an_unstated_shell_that_does_not_map_keeps_its_own_reason() {
     );
 }
 
+/// Halves the height of cadmpeg's 10 mm cube in its own geometry: a STEP placement cannot
+/// scale one direction alone. Returns how many points and origins moved.
+fn lower_the_top_to_5(value: &mut Value) -> usize {
+    match value {
+        Value::Array(items) => {
+            // The ranges of the four upright edges.
+            if *items == [json!(0.0), json!(10.0)] {
+                items[1] = json!(5.0);
+            }
+            items.iter_mut().map(lower_the_top_to_5).sum()
+        }
+        Value::Object(fields) => {
+            let upright = |id: &str| (8..12).any(|n| id.ends_with(&format!(":edge#{n}")));
+            let level_edge = fields
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.contains(":edge#") && !upright(id));
+            if level_edge {
+                return 0;
+            }
+            let top = fields.contains_key("x") && fields.get("z") == Some(&json!(10.0));
+            if top {
+                fields.insert("z".to_owned(), json!(5.0));
+            }
+            usize::from(top) + fields.values_mut().map(lower_the_top_to_5).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
 // Synthetic boxes from cadmpeg's public cube example, placed by body transforms.
 // Every fixture is read through the CADIR reader; written containers are only read.
 fn unread_split_fixture(z: &[f64], recorded: bool, later: bool, unread: bool) -> Model {
@@ -45261,10 +45291,11 @@ fn unread_split_fixture(z: &[f64], recorded: bool, later: bool, unread: bool) ->
                 .replace("synthetic:cube:", &prefix),
         )
         .unwrap();
+        assert_eq!(lower_the_top_to_5(&mut piece), 9);
         piece["bodies"][0]["transform"] = json!([
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 0.5, z]
+            [0.0, 0.0, 1.0, z]
         ]);
         for (arena, rows) in piece.as_object().unwrap() {
             records[arena]
