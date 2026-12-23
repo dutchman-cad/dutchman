@@ -33867,7 +33867,12 @@ fn editable_history_turns_with_its_body() {
     let local = |document: &Value| {
         let mut features = document["features"].as_array().unwrap().clone();
         for feature in &mut features {
-            feature.as_object_mut().unwrap().remove("component");
+            let fields = feature.as_object_mut().unwrap();
+            fields.remove("component");
+            // The component and its occurrence take their numbers before the imported original.
+            if fields["type"] == "import" {
+                fields.remove("id");
+            }
         }
         features
     };
