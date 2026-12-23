@@ -46307,8 +46307,11 @@ fn a_step_with_a_stored_result_stands_as_a_frozen_shape_and_history_continues() 
             ("remove", "Unsupported step (replaced body)"),
             ("import", "Unsupported step"),
             ("extrude", "Join"),
+            ("import", "Original geometry (imported)"),
         ]
     );
+    // Kept to compare with; suppressed, so the body does not show twice.
+    assert_eq!(document["features"][5]["suppressed"], true);
     let line = report
         .losses()
         .iter()
@@ -46448,8 +46451,10 @@ fn a_custom_feature_first_stands_as_a_fixed_body_with_later_steps_editable() {
             ("import", "Unsupported step"),
             ("sketch", "Base sketch"),
             ("extrude", "Join"),
+            ("import", "Original geometry (imported)"),
         ]
     );
+    assert_eq!(document["features"][3]["suppressed"], true);
     let frozen = losses_coded(&report, "history/frozen-step");
     assert_eq!(frozen.len(), 1, "{report:?}");
     assert_eq!(frozen[0].subject, "feature \"Unsupported step\"");
