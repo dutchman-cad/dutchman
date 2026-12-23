@@ -235,16 +235,15 @@ pub(crate) fn map(
         }
         Some(other) => return Err(format!("a hole that ends {other} is not mapped yet")),
     }
-    // A selected entry face already proves where the hole starts; a datum does not.
-    let from_datum = definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
-        && definition.get("face").is_none_or(Value::is_null);
+    let from_datum = definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum");
+    // A selected entry face already proves the face a recess is cut from; a datum does not.
+    let entry_open = definition.get("face").is_none_or(Value::is_null);
+    let recessed = matches!(
+        hole.get("type").and_then(Value::as_str),
+        Some("counterbore" | "countersink")
+    );
     let wall = depth;
-    if from_datum
-        && matches!(
-            hole.get("type").and_then(Value::as_str),
-            Some("counterbore" | "countersink")
-        )
-    {
+    if from_datum && entry_open && recessed {
         // SolidCraft cuts the recess from the face the hole enters, and an end point does
         // not move it. Replay has to find that face on the datum.
         if definition.get("infer_target_face").and_then(Value::as_bool) != Some(true) {
@@ -255,7 +254,7 @@ pub(crate) fn map(
             ctx.blends
                 .push(super::face_profile::datum_hole_entry(placements)?);
         }
-    } else if let Some(length) = depth.filter(|_| from_datum) {
+    } else if let Some(length) = depth.filter(|_| from_datum && !recessed) {
         if !crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version) {
             return Err("a blind hole starting on a datum needs SolidCraft 0.60 or newer to preserve its end position".to_owned());
         }
@@ -2782,6 +2781,19 @@ mod tests {
                 .unwrap_err()
                 .contains("preserve its end position"));
         }
+    }
+
+    #[test]
+    fn a_picked_entry_face_does_not_replace_the_end_of_a_hole_from_a_datum() {
+        let face = json!({"face": {"kind": "faces", "value": ["entry"]}});
+        // The picked face keeps the stated position, so the hole ends 6 below z = 10.
+        let mapped = on_datum(face.clone(), "0.60.0").0.unwrap();
+        assert!(mapped.get("depth").is_none(), "{mapped}");
+        assert_eq!(mapped["to"], json!([3.0, 4.0, 4.0]));
+        assert!(on_datum(face, "0.59.0")
+            .0
+            .unwrap_err()
+            .contains("preserve its end position"));
     }
 
     #[test]
