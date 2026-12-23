@@ -2172,7 +2172,7 @@ mod tests {
         });
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
-        full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
+        full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.69.0".into()));
         full["choices"] = placement_choices(
             &crate::ConvertOptions::default(),
             crate::ConvertOptions::default().choices(),
@@ -2327,7 +2327,7 @@ mod tests {
         let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
         let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
         let newer = format!("{major}.{}.0", minor + 1);
-        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
+        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.69 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
         let old_notice = |found| {
             format!("Found SolidCraft {found}, older than the supported range {range}. Install SolidCraft in that range and choose its solidcraft-cli.")
         };
@@ -2376,7 +2376,7 @@ mod tests {
         assert_eq!(report["solidcraft"]["status"], "older_than_target");
         assert!(solidcraft_notice(&report)
             .unwrap()
-            .contains("older than 0.60"));
+            .contains("older than 0.69"));
     }
 
     #[test]
@@ -2452,7 +2452,7 @@ mod tests {
     #[test]
     fn older_than_target_notice_reads_a_minor_target() {
         let report = json!({"solidcraft": {
-            "target": "0.60", "found": "0.52.0", "status": "older_than_target"
+            "target": "0.69", "found": "0.52.0", "status": "older_than_target"
         }});
         assert!(solidcraft_notice(&report).is_some(), "report={report}");
     }
@@ -2483,7 +2483,7 @@ mod tests {
             solidcraft_values(None, Some("0.26.0".into()))["target"],
             "0.26"
         );
-        assert_eq!(solidcraft_values(None, None)["target"], "0.60");
+        assert_eq!(solidcraft_values(None, None)["target"], "0.69");
         for to in [
             crate::OutputFormat::Freecad,
             crate::OutputFormat::Fcstd,

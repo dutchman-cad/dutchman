@@ -694,11 +694,11 @@ pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 70];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
-pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
+pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 69];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 60, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 61, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -951,6 +951,9 @@ impl SolidCraftVersion {
     pub const V0_54_0: Self = Self([0, 54, 0]);
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
+    /// The default target since 0.60 left the release window; history added after that starts
+    /// here.
+    pub const V0_69_0: Self = Self([0, 69, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
@@ -5983,12 +5986,12 @@ mod cli_tests {
 
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
-        assert_eq!(WINDOW_OLDEST, [0, 60, 0]);
+        assert_eq!(WINDOW_OLDEST, [0, 61, 0]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
         assert!(DEFAULT_SOLIDCRAFT <= NEWEST_SOLIDCRAFT);
-        assert_eq!(SolidCraftVersion::default().to_string(), "0.60.0");
+        assert_eq!(SolidCraftVersion::default().to_string(), "0.69.0");
         let [major, minor] = DEFAULT_SOLIDCRAFT;
         assert_eq!(
             SolidCraftVersion::default(),
@@ -6284,14 +6287,14 @@ mod version_tests {
     #[test]
     fn selected_targets_warn_without_changing_supported_release_checks() {
         let target = SolidCraftVersion::default();
-        for found in ["0.18.2", "0.52.0", "0.59.9"] {
+        for found in ["0.18.2", "0.52.0", "0.60.0", "0.68.9"] {
             assert!(target_version_notice(target, found)
                 .unwrap()
-                .contains("older than 0.60"));
+                .contains("older than 0.69"));
         }
-        assert!(target_version_notice(target, "0.60.0").is_none());
-        assert!(target_version_notice(target, "0.61.0").is_none());
-        assert!(target_version_notice(target, "0.62.0").is_none());
+        assert!(target_version_notice(target, "0.69.0").is_none());
+        assert!(target_version_notice(target, "0.69.2").is_none());
+        assert!(target_version_notice(target, "0.70.0").is_none());
         assert!(target_version_notice(target, "0.18.1").is_none());
         assert!(target_version_notice("0.61.0".parse().unwrap(), "0.60")
             .unwrap()
@@ -7108,33 +7111,33 @@ mod version_tests {
             ("0.59.0", "older_than_target"),
             ("0.59.1", "older_than_target"),
             ("0.59.9", "older_than_target"),
-            ("0.60.0", "current"),
-            ("0.60.1", "current"),
-            ("0.60.9", "current"),
-            ("0.61.0", "current"),
-            ("0.61.1", "current"),
-            ("0.61.9", "current"),
-            ("0.62.0", "current"),
-            ("0.62.1", "current"),
-            ("0.62.9", "current"),
-            ("0.63.0", "current"),
-            ("0.63.1", "current"),
-            ("0.63.9", "current"),
-            ("0.64.0", "current"),
-            ("0.64.1", "current"),
-            ("0.64.9", "current"),
-            ("0.65.0", "current"),
-            ("0.65.1", "current"),
-            ("0.65.9", "current"),
-            ("0.66.0", "current"),
-            ("0.66.1", "current"),
-            ("0.66.9", "current"),
-            ("0.67.0", "current"),
-            ("0.67.1", "current"),
-            ("0.67.9", "current"),
-            ("0.68.0", "current"),
-            ("0.68.1", "current"),
-            ("0.68.9", "current"),
+            ("0.60.0", "older_than_target"),
+            ("0.60.1", "older_than_target"),
+            ("0.60.9", "older_than_target"),
+            ("0.61.0", "older_than_target"),
+            ("0.61.1", "older_than_target"),
+            ("0.61.9", "older_than_target"),
+            ("0.62.0", "older_than_target"),
+            ("0.62.1", "older_than_target"),
+            ("0.62.9", "older_than_target"),
+            ("0.63.0", "older_than_target"),
+            ("0.63.1", "older_than_target"),
+            ("0.63.9", "older_than_target"),
+            ("0.64.0", "older_than_target"),
+            ("0.64.1", "older_than_target"),
+            ("0.64.9", "older_than_target"),
+            ("0.65.0", "older_than_target"),
+            ("0.65.1", "older_than_target"),
+            ("0.65.9", "older_than_target"),
+            ("0.66.0", "older_than_target"),
+            ("0.66.1", "older_than_target"),
+            ("0.66.9", "older_than_target"),
+            ("0.67.0", "older_than_target"),
+            ("0.67.1", "older_than_target"),
+            ("0.67.9", "older_than_target"),
+            ("0.68.0", "older_than_target"),
+            ("0.68.1", "older_than_target"),
+            ("0.68.9", "older_than_target"),
             ("0.69.0", "current"),
             ("0.69.1", "current"),
             ("0.69.9", "current"),

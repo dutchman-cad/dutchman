@@ -5326,9 +5326,9 @@ fn solidcraft_target_default_screenshots() {
         "SolidCraft version"
     };
     let target = if de {
-        "SolidCraft-Zielversion 0.60"
+        "SolidCraft-Zielversion 0.69"
     } else {
-        "Target SolidCraft 0.60"
+        "Target SolidCraft 0.69"
     };
     let missing = if de {
         "SolidCraft wurde nicht gefunden. Installieren Sie SolidCraft, um den Konstruktionsverlauf zu prüfen und Modelle zu öffnen."
@@ -5341,16 +5341,16 @@ fn solidcraft_target_default_screenshots() {
         "Download SolidCraft"
     };
     let automatic = if de {
-        "Installierter SolidCraft-Version folgen (0.60, falls keine gefunden wird)"
+        "Installierter SolidCraft-Version folgen (0.69, falls keine gefunden wird)"
     } else {
-        "Match installed SolidCraft (0.60 if none is found)"
+        "Match installed SolidCraft (0.69 if none is found)"
     };
     let newest = if de {
-        "SolidCraft 0.62 (neueste)"
+        "SolidCraft 0.70 (neueste)"
     } else {
-        "SolidCraft 0.62 (newest)"
+        "SolidCraft 0.70 (newest)"
     };
-    let default = "SolidCraft 0.60";
+    let default = "SolidCraft 0.69";
     let legacy = if de {
         "Öffnet in SolidCraft 0.25 und neuer"
     } else {
@@ -5396,7 +5396,7 @@ fn solidcraft_target_default_screenshots() {
             &mut index,
             &format!("solidcraft-target-warning-{language}"),
             name,
-            "Default target 0.60 and the installation warning at 1280×800.",
+            "Default target 0.69 and the installation warning at 1280×800.",
         );
         h.get_by_label(target).click_accesskit();
         h.run_steps(8);
