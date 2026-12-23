@@ -381,7 +381,8 @@ fn a_symmetric_extrusion_to_a_vertex_becomes_a_fixed_length_and_says_so() {
         let mut ir = block(Some(to_vertex(z)));
         let mut report = Report::default();
         project(&mut ir, &mut report).unwrap();
-        let value = &operation(&rows(&ir)[1])["value"];
+        let rows = rows(&ir);
+        let value = &operation(&rows[1])["value"];
         assert_eq!(
             value["extent"],
             json!({"kind":"symmetric","side":{"termination":{"kind":"blind","length":12.0}}})
