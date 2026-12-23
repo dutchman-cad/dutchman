@@ -141,9 +141,13 @@ pub(super) fn project(
                         );
                     }
                     Some("faces") => {
-                        json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan).map_err(|reason| {
-                            if reason == "its input topology is missing" {
+                        let extend = row.get("extend") == Some(&json!(true));
+                        json!({"kind":"faces","value":split_tool_faces(payload(tool), feature, plan).map_err(|reason| {
+                            let reason = if reason == "its input topology is missing" {
                                 "a splitting face selection in this form is not supported yet".to_owned()
+                            } else { reason };
+                            if extend {
+                                format!("its face tool with \"Extend Splitting Tool\" on cannot be placed: {reason}; the final shape is kept")
                             } else { reason }
                         })?})
                     }
@@ -325,6 +329,87 @@ pub(super) fn project(
     dependencies.dedup();
     Ok((row, dependencies))
 }
+/// The faces of a Split Body's tool. cadmpeg may state beside a pick the surface it read for
+/// it, which has to be the surface of the picked face in the split's input state.
+fn split_tool_faces(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    let state = plan
+        .input_topologies
+        .iter()
+        .find(|state| text(state, "input_of") == Some(feature));
+    let mut bare = selection.clone();
+    let picks = bare
+        .pointer_mut("/picks/value")
+        .and_then(Value::as_array_mut);
+    for pick in picks.into_iter().flatten() {
+        // Only beside the source's own record is the surface provenance.
+        if pick.get("target").and_then(kind) != Some("native") {
+            continue;
+        }
+        let Some(witness) = pick.as_object_mut().and_then(|pick| pick.remove("witness")) else {
+            continue;
+        };
+        let face = pick.pointer("/resolved/0/value").and_then(Value::as_str);
+        let cached = witness.get("surface").filter(|surface| !surface.is_null());
+        let held = state
+            .zip(face)
+            .and_then(|(state, face)| input_surface(state, face));
+        if cached
+            .zip(held)
+            .is_some_and(|(cached, held)| !same_surface(cached, held))
+        {
+            return Err(
+                "the surface the source cached for a picked face differs from that face in its input topology"
+                    .into(),
+            );
+        }
+    }
+    historical(Some(&bare), feature, plan)
+}
+
+/// The surface the input topology states for `face`, where it states one.
+fn input_surface<'a>(state: &'a Value, face: &str) -> Option<&'a Value> {
+    state
+        .get("face_geometry")?
+        .as_array()?
+        .iter()
+        .find(|row| text(row, "face") == Some(face))?
+        .get("surface")
+        .filter(|surface| !matches!(kind(surface), None | Some("unknown")))
+}
+
+/// How far the normals of two statements of one plane may differ, per cross component.
+const SAME_NORMAL: f64 = 1e-8;
+/// How far, in millimeters, the origin of one statement may lie from the plane of the other.
+/// Rounding in a normal grows with the distance between the origins.
+const SAME_OFFSET: f64 = 1e-6;
+
+/// Planes agree as planes: parallel normals of either sense, and one passing through the
+/// other's origin. Any other surface must be stated identically.
+fn same_surface(first: &Value, second: &Value) -> bool {
+    if kind(first) != Some("plane") || kind(second) != Some("plane") {
+        return first == second;
+    }
+    let read = |surface: &Value, key: &str| surface.get(key).and_then(vector);
+    let (Some(origin), Some(normal), Some(other_origin), Some(other_normal)) = (
+        read(first, "origin"),
+        read(first, "normal"),
+        read(second, "origin"),
+        read(second, "normal"),
+    ) else {
+        return false;
+    };
+    let [a, b, c] = normal;
+    let [d, e, f] = other_normal;
+    let cross = [b * f - c * e, c * d - a * f, a * e - b * d];
+    let offset: f64 = origin
+        .iter()
+        .zip(other_origin)
+        .zip(other_normal)
+        .map(|((here, there), along)| (here - there) * along)
+        .sum();
+    cross.iter().all(|part| part.abs() <= SAME_NORMAL) && offset.abs() <= SAME_OFFSET
+}
+
 pub(super) fn historical(
     selection: Option<&Value>,
     feature: &str,
