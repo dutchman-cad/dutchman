@@ -281,6 +281,15 @@ fn shell_equal_face_thickness_still_requires_proven_faces() {
         "variable shell thickness is not supported yet"
     );
     op["faces"][0]["thickness"]["value"] = json!(2.0);
+    // A two-sided wall has no default side for the override to lie on.
+    let mut both = op.clone();
+    both["thickness"] = json!({"kind":"symmetric","value":{"kind":"literal","value":2.0}});
+    assert_eq!(
+        project("shell", &both, "f", &[state()], false, None, &binder).unwrap_err(),
+        "face thicknesses on a two-sided shell are not supported yet"
+    );
+    both["faces"] = json!([]);
+    assert!(project("shell", &both, "f", &[state()], false, None, &binder).is_ok());
     op["faces"][0]["faces"]["picks"]["value"][0]["target"]["value"] = json!("missing");
     assert!(project("shell", &op, "f", &[state()], false, None, &binder).is_err());
 }

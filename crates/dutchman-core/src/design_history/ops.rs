@@ -2242,12 +2242,23 @@ fn draft_profile_has_no_holes(profile: &Value) -> bool {
                 let [region] = regions.as_slice() else {
                     return false;
                 };
-                let holes = match kind(region) {
-                    Some("loops") => region.get("holes"),
-                    Some("trimmed") => region.get("hole_boundaries"),
-                    _ => None,
+                // The outer boundary must be known too: an unread one says nothing about
+                // what lies inside it.
+                let (outer, holes) = match kind(region) {
+                    Some("loops") => (
+                        region.get("outer").is_some_and(Value::is_u64),
+                        region.get("holes"),
+                    ),
+                    Some("trimmed") => (
+                        region
+                            .get("outer_boundary")
+                            .and_then(Value::as_array)
+                            .is_some_and(|edges| !edges.is_empty()),
+                        region.get("hole_boundaries"),
+                    ),
+                    _ => (false, None),
                 };
-                holes.and_then(Value::as_array).is_some_and(Vec::is_empty)
+                outer && holes.and_then(Value::as_array).is_some_and(Vec::is_empty)
             }),
         _ => false,
     }
@@ -5987,8 +5998,25 @@ mod face_extent_tests {
             (json!({"kind":"unresolved"}), false),
             (
                 json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[
-                    {"kind":"trimmed","outer_boundary":[],"hole_boundaries":[]}]}}),
+                    {"kind":"trimmed","outer_boundary":[{"entity":"e","reversed":false}],
+                        "hole_boundaries":[]}]}}),
                 true,
+            ),
+            (
+                json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[
+                    {"kind":"trimmed","outer_boundary":[],"hole_boundaries":[]}]}}),
+                false,
+            ),
+            (
+                json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[
+                    {"kind":"loops","outer":null,"holes":[]}]}}),
+                false,
+            ),
+            (
+                json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[
+                    {"kind":"trimmed","outer_boundary":[{"entity":"e","reversed":false}],
+                        "hole_boundaries":[[{"entity":"h","reversed":false}]]}]}}),
+                false,
             ),
             (
                 json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[

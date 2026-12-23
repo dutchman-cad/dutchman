@@ -47295,3 +47295,76 @@ fn combine_keeps_a_named_reason_for_opaque_native_operands() {
         );
     }
 }
+
+/// Two extrudes on planar sketches at z 0. The second joins the first and ends on the
+/// plane at z 12 that an Inventor file stores for a face, which it names but never resolves.
+fn join_to_a_stored_face_plane() -> Model {
+    let first = design_feature(
+        1,
+        "First",
+        design_extrude(
+            1,
+            design_span(json!({"kind": "at_origin"}), design_amount(10.0)),
+            json!({"kind": "new_body"}),
+        ),
+    );
+    let end = json!({"kind": "to_plane", "value": {
+        "mode": {"codec": "inventor", "method": {"kind": "text", "value": "face_surface"},
+            "native_options": {}, "source_settings": {}},
+        "inputs": [{"role": {"subject": "whole", "relation": {"kind": "coincident"}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [{"target": {"kind": "native", "value": {}},
+                    "native": {"codec": "inventor",
+                        "value": {"kind": "text", "value": "synthetic surface"}}}]}}}}],
+        "after": [], "resolved_in": {},
+        "resolved": {"origin": {"x": 0.0, "y": 0.0, "z": 12.0},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}});
+    let second = design_feature(
+        2,
+        "Second",
+        design_extrude(
+            2,
+            design_span(json!({"kind": "at_origin"}), end),
+            json!({"kind": "apply", "op": {"kind": "join"}}),
+        ),
+    );
+    design_cube(vec![first, second], &[(1, 1), (2, 2)], None)
+}
+
+#[test]
+fn a_later_extrude_to_a_stored_face_plane_never_picks_a_face() {
+    let _integration_test = crate::parallel_test();
+    let model = join_to_a_stored_face_plane();
+    // The file proves no face at that plane, so a To Object point could pick another one.
+    let (document, report) = projected(model);
+    let extrudes: Vec<&Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "extrude")
+        .collect();
+    assert_eq!(extrudes.len(), 2, "{}", history_line(&report));
+    let extent = &extrudes[1]["extent"];
+    assert_eq!(extent["distance"], "12 mm", "{extent}");
+    assert!(extent.get("to").is_none(), "{extent}");
+    // SolidCraft before 0.46 has no such end: the step is refused, not guessed.
+    let model = join_to_a_stored_face_plane();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_44_0)),
+    );
+    let joined = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "extrude" && feature["operation"] == "join");
+    assert!(!joined, "{}", document["features"]);
+    assert!(
+        history_line(&report).contains("requires SolidCraft 0.46 or newer"),
+        "{}",
+        history_line(&report)
+    );
+}

@@ -1658,20 +1658,22 @@ that match the same faces take one each when there are as many picks as faces; a
 keeps the original geometry.
 
 Shell face overrides equal to the default thickness use the uniform wall only
-after proving every selected face in the feature's input topology. Unequal walls
-remain unsupported. Face and full-round fillet sets receive a named refusal before
+after proving every selected face in the feature's input topology. Unequal walls and
+face thicknesses on a two-sided shell remain unsupported. Face and full-round fillet sets receive a named refusal before
 edge operands are read; their support faces cannot be inferred from final geometry.
 
 A tapered extrusion of one selected region that states no hole, or of one whole
 sketch loop, can map when the source leaves its inner-loop taper policy unstated:
 there is no inner loop to taper. Several regions or loops, a region with holes,
-and whole-sketch or native picks still need a stated policy. The neutral plane and
+a region whose outer boundary is not resolved, and whole-sketch or native picks still need a stated policy. The neutral plane and
 travel span must remain supported.
 
 An Inventor extrude can start or end on a stored work plane, or on the plane the
 file stores for a face's surface. The stored frame is the geometry and the native
 name of its one input is provenance only; an end on a face's surface may instead
-pick one proven input face. Method options, post steps, configured values, further
+pick one proven input face. After earlier geometry, a stored plane becomes a blind distance
+(SolidCraft 0.46 or newer), because the file proves no face there that SolidCraft could pick.
+The report names a limit method that is not supported yet. Method options, post steps, configured values, further
 constraints, nonparallel planes, and work point planes still stop the history with
 a reason. Replay and geometry verification still apply.
 

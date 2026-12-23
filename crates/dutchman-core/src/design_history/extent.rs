@@ -231,13 +231,24 @@ fn stored_plane(value: &Value) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Why a stated mode was not admitted.
+/// Why a stated mode was not admitted, naming the method.
 fn mode_refusal(value: &Value) -> String {
-    if stored_frame_mode(value) {
-        "its limit construction is not supported yet".into()
+    let reason = if stored_frame_mode(value) {
+        "its limit method needs one stored plane and nothing else; this limit is not supported yet"
+    } else if ["native_options", "source_settings"].iter().any(|field| {
+        value
+            .pointer(&format!("/mode/{field}"))
+            .and_then(Value::as_object)
+            .is_some_and(|options| !options.is_empty())
+    }) {
+        "the options of its limit method are not supported yet"
     } else {
-        "its limit construction mode is not supported yet".into()
-    }
+        "its limit method is not supported yet"
+    };
+    super::json::kind_reason(
+        reason,
+        value.pointer("/mode/method/value").and_then(Value::as_str),
+    )
 }
 
 const NO_LENGTH: &str = "both ends of its span are at the same place, so it has no length";
@@ -1202,16 +1213,17 @@ pub(super) fn extrude_selected(
             // Only a single resolved construction is proven here. Never discard steps or
             // configuration-specific results when converting to a model-view endpoint.
             let stored = kind(limit) == Some("to_plane") && stored_plane(construction)?;
+            // Name an unread method before looking at the pick it was stated with.
+            let moded = construction.get("mode").is_some_and(|mode| !mode.is_null());
+            if moded && !stored && !inventor_mode(construction, "face_surface") {
+                return Err(mode_refusal(construction));
+            }
+            // Only a proven face may be ended on by a pick. A stored plane that merely
+            // names a surface stays a plane: a pick at its origin could take another face.
             let face_surface = kind(limit) == Some("to_plane")
-                && if stored {
-                    inventor_mode(construction, "face_surface")
-                } else {
-                    face_surface_input(construction, &resolve)?
-                };
-            if construction.get("mode").is_some_and(|mode| !mode.is_null())
                 && !stored
-                && !(face_surface && inventor_mode(construction, "face_surface"))
-            {
+                && face_surface_input(construction, &resolve)?;
+            if moded && !stored && !face_surface {
                 return Err(mode_refusal(construction));
             }
             // A plane's `resolved` is its position after every step of `after`, for the active
@@ -1492,7 +1504,8 @@ mod stored_face_surface_tests {
         })
         .unwrap();
         assert!(!against);
-        assert_eq!(mapped["side"]["termination"]["source"], "face_surface");
+        // No face is proven, so the writer must not end on a face pick.
+        assert!(mapped["side"]["termination"].get("source").is_none());
         assert_eq!(mapped["side"]["termination"]["plane"]["origin"]["z"], 7.0);
     }
 
@@ -2291,6 +2304,40 @@ mod work_plane_tests {
                 *c.pointer_mut(path).unwrap() = value;
             }
             assert!(plane(&c).is_err(), "{path}");
+        }
+    }
+    #[test]
+    fn a_refused_limit_method_is_named() {
+        let d = json!({});
+        let binder = Binder::new(&d);
+        let refusals = |c: &Value| {
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"to_plane","value":c}});
+            [
+                plane(c).unwrap_err(),
+                extrude_selected(&span, &binder, |_| Ok(Value::Null)).unwrap_err(),
+            ]
+        };
+        let mut point = construction(7.0);
+        point["mode"]["method"]["value"] = json!("work_point");
+        for reason in refusals(&point) {
+            assert_eq!(
+                reason,
+                "its limit method is not supported yet (\"work_point\")"
+            );
+        }
+        point["mode"]["native_options"] = json!({"option":true});
+        for reason in refusals(&point) {
+            assert_eq!(
+                reason,
+                "the options of its limit method are not supported yet (\"work_point\")"
+            );
+        }
+        let mut bare = construction(7.0);
+        bare["inputs"] = json!([]);
+        for reason in refusals(&bare) {
+            assert!(reason.contains("one stored plane"), "{reason}");
+            assert!(reason.ends_with("(\"work_plane\")"), "{reason}");
         }
     }
 }

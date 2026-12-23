@@ -220,6 +220,12 @@ pub(super) fn project(
                     .as_array()
                     .filter(|faces| faces.len() <= 10_000)
                     .ok_or("its shell face thicknesses are not resolved")?;
+                // An override lies on the wall's default side, and a two-sided wall has none.
+                if !overrides.is_empty() && kind(thickness) == Some("symmetric") {
+                    return Err(
+                        "face thicknesses on a two-sided shell are not supported yet".into(),
+                    );
+                }
                 for face in overrides {
                     refuse_stated(face, &["faces", "thickness"], &[])?;
                     select(face.get("faces"))?;
