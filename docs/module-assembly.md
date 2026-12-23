@@ -116,7 +116,7 @@ folder, and are relative to it. To find a part in the world, multiply the placem
 | Field | Meaning |
 |---|---|
 | `id` | `joint-N`, in the order of the list. |
-| `source_id`, `name` | The joint's id and name in the source, or `null`. A joint inside a component that is placed more than once is listed for each copy, with the same `source_id`. |
+| `source_id`, `name` | The joint's id and name in the source, or `null`. A joint that comes with a design inserted more than once is listed for each copy, with the same `source_id`. |
 | `type` | `rigid`, `revolute`, `slider`, `cylindrical`, `pin_slot`, `planar`, `ball`, or `ground`. `null` when we have no word for it. |
 | `suppressed` | `true` or `false`, or `null` when the file doesn't say. |
 | `locked` | Always `null` today: we don't read whether a joint is locked. |
@@ -151,7 +151,8 @@ What may move, and how `position` measures it from the two frames:
   file describes, with longer paths. A sub-assembly from a file of its own has its own list.
 
 A joint is `unread` when it can't be stated exactly: for example, a gear or a tangent mate, limits
-together with an offset on the same motion, a part that is mirrored or whose place we don't know,
+together with an offset on the same motion, slide limits between frames whose axes point the same way
+(we can't say yet which way they count), a part that is mirrored or whose place we don't know,
 or parts that are not placed where the joint holds them. For Inventor, SolidWorks, Solid Edge, and
 Onshape assemblies we don't read joints yet, so the ones we find are all `unread`.
 
