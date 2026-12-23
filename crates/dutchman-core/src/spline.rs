@@ -5,8 +5,22 @@
 /// discarding the outside knots and poles then leaves the same polynomial curve.
 pub fn clamp_periodic<const N: usize>(
     degree: usize,
+    knots: Vec<f64>,
+    points: Vec<[f64; N]>,
+) -> Option<(Vec<f64>, Vec<[f64; N]>)> {
+    let start = *knots.get(degree)?;
+    let end = *knots.get(points.len())?;
+    restrict(degree, knots, points, start, end)
+}
+
+/// The part of a spline between two parameters of its domain, with full end knots. The poles
+/// are exact affine blends, so the curve and its parameters stay the same.
+pub fn restrict<const N: usize>(
+    degree: usize,
     mut knots: Vec<f64>,
     mut points: Vec<[f64; N]>,
+    start: f64,
+    end: f64,
 ) -> Option<(Vec<f64>, Vec<[f64; N]>)> {
     if degree == 0
         || degree > 9
@@ -18,9 +32,11 @@ pub fn clamp_periodic<const N: usize>(
     {
         return None;
     }
-    let start = *knots.get(degree)?;
-    let end = *knots.get(points.len())?;
-    if start >= end || !(end - start).is_finite() {
+    let domain = *knots.get(degree)?..=*knots.get(points.len())?;
+    if !domain.contains(&start) || !domain.contains(&end) || start >= end {
+        return None;
+    }
+    if !(end - start).is_finite() {
         return None;
     }
     // No knot, also not an inner one, may repeat more often than the order.
@@ -97,6 +113,67 @@ pub fn insert_spline_knot<const N: usize>(
     knots.insert(span + 1, value);
     *points = inserted;
     Some(())
+}
+
+/// The part of a planar CADIR spline between two parameters of its domain. `None` when it is
+/// not readable or a parameter lies outside.
+pub fn restricted(curve: &serde_json::Value, start: f64, end: f64) -> Option<serde_json::Value> {
+    use serde_json::{json, Value};
+    let degree = usize::try_from(curve.get("degree")?.as_u64()?).ok()?;
+    let knots = curve
+        .get("knots")?
+        .as_array()?
+        .iter()
+        .map(Value::as_f64)
+        .collect::<Option<Vec<_>>>()?;
+    let rows = curve.pointer("/poles/points")?.as_array()?;
+    let rational = curve.pointer("/poles/kind").and_then(Value::as_str) == Some("rational");
+    let points = rows
+        .iter()
+        .map(|row| {
+            let (at, weight) = if rational {
+                (row.get("point")?, row.get("weight")?.as_f64()?)
+            } else {
+                (row, 1.0)
+            };
+            let (u, v) = (at.get("u")?.as_f64()?, at.get("v")?.as_f64()?);
+            (weight > 0.0 && weight.is_finite()).then_some(([u, v], weight))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // As in `clamped`: equal weights stay out of the arithmetic.
+    let shared = points
+        .first()
+        .map(|(_, weight)| *weight)
+        .filter(|first| points.iter().all(|(_, weight)| weight == first));
+    let points = points
+        .into_iter()
+        .map(|([u, v], weight)| match shared {
+            Some(_) => [u, v, 1.0],
+            None => [u * weight, v * weight, weight],
+        })
+        .collect();
+    let (knots, points) = restrict(degree, knots, points, start, end)?;
+    let rows: Vec<Value> = points
+        .into_iter()
+        .map(|[u, v, w]| {
+            let (point, weight) = match shared {
+                Some(weight) => (json!({"u":u,"v":v}), weight),
+                None => (json!({"u":u/w,"v":v/w}), w),
+            };
+            if rational {
+                json!({"point":point,"weight":weight})
+            } else {
+                point
+            }
+        })
+        .collect();
+    let mut result = curve.clone();
+    *result.get_mut("knots")? = json!(knots);
+    *result.pointer_mut("/poles/points")? = json!(rows);
+    if let Some(periodic) = result.get_mut("periodic") {
+        *periodic = json!(false);
+    }
+    Some(result)
 }
 
 /// How far end knots may differ, as part of the whole knot range, and still count as repeated.
@@ -313,6 +390,23 @@ mod tests {
         let c = clamped(&c).unwrap().unwrap();
         for row in c["poles"]["points"].as_array().unwrap() {
             assert_eq!(row["weight"], 0.7);
+        }
+    }
+    #[test]
+    fn a_part_of_a_spline_follows_the_whole_curve() {
+        for weights in [[1.; 5], [1., 2., 0.5, 3., 1.]] {
+            let whole = curve(3, &[0., 0., 0., 0., 0.4, 1., 1., 1., 1.], &weights);
+            for (from, to) in [(0., 1.), (0., 0.3), (0.2, 0.7), (0.4, 1.)] {
+                let part = restricted(&whole, from, to).unwrap();
+                for i in 0..50 {
+                    let t = from + (to - from) * f64::from(i) / 50.;
+                    let (a, b) = (at(&whole, t), at(&part, t));
+                    assert!((a[0] - b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12);
+                }
+            }
+            for (from, to) in [(-0.1, 1.), (0., 1.1), (0.5, 0.5), (0.7, 0.2)] {
+                assert_eq!(restricted(&whole, from, to), None);
+            }
         }
     }
     #[test]

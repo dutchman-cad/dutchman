@@ -60,6 +60,12 @@ rotated axes, bounded-arc intervals, and intervals crossing the ellipse seam.
 Disjoint concentric nested ellipses and circles do not add cuts; other ellipse
 and conic pairs remain unsupported until their intersections can be proved.
 
+A spline is cut into Bézier spans, and the other curve is written as such spans too. Spans whose
+control polygons are apart can't meet. The others are halved down to 0.00001 mm, and each place
+that is left must be an end of one curve on the other, or one clean crossing, which is then
+solved on both parameters. Everything else is refused as not decided, and the work is limited.
+A piece across the seam of a closed spline becomes two boundary parts.
+
 A stated boundary can hold several separate closed loops. When every curve end meets exactly
 one other end, the exact lines, arcs, and ellipses decide what the loops mean. One loop around
 all the others is an outline with holes. Loops side by side are several regions, for extrudes,

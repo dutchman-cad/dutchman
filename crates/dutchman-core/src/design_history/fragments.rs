@@ -1,9 +1,12 @@
 //! Conservative analytic reconstruction of design fragment references.
 use super::{scalar, text};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, f64::consts::TAU};
+use std::{borrow::Cow, collections::BTreeMap, f64::consts::TAU};
 #[path = "separate_loops.rs"]
 mod separate;
+#[path = "spline_cuts.rs"]
+mod spline_cuts;
+use spline_cuts::{meet, Path, BUDGET};
 const EPS: f64 = 1e-7;
 type P = (f64, f64);
 fn sub(a: P, b: P) -> P {
@@ -48,12 +51,40 @@ impl Ellipse {
     }
 }
 #[derive(Clone, Copy, PartialEq)]
-enum Curve {
+enum Curve<'a> {
     Line(P, P),
     Round(P, f64, f64, f64, bool),
     Oval(Ellipse),
+    /// A spline and the used part of its parameters.
+    Spline(&'a Path, f64, f64),
 }
-impl Curve {
+/// The splines of a sketch by their curve, each read once for all its uses.
+type Paths = BTreeMap<String, Result<Path, String>>;
+fn paths(geometries: &BTreeMap<String, Value>) -> Paths {
+    geometries
+        .iter()
+        .take(4096)
+        .filter(|(_, g)| text(g, "kind") == Some("nurbs"))
+        .map(|(id, g)| {
+            (
+                id.clone(),
+                Path::spline(g.get("curve").unwrap_or(&Value::Null)),
+            )
+        })
+        .collect()
+}
+impl<'a> Curve<'a> {
+    /// [`Curve::read`], with the splines of the sketch.
+    fn among(id: &str, v: &Value, paths: &'a Paths) -> Result<Self, String> {
+        match paths.get(id) {
+            Some(Ok(path)) => {
+                let (a, b) = path.bounds();
+                Ok(Self::Spline(path, a, b))
+            }
+            Some(Err(reason)) => Err(reason.clone()),
+            None => Self::read(v),
+        }
+    }
     fn read(v: &Value) -> Result<Self, String> {
         let p = |k| point(v.get(k).unwrap_or(&Value::Null));
         match text(v, "kind") {
@@ -209,6 +240,43 @@ impl Curve {
                 closed: false,
                 ..e
             }),
+            Self::Spline(path, ..) => Self::Spline(path, a, b),
+        }
+    }
+    /// This curve as Bézier spans, to intersect it with a spline.
+    fn path(self) -> Result<Cow<'a, Path>, String> {
+        match self {
+            Self::Spline(path, ..) => return Ok(Cow::Borrowed(path)),
+            Self::Line(a, b) => Path::line(a, b),
+            Self::Round(c, r, a, b, closed) => Path::conic(c, (r, 0.), (0., r), a, b, closed),
+            Self::Oval(e) => {
+                let ((x, y), (major, minor)) = (e.axis, e.radii);
+                let (x, y) = ((x * major, y * major), (-y * minor, x * minor));
+                Path::conic(e.center, x, y, e.start, e.end, e.closed)
+            }
+        }
+        .map(Cow::Owned)
+        .ok_or_else(|| "a curve that meets a spline exceeds the supported size".into())
+    }
+    /// How far the parameter of a closed curve runs in one turn.
+    fn period(self) -> f64 {
+        match self {
+            Self::Spline(path, ..) => {
+                let (a, b) = path.bounds();
+                b - a
+            }
+            _ => TAU,
+        }
+    }
+    /// Whether a parameter of an open curve lies between its ends, not at one of them.
+    fn inside(self, t: f64) -> bool {
+        let (a, b) = self.bounds();
+        match self {
+            // The parameters of a spline have no scale of their own.
+            Self::Spline(..) => {
+                t > a && t < b && !near(self.at(t), self.at(a)) && !near(self.at(t), self.at(b))
+            }
+            _ => t > a + EPS && t < b - EPS,
         }
     }
     fn coincident_refusal(self) -> &'static str {
@@ -222,19 +290,23 @@ impl Curve {
             Self::Line(..) => (0., 1.),
             Self::Round(_, _, a, b, _) => (a, b),
             Self::Oval(e) => (e.start, e.end),
+            Self::Spline(_, a, b) => (a, b),
         }
     }
     fn closed(self) -> bool {
-        matches!(
-            self,
-            Self::Round(_, _, _, _, true) | Self::Oval(Ellipse { closed: true, .. })
-        )
+        match self {
+            Self::Line(..) => false,
+            Self::Round(_, _, _, _, closed) => closed,
+            Self::Oval(e) => e.closed,
+            Self::Spline(path, a, b) => path.closed() && path.bounds() == (a, b),
+        }
     }
     fn at(self, t: f64) -> P {
         match self {
             Self::Line(a, b) => (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)),
             Self::Round(c, r, ..) => (c.0 + r * t.cos(), c.1 + r * t.sin()),
             Self::Oval(e) => e.world((t.cos(), t.sin())),
+            Self::Spline(path, ..) => path.at(t),
         }
     }
     fn parameter(self, p: P) -> Option<f64> {
@@ -251,6 +323,9 @@ impl Curve {
             Self::Oval(e) => {
                 let p = e.local(p);
                 e.start + p.1.atan2(p.0).sub_angle(e.start)
+            }
+            Self::Spline(path, ..) => {
+                return path.parameter(p).filter(|t| (a..=b).contains(t));
             }
         };
         (t >= a - EPS && t <= b + EPS).then_some(t.clamp(a, b))
@@ -281,12 +356,79 @@ fn stated_span(c: Curve, ends: &Value) -> Result<(f64, f64), String> {
         return Err("coincident fragment ends do not state a unique span yet".into());
     }
     if c.closed() && b < a {
-        b += TAU;
+        b += c.period();
     }
     if b <= a {
         return Err("fragment ends oppose their carrier parameter direction".into());
     }
     Ok((a, b))
+}
+
+/// How far from the point where a spline meets its curve a stated end may lie, in millimeters.
+/// The source finds these points by approximation and can state one of them differently for
+/// each of the two curves.
+const ROUNDED: f64 = 1e-4;
+
+/// A point where another curve of the sketch cuts a curve, and whether a spline takes part.
+type Cut = (P, bool);
+
+/// Every point where the other curves of the sketch cut this one.
+fn cut_points(
+    id: &str,
+    curves: &BTreeMap<String, Curve>,
+    budget: &mut usize,
+) -> Result<Vec<Cut>, String> {
+    let c = *curves.get(id).ok_or("a fragment has no carrier")?;
+    let mut cuts = Vec::new();
+    for (other, d) in curves {
+        if other == id || c.same_carrier(*d) {
+            continue;
+        }
+        if matches!(c, Curve::Spline(..)) || matches!(d, Curve::Spline(..)) {
+            let (one, two) = (c.path()?, d.path()?);
+            let met = meet(one.as_ref(), two.as_ref(), budget)?;
+            cuts.extend(met.into_iter().map(|p| (p, true)));
+            continue;
+        }
+        let points = match c.cut_ends(*d) {
+            Some(ends) => ends,
+            None => intersections(c, *d)?
+                .into_iter()
+                .filter(|p| d.parameter(*p).is_some())
+                .collect(),
+        };
+        cuts.extend(points.into_iter().map(|p| (p, false)));
+    }
+    Ok(cuts)
+}
+
+/// A stated end moved to the one point where a spline meets the curve there. Without exactly
+/// one such point the end stays as stated.
+fn settled(c: Curve, t: f64, cuts: &[Cut]) -> f64 {
+    let (first, last) = c.bounds();
+    if !c.closed() && (t == first || t == last) {
+        return t;
+    }
+    let at = c.at(t);
+    let within = |a: P, b: P, reach: f64| {
+        let d = sub(a, b);
+        dot(d, d) <= reach * reach
+    };
+    let close: Vec<&Cut> = cuts
+        .iter()
+        .filter(|(p, _)| within(*p, at, ROUNDED))
+        .collect();
+    let Some((point, _)) = close.iter().find(|(_, spline)| *spline) else {
+        return t;
+    };
+    if close.iter().any(|(p, _)| !within(*p, *point, 10. * EPS)) {
+        return t;
+    }
+    match c.parameter(*point) {
+        Some(exact) if c.closed() => exact + ((t - exact) / c.period()).round() * c.period(),
+        Some(exact) => exact,
+        None => t,
+    }
 }
 
 trait Angle {
@@ -314,6 +456,9 @@ fn separated(c: P, radii: P, d: P, other: P) -> bool {
 
 fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
     match (a, b) {
+        (Curve::Spline(..), _) | (_, Curve::Spline(..)) => {
+            meet(a.path()?.as_ref(), b.path()?.as_ref(), &mut { BUDGET })
+        }
         (Curve::Line(p, q), Curve::Oval(e)) => {
             let p = e.local(p);
             let q = e.local(q);
@@ -763,7 +908,8 @@ pub(super) fn ring(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
 ) -> Result<Value, String> {
-    let read = uses(boundary, geometries)?;
+    let paths = paths(geometries);
+    let read = uses(boundary, geometries, &paths)?;
     chain(read.rows, read.duplicates)
 }
 
@@ -788,7 +934,8 @@ pub(super) fn loops_named(
     geometries: &BTreeMap<String, Value>,
     labels: &BTreeMap<String, String>,
 ) -> Result<Loops, String> {
-    let read = uses_named(boundary, geometries, labels)?;
+    let paths = paths(geometries);
+    let read = uses_named(boundary, geometries, labels, &paths)?;
     match chain(read.rows.clone(), read.duplicates) {
         Ok(ring) => Ok(Loops::One(ring)),
         // Two picks of one piece leave no proof that every loop was meant once.
@@ -798,14 +945,18 @@ pub(super) fn loops_named(
 }
 
 /// The uses of a boundary, each with its ends in use direction.
-struct Uses {
+struct Uses<'a> {
     rows: Vec<(Value, P, P)>,
     /// The carrier and the used part of it, for each entry of `rows`.
-    spans: Vec<(Curve, Curve)>,
+    spans: Vec<(Curve<'a>, Curve<'a>)>,
     duplicates: usize,
 }
 
-fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, String> {
+fn uses<'a>(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    paths: &'a Paths,
+) -> Result<Uses<'a>, String> {
     if geometries.len() > 4096 {
         return Err("the fragment arrangement exceeds the supported size".into());
     }
@@ -814,14 +965,15 @@ fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, 
         .enumerate()
         .map(|(index, id)| (id.clone(), format!("curve {}", index + 1)))
         .collect();
-    uses_named(boundary, geometries, &labels)
+    uses_named(boundary, geometries, &labels, paths)
 }
 
-fn uses_named(
+fn uses_named<'a>(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
     labels: &BTreeMap<String, String>,
-) -> Result<Uses, String> {
+    paths: &'a Paths,
+) -> Result<Uses<'a>, String> {
     let label = |id: &str| {
         labels
             .get(id)
@@ -849,22 +1001,36 @@ fn uses_named(
             "fragment boundary has fragments with missing ends={missing_ends}"
         ));
     }
-    let curves = geometries
-        .iter()
+    let mut curves: BTreeMap<String, Curve<'a>> = BTreeMap::new();
+    // A curve that can't be read matters only when it is picked itself, or when a piece without
+    // stated ends needs every point where the sketch divides its curve.
+    let mut unread: BTreeMap<&str, String> = BTreeMap::new();
+    for (id, g) in geometries {
         // Sketch points have no span and cannot split a profile carrier. A point
         // named by a boundary still fails the carrier lookup below.
-        .filter(|(_, g)| text(g, "kind") != Some("point"))
-        .map(|(id, g)| {
-            Curve::read(g)
-                .map(|c| (id.clone(), c))
-                .map_err(|e| format!("{}: {e}", label(id)))
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+        if text(g, "kind") == Some("point") {
+            continue;
+        }
+        match Curve::among(id, g, paths) {
+            Ok(c) => {
+                curves.insert(id.clone(), c);
+            }
+            Err(e) => {
+                unread.insert(id, format!("{}: {e}", label(id)));
+            }
+        }
+    }
+    let splines = curves.values().any(|c| matches!(c, Curve::Spline(..)));
+    let mut budget = BUDGET;
+    let mut known: BTreeMap<&str, Result<Vec<Cut>, String>> = BTreeMap::new();
     let mut uses = Vec::new();
-    let mut spans: Vec<(Curve, Curve)> = Vec::new();
+    let mut spans: Vec<(Curve<'a>, Curve<'a>)> = Vec::new();
     let mut duplicates = 0;
     for edge in edges {
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
+        if let Some(reason) = unread.get(id) {
+            return Err(reason.clone());
+        }
         let c = *curves
             .get(id)
             .ok_or_else(|| format!("{} has no stated geometry", label(id)))?;
@@ -886,28 +1052,36 @@ fn uses_named(
             }
             if let Some(ends) = f.get("ends") {
                 (a, b) = stated_span(c, ends)?;
-            } else {
-                let mut cuts = Vec::new();
-                for (other, d) in &curves {
-                    if other == id || c.same_carrier(*d) {
-                        continue;
+                if splines {
+                    // Where the cuts are not decided, the ends stay as the source states them:
+                    // they lie on this curve, and the boundary still has to close with them.
+                    let cuts = known
+                        .entry(id)
+                        .or_insert_with(|| cut_points(id, &curves, &mut budget));
+                    if let Ok(cuts) = cuts {
+                        let (from, to) = (settled(c, a, cuts), settled(c, b, cuts));
+                        if from < to {
+                            (a, b) = (from, to);
+                        }
                     }
-                    let points = match c.cut_ends(*d) {
-                        Some(ends) => ends,
-                        None => intersections(c, *d)?
-                            .into_iter()
-                            .filter(|p| d.parameter(*p).is_some())
-                            .collect(),
-                    };
-                    for p in points {
-                        if let Some(t) = c.parameter(p) {
-                            // A cut at the seam of a closed curve is its origin,
-                            // never the end of a full turn.
-                            if c.closed() {
-                                cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
-                            } else if t > a + EPS && t < b - EPS {
-                                cuts.push(t)
-                            }
+                }
+            } else {
+                if let Some(reason) = unread.values().next() {
+                    return Err(reason.clone());
+                }
+                let points = known
+                    .entry(id)
+                    .or_insert_with(|| cut_points(id, &curves, &mut budget))
+                    .clone()?;
+                let mut cuts = Vec::new();
+                for (p, _) in points {
+                    if let Some(t) = c.parameter(p) {
+                        // A cut at the seam of a closed curve is its origin,
+                        // never the end of a full turn.
+                        if c.closed() {
+                            cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
+                        } else if c.inside(t) {
+                            cuts.push(t)
                         }
                     }
                 }
@@ -948,7 +1122,7 @@ fn uses_named(
                 }
                 if c.closed() {
                     let first = *cuts.first().ok_or("a closed fragment has no cuts")?;
-                    cuts.push(first + TAU);
+                    cuts.push(first + c.period());
                 } else {
                     cuts.insert(0, a);
                     cuts.push(b);
@@ -1033,11 +1207,45 @@ fn uses_named(
         };
         uses.push((row, start, end));
     }
+    split_at_seams(&mut uses, &mut spans);
     Ok(Uses {
         rows: uses,
         spans,
         duplicates,
     })
+}
+
+/// The parameters of a closed spline end at its seam, so a piece across the seam becomes two.
+fn split_at_seams<'a>(uses: &mut Vec<(Value, P, P)>, spans: &mut Vec<(Curve<'a>, Curve<'a>)>) {
+    for at in 0..uses.len() {
+        let (Some((row, start, end)), Some((carrier, used))) =
+            (uses.get_mut(at), spans.get_mut(at))
+        else {
+            return;
+        };
+        let (a, b) = used.bounds();
+        let (first, last) = carrier.bounds();
+        if !matches!(carrier, Curve::Spline(..)) || b <= last {
+            continue;
+        }
+        let (seam, stop) = (carrier.at(first), b - carrier.period());
+        let mut rest = row.clone();
+        for (row, interval) in [(row, [a, last]), (&mut rest, [first, stop])] {
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("interval".into(), json!(interval));
+            }
+        }
+        *used = carrier.span(a, last);
+        let part = (*carrier, carrier.span(first, stop));
+        // The ends are in use direction.
+        let rest = if rest.get("reversed").and_then(Value::as_bool) == Some(true) {
+            (rest, std::mem::replace(start, seam), seam)
+        } else {
+            (rest, seam, std::mem::replace(end, seam))
+        };
+        uses.push(rest);
+        spans.push(part);
+    }
 }
 
 fn chain(mut uses: Vec<(Value, P, P)>, duplicates: usize) -> Result<Value, String> {
@@ -1773,6 +1981,171 @@ mod tests {
         assert!(ring(&json!([edge("right", 1, 3), edge("c", 1, 2)]), &curves).is_ok());
         let err = ring(&json!([edge("right", 0, 2)]), &curves).unwrap_err();
         assert!(err.contains("the source divides this curve"));
+    }
+}
+
+#[cfg(test)]
+mod spline_tests {
+    use super::*;
+
+    fn line(a: P, b: P) -> Value {
+        json!({"kind":"line","start":{"u":a.0,"v":a.1},"end":{"u":b.0,"v":b.1}})
+    }
+    fn spline(poles: &[P]) -> Value {
+        let order = poles.len();
+        let knots: Vec<f64> = (0..2 * order)
+            .map(|i| f64::from(u8::from(i >= order)))
+            .collect();
+        json!({"kind":"nurbs","curve":{"degree":order - 1,"periodic":false,"knots":knots,
+            "poles":{"kind":"polynomial","points":poles.iter()
+                .map(|p| json!({"u":p.0,"v":p.1})).collect::<Vec<_>>()}}})
+    }
+    /// `v = 2u - u²` from (0, 0) to (2, 0), with its top at (1, 1). `u` is twice the parameter.
+    fn hill() -> Value {
+        spline(&[(0., 0.), (1., 2.), (2., 0.)])
+    }
+    fn sketch(curves: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        curves
+            .iter()
+            .map(|(id, curve)| ((*id).to_owned(), curve.clone()))
+            .collect()
+    }
+    fn piece(id: &str, k: u64, n: u64) -> Value {
+        json!({"entity":id,"fragment":{"index":k,"count":n}})
+    }
+    fn stated(id: &str, k: u64, n: u64, from: P, to: P) -> Value {
+        json!({"entity":id,"fragment":{"index":k,"count":n,
+            "ends":[{"u":from.0,"v":from.1},{"u":to.0,"v":to.1}]}})
+    }
+    fn assert_interval(row: &Value, from: f64, to: f64) {
+        let at = |i: usize| row["interval"][i].as_f64().unwrap();
+        assert!(
+            (at(0) - from).abs() < 1e-9 && (at(1) - to).abs() < 1e-9,
+            "{row}"
+        );
+    }
+
+    #[test]
+    fn pieces_of_a_spline_are_numbered_along_it() {
+        // The level line cuts the hill at u = 0.5 and 1.5.
+        let curves = sketch(&[("hill", hill()), ("level", line((-1., 0.75), (3., 0.75)))]);
+        let cap = json!([piece("hill", 1, 3), piece("level", 1, 3)]);
+        let resolved = ring(&cap, &curves).unwrap();
+        assert_interval(&resolved[0], 0.25, 0.75);
+        assert_interval(&resolved[1], 0.375, 0.625);
+        for count in [2, 4] {
+            let error = ring(&json!([piece("hill", 1, count)]), &curves).unwrap_err();
+            assert!(error.contains("but 2 were found"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_tangent_refuses_only_pieces_without_stated_ends() {
+        let curves = sketch(&[
+            ("hill", hill()),
+            ("base", line((0., 0.), (2., 0.))),
+            ("top", line((-1., 1.), (3., 1.))),
+        ]);
+        let error = ring(&json!([piece("hill", 0, 1), piece("base", 0, 1)]), &curves).unwrap_err();
+        assert!(
+            error.contains("the point where they meet is not decided"),
+            "{error}"
+        );
+        let whole = json!([
+            stated("hill", 0, 1, (0., 0.), (2., 0.)),
+            stated("base", 0, 1, (0., 0.), (2., 0.))
+        ]);
+        assert_eq!(ring(&whole, &curves).unwrap().as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn stated_ends_move_to_the_point_where_the_spline_meets_the_curve() {
+        // Each curve states the crossing at (1.5, 0.75) a little differently.
+        let mut curves = sketch(&[
+            ("hill", hill()),
+            ("base", line((0., 0.), (2., 0.))),
+            ("cut", line((1.5, -1.), (1.5, 2.))),
+        ]);
+        let u = 1.5 + 4e-6;
+        let boundary = json!([
+            stated("hill", 0, 2, (0., 0.), (u, 2. * u - u * u)),
+            stated("cut", 1, 3, (1.5, 0.), (1.5, 0.75 - 5e-6)),
+            stated("base", 0, 2, (0., 0.), (1.5, 0.))
+        ]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_interval(&resolved[0], 0., 0.75);
+        // A second crossing just as close leaves the stated ends alone, and they do not meet.
+        curves.insert("near".into(), line((1.5 + 3e-5, -1.), (1.5 + 3e-5, 2.)));
+        assert!(ring(&boundary, &curves)
+            .unwrap_err()
+            .contains("not uniquely closed"));
+        // An end that is not on its curve stays refused.
+        let off = json!([stated("hill", 0, 2, (0., 0.), (1.5, 0.76))]);
+        assert!(ring(&off, &curves).unwrap_err().contains("do not lie on"));
+    }
+
+    #[test]
+    fn a_curve_that_is_not_read_matters_only_when_it_can_cut() {
+        let mut curves = sketch(&[
+            ("a", line((0., 0.), (4., 0.))),
+            ("b", line((4., 0.), (0., 3.))),
+            ("c", line((0., 3.), (0., 0.))),
+            ("other", json!({"kind":"nurbs"})),
+        ]);
+        let mut boundary = json!([
+            stated("a", 0, 1, (0., 0.), (4., 0.)),
+            {"entity":"b"},
+            {"entity":"c"}
+        ]);
+        assert!(ring(&boundary, &curves).is_ok());
+        boundary[0] = piece("a", 0, 1);
+        assert!(ring(&boundary, &curves).is_err());
+        curves.insert("other".into(), spline(&[(9., 9.), (10., 11.), (11., 9.)]));
+        assert!(ring(&boundary, &curves).is_ok());
+        assert!(ring(&json!([{"entity":"missing"}]), &curves).is_err());
+    }
+
+    #[test]
+    fn a_piece_across_the_seam_of_a_closed_spline_is_two_parts() {
+        // Symmetrical about u = 0, from its seam at (0, 0) to (0, 3) at the middle parameter.
+        let drop = spline(&[(0., 0.), (6., 4.), (-6., 4.), (0., 0.)]);
+        // v = 12 t (1 - t) is 2.25 at t = 0.25 and 0.75.
+        let curves = sketch(&[("drop", drop), ("level", line((-9., 2.25), (9., 2.25)))]);
+        for reversed in [None, Some(false), Some(true)] {
+            let mut below = piece("drop", 1, 2);
+            if let Some(reversed) = reversed {
+                below["reversed"] = json!(reversed);
+            }
+            let resolved = ring(&json!([below, piece("level", 1, 3)]), &curves).unwrap();
+            let rows = resolved.as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            let mut parts: Vec<_> = rows.iter().filter(|r| r["entity"] == "drop").collect();
+            parts.sort_by(|a, b| {
+                a["interval"][0]
+                    .as_f64()
+                    .unwrap()
+                    .total_cmp(&b["interval"][0].as_f64().unwrap())
+            });
+            assert_interval(parts[0], 0., 0.25);
+            assert_interval(parts[1], 0.75, 1.);
+        }
+        let above = ring(&json!([piece("drop", 0, 2), piece("level", 1, 3)]), &curves).unwrap();
+        assert_interval(&above[0], 0.25, 0.75);
+    }
+
+    #[test]
+    fn nesting_of_a_loop_with_a_spline_is_not_proved() {
+        let curves = sketch(&[
+            ("hill", hill()),
+            ("base", line((0., 0.), (2., 0.))),
+            (
+                "round",
+                json!({"kind":"circle","center":{"u":9.,"v":0.},"radius":1.}),
+            ),
+        ]);
+        let boundary = json!([piece("hill", 0, 1), piece("base", 0, 1), {"entity":"round"}]);
+        let error = loops(&boundary, &curves).unwrap_err();
+        assert!(error.contains("is not proved for these curves"), "{error}");
     }
 }
 

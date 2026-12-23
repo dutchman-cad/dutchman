@@ -1912,8 +1912,8 @@ fn region_points_at(
             _ => return None,
         }
     }
-    // These sampled rings contain only lines, circles and arcs. A line moves by at
-    // most the largest defining-point displacement; a circle by its center's.
+    // A line moves by at most the largest defining-point displacement, a circle by its
+    // center's, and a spline by its poles'.
     // An arc's center moves by d and its radius by at most 2d (both its center
     // and endpoint can move). Thus 3d bounds the emitted boundary displacement,
     // including endpoint-reference merges farther apart than the position tolerance.
