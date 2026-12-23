@@ -1347,13 +1347,11 @@ pub fn install(world: &dyn World, plan: &Plan, folder: &Path) -> Result<Installe
     }
     // The person may have taken a while to answer, and the download takes time too: look again.
     still_replaceable(plan, folder)?;
-    unpacked
-        .persist(&plan.target)
-        .map_err(|error| format!("The module could not be put in place: {}", error.error))?;
-
-    let mut records: Vec<Record> = read_records(folder)
-        .into_iter()
+    let old_records = read_records(folder);
+    let mut records: Vec<Record> = old_records
+        .iter()
         .filter(|record| record.name != *name)
+        .cloned()
         .collect();
     records.push(Record {
         name: name.clone(),
@@ -1365,7 +1363,25 @@ pub fn install(world: &dyn World, plan: &Plan, folder: &Path) -> Result<Installe
         reads: Some(plan.entry.reads.clone()),
         writes: Some(plan.entry.writes.clone()),
     });
-    let recorded = write_records(folder, &records).is_ok();
+    // Replacing a program we installed: the record goes first, so a record that cannot be saved
+    // leaves the old program and its true record. If the program then cannot be put in place,
+    // the old record goes back.
+    let replacing = plan.replaces.is_some();
+    if replacing {
+        write_records(folder, &records).map_err(|why| {
+            format!("We could not save our record of the new version ({why}), so the old version stays.")
+        })?;
+    }
+    if let Err(error) = unpacked.persist(&plan.target) {
+        if replacing {
+            let _ = write_records(folder, &old_records);
+        }
+        return Err(format!(
+            "The module could not be put in place: {}",
+            error.error
+        ));
+    }
+    let recorded = replacing || write_records(folder, &records).is_ok();
     Ok(Installed {
         name: name.clone(),
         version: plan.entry.version.to_string(),

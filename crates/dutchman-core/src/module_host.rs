@@ -1311,6 +1311,29 @@ fn check_staged(out_dir: &Path, name: &OsStr, limit: u64, label: &str) -> Result
     }
 }
 
+/// `text` on one line, without control or direction characters.
+fn one_line(text: &str) -> String {
+    printable(text)
+        .chars()
+        .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c })
+        .collect()
+}
+
+/// Every string in `value`, and every key, made safe to print (see [`one_line`]).
+fn scrub_text(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = one_line(text),
+        Value::Array(items) => items.iter_mut().for_each(scrub_text),
+        Value::Object(map) => {
+            for (key, mut item) in std::mem::take(map) {
+                scrub_text(&mut item);
+                map.insert(one_line(&key), item);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Whether `input`'s name ends with an extension the module lists in `extensions`.
 pub fn reads_name(info: &ModuleInfo, input: &Path) -> bool {
     crate::module::name_suffix(input, info.reads.iter().map(String::as_str)).is_some()
@@ -1477,6 +1500,14 @@ pub fn read(
     if !stderr.trim().is_empty() {
         report.push_at(Stage::Decode, Severity::Info, label.clone(), clip(&stderr));
     }
+    // A community module's words go into the report and the design: no control characters.
+    let bytes = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(mut value) => {
+            scrub_text(&mut value);
+            serde_json::to_vec(&value).unwrap_or(bytes)
+        }
+        Err(_) => bytes,
+    };
     let model = crate::package::read_package(&out, &bytes, report)?;
     report.community_module = Some((info.name.clone(), info.version.to_string()));
     report.push_at(
@@ -1496,6 +1527,19 @@ pub fn read(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_community_modules_words_lose_control_characters() {
+        let mut value = json!({
+            "na\u{1b}me": ["a\u{1b}[31mred\nline", {"k\u{7}": "x\u{202e}y"}],
+            "n": 3
+        });
+        scrub_text(&mut value);
+        assert_eq!(
+            value,
+            json!({"name": ["a[31mred line", {"k": "xy"}], "n": 3})
+        );
+    }
 
     #[test]
     fn names_follow_the_rule() {

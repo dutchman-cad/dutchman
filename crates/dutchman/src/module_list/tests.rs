@@ -2014,3 +2014,27 @@ fn a_mixed_run_asks_once_for_the_plain_ones_and_apart_for_the_changed_one() {
     assert_eq!(done.declined, ["widget"]);
     assert!(ran.shown.contains("repository of widget changed"));
 }
+
+#[test]
+fn an_update_whose_record_cannot_be_saved_leaves_the_old_program() {
+    let (_dir, modules) = folder();
+    let w1 = module("widget", "1.0.0");
+    install_module(&modules, &w1);
+    let w2 = module("widget", "1.1.0");
+    let list = list_of(&[&w2]);
+    let world = updates_world(&[&w2]);
+    // The record file becomes unwritable while the new program is being checked.
+    let records = modules.join(INSTALLED_FILE);
+    *world.info_fn.borrow_mut() = Box::new(move |_, name| {
+        let _ = std::fs::remove_file(&records);
+        std::fs::create_dir(&records).unwrap();
+        Ok(module_info(name, "1.1.0", 1))
+    });
+    let plan = ready(&list, "widget", &modules, false);
+    let why = install(&world, &plan, &modules).unwrap_err();
+    assert!(why.contains("record"), "{why}");
+    assert_eq!(
+        std::fs::read(modules.join(program_file("widget"))).unwrap(),
+        w1.program
+    );
+}

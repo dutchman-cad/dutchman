@@ -37,15 +37,36 @@ pub fn modules_reading(
         .collect()
 }
 
-/// The command that reads `input` with the module `name`.
-pub fn command_for(input: &Path, name: &str) -> String {
-    let shown = input.display().to_string();
-    let shown = if shown.contains(char::is_whitespace) || shown.contains(['"', '\'']) {
-        format!("\"{}\"", shown.replace('"', "\\\""))
-    } else {
-        shown
+/// `text` as one word for a shell: bare when it is plain, else quoted. On Windows, double quotes
+/// (a file name cannot hold one); elsewhere, single quotes, inside which nothing is special.
+fn quoted(text: &str, windows: bool) -> String {
+    let plain = |c: char| {
+        c.is_alphanumeric() && c.is_ascii()
+            || matches!(c, '_' | '-' | '.' | '/' | '+' | '=' | ',' | '@')
+            || (windows && matches!(c, '\\' | ':'))
     };
-    format!("dutchman convert {shown} --with {name}")
+    if !text.is_empty() && !text.starts_with('-') && text.chars().all(plain) {
+        text.to_owned()
+    } else if windows {
+        format!("\"{}\"", text.replace('"', ""))
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// The command that reads `input` with the module `name`, for the shell of `windows` or not.
+fn command_on(input: &Path, name: &str, windows: bool) -> String {
+    let mut shown = input.display().to_string();
+    // A name that starts with a dash would be read as an option.
+    if shown.starts_with('-') {
+        shown.insert_str(0, if windows { ".\\" } else { "./" });
+    }
+    format!("dutchman convert {} --with {name}", quoted(&shown, windows))
+}
+
+/// The command that reads `input` with the module `name`, as it can be pasted into a shell.
+pub fn command_for(input: &Path, name: &str) -> String {
+    command_on(input, name, cfg!(windows))
 }
 
 /// What to tell the person about modules that read `input`'s type: one sentence for each, with
@@ -116,7 +137,8 @@ mod tests {
         let hint = hint_for(Path::new("My Parts.BOXES"), &found).unwrap();
         assert!(hint.contains("`boxes`"), "{hint}");
         assert!(
-            hint.contains("dutchman convert \"My Parts.BOXES\" --with boxes"),
+            hint.contains("dutchman convert 'My Parts.BOXES' --with boxes")
+                || hint.contains("dutchman convert \"My Parts.BOXES\" --with boxes"),
             "{hint}"
         );
     }
@@ -138,6 +160,34 @@ mod tests {
         assert!(
             hint.contains("dutchman convert a.boxes --with two"),
             "{hint}"
+        );
+    }
+
+    #[test]
+    fn the_command_survives_a_shell() {
+        let unix = |file: &str| command_on(Path::new(file), "boxes", false);
+        let windows = |file: &str| command_on(Path::new(file), "boxes", true);
+        assert_eq!(unix("a.boxes"), "dutchman convert a.boxes --with boxes");
+        assert_eq!(
+            unix("it's $HOME `x`; rm.boxes"),
+            "dutchman convert 'it'\\''s $HOME `x`; rm.boxes' --with boxes"
+        );
+        assert_eq!(
+            unix("a&b.boxes"),
+            "dutchman convert 'a&b.boxes' --with boxes"
+        );
+        assert_eq!(unix("-x.boxes"), "dutchman convert ./-x.boxes --with boxes");
+        assert_eq!(
+            windows(r"C:\My Parts\a.boxes"),
+            "dutchman convert \"C:\\My Parts\\a.boxes\" --with boxes"
+        );
+        assert_eq!(
+            windows(r"C:\parts\a.boxes"),
+            r"dutchman convert C:\parts\a.boxes --with boxes"
+        );
+        assert_eq!(
+            windows("a&b.boxes"),
+            "dutchman convert \"a&b.boxes\" --with boxes"
         );
     }
 }
