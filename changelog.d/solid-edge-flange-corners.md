@@ -1,4 +1,5 @@
 ### History
 
-- A Solid Edge contour flange on edges that meet now closes its corners: the sheet rule of its
-  base takes SolidCraft's smallest gap, 0.01 mm, where the source states none.
+- A Solid Edge contour flange on edges that meet now keeps its corners: two walls outside their
+  edges stop one bend radius short, a ring of walls closes, and an open chain of three or more
+  such walls is refused with a reason.
