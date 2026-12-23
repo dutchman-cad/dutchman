@@ -497,6 +497,7 @@ impl SolidCraftWriter {
         self.keep_unverified_hidden()
             || history.topological_replay_required
             || history.native_loft_replay_required
+            || !history.unsided.is_empty()
     }
 
     /// The time available for report-only verification of the completed archive.
@@ -1308,6 +1309,9 @@ impl SolidCraftWriter {
         while let Ok(history) = &mapping.result {
             let summary = partial_summary(history);
             if let Some(why) = self.memory_refusal() {
+                if unsided_stop(mapping, None) {
+                    continue;
+                }
                 return Ok(Check::Partial(format!(
                     "{summary}; prefix unverified: {why}"
                 )));
@@ -1315,9 +1319,12 @@ impl SolidCraftWriter {
             let cli = match &cli {
                 Ok(cli) => cli,
                 Err(why) => {
+                    if unsided_stop(mapping, None) {
+                        continue;
+                    }
                     return Ok(Check::Partial(format!(
                         "{summary}; prefix unverified: {why}"
-                    )))
+                    )));
                 }
             };
             if let Err(why) = work.charge() {
@@ -1329,6 +1336,9 @@ impl SolidCraftWriter {
             let remaining = self.timeout;
             let design = self.history_design(model, history, step, Live::History, false)?;
             if let Some(why) = self.memory_refusal() {
+                if unsided_stop(mapping, None) {
+                    continue;
+                }
                 return Ok(Check::Partial(format!("{summary}; {why}")));
             }
             let counted = evaluator::Counted {
@@ -1373,6 +1383,10 @@ impl SolidCraftWriter {
                         )));
                     }
                     if !confirmed && unconfirmed_stop(mapping) {
+                        continue;
+                    }
+                    // Matching centers cannot tell the two sides of a sheet apart.
+                    if unsided_stop(mapping, bodies.as_deref()) {
                         continue;
                     }
                     let Ok(history) = &mapping.result else { break };
@@ -1453,9 +1467,12 @@ impl SolidCraftWriter {
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
+                    if unsided_stop(mapping, None) {
+                        continue;
+                    }
                     return Ok(Check::Partial(format!(
                         "{summary}; prefix unverified: {why}"
-                    )))
+                    )));
                 }
                 verify::Outcome::Differs(why) => {
                     if !self.stop_replay(mapping, &why, report) {
@@ -2135,6 +2152,20 @@ fn unconfirmed_stop(mapping: &mut history::Mapping) -> bool {
         .as_ref()
         .ok()
         .and_then(history::History::first_unconfirmed)
+    else {
+        return false;
+    };
+    history::shorten(mapping, source, why);
+    true
+}
+
+/// Shortens `mapping` before the first flat sheet whose side `replayed` does not prove.
+fn unsided_stop(mapping: &mut history::Mapping, replayed: Option<&[verify::Placed]>) -> bool {
+    let Some((source, why)) = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.first_unproven_side(replayed))
     else {
         return false;
     };
