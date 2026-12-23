@@ -8,6 +8,8 @@ a step that changes its shape: a flat-pattern extrude, smooth fillet corners, or
 that isn’t blind. The codec’s typed source history remains available for diagnosis and inspection
 while the legacy history drives conversion.
 Incomplete rollback evidence and unsupported history operands keep the codec's history.
+The legacy reader also takes over a Part Studio whose sketches the codec reads at the sizes they
+were drawn with while the bundle stores different, solved ones.
 A feature with a named missing-evidence diagnostic stops editable replay at that feature;
 earlier features remain editable. An unscoped diagnostic alone does not stop history.
 Malformed containers and resource limits do not trigger the legacy reader.
@@ -111,6 +113,19 @@ and microversion, with a bundle-level `consistent` flag. A bundle marked
 Older v1 bundles without these fields still convert; response microversion checks
 continue to apply. A present consistency flag must be a JSON boolean.
 
+`features.json` states each sketch curve as it was last drawn. Where a variable or a
+configuration drives a dimension, that size is out of date and can even be zero. Dutchman's
+own Onshape reader, which reads assemblies and the Part Studios cadmpeg refuses, takes the
+solved sizes; a Part Studio decoded by cadmpeg keeps what cadmpeg states. When the
+bundle also has the solved sketch in `sketches.json`, lines, circles, arcs, and points take
+their solved geometry from it, matched by entity id. A sketch whose solved form differs from
+the drawn one and cannot be read completely (a moved spline or ellipse, for example) stops
+with the entity's name. Without `sketches.json` the drawn sizes are all the bundle states.
+A construction circle with no radius is left out with a loss that names it, and a constraint
+on its center moves to the point where it sits; constraints on the circle itself are dropped,
+counted, and named. A profile circle with no radius, or one whose own radius or diameter
+dimension states a size, still stops the sketch.
+
 Face-attached sketches use their stored `sketches.json` record, matched by
 `featureId`. Onshape's sixteen-value, row-major `sketchMatrix` supplies the sketch's
 origin (meters), x direction, and normal as a sketch-to-world transform. The reader
@@ -172,7 +187,7 @@ before construction, including when several midpoints share a sketch.
 | Solid revolve | Full or one-direction angle about a resolved straight input edge, or about a construction line of the profile's sketch, which stays the revolve's axis in SolidCraft | Other bounds, a second end, and other body types are not supported yet by the legacy reader. One-direction geometry still passes the writer's side proof. |
 | Split (parts) | One part cut by a plane, by a flat face, or by a surface extruded from an open sketch line or chain of lines and arcs; both sides or one side kept | Becomes a SolidCraft Split, followed by a Remove for a side Onshape discards or a surface it uses up. Needs a SolidCraft 0.60.0 or newer target. Keeping one side needs a flat cut. Several parts or tools at once, other curved surfaces, a splitting surface changed after its sketch was swept, and extending past an arc are not supported yet. When the stored result lies on the other side than the one the step keeps, the history stops there instead of choosing. |
 | Loft | Solid or surface loft through profile sections that ends at its first and last section, with the default end conditions | Closed lofts, derivative end conditions, connections, and added section controls are not supported yet. Guide rails follow the writer's rail limits. |
-| Fillet | Circular, constant radius, explicit input edges and resolvable tangent chains (Onshape's default) | Variable, partial, asymmetric, conic, curvature, overflow, width-controlled, and smooth-corner forms are not supported yet by the legacy reader. Tangent propagation needs complete shared vertex IDs and endpoint tangents; the chain is resolved from the feature's own rollback `bodydetails`. The written fillet blends exactly the listed edges (SolidCraft's tangent chain off), so it needs a SolidCraft 0.40 or newer target. The writer must prove every edge on replay. |
+| Fillet | Circular, constant radius, explicit input edges and resolvable tangent chains (Onshape's default) | Variable, partial, asymmetric, conic, curvature, width-controlled, and smooth-corner forms, and fillets told to keep edges (**Allow edge overflow** off), are not supported yet by the legacy reader. Tangent propagation needs complete shared vertex IDs and endpoint tangents; the chain is resolved from the feature's own rollback `bodydetails`. The written fillet blends exactly the listed edges (SolidCraft's tangent chain off), so it needs a SolidCraft 0.40 or newer target. The writer must prove every edge on replay. |
 | Chamfer | Equal offsets, two offsets, distance, and angle in CADIR, with explicit input edges and resolvable tangent chains | The writer maps equal setbacks (including two equal offsets and a 45° distance-and-angle chamfer on perpendicular input faces). Onshape's offset distances offset the faces, while SolidCraft's run along them, so such a chamfer maps only where the faces are proven to meet at a right angle. Asymmetric chamfers report missing input reference-face ordering; neither face nor direction is guessed. Chamfers measured from the original corner are not supported yet by the legacy reader. Tangent propagation has the same completeness requirement as fillets, and the chamfer likewise blends exactly the listed edges on SolidCraft 0.40 or newer. Replay proof still applies. |
 | Hole | Explicit sketch point `locations`; simple, counterbore, and countersink entries; through or blind with a unique explicit drill-point angle and an explicit depth reference for an angled bottom, or an explicit flat 180° bottom; tapped holes from the hole table's thread standard, drilled at the tap-drill diameter | A standard must state its hand and modeled/cosmetic facts. A supported tapped hole keeps its ISO metric thread label, with its thread length in a blind hole (SolidCraft 0.40 and newer); otherwise the thread length is reported, and other thread standards keep the bore only. Reversed drilling, other hole tables, and standard types, mate connectors, and other ends are not supported yet. |
 | Assigned variables | SolidCraft parameters retaining units, with the same names and expressions (`#len / 2` becomes `len / 2`) | Earlier variables, literal units, parentheses, and `+`, `-`, `*`, `/` with compatible units; measured variables, reassignment, forward references, and FeatureScript functions are not supported yet. A length written without a unit takes the value the bundle stores; without one it is left out, with the reason. A refused replacement blocks each later consumer of that name; earlier parameters remain historical records. Sketch dimensions, blind and symmetric extrude depths and one-direction revolve angles that use variables stay driven by them, so editing the parameter in SolidCraft rebuilds the part. Other values that use variables (fillet and chamfer sizes, hole sizes) are written as their evaluated values with an `onshape/history.variable-evaluated` loss naming each one. Suppressed features, including parent-suppressed features, do not produce these losses. |
@@ -388,6 +403,7 @@ their stages and subjects:
 | Loss | What to check or do next |
 |---|---|
 | `onshape/history.not-supported` | Read the feature's reason. Unsupported features, selections, or missing placement evidence can stop history; inspect the final shape and retained prefix. |
+| `onshape/sketch.drawn-size` | The solved sketches could not be read, so sketch curves keep the sizes they were drawn with. Check the sketch sizes before editing. |
 | `onshape/sketch.constraint-not-supported` | A relation was dropped; solved sketch curves remain. Review the named constraint before editing. |
 | `onshape/history.part-not-matched` | Some part names and colors could not be paired with source features. Older bundles may need fetching again. |
 | `onshape/history.variable-evaluated` | The named value was written as its evaluated number; it no longer follows edits to the source variable. |
