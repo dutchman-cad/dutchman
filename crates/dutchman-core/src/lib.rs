@@ -24,7 +24,9 @@ pub mod contents;
 mod decode;
 #[doc(hidden)]
 pub use decode::check_design;
-pub use decode::{body_owners, mesh_only_refusal, omit_bodies, recovery_body_owners};
+pub use decode::{
+    body_owners, configuration_document, mesh_only_refusal, omit_bodies, recovery_body_owners,
+};
 #[cfg(any(feature = "onshape", feature = "design-port-tests"))]
 #[doc(hidden)]
 pub use decode::{read_onshape_codec, read_onshape_in_tree};
@@ -135,9 +137,10 @@ pub struct Model {
     /// For an OpenSCAD script: the evaluated design (parameters, solids, losses). Such a model
     /// has no cadmpeg geometry, and a writer builds its own history from this instead.
     pub openscad: Option<std::sync::Arc<solidcraft_scad::ir::Document>>,
-    /// Resolved configuration geometry retained before selecting the saved state.
+    /// The configurations whose geometry an assembly can place, by name;
+    /// [`configuration_document`] makes the document of one.
     pub configuration_geometry:
-        std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>>,
+        std::collections::BTreeMap<String, cadmpeg_ir::design::ids::ConfigurationId>,
     /// The measures of the part's display mesh, taken before the mesh was released; see
     /// [`Model::display_preview`].
     pub preview: Option<Preview>,

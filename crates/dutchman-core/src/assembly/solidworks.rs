@@ -9,16 +9,8 @@ pub(super) fn select_configuration(
     requested: &str,
     report: &mut Report,
 ) -> Option<Model> {
-    let selected = model.configuration_geometry.get(requested)?;
-    let mut selected = selected.as_ref().clone();
-    let requested_id = selected
-        .design
-        .configurations
-        .iter()
-        .find(|configuration| {
-            configuration.name.as_ref().map(|name| name.as_str()) == Some(requested)
-        })
-        .map(|configuration| configuration.id.clone())?;
+    let requested_id = model.configuration_geometry.get(requested)?.clone();
+    let mut selected = crate::decode::configuration_document(&model.ir, &requested_id)?;
     // The history writer does not accept configuration feature/parameter overrides yet.
     // Preserve saved history only when this is already the saved active state.
     let saved = crate::decode::active_configuration(&selected)
@@ -462,7 +454,7 @@ mod tests {
             &[("Tall", "synthetic:model:body#alternate")],
             &[],
         );
-        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
+        part.configuration_geometry = crate::decode::selectable_configurations(&part.ir);
         let original_name = part.name.clone();
         let original_body = part.ir.geometry.bodies[0].id.clone();
         let mut reads = SolidWorksReads::new();
@@ -502,7 +494,7 @@ mod tests {
             &[("Tall", "synthetic:model:body#alternate")],
             &["Unresolved"],
         );
-        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
+        part.configuration_geometry = crate::decode::selectable_configurations(&part.ir);
         assert!(!part.configuration_geometry.contains_key("Unresolved"));
         let alternate: cadmpeg_ir::ids::BodyId =
             "synthetic:model:body#alternate".try_into().unwrap();
@@ -630,7 +622,7 @@ mod tests {
             &[("Tall", "synthetic:model:body#alternate")],
             &[],
         );
-        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
+        part.configuration_geometry = crate::decode::selectable_configurations(&part.ir);
         part.preview = Some(preview);
         for (requested, expected) in [("Short", Some(preview)), ("Tall", None)] {
             let selected = select_configuration(&part, requested, &mut Report::default()).unwrap();

@@ -1523,7 +1523,7 @@ fn decode_native(
     }
     drop_removed_bodies(&mut ir, report);
     let configuration_geometry = if format == Format::SolidWorksPart {
-        retain_configuration_geometry(&ir)
+        selectable_configurations(&ir)
     } else {
         Default::default()
     };
@@ -2613,16 +2613,15 @@ fn omits_bodies(
     })
 }
 
-/// The configurations of the part by name, each with the document as that configuration holds
-/// it. The current geometry is the active configuration's state, so that one is the document
-/// itself; another configuration's bodies are the state the design stores for it. A name that
-/// two configurations share, or a configuration with no stored state, is not retained:
+/// The configurations of the part whose bodies are known, by name; [`configuration_document`]
+/// makes the document of one. The current geometry is the active configuration's state, so that
+/// one is known; another configuration's bodies are the state the design stores for it. A name
+/// that two configurations share, or a configuration with no stored state, is left out:
 /// unknown membership is never guessed.
-pub(crate) fn retain_configuration_geometry(
+pub(crate) fn selectable_configurations(
     ir: &cadmpeg_ir::CadIr,
-) -> std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>> {
+) -> std::collections::BTreeMap<String, cadmpeg_ir::design::ids::ConfigurationId> {
     let active = active_configuration(ir).map(|configuration| &configuration.id);
-    let mut base = None;
     let mut out = std::collections::BTreeMap::new();
     for configuration in &ir.design.configurations {
         let Some(name) = configuration.name.as_ref().map(|name| name.as_str()) else {
@@ -2638,53 +2637,54 @@ pub(crate) fn retain_configuration_geometry(
         {
             continue;
         }
-        let state = if Some(&configuration.id) == active {
-            None
-        } else {
+        if Some(&configuration.id) != active {
             match stored_state(ir, &configuration.id) {
                 // A state that leaves bodies out is not the configuration's membership.
-                Some(state) if !omits_bodies(ir, &configuration.id, &state) => Some(state),
+                Some(state) if !omits_bodies(ir, &configuration.id, &state) => {}
                 _ => continue,
             }
-        };
-        let snapshot = base.get_or_insert_with(|| {
-            let mut snapshot = ir.clone();
-            snapshot.model.tessellations = Vec::new();
-            snapshot.model.appearance_bindings.retain(|binding| {
-                !matches!(
-                    binding.target.entity,
-                    cadmpeg_ir::appearance::AppearanceTarget::Tessellation(_)
-                        | cadmpeg_ir::appearance::AppearanceTarget::TriangleGroup { .. }
-                )
-            });
-            snapshot
-        });
-        let mut snapshot = if state.is_some() {
-            // This private template is restored before the next configuration. Clone the
-            // complete CadIr so new fields are preserved, but do not copy the current
-            // geometry only to discard it for the stored state below.
-            let geometry = std::mem::take(&mut snapshot.geometry);
-            let copy = snapshot.clone();
-            snapshot.geometry = geometry;
-            copy
-        } else {
-            snapshot.clone()
-        };
-        if let Some(state) = state {
-            snapshot.geometry = state.records().clone();
-            for definition in &mut snapshot.model.product_definitions {
-                definition.bodies = state
-                    .records()
-                    .bodies
-                    .iter()
-                    .filter(|body| state.owners().get(&body.id) == Some(&definition.id))
-                    .map(|body| body.id.clone())
-                    .collect();
-            }
         }
-        out.insert(name.to_owned(), std::sync::Arc::new(snapshot));
+        out.insert(name.to_owned(), configuration.id.clone());
     }
     out
+}
+
+/// The document as one of its [`selectable_configurations`] holds it, without display meshes.
+/// It is made when it is asked for: a copy per configuration, kept with every part, is many
+/// times the part. `None` when the design stores no single state for the configuration.
+pub fn configuration_document(
+    ir: &cadmpeg_ir::CadIr,
+    configuration: &cadmpeg_ir::design::ids::ConfigurationId,
+) -> Option<cadmpeg_ir::CadIr> {
+    let saved = active_configuration(ir).is_some_and(|active| &active.id == configuration);
+    let state = if saved {
+        None
+    } else {
+        Some(stored_state(ir, configuration)?)
+    };
+    // The complete document is copied, so that fields cadmpeg adds are kept.
+    let mut document = ir.clone();
+    document.model.tessellations = Vec::new();
+    document.model.appearance_bindings.retain(|binding| {
+        !matches!(
+            binding.target.entity,
+            cadmpeg_ir::appearance::AppearanceTarget::Tessellation(_)
+                | cadmpeg_ir::appearance::AppearanceTarget::TriangleGroup { .. }
+        )
+    });
+    if let Some(state) = state {
+        document.geometry = state.records().clone();
+        for definition in &mut document.model.product_definitions {
+            definition.bodies = state
+                .records()
+                .bodies
+                .iter()
+                .filter(|body| state.owners().get(&body.id) == Some(&definition.id))
+                .map(|body| body.id.clone())
+                .collect();
+        }
+    }
+    Some(document)
 }
 
 /// Says which bodies are not in the converted design because only other configurations hold
@@ -7033,19 +7033,18 @@ mod configuration_tests {
     #[test]
     fn the_saved_configuration_is_the_document_and_another_is_its_stored_state() {
         let ir = configured();
-        let retained = retain_configuration_geometry(&ir);
+        let known = selectable_configurations(&ir);
         assert_eq!(
-            retained.keys().map(String::as_str).collect::<Vec<_>>(),
+            known.keys().map(String::as_str).collect::<Vec<_>>(),
             ["Short", "Tall"],
             "a configuration with no stored state is never guessed"
         );
-        assert_eq!(body_ids(&retained["Short"]), body_ids(&ir));
+        let [short, tall] =
+            ["Short", "Tall"].map(|name| configuration_document(&ir, &known[name]).unwrap());
+        assert_eq!(short, ir, "the saved configuration is the document itself");
+        assert_eq!(body_ids(&tall), ["synthetic:model:body#alternate"]);
         assert_eq!(
-            body_ids(&retained["Tall"]),
-            ["synthetic:model:body#alternate"]
-        );
-        assert_eq!(
-            retained["Tall"].model.product_definitions[0]
+            tall.model.product_definitions[0]
                 .bodies
                 .iter()
                 .map(|id| id.as_str())
@@ -7053,18 +7052,19 @@ mod configuration_tests {
             ["synthetic:model:body#alternate"]
         );
         assert!(
-            retained["Tall"].model.tessellations.is_empty(),
+            tall.model.tessellations.is_empty(),
             "no mesh is kept for a configuration"
         );
+        assert!(configuration_document(&ir, &configuration_id(2)).is_none());
     }
 
     #[test]
     fn a_name_two_configurations_share_selects_neither() {
         let mut ir = configured();
         ir.design.configurations[2].name = NonBlankString::new("Tall".to_owned());
-        let retained = retain_configuration_geometry(&ir);
+        let known = selectable_configurations(&ir);
         assert_eq!(
-            retained.keys().map(String::as_str).collect::<Vec<_>>(),
+            known.keys().map(String::as_str).collect::<Vec<_>>(),
             ["Short"]
         );
     }
@@ -7075,7 +7075,7 @@ mod configuration_tests {
         let mut other = stored(&ir, 1, "second");
         other.id = EvaluationId::try_from("test:design:evaluation#9").unwrap();
         ir.design.evaluations.push(other);
-        assert!(!retain_configuration_geometry(&ir).contains_key("Tall"));
+        assert!(!selectable_configurations(&ir).contains_key("Tall"));
     }
 
     #[test]
@@ -7110,7 +7110,7 @@ mod configuration_tests {
         report_left_out_configurations(&ir, &mut report);
         assert!(report.losses().is_empty());
         assert!(active_configuration(&ir).is_none());
-        assert!(retain_configuration_geometry(&ir).contains_key("Tall"));
+        assert!(selectable_configurations(&ir).contains_key("Tall"));
     }
 }
 

@@ -480,15 +480,14 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
         return None;
     }
     let owners = dutchman_core::recovery_body_owners(&model.ir)?;
+    // The bodies have to be told apart in every configuration too. Each document is made and
+    // dropped in turn; nothing selects a configuration after this.
+    for configuration in model.configuration_geometry.values() {
+        let document = dutchman_core::configuration_document(&model.ir, configuration)?;
+        dutchman_core::recovery_body_owners(&document)?;
+    }
     let mut reduced = model.clone();
     dutchman_core::omit_bodies(&mut reduced.ir, &owners, &omitted);
-    // A retained configuration snapshot must not reintroduce the omitted source bodies.
-    for snapshot in reduced.configuration_geometry.values_mut() {
-        let snapshot = std::sync::Arc::make_mut(snapshot);
-        let snapshot_owners = dutchman_core::recovery_body_owners(snapshot)?;
-        dutchman_core::omit_bodies(snapshot, &snapshot_owners, &omitted);
-        snapshot.design = Default::default();
-    }
     if !reduced
         .ir
         .geometry
@@ -1169,6 +1168,21 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn void_recovery_needs_the_bodies_of_every_configuration() {
+        let mut model = with_bad_void(two_cubes());
+        assert!(recover_voids(&model, &mut Report::default()).is_some());
+        // The design stores no state for this one, so its bodies can't be told apart.
+        model.configuration_geometry.insert(
+            "Tall".to_owned(),
+            "synthetic:design:configuration#1"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+        );
+        assert!(recover_voids(&model, &mut Report::default()).is_none());
     }
 
     #[test]

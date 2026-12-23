@@ -352,6 +352,9 @@ the geometry, the model with its projected rows, and the design with each evalua
 it evaluates only. Native records are not in it: a reader that needs some takes those arenas by name
 from the document. A mapper that needs a stored state's records reads them typed, one at a time.
 
+A SolidWorks part keeps the names of the configurations an assembly can place, not a copy of the
+part for each. `configuration_document` makes the document of one when an occurrence asks for it.
+
 A model's document is a `ModelIr` (`model_ir.rs`): the CADIR document and the rows and messages of
 its last projection. The decode keeps them there, and the component slicer, the history mapper and
 the reference sketches use them instead of projecting again. The document can be changed only
