@@ -3469,6 +3469,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            body_groups::restore(&body_groups, formed, &mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
