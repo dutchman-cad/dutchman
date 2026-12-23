@@ -321,6 +321,42 @@ fn face_surface_input(
     Ok(true)
 }
 
+/// Recognize only a point the source resolved from one picked input vertex. The pick itself may
+/// be native: the resolved position is the source's own, and the mapper ends the feature there
+/// at a fixed distance instead of following the vertex.
+fn picked_point_input(construction: &Value) -> Result<bool, String> {
+    if construction
+        .get("resolved")
+        .and_then(super::json::vector)
+        .is_none()
+    {
+        return Ok(false);
+    }
+    let Some([input]) = construction
+        .get("inputs")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return Ok(false);
+    };
+    if input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
+        || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
+        || input.pointer("/reference/value/at") != Some(&json!({"kind":"input"}))
+        || input
+            .pointer("/reference/value/picks/value")
+            .and_then(Value::as_array)
+            .is_none_or(|picks| picks.len() != 1)
+    {
+        return Ok(false);
+    }
+    super::ops::refuse_stated(input, &["role", "reference"], &[])?;
+    let _: cadmpeg_ir::design::construction::Construction<
+        cadmpeg_ir::design::construction::kinds::Point,
+    > = serde_json::from_value(construction.clone())
+        .map_err(|e| format!("its limit construction is not completely readable: {e}"))?;
+    Ok(true)
+}
+
 /// Object limits retain historical face identities for the existing mapper's geometry proof.
 pub(super) fn extrude_selected(
     span: &Value,
@@ -348,8 +384,9 @@ pub(super) fn extrude_selected(
             // configuration-specific results when converting to a model-view endpoint.
             let face_surface =
                 kind(limit) == Some("to_plane") && face_surface_input(construction, &resolve)?;
+            let picked_point = kind(limit) == Some("to_point") && picked_point_input(construction)?;
             for field in ["inputs", "after"] {
-                if field == "inputs" && face_surface {
+                if field == "inputs" && (face_surface || picked_point) {
                     continue;
                 }
                 if construction
@@ -673,6 +710,45 @@ mod constructed_limit_tests {
         configured["end"]["value"]["resolved_in"] =
             json!({"test:design:configuration#1":construction["resolved"]});
         assert!(extrude_selected(&configured, &binder, |_| Ok(Value::Null)).is_err());
+    }
+
+    // Fails without the change: a point with an input was refused before the mapper saw it.
+    #[test]
+    fn picked_points_keep_their_resolved_position() {
+        let construction = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named",
+                "value":[{"target":{"kind":"native","value":{}}}]}}}}],
+            "after":[],"resolved_in":{},"resolved":{"x":7.0,"y":-4.0,"z":13.0}});
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let run = |construction: &Value| {
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"to_point","value":construction}});
+            extrude_selected(&span, &binder, |_| Err("not a face".into()))
+        };
+        let (row, against) = run(&construction).unwrap();
+        assert!(!against);
+        assert_eq!(
+            row["side"]["termination"],
+            json!({"kind":"to_vertex","vertex":{"kind":"point","value":construction["resolved"]}})
+        );
+        let input = construction["inputs"][0].clone();
+        let changed = |change: &dyn Fn(&mut Value)| {
+            let mut other = construction.clone();
+            change(&mut other);
+            run(&other)
+        };
+        assert!(changed(&|c| c["resolved"] = Value::Null).is_err());
+        assert!(changed(&|c| c["inputs"] = json!([input, input])).is_err());
+        assert!(
+            changed(&|c| c["inputs"][0]["role"]["relation"]["kind"] = json!("offset")).is_err()
+        );
+        assert!(changed(&|c| c["inputs"][0]["value"] = json!(2.0)).is_err());
+        assert!(changed(&|c| c["after"] = json!([{"kind":"unknown"}])).is_err());
+        assert!(changed(
+            &|c| c["resolved_in"] = json!({"test:design:configuration#1":{"x":0,"y":0,"z":1}})
+        )
+        .is_err());
     }
 
     #[test]

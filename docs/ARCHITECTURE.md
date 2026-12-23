@@ -350,7 +350,8 @@ face_surface`) uses the same point, since a pick of that face ends at the same p
 `to_plane` ends (a work plane or point) become a blind distance from the extrude's start to
 the plane (`VersionGate::WorkPlaneExtent`, 0.46): a To Object point there could be
 reinterpreted as a body face, and datum planes build no SolidCraft reference to end at. A parallel `from_plane` start
-becomes a start offset along the sketch normal. Two-sided extrudes may use a non-blind positive-normal end when
+becomes a start offset along the sketch normal. A `to_vertex` end with a resolved point becomes
+the blind distance from the start to the point (`fix_point_ends` in `history/extrude.rs`). Two-sided extrudes may use a non-blind positive-normal end when
 the negative-normal end is blind.
 Extrudes map as new body, join, cut or intersect (a new body keeps its source name and color);
 revolves about a line in the sketch plane (a line of the profile's sketch stays that line)
