@@ -794,6 +794,10 @@ pub enum VersionGate {
     /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
     /// 0.51.0; the gate starts at the default target, which is inside the support window.
     CornerJoin,
+    /// Body splits with unread options, kept when one replayed reading matches the recorded
+    /// bodies. The gate starts at the default target, which is inside the support window;
+    /// older targets keep the original geometry.
+    MeasuredSplit,
 }
 
 impl VersionGate {
@@ -831,6 +835,7 @@ impl VersionGate {
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::MeasuredSplit => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -1651,6 +1656,63 @@ fn compare_measurements(
     } else {
         match_bodies(&replayed.bodies, &expected.bodies)
     }
+}
+
+/// Compares a replay with the `solids` solid bodies the source records at the same point, for a
+/// candidate that only this comparison can admit. The bodies are compared as
+/// [`compare_complete`] compares them: their count, and each one's box, center, volume, and
+/// area. Unlike it, a design SolidCraft could not evaluate or measure is `Unverified` on either
+/// side, never `Differs`, so a candidate is ruled out only by its measured shape.
+pub(crate) fn compare_recorded(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    history: &[u8],
+    recorded: &[u8],
+    solids: usize,
+) -> Outcome {
+    let measured = |name: &str, design: &[u8]| {
+        let eval = match evaluate(cli, timeout, name, design) {
+            Ok(Evaluation::Done(eval)) => eval,
+            Ok(Evaluation::Failed(why)) | Err(why) => return Err(why),
+        };
+        match eval.errors.first() {
+            Some(why) => Err(why.clone()),
+            None => Ok(eval),
+        }
+    };
+    let (expected, replayed) = match (measured("original", recorded), measured("history", history))
+    {
+        (Ok(expected), Ok(replayed)) => (expected, replayed),
+        (Err(why), _) | (_, Err(why)) => return Outcome::Unverified(why),
+    };
+    let bodies = |solids| Expected {
+        solids,
+        sheets: 0,
+        single_body_regions: 0,
+    };
+    let mut problems = volume_problems(&expected.volumes(), bodies(solids));
+    problems.extend(volume_problems(
+        &replayed.volumes(),
+        bodies(replayed.bodies.len()),
+    ));
+    if expected
+        .bodies
+        .iter()
+        .chain(&replayed.bodies)
+        .any(|body| body.unmeasured)
+    {
+        problems.push("SolidCraft could not measure every body".to_owned());
+    }
+    if solids == 0 || expected.bodies.len() != solids {
+        problems.push(format!(
+            "{} recorded bodies imported, {solids} expected",
+            expected.bodies.len()
+        ));
+    }
+    if !problems.is_empty() {
+        return Outcome::Unverified(problems.join("; "));
+    }
+    match_complete_bodies(&replayed.bodies, &expected.bodies)
 }
 
 /// A successful replay is not evidence that it can replace an unmeasurable source.
@@ -4713,6 +4775,70 @@ mod tests {
         .unwrap()
         .bodies
         .remove(0)
+    }
+
+    /// Answers a measurement with the recorded bodies or the replay, by its label.
+    #[derive(Debug)]
+    struct Recorded {
+        original: Value,
+        history: Value,
+    }
+
+    impl SolidCraftEvaluator for Recorded {
+        fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            Ok(if label == "original" {
+                self.original.clone()
+            } else {
+                self.history.clone()
+            })
+        }
+
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("not used by the recorded comparison".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_recorded_comparison_rules_out_only_what_it_measured() {
+        let half = |z: f64| {
+            serde_json::json!({"name": "Half", "volume_mm3": 500.0, "area_mm2": 400.0,
+                "bbox": {"min": [0.0, 0.0, z], "max": [10.0, 10.0, z + 5.0]}})
+        };
+        let lost = serde_json::json!({"name": "Lost", "error": "nonpositive mass or volume"});
+        let sheet = serde_json::json!({"name": "Sheet", "volume_mm3": null, "area_mm2": 100.0,
+            "bbox": {"min": [0.0, 0.0, 5.0], "max": [10.0, 10.0, 5.0]}});
+        let mut failed = serde_json::json!({"bodies": [half(5.0)]});
+        failed["evaluation_failed"] = serde_json::json!("synthetic failure");
+        let bodies = |rows: Vec<Value>| serde_json::json!({ "bodies": rows });
+        let compare = |original: Value, history: Value| {
+            let host = Recorded { original, history };
+            compare_recorded(&host, Duration::from_secs(1), b"", b"", 1)
+        };
+        let recorded = || bodies(vec![half(0.0)]);
+        assert_eq!(compare(recorded(), recorded()), Outcome::Matches);
+        // The other piece, and both pieces, are measured and differ.
+        for history in [vec![half(5.0)], vec![half(0.0), half(5.0)]] {
+            let found = compare(recorded(), bodies(history));
+            assert!(matches!(found, Outcome::Differs(_)), "{found:?}");
+        }
+        // Nothing measured rules a reading out, even when the counts already differ.
+        for history in [
+            bodies(vec![lost.clone()]),
+            bodies(vec![half(5.0), lost.clone()]),
+            bodies(vec![half(5.0), sheet]),
+            failed,
+        ] {
+            let found = compare(recorded(), history);
+            assert!(matches!(found, Outcome::Unverified(_)), "{found:?}");
+        }
+        for original in [
+            bodies(vec![lost]),
+            bodies(vec![]),
+            bodies(vec![half(0.0), half(5.0)]),
+        ] {
+            let found = compare(original, recorded());
+            assert!(matches!(found, Outcome::Unverified(_)), "{found:?}");
+        }
     }
 
     #[test]

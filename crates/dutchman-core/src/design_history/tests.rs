@@ -3705,6 +3705,52 @@ fn split_box_native_options_do_not_prove_the_kept_side() {
     }
 }
 
+#[test]
+fn a_body_split_with_unread_options_names_them_for_the_writer() {
+    let picks = |target: Value| {
+        json!({"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":target}]}})
+    };
+    let body = json!({"kind":"body","value":"synthetic:cube:body#0"});
+    let plane = datum(
+        1,
+        "Split plane",
+        "plane",
+        construction(json!({"origin":xyz([0.0, 0.0, 5.0]),
+            "normal":xyz([0.0, 0.0, 1.0]), "x_axis":xyz([1.0, 0.0, 0.0])})),
+    );
+    let option = json!({"test:side":{"kind":"bool","value":{"kind":"literal","value":false}}});
+    let project_split = |options: Value, settings: Value, target: Value| {
+        let split = json!({"kind":"split","value":{"native_options":options,
+            "source_settings":settings,"mode":{"kind":"by_tools","targets":picks(target),
+                "tools":{"kind":"geometry",
+                    "tools":picks(json!({"kind":"feature_result","value":feature_id(1)})),
+                    "extend":{"kind":"off"}},"method":{"kind":"intersect"}}}});
+        let mut ir = design_only(
+            vec![plane.clone(), feature(2, "Split", split)],
+            vec![],
+            None,
+        );
+        let result = project(&mut ir, &mut Report::default()).unwrap();
+        (operation(&rows(&ir)[1]).clone(), result.unprojected)
+    };
+    let (read, unprojected) = project_split(json!({}), json!({}), body.clone());
+    assert_eq!(
+        (read["kind"].as_str(), unprojected),
+        (Some("split_body"), 0)
+    );
+    assert!(read["value"].get("unread_options").is_none());
+    let (unread, unprojected) = project_split(option.clone(), json!({}), body.clone());
+    assert_eq!(
+        (unread["kind"].as_str(), unprojected),
+        (Some("split_body"), 0)
+    );
+    assert_eq!(unread["value"]["unread_options"], json!(["test:side"]));
+    // Unread source settings stay refused, beside unread options too.
+    let (refused, unprojected) = project_split(option.clone(), option, body);
+    assert_eq!((refused["kind"].as_str(), unprojected), (Some("native"), 1));
+}
+
 fn helix_after_a_block(options: Value) -> CadIr {
     let helix = json!({"kind": "helical_sweep", "value": {
         "section": {"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named",

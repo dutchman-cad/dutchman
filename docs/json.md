@@ -556,6 +556,15 @@ geometry or nonplanar tool in `history.features[].reason`. No report fields or c
 added for the generated Import. Targets below SolidCraft 0.40 receive a named version reason
 for the new Split history body imports and input-face tools, and the existing
 `older_loses_history` notice. Existing Base Feature imports retain their version support.
+
+A body split with unread native options that SolidCraft's replay proved adds an Info loss with
+code `history/split-options-unread`. Its subject names the split, and its detail lists the
+option keys and says that exactly one rebuilt result matched the recorded bodies. When one
+piece was left out, the split's outcome lists the ids of both the Split and the Remove that
+follows it. A split that was not proven adds no such note; its `history.features[].reason` starts
+with `split native_options is not supported yet`, and names the version for targets below
+SolidCraft 0.60.
+
 A state whose source marks any body center as based on incomplete edge evidence
 (`body_centers_incomplete`) is not compared, even if every body has a center entry, so the
 history stays unverified there.
@@ -3239,6 +3248,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `camtools/tool.renamed` | A duplicate tool name receives a unique name. |
 | `history/omitted-solid` | A feature that makes a solid left out of the design (for example, one whose void can't be written as a closed shell) is left out of editable history. |
 | `history/split-face-left-out` | The split-face feature is left out of editable history. |
+| `history/split-options-unread` | A body split's native options were not read; exactly one rebuilt result matched the bodies recorded after it. |
 | `history/thread-face-resize-unproven` | An equivalent resize of the threaded face has not been proven; editable thread mapping is not supported yet for this selection. |
 
 OpenSCAD conversion uses these codes:

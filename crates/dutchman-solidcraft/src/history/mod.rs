@@ -238,9 +238,12 @@ fn compared_state(
     stored_body_centers(feature)
 }
 
-/// Measure a complete single polyhedral body from the captured output, rather
-/// than reading the final body's geometry or legacy checkpoint properties.
-fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
+/// The complete, current state the source stores right after `feature`, when it stores exactly
+/// one and that state stands on its own.
+fn captured_state(
+    feature: &Value,
+    ctx: &Context,
+) -> Option<std::rc::Rc<cadmpeg_ir::design::edit::state_view::ResolvedState>> {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let ir = &ctx.source?.ir;
     let id = feature.get("id")?.as_str()?;
@@ -276,7 +279,13 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     ) {
         return None;
     }
-    let state = ctx.states()?.resolved_state(evaluation)?;
+    ctx.states()?.resolved_state(evaluation)
+}
+
+/// Measure a complete single polyhedral body from the captured output, rather
+/// than reading the final body's geometry or legacy checkpoint properties.
+fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
+    let state = captured_state(feature, ctx)?;
     let topology = state.records();
     if [
         topology.points.len(),

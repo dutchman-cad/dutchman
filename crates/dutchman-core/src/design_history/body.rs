@@ -17,7 +17,7 @@ pub(super) fn project(
     let mut dependencies = Vec::new();
     let row = match label {
         "combine" | "split" => {
-            let normalized = normalize(operation)?;
+            let normalized = normalize_unread(operation)?;
             let label = kind(&normalized).ok_or("its split kind is missing")?;
             let mut row = payload(&normalized).clone();
             if label == "combine" {
@@ -666,6 +666,38 @@ fn selection_kind(pick: &Value) -> Option<&Value> {
         }
         None => pick.pointer("/target/kind"),
     }
+}
+
+/// [`normalize`], also taking a body split whose native options are not read. Its row names
+/// those options in `unread_options`, and a writer keeps the split only when its own check of
+/// the result proves which pieces the source kept. Every other form with options is refused.
+fn normalize_unread(operation: &Value) -> Result<Value, String> {
+    let options = payload(operation)
+        .get("native_options")
+        .and_then(Value::as_object)
+        .filter(|options| kind(operation) == Some("split") && !options.is_empty());
+    let Some(options) = options else {
+        return normalize(operation);
+    };
+    let refusal = || "split native_options is not supported yet".to_owned();
+    let mut stated = operation.clone();
+    *stated
+        .pointer_mut("/value/native_options")
+        .ok_or_else(refusal)? = json!({});
+    let mut row = normalize(&stated).map_err(|_| refusal())?;
+    if kind(&row) != Some("split_body")
+        || row.pointer("/value/tool/kind").and_then(Value::as_str) == Some("sketch")
+    {
+        return Err(refusal());
+    }
+    row.get_mut("value")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(refusal)?
+        .insert(
+            "unread_options".into(),
+            json!(options.keys().collect::<Vec<_>>()),
+        );
+    Ok(row)
 }
 
 fn normalize(operation: &Value) -> Result<Value, String> {
