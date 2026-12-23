@@ -33518,3 +33518,198 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         history_line(&report)
     );
 }
+
+/// Offset rectangles keep a wrong hole or an extra selected island visible in
+/// both volume and first moments. The legacy stock enclosure is exact; the
+/// separate source-result refusal tests above cover the fallback proof path.
+fn outside_selected_rectangles(
+    stock: &str,
+    rectangles: &[[f64; 4]],
+    selected: &[usize],
+    points: bool,
+) -> Model {
+    let base = outside_cut_replay_fixture(stock, false, false, false);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let m = &mut wire["model"];
+    m["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e["sketch"] != HOLES);
+    let mut loops = Vec::new();
+    for (i, &[x, y, w, h]) in rectangles.iter().enumerate() {
+        let corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+        let mut members = Vec::new();
+        for j in 0..4 {
+            let mut row = line((100 + i * 4 + j) as u32, corners[j], corners[(j + 1) % 4]);
+            row["sketch"] = json!(HOLES);
+            members.push(json!({"entity":row["id"],"reversed":false}));
+            m["sketch_entities"].as_array_mut().unwrap().push(row);
+        }
+        loops.push(members);
+    }
+    m["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == HOLES)
+        .unwrap()["profiles"] = json!(loops);
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "Outside cut")
+        .unwrap()["definition"]["value"]["value"]["profile"] = json!({"kind":"planar","value":{
+            "kind":"sketch_profiles","value":{"sketch":HOLES,"profiles":selected}}});
+    if points {
+        let boundary = |index: usize| -> Vec<Value> {
+            (0..4)
+                .map(|j| {
+                    json!({"entity":format!("f3d:model:sketch-entity#{}",100+index*4+j),
+                "parameter_range":[0.0,1.0],"reversed":false})
+                })
+                .collect()
+        };
+        let regions: Vec<_> = selected.iter().filter(|i| !(**i == 1 && selected.contains(&0)))
+            .map(|i| json!({"kind":"trimmed","outer_boundary":boundary(*i),
+                "hole_boundaries": if *i == 0 && selected.contains(&1) { vec![boundary(1)] } else { vec![] }})).collect();
+        m["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == "Outside cut")
+            .unwrap()["definition"]["value"]["value"]["profile"] = json!({"kind":"planar","value":{
+                "kind":"sketch_regions","value":{"sketch":HOLES,"regions":regions}}});
+    }
+    let model = cube_model(&wire);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "Outside cut")
+        .unwrap()["definition"]["operation"]["value"]["outside"] =
+        json!({"kind":"literal","value":true});
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn outside_selected_regions_keep_holes_and_require_existing_result_proof() {
+    let rectangles = [
+        [1.0, 1.0, 4.0, 6.0],
+        [2.0, 2.0, 1.0, 2.0],
+        [7.0, 2.0, 2.0, 3.0],
+    ];
+    for points in [false, true] {
+        let writer = SolidCraftWriter::new().verification(Verification::Off);
+        let model = outside_selected_rectangles("cube", &rectangles, &[0, 1], points);
+        let (document, report) = convert(&model, &writer);
+        assert!(
+            history_line(&report).starts_with("4 of 4 features rebuilt"),
+            "{report:?}"
+        );
+        let cut = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "Outside cut")
+            .unwrap();
+        assert_eq!(cut["profiles"]["type"], "whole_boundaries");
+        let regions = cut["profiles"]["profiles"].as_array().unwrap();
+        assert_eq!(regions.len(), 2); // Frame minus outer, plus the hole interior.
+        assert_eq!(
+            regions
+                .iter()
+                .map(|r| r["holes"].as_array().unwrap().len())
+                .sum::<usize>(),
+            1
+        );
+        let fallback = outside_selected_rectangles("revolve", &rectangles, &[0, 1], points);
+        let (_, refused) = convert(&fallback, &writer);
+        assert!(
+            format!("{refused:?}").contains("outside cut is not proved"),
+            "{refused:?}"
+        );
+    }
+}
+
+#[test]
+fn solidcraft_outside_selected_regions_match_volume_and_center() {
+    let Some(cli) = solidcraft() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    // An outer rectangle, its off-center hole, a separate island and an unused loop.
+    let rectangles = [
+        [1.0, 1.0, 4.0, 6.0],
+        [2.0, 2.0, 1.0, 2.0],
+        [7.0, 2.0, 2.0, 3.0],
+        [7.0, 7.0, 1.0, 2.0],
+    ];
+    for (selected, terms) in [
+        (vec![0, 1], vec![(0, 1.0), (1, -1.0)]),
+        (vec![0, 2], vec![(0, 1.0), (2, 1.0)]),
+        (vec![0, 1, 2], vec![(0, 1.0), (1, -1.0), (2, 1.0)]),
+        (vec![2], vec![(2, 1.0)]),
+    ] {
+        for points in [false, true] {
+            // A point in the outer ring cannot also name the inner disc; the
+            // curve-loop case deliberately fills that unselected subdivision.
+            if points && selected == vec![0, 2] {
+                continue;
+            }
+            let model = outside_selected_rectangles("cube", &rectangles, &selected, points);
+            let writer = SolidCraftWriter::new().verification(Verification::Off);
+            let (bytes, report) = written_with(&model, &writer);
+            assert!(
+                history_line(&report).starts_with("4 of 4 features rebuilt"),
+                "{report:?}"
+            );
+            let input = dir.path().join("selected.sc");
+            let output = dir.path().join("measured.json");
+            std::fs::write(&input, bytes).unwrap();
+            assert!(std::process::Command::new(&cli)
+                .arg("eval")
+                .arg(&input)
+                .arg("--json-out")
+                .arg(&output)
+                .status()
+                .unwrap()
+                .success());
+            let result: Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+            for entry in result["timeline"].as_array().unwrap() {
+                assert!(entry["error"].is_null(), "{entry}");
+            }
+            let mut volume = 0.0;
+            let mut moments = [0.0; 3];
+            for body in result["bodies"].as_array().unwrap() {
+                let v = body["volume_mm3"].as_f64().unwrap();
+                volume += v;
+                for (axis, moment) in moments.iter_mut().enumerate() {
+                    *moment += v * body["center_of_mass"][axis].as_f64().unwrap();
+                }
+            }
+            let mut expected = 0.0;
+            let mut expected_moments = [0.0; 3];
+            for &(i, sign) in &terms {
+                let [x, y, w, h] = rectangles[i];
+                let v = sign * w * h * 10.0;
+                expected += v;
+                for (moment, center) in
+                    expected_moments
+                        .iter_mut()
+                        .zip([x + w / 2.0, y + h / 2.0, 5.0])
+                {
+                    *moment += v * center;
+                }
+            }
+            assert!((volume - expected).abs() < 1e-5, "{selected:?}: {result}");
+            for (moment, expected_moment) in moments.into_iter().zip(expected_moments) {
+                assert!(
+                    (moment / volume - expected_moment / expected).abs() < 1e-5,
+                    "{selected:?}: {result}"
+                );
+            }
+        }
+    }
+}

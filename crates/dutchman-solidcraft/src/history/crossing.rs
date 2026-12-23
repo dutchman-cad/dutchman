@@ -2242,6 +2242,68 @@ pub(super) fn loop_regions(sketch: &Value, entities: &[&Value]) -> Option<Vec<Ve
     Some(regions)
 }
 
+/// Resolve point picks only in a complete, separated loop arrangement. A point on
+/// or near a sampled boundary cannot prove which side of the curve was selected.
+pub(super) fn point_regions(
+    sketch: &Value,
+    entities: &[&Value],
+    points: &[P2],
+) -> Option<Vec<Vec<usize>>> {
+    if points.is_empty() || points.len() > MAX_LINES {
+        return None;
+    }
+    let members: BTreeSet<&str> = loops(sketch)
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member.get("entity").and_then(Value::as_str))
+        .collect();
+    if entities.iter().any(|entity| {
+        entity.get("construction").and_then(Value::as_bool) != Some(true)
+            && !matches!(
+                entity.pointer("/geometry/kind").and_then(Value::as_str),
+                Some("point" | "reference_line")
+            )
+            && !entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| members.contains(id))
+    }) {
+        return None;
+    }
+    let polygons = clear_loops(sketch, entities)?;
+    let regions = loop_regions(sketch, entities)?;
+    let mut selected: Vec<Vec<usize>> = Vec::new();
+    for &point in points {
+        if !point.iter().all(|v| v.is_finite())
+            || polygons
+                .iter()
+                .any(|ring| on_boundary(point, ring, tolerance(ring) * 10_000.0))
+        {
+            return None;
+        }
+        let matches = regions
+            .iter()
+            .filter(|region| {
+                region
+                    .first()
+                    .and_then(|i| polygons.get(*i))
+                    .is_some_and(|ring| inside(point, ring))
+                    && region
+                        .iter()
+                        .skip(1)
+                        .all(|i| polygons.get(*i).is_some_and(|ring| !inside(point, ring)))
+            })
+            .collect::<Vec<_>>();
+        let [region] = matches.as_slice() else {
+            return None;
+        };
+        if !selected.contains(region) {
+            selected.push((**region).clone());
+        }
+    }
+    Some(selected)
+}
+
 /// The area (mm squared) of the region the source loops `wanted` (indices into the sketch's
 /// profile table) bound under even-odd nesting: material minus the holes inside it. Arcs and
 /// circles are followed as fine polygons. `None` when a loop cannot be followed, crosses itself,
