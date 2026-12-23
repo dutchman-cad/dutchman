@@ -5927,6 +5927,30 @@ pub fn unclaimed_steps(ir: &cadmpeg_ir::CadIr, steps: &[String]) -> BTreeMap<Str
                 .insert(part.id.as_str());
         }
     }
+    // The components that hold no body, neither themselves nor in the coordinates they are
+    // stored in, and the steps the source gives to one of them.
+    let definitions: BTreeMap<&str, bool> = ir
+        .model
+        .product_definitions
+        .iter()
+        .map(|part| (part.id.as_str(), part.bodies.is_empty()))
+        .collect();
+    let empty = |component: &str| {
+        definitions.get(component) == Some(&true)
+            && definitions.get(format!("{component}/stored-frame").as_str()) != Some(&false)
+    };
+    let of_empty: BTreeSet<&str> = ir
+        .design
+        .features
+        .iter()
+        .filter(|feature| {
+            feature
+                .component
+                .as_ref()
+                .is_some_and(|component| empty(component.as_str()))
+        })
+        .map(|feature| feature.id.as_str())
+        .collect();
     steps
         .iter()
         .map(|step| {
@@ -5935,6 +5959,9 @@ pub fn unclaimed_steps(ir: &cadmpeg_ir::CadIr, steps: &[String]) -> BTreeMap<Str
                 .and_then(|index| index.feature_bodies.get(step))
                 .filter(|bodies| !bodies.is_empty());
             let reason = match changed {
+                None if of_empty.contains(step.as_str()) => {
+                    "its component holds no body in the finished design and no stored state shows which body it changes, so it is in no part"
+                }
                 None => "no stored state shows which body it changes, so it is in no part",
                 Some(bodies) => {
                     let parts: BTreeSet<&str> = bodies
@@ -7943,15 +7970,24 @@ mod tests {
     fn unclaimed_steps_say_what_their_stored_states_show() {
         use crate::design_history::tests as design;
         let step = design::feature_id(2);
-        let reason = |outputs: &[&str], owned: &[&str]| {
+        let reason_after = |outputs: &[&str], owned: &[&str], before: Option<&str>, empty: bool| {
             let model = with_components(true);
             let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            let mut steps: Vec<_> = before
+                .map(|kind| design::feature(1, "Before", design::native(kind)))
+                .into_iter()
+                .collect();
+            let mut shape = design::feature(
+                2,
+                "Shape",
+                design::extrude(2, Some(design::blind(6.0)), design::new_body()),
+            );
+            if empty {
+                shape["component"] = json!("f3d:model:component#empty");
+            }
+            steps.push(shape);
             let design = crate::ir_wire::to_value(&design::scopes(
-                vec![design::feature(
-                    2,
-                    "Shape",
-                    design::extrude(2, Some(design::blind(6.0)), design::new_body()),
-                )],
+                steps,
                 vec![design::square_sketch(2, 2)],
                 &[],
             ))
@@ -7974,13 +8010,17 @@ mod tests {
                 .unwrap()
                 .extend(bodies);
             wire["model"]["occurrences"] = json!([]);
-            wire["model"]["product_definitions"] = owned
+            let mut parts: Vec<_> = owned
                 .iter()
                 .enumerate()
                 .map(|(n, body)| {
                     json!({"id":format!("f3d:model:component#{n}"),"kind":"part","bodies":[body],"bom_properties":{}})
                 })
                 .collect();
+            if empty {
+                parts.push(json!({"id":"f3d:model:component#empty","kind":"part","bodies":[],"bom_properties":{}}));
+            }
+            wire["model"]["product_definitions"] = json!(parts);
             if !outputs.is_empty() {
                 wire["design"]["evaluations"] = json!([{
                     "id":"test:design:evaluation#only","scope":wire["design"]["scopes"][0]["definition"],
@@ -7991,8 +8031,16 @@ mod tests {
             let ir = crate::test_products::read(&wire);
             unclaimed_steps(&ir, std::slice::from_ref(&step))[&step]
         };
+        let reason = |outputs: &[&str], owned: &[&str]| reason_after(outputs, owned, None, false);
         let (one, two) = ("synthetic:step:body#1", "synthetic:step:body#2");
         assert!(reason(&[], &[one]).contains("no stored state"));
+        assert!(!reason(&[], &[one]).contains("holds no body"));
+        assert!(reason_after(&[], &[one], None, true).contains("holds no body"));
+        // A grounding before the step changes no shape, so the one stored difference is the
+        // step's alone. Another step there leaves it open which of the two changed the body.
+        assert!(reason_after(&[one], &[one], Some("f3d:Ground"), false)
+            .contains("different components or places"));
+        assert!(reason_after(&[one], &[one], Some("test:Shape"), false).contains("no stored state"));
         assert!(reason(&[one, two], &[one, two]).contains("several parts"));
         assert!(reason(&[one], &[two]).contains("in no part"));
         assert!(reason(&[one], &[one]).contains("different components or places"));

@@ -284,11 +284,10 @@ impl Index {
                                 | "insert_component"
                                 | "component_transfer"
                         )
-                    ) && !matches!(
-                        row.pointer("/definition/operation/value/kind")
-                            .and_then(Value::as_str),
-                        Some("f3d:NewComponent" | "f3d:Position")
-                    )
+                    ) && !row
+                        .pointer("/definition/operation/value/kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(crate::is_native_occurrence_item)
                 })
             })
             .map(|f| f.id.as_str())

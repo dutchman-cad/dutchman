@@ -259,6 +259,13 @@ pub fn is_native_coordinate_system(kind: &str) -> bool {
     matches!(kind, "CoordinateSystem" | "JointOrigin")
 }
 
+/// Whether a source-native CADIR operation creates, places, joins or displays component
+/// occurrences only (a Fusion grounding, a cut or copied occurrence). It leaves the shape of
+/// every body as it was.
+pub fn is_native_occurrence_item(kind: &str) -> bool {
+    design_history::states::measures::OCCURRENCE_ITEMS.contains(&kind)
+}
+
 /// The largest input file Dutchman will open, in bytes. Native CAD files beyond this are
 /// rejected up front rather than read into memory.
 pub const MAX_INPUT_BYTES: u64 = 1 << 30;

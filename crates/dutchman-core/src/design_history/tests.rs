@@ -2677,11 +2677,30 @@ fn fusion_component_markers_and_positions_preserve_body_history() {
 }
 
 #[test]
+fn fusion_occurrence_items_are_kept_without_a_reason_to_stop() {
+    for kind in ["f3d:Ground", "f3d:CutPaste", "f3d:CopyPaste"] {
+        let mut ir = design_only(vec![feature(1, "Item", native(kind))], Vec::new(), None);
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 0, "{kind}");
+        let row = &rows(&ir)[0];
+        assert_eq!(operation(row)["value"]["kind"], kind);
+        assert!(
+            operation(row)["value"].get("projection_reason").is_none(),
+            "{kind}"
+        );
+        assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()), "{kind}");
+    }
+}
+
+#[test]
 fn only_exact_fusion_timeline_native_kinds_are_non_geometric() {
     for kind in [
         "f3d:Other",
         "other:NewComponent",
         "other:Position",
+        "other:Ground",
+        "f3d:CutPasteBodies",
         "f3d:PositionExtra",
         "f3d:NewComponentExtra",
     ] {
