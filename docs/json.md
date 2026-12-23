@@ -3497,8 +3497,8 @@ itself, such as the plugin, reads only the warnings listed.
 ### Volume compared with the source
 
 When SolidCraft opens a part, we compare the volume of each solid with what the source file says
-of it. This adds no evaluation, and nothing is compared with `--no-verify` or without
-SolidCraft. Two references count:
+of it. For a single part this adds no evaluation, and nothing is compared with `--no-verify` or
+without SolidCraft. Two references count:
 
 - A volume that the file states for checking a transfer (a validation property), for exactly
   the solids we read.
@@ -3507,10 +3507,23 @@ SolidCraft. Two references count:
 
 A saved mass property is not a reference: the file doesn't say whether it is older than the last
 edit. For a mesh, the allowed difference grows with what its facets cut off curved faces, so a
-small error on a coarsely meshed curved part can go unnoticed. The parts of an assembly are not
-compared. A part already reported as smaller than its display mesh gets no second record here.
-`geometry/shape-not-compared` is also given when the file has a reference, but SolidCraft didn't
-open the result or couldn't verify the history.
+small error on a coarsely meshed curved part can go unnoticed. A part already reported as
+missing geometry gets no second record here. `geometry/shape-not-compared` is also given when
+the file has a reference, but SolidCraft didn't open the result or couldn't verify the history.
+
+In an assembly, each distinct part with a reference is compared. A part is first looked for in
+the opening of the whole assembly: it is right when there is a solid of the same volume and box
+sides for each of its solids in each placement, and no other part could claim those solids.
+Where the box says nothing, the volume alone counts: for a placement turned by an angle that
+isn't a multiple of 90 degrees, and for the stated volume of a part with one body. That needs no
+further evaluation. Any other part is opened once by itself, within the time of the opening
+check, and compared as a single part is. This happens for a part with one stated volume for
+several bodies, and can happen for right parts that share their volume with a part that
+differs. A part that isn't
+compared is neither called right nor wrong: one `geometry/shape-not-compared` loss names all
+such parts, grouped by reason. Among them are a part with surface, wire, or hidden bodies, a
+part there was no time or memory to open, and a part whose mirrored copy couldn't be matched
+in the assembly.
 
 These codes use subject `geometry` and stage `solidcraft`:
 
