@@ -7,7 +7,7 @@ use dutchman::{json, present};
 use dutchman_core::{note_message, note_subject};
 use serde_json::Value;
 
-use super::{catalogs, fill, is_wide, Lang, Words};
+use super::{catalogs, fill, Lang, Words};
 use crate::report::Card;
 
 /// What a template's `{name}` placeholders stood for.
@@ -335,8 +335,8 @@ impl Words {
     }
 
     /// Replaces the converter's `english` in `text` with its translation. In Chinese the seams
-    /// follow: a full stop after it is a Chinese one, and no space stays between it and a
-    /// Chinese sentence beside it. The rest of `text`, names included, is left as it is.
+    /// follow: a full stop after it is a Chinese one, and no space stays after a Chinese full
+    /// stop beside it. The rest of `text`, names included, is left as it is.
     fn put(&self, text: &mut String, english: &str, translated: &str) {
         if translated == english {
             return;
@@ -348,12 +348,8 @@ impl Words {
         let mut pieces = text.split(english);
         let mut out = pieces.next().unwrap_or_default().to_owned();
         for after in pieces {
-            if translated.starts_with(is_wide) {
-                if let Some(before) = out.strip_suffix(' ') {
-                    if before.ends_with(is_wide) {
-                        out.pop();
-                    }
-                }
+            if out.ends_with("\u{3002} ") {
+                out.pop();
             }
             out.push_str(translated);
             // A reason arrives without its full stop, which the English around it adds.
@@ -366,13 +362,8 @@ impl Words {
                 }
                 _ => after,
             };
-            let joins = out.ends_with(is_wide);
-            out.push_str(
-                after
-                    .strip_prefix(' ')
-                    .filter(|next| joins && next.starts_with(is_wide))
-                    .unwrap_or(after),
-            );
+            let stopped = out.ends_with('\u{3002}');
+            out.push_str(after.strip_prefix(' ').filter(|_| stopped).unwrap_or(after));
         }
         *text = out;
     }
@@ -403,9 +394,8 @@ impl Words {
         );
         let mut joined = String::new();
         for sentence in said.iter().filter(|sentence| !sentence.is_empty()) {
-            let seamless =
-                self.chinese() && joined.ends_with(is_wide) && sentence.starts_with(is_wide);
-            if !joined.is_empty() && !seamless {
+            let stopped = self.chinese() && joined.ends_with('\u{3002}');
+            if !joined.is_empty() && !stopped {
                 joined.push(' ');
             }
             joined.push_str(sentence);
