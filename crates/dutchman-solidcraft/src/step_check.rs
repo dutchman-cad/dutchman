@@ -61,6 +61,38 @@ pub(crate) fn equal_rows(mapping: &history::Mapping) -> impl Iterator<Item = usi
         .map(|(row, _)| row)
 }
 
+/// Whether every body step of `history` that stores body centers was already compared with its
+/// stored state and none differed, so that rolling back once more to compare the centers would
+/// ask the same question.
+pub(crate) fn all_compared(features: &[FeatureOutcome], history: &history::History) -> bool {
+    let row = |feature: &Value| history.sources.get(&feature.get("id")?.as_u64()?).copied();
+    let body = || {
+        history
+            .features
+            .iter()
+            .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+    };
+    let centered: history::Confirmed = body()
+        .filter(|feature| {
+            feature
+                .get("id")
+                .and_then(Value::as_u64)
+                .is_some_and(|id| history.stored_bodies.contains_key(&id))
+        })
+        .filter_map(row)
+        .collect();
+    !centered.is_empty()
+        && body().all(|feature| {
+            row(feature).is_some_and(|row| {
+                centered.contains(&row)
+                    && matches!(
+                        features.get(row).and_then(|feature| feature.shape_check),
+                        Some(ShapeCheck::Equal | ShapeCheck::NotCompared(LOOSE))
+                    )
+            })
+        })
+}
+
 /// What the report says of each of `steps` that has a stored state. `differs` is the step the
 /// history stops for.
 pub(crate) fn checks(

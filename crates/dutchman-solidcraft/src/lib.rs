@@ -1345,6 +1345,9 @@ impl SolidCraftWriter {
                         .ok()
                         .and_then(|cli| {
                             mapping.result.as_ref().ok().and_then(|history| {
+                                if step_check::all_compared(&mapping.features, history) {
+                                    return Some(None);
+                                }
                                 let counted = evaluator::Counted {
                                     evaluator: cli.as_ref(),
                                     work: &calls,
@@ -1482,8 +1485,11 @@ impl SolidCraftWriter {
                     let Ok(history) = &mapping.result else { break };
                     if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
                         let budget = self.timeout;
-                        let stop =
-                            self.checkpoint_stop(model, history, step, &counted, budget, report);
+                        let stop = if step_check::all_compared(&mapping.features, history) {
+                            Some(None)
+                        } else {
+                            self.checkpoint_stop(model, history, step, &counted, budget, report)
+                        };
                         if let Some(why) = calls.refusal() {
                             mapping.result = Err(why.clone());
                             return Ok(Check::Flattened(format!(
