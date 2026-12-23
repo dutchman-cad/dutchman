@@ -65,5 +65,10 @@ sysinfo.workspace = true
 cadmpeg-ir = { workspace = true }
 zip.workspace = true
 
+# Its counts run over designs nobody else can look at, so CI runs its tests.
+[[example]]
+name = "extrude_side_counts"
+test = true
+
 [lints]
 workspace = true
