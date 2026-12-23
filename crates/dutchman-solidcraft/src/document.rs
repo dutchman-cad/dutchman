@@ -847,7 +847,6 @@ mod history_tests {
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,
-            frozen: None,
             stop: None,
             replayed_bodies: None,
             rest_from: None,
