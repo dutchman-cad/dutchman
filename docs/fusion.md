@@ -361,7 +361,9 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | Typed extrudes, revolves, fillets, chamfers, and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils, and whole cylinders map and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore, and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and 45-degree distance-and-angle chamfers along a round's arc, the edges beside it, or only those edges, when SolidCraft's replay shows their faces, and those of the edges its tangent chain carries the chamfer on to, meeting square, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; groups of the same size whose edges run on smoothly into each other (an edge, then a round's arc beside it) become one blend, since SolidCraft's first blend would otherwise take the next group's edges along; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused, curvature-continuous (G2) fillets map on SolidCraft 0.54.1 and newer only along straight edges between planar faces with planar end faces, when replay verification passes; older targets and unproven or unsupported geometry stop the history there; a fillet or chamfer set with its tangent chain off blends only its listed edges; a chord-length fillet maps as SolidCraft's chord fillet, with the same width between its contact lines; a fillet or chamfer that states non-default or unknown corner options, vertex setbacks, overflow options, or a second size value beside its radius or distance is refused by name rather than mapped with the wrong shape); a fillet with an edge cadmpeg picked as the likeliest of several possible edges (its loss `history.fillet-edge-ambiguous`) stops the history there with the Degraded loss `history/fillet-edge-ambiguous`, since a mirror-image edge would round to the same size and can pass the final check; other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
 
 Typed fillets accept an explicit rolling-ball corner style or no corner style. Setback
-fillet corners and native corner styles are not supported yet and receive named refusals.
+fillet corners and other native corner styles are not supported yet and receive named refusals.
+Typed chamfers accept Fusion's default corner (`f3d:chamfer`); mitered and blended chamfer
+corners are not supported yet and receive named refusals.
 
 Fusion fillet and chamfer option defaults audited at cadmpeg
 `ca79146b3a0394d3db1ff1950dc46290d88b9d21`:
@@ -530,9 +532,10 @@ The mapper uses only cadmpeg's resolved plane, input face boundaries, and nested
 `history_bodies` (`produced_by` / `consumed_by`). It does not infer a splitting plane
 from final result bodies when the tool is native. Component slices carry history bodies
 with their producing or consuming feature, without mixing their topology into final geometry.
-They carry each kept feature's input and result states (`feature_input_topologies`,
-`feature_result_topologies`) the same way, though no other row points at them, so a component's
-features can still name a body by the feature that made or last wrote it.
+They carry the stored states of their own timeline (`design.evaluations`) the same way, though
+no other row points at them, so a component's features can still pick a face, edge, or body of an
+earlier step. Each state is restated over the bodies the component's steps change, read, or end
+with; the other components' geometry stays out of it.
 The current Fusion reader pin emits produced snapshots but does not populate `consumed_by`.
 A native target without a consumed body association remains a reported loss; consumed-body
 preservation and mapping are covered by synthetic tests against the current neutral model API.
@@ -641,6 +644,12 @@ example a sheet-metal settings record it could not read), the report says so ins
 timeline is in the file, but cadmpeg could not decode it, followed by what it could not read.
 
 ## Trimmed and unresolved profile regions
+
+Profile fragments with stated ends use those ends to trim their analytic carrier,
+including across a closed curve's seam. Dutchman checks that both ends lie on the
+carrier and preserves a stated traversal direction. Without ends, the sketch
+arrangement must still prove the fragment numbering. Coincident ends remain
+unsupported because they do not distinguish an empty span from a complete turn.
 
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
@@ -884,6 +893,9 @@ transform, and each component as a product definition.
   layout) is left out as before.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
+  A joint's rest position isn't carried over. A joint whose limits can't be read is written
+  without them. The report says both. A joint whose position an expression sets is written
+  without the expression, so it can move.
   Each connector frame is in its own part. Offsets apply to the second connector:
   `C0 = C1 * T(offset) * Rz(angle) * F`, where `C0` and `C1` are the stored connector
   world frames. `F` is a half turn about x for `opposed` frame sense (also the default),
@@ -1163,6 +1175,10 @@ faces) arrives as an unresolved Thread. The history stops there with "threads wh
 construction is unresolved are not supported yet", now followed by what is missing: the
 source does not say whether the thread is cosmetic or modeled, so Dutchman cannot map it.
 The fix is in the decoder, which has to recognize that thread's record layout.
+
+Where the file doesn't settle which component owns a body, cadmpeg lists the body in a part of
+its own, placed at the origin. Its features keep the sketches of the component they belong to
+where that component has them, since the stored body is in the same coordinates.
 
 Unreadable local and xref positions, including local stored-frame fallbacks and
 positions assumed to be the identity, count
