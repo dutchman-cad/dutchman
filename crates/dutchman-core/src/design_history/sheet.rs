@@ -1652,6 +1652,7 @@ fn corner_edges(
     if states.next().is_some() {
         return Err("the stored model before its corner break is ambiguous".into());
     }
+    let state = plan.whole(state);
     let members = state
         .get("edges")
         .and_then(Value::as_array)
@@ -1667,7 +1668,7 @@ fn corner_edges(
     }
     let mut edges = Vec::new();
     for pick in picks {
-        let edge = corner_edge(pick, state, members)?;
+        let edge = corner_edge(pick, &state, members)?;
         let mut found = samples.iter().filter(|s| text(s, "edge") == Some(edge));
         let (Some(sample), None) = (found.next(), found.next()) else {
             return Err("its corner has no single stored edge geometry".into());

@@ -1568,7 +1568,11 @@ fn corner_break(picks: &[&str], shape: &str, change: impl FnOnce(&mut Value)) ->
     let mut input = json!({"operation":operation,"state":state});
     change(&mut input);
     let mut plan = Plan::new(&d).unwrap();
-    plan.input_topologies.push(input["state"].clone());
+    // The state pass hands the row on with its lists in the shared store.
+    let mut state = input["state"].clone();
+    plan.parts.share(&mut state);
+    assert!(state["edge_geometry"].as_array().is_none_or(Vec::is_empty));
+    plan.input_topologies.push(state);
     project(
         &input["operation"],
         BREAK,
