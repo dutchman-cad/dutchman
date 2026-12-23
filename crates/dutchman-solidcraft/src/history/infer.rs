@@ -120,6 +120,22 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    if super::operation_kind(feature) == Some("shell")
+        && super::operation(feature)
+            .get("direction_unstated")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return Some(shell_direction(
+            feature,
+            ctx,
+            report,
+            history,
+            params,
+            final_state,
+            check,
+        ));
+    }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
             return Some(found);
@@ -298,6 +314,77 @@ pub(super) fn map(
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
+}
+
+/// Both readings must be measured: an unavailable second reading cannot prove uniqueness.
+fn shell_direction(
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    final_state: bool,
+    check: &mut Check<'_>,
+) -> Result<Mapped, String> {
+    const UNRESOLVED: &str = "its shell direction is not resolved";
+    if !crate::VersionGate::ShellDirection.supported(ctx.target_version) {
+        return Err(format!(
+            "its shell direction is not stated; finding it needs SolidCraft 0.60 or newer \
+             (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
+    if let Some(bodies) = stored.as_mut() {
+        super::stored_body_faces(feature, ctx, bodies);
+    }
+    let work = Budget::new(MAX_CANDIDATES, "shell direction inference");
+    let mut winner = None;
+    let mut matches = 0usize;
+    for outward in [false, true] {
+        work.charge().map_err(|_| UNRESOLVED.to_owned())?;
+        let mut candidate = feature.clone();
+        let mut definition = super::operation(feature).clone();
+        let fields = definition.as_object_mut().ok_or(UNRESOLVED)?;
+        fields.insert("outward".to_owned(), json!(outward));
+        fields.remove("direction_unstated");
+        *candidate.get_mut("definition").ok_or(UNRESOLVED)? =
+            json!({"kind": "operation", "value": {"kind": "shell", "value": definition}});
+        // A shell that does not map either way keeps its own reason, not the direction's.
+        let mut failure = None;
+        let Some(trial) = Trial::map(&candidate, None, ctx, history, params, &mut failure) else {
+            return Err(failure.unwrap_or_else(|| UNRESOLVED.to_owned()));
+        };
+        match check.fit_bounded(
+            &trial.prefix,
+            stored.as_deref(),
+            final_state,
+            MEASURE_BUDGET,
+        ) {
+            // Equal volume, area, and box do not make equal shapes: a compared surface must agree.
+            Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
+                matches += 1;
+                winner = Some((trial, measure));
+            }
+            Fit::Matches(_) | Fit::Differs(_) => {}
+            Fit::Unknown | Fit::Exhausted(_) => return Err(UNRESOLVED.to_owned()),
+        }
+    }
+    if matches != 1 {
+        return Err(UNRESOLVED.to_owned());
+    }
+    let (trial, measure) = winner.ok_or(UNRESOLVED)?;
+    let mapped = trial.admit(ctx, history, report, measure, 2, 1);
+    if let Some(inferred) = ctx.inferred.as_mut() {
+        inferred.selection = InferredSelection::ShellDirection;
+    }
+    report.push_coded(
+        Severity::Degraded,
+        describe(feature),
+        "history/shell-direction-inferred",
+        "its direction is not stated in the file; Dutchman used the one that gives the original shape",
+    );
+    Ok(mapped)
 }
 
 fn circular_start(

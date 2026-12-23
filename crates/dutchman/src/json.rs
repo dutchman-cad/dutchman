@@ -1249,6 +1249,7 @@ fn inferred_fields(inferred: &dutchman_core::Inferred) -> Value {
         "selection": match inferred.selection {
             dutchman_core::InferredSelection::ProfileRegion => "profile_region",
             dutchman_core::InferredSelection::Edges => "edges",
+            dutchman_core::InferredSelection::ShellDirection => "shell_direction",
         },
         "candidates": inferred.candidates,
         "matches": inferred.matches,
