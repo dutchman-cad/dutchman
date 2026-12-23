@@ -2258,6 +2258,58 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
     }
 }
 
+#[test]
+fn assembly_mates_become_joints_at_the_saved_positions() {
+    // `two` is turned a quarter turn at (40, 20, 3) mm; `three` is at x = -10 mm. Both connect to
+    // `one`, at the origin: the hinge at `two`'s origin, the slide 5 mm above `three`'s.
+    let cs = |origin: [f64; 3]| json!({"origin": origin, "xAxis": [1., 0., 0.], "yAxis": [0., 1., 0.], "zAxis": [0., 0., 1.]});
+    let mate = |id: &str, kind: &str, a: [f64; 3], other: &str, b: [f64; 3]| {
+        json!({"id": id, "featureType": "mate", "suppressed": false, "featureData": {
+            "mateType": kind, "matedEntities": [
+                {"matedOccurrence": ["one"], "matedCS": cs(a)},
+                {"matedOccurrence": [other], "matedCS": cs(b)}]}})
+    };
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path != "assemblies/assembly/definition.json" {
+            return;
+        }
+        value["rootAssembly"]["occurrences"][0]["fixed"] = json!(true);
+        value["rootAssembly"]["features"] = json!([
+            mate(
+                "hinge",
+                "REVOLUTE",
+                [0.04, 0.02, 0.003],
+                "two",
+                [0., 0., 0.]
+            ),
+            mate("slide", "SLIDER", [-0.01, 0., 0.], "three", [0., 0., 0.005]),
+            mate("round", "BALL", [-0.01, 0., 0.], "three", [0., 0., 0.]),
+        ]);
+    });
+    let (model, report) = read(&bytes).unwrap();
+    let assembly = model.assembly.as_ref().unwrap();
+    let near = |value: f64, expected: f64| (value - expected).abs() < 1e-9;
+    let [hinge, slide, ground] = assembly.joints.as_slice() else {
+        panic!("{:?} {:?}", assembly.joints, report.losses());
+    };
+    assert_eq!((hinge.a.clone(), hinge.b.clone()), (vec![0], vec![1]));
+    assert!(matches!(hinge.motion,
+        dutchman_core::Motion::Revolute { angle, limits: None }
+            if near(angle, std::f64::consts::FRAC_PI_2)));
+    assert_eq!((slide.a.clone(), slide.b.clone()), (vec![0], vec![2]));
+    assert!(matches!(slide.motion,
+        dutchman_core::Motion::Slider { distance, limits: None } if near(distance, 5.0)));
+    assert!(ground.a.is_empty());
+    assert_eq!(ground.b, [0]);
+    assert_eq!(
+        assembly.joint_notes[0].text,
+        "joint 3: ball joints are not converted yet; its parts stay at their saved positions"
+    );
+    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+        == Some("onshape/assembly.mates-not-supported")
+        && loss.detail.starts_with("1 of 3 ")));
+}
+
 /// Mutate only archive members of the owner-authored synthetic fixtures.
 fn incomplete_bundle(bytes: &[u8], missing_reference: bool) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
