@@ -27,6 +27,9 @@ pub(super) struct Index {
     /// Changed bodies followed to final identities. Unresolved historical identities remain
     /// in the set, so that a known output cannot hide an unproven one during adoption.
     pub feature_bodies: BTreeMap<String, BTreeSet<String>>,
+    /// The primitives whose stated frame is proven to be in the coordinates of the one body
+    /// they made.
+    pub framed: BTreeSet<String>,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -104,6 +107,7 @@ impl Index {
         let mut index = Self {
             ids: HashMap::new(),
             feature_bodies: BTreeMap::new(),
+            framed: BTreeSet::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -278,7 +282,7 @@ impl Index {
             if !shape.contains(feature.id.as_str()) {
                 continue;
             }
-            for body in stored.made_by(feature.id.as_str()) {
+            for body in stored.proven_made_by(feature.id.as_str()) {
                 if stored.topology(&body).is_none() {
                     continue;
                 }
@@ -366,6 +370,33 @@ impl Index {
                 for body in changed {
                     targets.extend(descendants.get(&body).into_iter().flatten().cloned());
                 }
+            }
+        }
+        for feature in &ir.design.features {
+            let id = feature.id.as_str();
+            if !matches!(
+                feature.definition.operation,
+                cadmpeg_ir::design::feature::FeatureOperation::Primitive(_)
+            ) {
+                continue;
+            }
+            let Some(changed) = self
+                .feature_bodies
+                .get(id)
+                .filter(|changed| changed.len() == 1)
+            else {
+                continue;
+            };
+            let Some((body, records)) = stored.sole_new_body(id) else {
+                continue;
+            };
+            let same = self
+                .ids
+                .get(&body)
+                .and_then(|body| descendants.get(body))
+                .is_some_and(|targets| targets == changed);
+            if same && super::primitive_frame::matches_body(feature, &body, &records) {
+                self.framed.insert(id.to_owned());
             }
         }
     }

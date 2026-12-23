@@ -58,6 +58,28 @@ pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), Stri
     Ok(())
 }
 
+/// Replaces the recipe of each step in `refused` with a refusal that states why. The step keeps
+/// its identity, name and position, and names nothing the slice may not hold.
+pub(super) fn refuse(
+    slice: &mut Design,
+    refused: &BTreeMap<String, &'static str>,
+) -> Result<(), String> {
+    for feature in &mut slice.features {
+        let Some(reason) = refused.get(feature.id.as_str()) else {
+            continue;
+        };
+        feature.definition =
+            serde_json::from_value(json!({"operation": {"kind": "native", "value": {
+            "kind": "dutchman:validation-refused", "native_options": {},
+            "source_settings": {"dutchman:validation_reason": {"kind": "text",
+                "value": {"kind": "literal", "value": reason}}}}}}))
+            .map_err(|err| err.to_string())?;
+        feature.placement = None;
+        feature.driven_by = None;
+    }
+    Ok(())
+}
+
 /// The identity of the timeline a slice writes.
 const TIMELINE: &str = "dutchman:slice:container#timeline";
 

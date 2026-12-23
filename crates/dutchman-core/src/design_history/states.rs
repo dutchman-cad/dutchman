@@ -788,6 +788,75 @@ impl<'a> StateIndex<'a> {
         found
     }
 
+    /// The bodies the model holds right before `feature`, or `None` when no stored state says.
+    /// Sketches and datums before the step store no state of their own and change no body, so the
+    /// state after the step before them is the input.
+    fn held_before(&self, place: &Place<'_>) -> Option<BTreeSet<String>> {
+        if self.omits_around(place) {
+            return None;
+        }
+        let held = |position: &Position| {
+            bodies(self, place.scope, position)
+                .map(|(_, bodies, _)| bodies.into_keys().collect::<BTreeSet<_>>())
+        };
+        if self.evaluations.at(place.scope, &place.before).is_some() {
+            return held(&place.before);
+        }
+        if let Some(earlier) = &place.input_after {
+            return held(&Position::After(Member::Feature(earlier.clone())));
+        }
+        // Nothing before the first step of a scope that can build a body.
+        let rank = self.outputs.positions.get(&place.after)?;
+        let first = !self.outputs.places.iter().any(|(id, other)| {
+            other.scope.definition == place.scope.definition
+                && !self.outputs.bodyless.contains(id.as_str())
+                && self
+                    .outputs
+                    .positions
+                    .get(&other.after)
+                    .is_none_or(|other| other < rank)
+        });
+        first.then(BTreeSet::new)
+    }
+
+    /// The bodies stored states prove `feature` made. [`Self::made_by`] counts every body after a
+    /// step as new when no state stands right before it, as after a sketch; this one leaves out
+    /// those an earlier state already holds, and those no state decides. What a captured result of
+    /// the step's own tool holds is its own either way.
+    pub fn proven_made_by(&self, feature: &str) -> Vec<StateBody> {
+        let mut found = self.made_by(feature);
+        let Some(place) = self.outputs.places.get(feature) else {
+            return found;
+        };
+        let before = self.held_before(place);
+        let tools: BTreeSet<String> = self
+            .made_by_tool(feature)
+            .into_iter()
+            .map(|body| body.id)
+            .collect();
+        found.retain(|body| {
+            tools.contains(&body.id)
+                || before
+                    .as_ref()
+                    .is_some_and(|before| !before.contains(&body.id))
+        });
+        found
+    }
+
+    /// The one body `feature` added to the model, final or not, with the records of the state
+    /// right after it. `None` when it added several or none, or when no state says.
+    pub fn sole_new_body(&self, feature: &str) -> Option<(String, Rc<Topology>)> {
+        let place = self.outputs.places.get(feature)?;
+        let before = self.held_before(place)?;
+        let (evaluation, after, _) = bodies(self, place.scope, &place.after)?;
+        let mut new = after.into_keys().filter(|id| !before.contains(id));
+        let body = new.next()?;
+        if new.next().is_some() {
+            return None;
+        }
+        Some((body, self.records(&evaluation)?))
+    }
+
     /// The bodies only a captured result of `feature`'s own tool holds: its complete result, as
     /// the producer stated it, rather than the state of the model where a later feature's input
     /// was sampled.
