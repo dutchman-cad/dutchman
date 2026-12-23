@@ -120,7 +120,21 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         let path = path.into_iter().map(Value::from).collect();
         (Some(sketch), path, None)
     };
-    whole(definition.get("path_extent"), "path")?;
+    let extent = definition.get("path_extent");
+    whole(extent, "path")?;
+    // A stated extent of the whole path runs forward from the profile. A profile partway along
+    // the path would leave the part behind it unswept, which the written sweep cannot say.
+    if extent.is_some_and(|extent| !extent.is_null()) {
+        if let Some((sketch, _)) = &drawn {
+            if starts_partway(*sketch, definition.get("path"), ctx) {
+                return Err(
+                    "its profile is not at an end of its path; a sweep that runs forward from \
+                     partway along a path is not mapped yet"
+                        .to_owned(),
+                );
+            }
+        }
+    }
     let placed = generated
         .then(|| {
             let path = definition.get("path").unwrap_or(&Value::Null);
@@ -653,6 +667,78 @@ fn unstated_chain(rows: &[&Value], what: &str) -> Result<(), String> {
         }
     }
     Err(reason())
+}
+
+/// Whether the path is an open chain of sketch curves with one end on each side of the plane of
+/// the profile's sketch. `false` where both ends are on one side, and where the ends cannot be
+/// told: a path of body edges or construction curves, or a curve without two end points.
+fn starts_partway(profile: u64, path: Option<&Value>, ctx: &Context) -> bool {
+    let Some(sketch) = ctx
+        .sketches
+        .values()
+        .find(|mapped| mapped.feature == profile)
+    else {
+        return false;
+    };
+    let Some(path) = path else {
+        return false;
+    };
+    let ends = if path.get("kind").and_then(Value::as_str) == Some("sketch_chain") {
+        // Each entry names its own sketch.
+        path.get("value")
+            .and_then(Value::as_array)
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| {
+                        let one = json!({"kind": "sketch_curves", "value": {
+                            "sketch": entry.get("sketch"), "curves": [entry.get("curve")]}});
+                        super::circular_section::ends(&one, ctx).ok()
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .map(|ends| ends.concat())
+    } else {
+        super::circular_section::ends(path, ctx).ok()
+    };
+    let Some(ends) = ends else {
+        return false;
+    };
+    let points: Vec<[f64; 3]> = ends.iter().flatten().map(|end| end.at).collect();
+    let apart = |a: &[f64; 3], b: &[f64; 3]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt()
+            > super::circular_section::MEET
+    };
+    // The ends of the chain meet no other curve's end.
+    let free: Vec<_> = points
+        .iter()
+        .enumerate()
+        .filter(|(own, point)| {
+            points
+                .iter()
+                .enumerate()
+                .all(|(other, at)| other == *own || apart(point, at))
+        })
+        .map(|(_, point)| point)
+        .collect();
+    let height = |point: &[f64; 3]| {
+        point
+            .iter()
+            .zip(sketch.origin)
+            .zip(sketch.normal)
+            .map(|((point, origin), normal)| (point - origin) * normal)
+            .sum::<f64>()
+    };
+    let &[first, last] = free.as_slice() else {
+        return false;
+    };
+    let (first, last) = (height(first), height(last));
+    first.min(last) < -super::circular_section::MEET
+        && first.max(last) > super::circular_section::MEET
 }
 
 /// Refuses an extent that is not the whole of a path or rail.

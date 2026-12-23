@@ -1572,6 +1572,15 @@ SolidCraft 0.69 or newer: sweeps and coils keep it as their target bodies, and p
 keep it as the feature's participants. A body that is unknown, already used up, or ambiguous
 stops the history with a reason; the step never changes other bodies instead.
 
+A sweep's path fractions, twist, taper, and end scale that are bound to parameters are read as
+the values the parameters resolve to. The written step holds those values, so a later change to
+a parameter does not change the sweep, and the report says so. A circular section whose diameter
+is bound to a parameter gets the same report line, as does an Onshape sweep's bound end scale. A
+parameter with no resolved value stops the history and is named. A sweep along only part of its
+path is still not mapped. That includes a Fusion sweep that runs forward from a profile partway
+along its path: it stops where the ends of the path's sketch curves are on different sides of
+the profile's plane.
+
 Design-history projection indexes stored evaluations once per projection and resolves states
 only when needed for input topology or body bindings. Tool evaluations whose result is not
 used are no longer resolved in a discarded preliminary pass. These performance changes keep
