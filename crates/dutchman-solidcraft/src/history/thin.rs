@@ -1,10 +1,11 @@
-//! A typed design-layer thin extrusion, mapped from the typed record alone.
+//! A typed design-layer thin extrusion, mapped from the typed record.
 //!
-//! The model-history row of the same feature is not read: it can state a region
-//! profile, a new body or another termination that the typed record, which keeps the
-//! picked curves, the span and the Boolean, does not. No native-format options cross
+//! The model-history row of the same feature is read for two things only, both resolved by the
+//! projection that solid extrudes use: the boundaries of picked sketch regions, and a start
+//! away from the profile plane. Its curve profile, span, direction and Boolean can differ from
+//! what the typed record states, so those come from the record. No native-format options cross
 //! the writer seam.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
@@ -24,6 +25,9 @@ pub(super) struct Thin {
     pub start_expression: Option<String>,
     /// The parameter expression of a blind distance, likewise.
     pub distance_expression: Option<String>,
+    /// The wall of a picked region with a hole takes one side or two unequal offsets, which
+    /// the source does not state for each boundary: only the stored bodies can prove it.
+    pub prove_sides: bool,
 }
 
 /// A typed piece this mapping does not handle, by name.
@@ -40,6 +44,8 @@ struct Typed {
     definition: Value,
     start_expression: Option<String>,
     distance_expression: Option<String>,
+    /// Whether a picked region has a hole.
+    holed: bool,
 }
 
 /// A typed dimension: its value in the design's units, and the name and negation of the
@@ -151,7 +157,7 @@ pub(super) fn map(feature: &Value, ctx: &Context) -> Result<Option<Thin>, String
             "thin extrudes need SolidCraft 0.44 or newer; kept the final geometry".to_owned(),
         );
     }
-    let typed = typed_extrusion(design, ctx)?;
+    let typed = typed_extrusion(design, feature, ctx)?;
     if body.get("ends").is_some() || body.get("corner_round").is_some() {
         return Err("thin-wall end and corner treatments are not supported yet".to_owned());
     }
@@ -210,7 +216,9 @@ pub(super) fn map(feature: &Value, ctx: &Context) -> Result<Option<Thin>, String
         }
         _ => return Err("this thin-wall thickness is not supported yet".to_owned()),
     }
+    let symmetric = thickness.get("kind").and_then(Value::as_str) == Some("symmetric");
     Ok(Some(Thin {
+        prove_sides: typed.holed && !symmetric,
         sketch: typed.sketch,
         thin,
         definition: typed.definition,
@@ -221,7 +229,8 @@ pub(super) fn map(feature: &Value, ctx: &Context) -> Result<Option<Thin>, String
 
 /// Reads the typed extrusion's profile, span, direction and Boolean. Each part the typed
 /// record states is used as stated; a part that is not supported is refused by name.
-fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
+/// `row` is the feature's model-history row.
+fn typed_extrusion(design: &Value, row: &Value, ctx: &Context) -> Result<Typed, String> {
     for field in ["draft", "fit", "outside", "sheet_cut", "loops"] {
         if design.get(field).is_some() {
             return Err(refusal(&format!("options.{field}")));
@@ -236,12 +245,11 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
     {
         return Err(refusal("options.source_settings"));
     }
-    if !matches!(
-        design.pointer("/origin/kind").and_then(Value::as_str),
-        Some("profile_plane")
-    ) {
-        return Err(refusal("start/origin"));
-    }
+    let moved_start = match design.pointer("/origin/kind").and_then(Value::as_str) {
+        Some("profile_plane") => None,
+        Some(kind) => Some(projected_start(row, kind)?),
+        None => return Err(refusal("start/origin")),
+    };
     if design.pointer("/direction/kind").and_then(Value::as_str) != Some("profile_normal") {
         return Err(refusal("direction kind"));
     }
@@ -253,6 +261,7 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
         .ok_or_else(|| refusal("direction reversed"))?;
 
     // Profile: the sketch curves the picks denote.
+    let mut holed = false;
     let (sketch, entities) = match typed_profile(design.get("profile")) {
         TypedProfile::Curves(curves) => {
             let mut sketches = BTreeSet::new();
@@ -282,7 +291,11 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
             }
             (name, curves)
         }
-        TypedProfile::Region => return Err(refusal("profile kind (region picks)")),
+        TypedProfile::Region => {
+            let (sketch, curves, hole) = picked_regions(design, row, ctx)?;
+            holed = hole;
+            (sketch, curves)
+        }
         TypedProfile::Other => return Err(refusal("profile kind")),
     };
 
@@ -361,9 +374,13 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
         _ => return Err(refusal("span kind")),
     };
 
+    if moved_start.is_some() && start_amount.is_some() {
+        return Err(refusal("span start amount with a start/origin of its own"));
+    }
+
     // The start offset along the profile normal: a start amount sits behind the profile
     // plane along the direction.
-    let mut start = json!({"kind":"profile_plane"});
+    let mut start = moved_start.unwrap_or_else(|| json!({"kind":"profile_plane"}));
     let mut start_expression = None;
     if let Some(amount) = &start_amount {
         let sign = if reversed { 1.0 } else { -1.0 }
@@ -432,7 +449,202 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
         definition,
         start_expression,
         distance_expression,
+        holed,
     })
+}
+
+/// Why the projection of the feature's model-history row stopped, when it did.
+fn projection_reason(row: &Value) -> Option<&str> {
+    super::operation(row)
+        .get("projection_reason")
+        .and_then(Value::as_str)
+}
+
+/// The start of a thin extrusion away from its profile plane, as the projection that solid
+/// extrudes use states it. The extrude mapper then maps it like any other extrude's start.
+fn projected_start(row: &Value, kind: &str) -> Result<Value, String> {
+    let start = super::operation(row).get("start").filter(|start| {
+        matches!(
+            start.get("kind").and_then(Value::as_str),
+            Some("offset_profile_plane" | "from_face" | "from_plane")
+        )
+    });
+    if let Some(start) = start {
+        return Ok(start.clone());
+    }
+    Err(match projection_reason(row) {
+        Some(reason) => format!("{}: {reason}", refusal(&format!("start/origin ({kind})"))),
+        None => refusal("start/origin"),
+    })
+}
+
+/// The boundary curves of the picked sketch regions, and whether a region has a hole. The
+/// regions are read as the projection that solid extrudes use resolved them. A wall follows
+/// whole curves, and no source statement says how walls along a shared edge join.
+fn picked_regions(
+    design: &Value,
+    row: &Value,
+    ctx: &Context,
+) -> Result<(String, Vec<Value>, bool), String> {
+    const SHARED: &str = "the thin extrude picks regions that share an edge, and the source \
+        does not state how their walls join; this thin extrude is not supported yet";
+    const PARTIAL: &str = "the thin-wall boundary runs along a part of a sketch curve, which is \
+        not supported yet; this thin extrude is not supported yet";
+    if stated_regions_share_an_edge(design.get("profile")) {
+        return Err(SHARED.to_owned());
+    }
+    let unresolved = || match projection_reason(row) {
+        Some(reason) => format!("{}: {reason}", refusal("profile kind (region picks)")),
+        None => refusal("profile kind (region picks)"),
+    };
+    let profile = super::operation(row)
+        .get("profile")
+        .map(super::profile::planar)
+        .ok_or_else(unresolved)?;
+    let sketch = profile
+        .pointer("/value/sketch")
+        .and_then(Value::as_str)
+        .ok_or_else(unresolved)?;
+    let whole_loop = |index: &Value| super::profile::source_members(ctx, sketch, index);
+    // Each region's rings: the outer boundary first, then its holes.
+    let mut regions: Vec<Vec<&[Value]>> = Vec::new();
+    match profile.get("kind").and_then(Value::as_str) {
+        Some("sketch_profiles") => {
+            for index in profile
+                .pointer("/value/profiles")
+                .and_then(Value::as_array)
+                .ok_or_else(unresolved)?
+            {
+                regions.push(vec![whole_loop(index)?]);
+            }
+        }
+        Some("sketch_regions") => {
+            for region in profile
+                .pointer("/value/regions")
+                .and_then(Value::as_array)
+                .ok_or_else(unresolved)?
+            {
+                let (outer, holes) = match region.get("kind").and_then(Value::as_str) {
+                    Some("loops") => ("outer", "holes"),
+                    Some("trimmed") => ("outer_boundary", "hole_boundaries"),
+                    Some("unresolved") => {
+                        return Err(region
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .map_or_else(unresolved, str::to_owned))
+                    }
+                    _ => return Err(unresolved()),
+                };
+                let whole = outer == "outer";
+                let mut rings = Vec::new();
+                let outer = region.get(outer).ok_or_else(unresolved)?;
+                let holes = region
+                    .get(holes)
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
+                for boundary in std::iter::once(outer).chain(holes) {
+                    rings.push(if whole {
+                        // A whole region names its loops in the sketch's table.
+                        whole_loop(boundary)?
+                    } else {
+                        boundary.as_array().ok_or_else(unresolved)?.as_slice()
+                    });
+                }
+                regions.push(rings);
+            }
+        }
+        _ => return Err(unresolved()),
+    }
+    let mut seen_regions = BTreeSet::new();
+    let mut used = BTreeSet::new();
+    let mut curves = Vec::new();
+    let mut holed = false;
+    for rings in regions {
+        let mut names: Vec<Vec<&str>> = Vec::with_capacity(rings.len());
+        for ring in &rings {
+            let mut ring = ring
+                .iter()
+                .map(|edge| edge.get("entity").and_then(Value::as_str))
+                .collect::<Option<Vec<_>>>()
+                .filter(|ring| !ring.is_empty())
+                .ok_or_else(unresolved)?;
+            ring.sort_unstable();
+            names.push(ring);
+        }
+        // A region picked twice is one region.
+        if !seen_regions.insert(names) {
+            continue;
+        }
+        holed |= rings.len() > 1;
+        let mut own = BTreeSet::new();
+        for edge in rings.into_iter().flatten() {
+            if edge.get("parameter_range").is_some() {
+                return Err(PARTIAL.to_owned());
+            }
+            let name = edge
+                .get("entity")
+                .and_then(Value::as_str)
+                .ok_or_else(unresolved)?;
+            // Twice in one region is a cut that the boundary runs along and back.
+            if !own.insert(name) {
+                return Err(PARTIAL.to_owned());
+            }
+            if !used.insert(name) {
+                return Err(SHARED.to_owned());
+            }
+            curves.push(json!(name));
+        }
+    }
+    if curves.is_empty() {
+        return Err(unresolved());
+    }
+    Ok((sketch.to_owned(), curves, holed))
+}
+
+/// Whether two different picked regions state the same piece of a curve: the same fragment,
+/// or a curve that either one takes whole.
+fn stated_regions_share_an_edge(profile: Option<&Value>) -> bool {
+    let mut regions: Vec<&Value> = Vec::new();
+    for pick in profile
+        .and_then(|profile| profile.pointer("/picks/value"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(region) = pick.pointer("/target/value/region") {
+            if !regions.contains(&region) {
+                regions.push(region);
+            }
+        }
+    }
+    // For each curve, the regions before this one that use it, by fragment.
+    let mut used: BTreeMap<&str, Vec<(usize, Option<u64>)>> = BTreeMap::new();
+    for (index, region) in regions.into_iter().enumerate() {
+        let holes = region
+            .get("holes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        let edges = region
+            .get("outer")
+            .into_iter()
+            .chain(holes)
+            .flat_map(|ring| ring.as_array().into_iter().flatten());
+        for edge in edges {
+            let Some(name) = edge.get("entity").and_then(Value::as_str) else {
+                continue;
+            };
+            let fragment = edge.pointer("/fragment/index").and_then(Value::as_u64);
+            let uses = used.entry(name).or_default();
+            if uses.iter().any(|(other, piece)| {
+                *other != index && (piece.is_none() || fragment.is_none() || *piece == fragment)
+            }) {
+                return true;
+            }
+            uses.push((index, fragment));
+        }
+    }
+    false
 }
 
 /// A point or direction as the `{x,y,z}` object the extrude mapper reads; cadmpeg writes
@@ -555,6 +767,9 @@ fn thin_side(side: &str) -> Result<&'static str, String> {
 }
 
 #[cfg(test)]
+mod region_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -630,7 +845,7 @@ mod tests {
         let mut ctx = Context::new(&model);
         ctx.design = &design;
         ctx.params.insert("model:p".to_owned(), "Offset".to_owned());
-        typed_extrusion(operation, &ctx)
+        typed_extrusion(operation, &Value::Null, &ctx)
     }
 
     #[test]

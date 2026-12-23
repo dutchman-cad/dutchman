@@ -198,6 +198,9 @@ pub(crate) struct History {
     /// would fill them, so each is kept only when the source's bodies prove the result
     /// ([`History::first_unproven_holes`]).
     pub(crate) holes_unknown: BTreeSet<u64>,
+    /// Ids of thin walls whose side at a region's holes the source does not settle. Each is
+    /// kept only when the source's bodies prove the result, like `holes_unknown`.
+    pub(crate) wall_sides_unknown: BTreeSet<u64>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -984,16 +987,21 @@ impl History {
         self.features.iter().find_map(|feature| {
             let id = feature.get("id").and_then(Value::as_u64)?;
             let row = *self.sources.get(&id)?;
-            if !self.holes_unknown.contains(&id) || proven.contains(&row) {
+            let why = if self.holes_unknown.contains(&id) {
+                "its sketch doesn't say which of its loops are holes"
+            } else if self.wall_sides_unknown.contains(&id) {
+                "the source doesn't say which side of each boundary its thin wall takes \
+                 around a hole"
+            } else {
+                return None;
+            };
+            if proven.contains(&row) {
                 return None;
             }
             let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
             Some((
                 row,
-                format!(
-                    "feature \"{name}\": its sketch doesn't say which of its loops are holes, \
-                     and nothing stored proves the result"
-                ),
+                format!("feature \"{name}\": {why}, and nothing stored proves the result"),
             ))
         })
     }
@@ -1755,6 +1763,8 @@ pub(crate) struct Context<'a> {
     /// Set by the feature being mapped: it takes a whole sketch that may hold a hole nothing
     /// states.
     holes_unknown: bool,
+    /// Set by the feature being mapped: its thin wall's side around a hole needs proof.
+    wall_sides_unknown: bool,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
@@ -1897,6 +1907,7 @@ impl<'a> Context<'a> {
             cap_results: Default::default(),
             profile_mismatch: false,
             holes_unknown: false,
+            wall_sides_unknown: false,
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
@@ -3801,6 +3812,7 @@ fn map_into(
         }
         let measured = ctx.measured.take();
         let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
+        let wall_sides_unknown = std::mem::take(&mut ctx.wall_sides_unknown);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
         // the feature then splits) are not checkpoints.
@@ -3822,6 +3834,11 @@ fn map_into(
                     )
                 {
                     history.holes_unknown.insert(id);
+                }
+                if wall_sides_unknown
+                    && emitted.get("type").and_then(Value::as_str) == Some("extrude")
+                {
+                    history.wall_sides_unknown.insert(id);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
