@@ -9366,6 +9366,11 @@ mod tests {
     /// without a stated owner. Block is placed once for each of `places`, along x. With `cut`, a
     /// step Block owns changes the body afterwards.
     fn block_from(first: First, places: &[f64], cut: bool) -> Model {
+        block_recording(first, places, cut, false)
+    }
+
+    /// [`block_from`]; with `records_body`, the step also records Block's body as its output.
+    fn block_recording(first: First, places: &[f64], cut: bool, records_body: bool) -> Model {
         use crate::design_history::tests as design;
         let size = json!({"kind": "literal", "value": 10.0});
         let axis = design::xyz;
@@ -9481,6 +9486,15 @@ mod tests {
             placed["transform"][0][3] = json!(x);
             occurrences.push(placed);
         }
+        if records_body {
+            let step = document["model"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == design::feature_id(1))
+                .unwrap();
+            step["outputs"] = json!([body]);
+        }
         let slices = slicing::Index::value(&document).unwrap();
         slice(
             &model,
@@ -9537,6 +9551,18 @@ mod tests {
             "it changes this part's body, but its place in the part is not proven"
         );
         assert!(feature_ids(&part).contains(&design::feature_id(2)));
+    }
+
+    #[test]
+    fn a_part_stops_at_an_unplaced_primitive_that_records_its_body() {
+        use crate::design_history::tests as design;
+        // The stored states show the step built Block's body, but its frame doesn't fit that
+        // body and Block sits elsewhere. The output the step records proves no place for it.
+        let part = block_recording(First::Box(3.0), &[8.0], true, true);
+        assert_eq!(
+            refusal(&part, &design::feature_id(1)).as_deref(),
+            Some("it changes this part's body, but its place in the part is not proven")
+        );
     }
 
     #[test]

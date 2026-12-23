@@ -2408,3 +2408,33 @@ fn another_programs_split_without_a_stated_result_stays_refused() {
         }
     }
 }
+
+/// Another program's projected split line stays what it was: only SolidWorks' one is read as a
+/// split face along its projected sketch.
+#[test]
+fn another_programs_projected_split_line_is_not_read_as_a_split_face() {
+    let line = json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+        "mode":{"kind":"by_tools","targets":native_picks("face", &["test:model:face#flat"]),
+            "tools":{"kind":"geometry","tools":{"at":{"kind":"input"},"picks":{"kind":"named",
+                "value":[{"target":{"kind":"sketch","value":"test:model:sketch#absent"}}]}}},
+            "method":{"kind":"project","value":{"kind":"sketch_normal"}},
+            "kept":{"kind":"all","value":{}}}}});
+    let design: Value = serde_json::from_str(EMPTY_DESIGN).unwrap();
+    let plan = split_plan(&design);
+    for id in [
+        "f3d:model:feature#4",
+        "nx:model:feature#4",
+        "catia:design:feature#4",
+    ] {
+        let found = project(
+            &line,
+            id,
+            &plan,
+            &Sketches::new(&design),
+            &Binder::new(&design),
+        );
+        if let Ok((row, _)) = found {
+            assert_ne!(row["kind"], "split_face", "{id}: {row}");
+        }
+    }
+}
