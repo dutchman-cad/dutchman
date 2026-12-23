@@ -3239,8 +3239,13 @@ mod tests {
     }
 
     fn on_datum(extra: Value, target: &str) -> (Result<Value, String>, usize) {
-        let model = json!({});
-        let mut ctx = Context::testing(&model);
+        on_datum_over(&json!({}), extra, target)
+    }
+
+    fn on_datum_over(model: &Value, extra: Value, target: &str) -> (Result<Value, String>, usize) {
+        let mut ctx = Context::testing(model);
+        ctx.feature_names
+            .insert("box".to_owned(), "Box1".to_owned());
         ctx.target_version = target.parse().unwrap();
         ctx.planes.insert(
             "plane".to_owned(),
@@ -3260,7 +3265,7 @@ mod tests {
             definition[key] = value.clone();
         }
         let mapped = map(
-            &json!({"name": "Hole"}),
+            &json!({"name": "Hole", "ordinal": 1}),
             &definition,
             &mut ctx,
             &mut Report::default(),
@@ -3287,14 +3292,44 @@ mod tests {
         }
     }
 
+    /// A 10 mm box at the origin whose top face, `entry`, is stored with its boundary.
+    fn box_with_top_face() -> Value {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let row = |kind: &str, n: usize| format!("{kind}{n}");
+        let each = |build: &dyn Fn(usize) -> Value| (0..4).map(build).collect::<Vec<_>>();
+        json!({
+            "features": [{"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}}],
+            "faces": [{"id": "entry", "surface": "top", "sense": "forward",
+                "loops": {"loops": ["rim"]}}],
+            "surfaces": [{"id": "top", "geometry": {"kind": "solved", "value": {"kind": "plane",
+                "origin": {"x": 0.0, "y": 0.0, "z": 10.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}],
+            "loops": [{"id": "rim", "boundary": {"coedges": each(&|n| json!(row("coedge", n)))}}],
+            "coedges": each(&|n| json!({"id": row("coedge", n), "edge": row("edge", n),
+                "sense": "forward"})),
+            "edges": each(&|n| json!({"id": row("edge", n), "carrier": {"curve": "straight"},
+                "ends": {"start": row("vertex", n), "end": row("vertex", (n + 1) % 4)}})),
+            "curves": [{"id": "straight", "geometry": {"kind": "solved",
+                "value": {"kind": "line"}}}],
+            "vertices": each(&|n| json!({"id": row("vertex", n), "point": row("point", n)})),
+            "points": corners.iter().enumerate().map(|(n, [x, y])| json!({"id": row("point", n),
+                "position": {"x": x, "y": y, "z": 10.0}})).collect::<Vec<_>>(),
+        })
+    }
+
     #[test]
     fn a_picked_entry_face_does_not_replace_the_end_of_a_hole_from_a_datum() {
         let face = json!({"face": {"kind": "faces", "value": ["entry"]}});
+        let model = box_with_top_face();
         // The picked face keeps the stated position, so the hole ends 6 below z = 10.
-        let mapped = on_datum(face.clone(), "0.60.0").0.unwrap();
+        let mapped = on_datum_over(&model, face.clone(), "0.60.0").0.unwrap();
         assert!(mapped.get("depth").is_none(), "{mapped}");
         assert_eq!(mapped["to"], json!([3.0, 4.0, 4.0]));
-        assert!(on_datum(face, "0.59.0")
+        assert!(on_datum_over(&model, face, "0.59.0")
             .0
             .unwrap_err()
             .contains("preserve its end position"));
