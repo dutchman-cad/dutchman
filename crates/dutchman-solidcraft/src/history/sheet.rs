@@ -1112,7 +1112,9 @@ pub(super) fn edge_flange(
 ) -> Result<Value, String> {
     let rules = ctx.sheet_rules.len();
     let Some((index, sheet)) = pad_sheet(definition, ctx, preceding) else {
-        return wall(feature, definition, ctx, preceding, false, report);
+        let target = ctx.target_version;
+        return wall(feature, definition, ctx, preceding, false, report)
+            .map_err(|why| pad_release(definition, target, preceding, why));
     };
     let mut converted = preceding.to_vec();
     if let Some(slot) = converted.get_mut(index) {
@@ -1137,6 +1139,30 @@ pub(super) fn edge_flange(
             Err(reason)
         }
     }
+}
+
+/// `why`, naming the release it takes where [`pad_sheet`] would have tried the pad under this
+/// wall as a sheet on a newer target.
+fn pad_release(
+    definition: &Value,
+    target: crate::SolidCraftVersion,
+    preceding: &[Value],
+    why: String,
+) -> String {
+    let first = preceding
+        .iter()
+        .find(|f| f.get("type").and_then(Value::as_str) != Some("sketch"));
+    let pad = first.and_then(|f| f.get("type")).and_then(Value::as_str) == Some("extrude");
+    if pad
+        && target < crate::SolidCraftVersion::V0_69_0
+        && definition.get("rule").is_none()
+        && definition.get("thickness").is_none()
+    {
+        return format!(
+            "{why}; writing the pad under it as a sheet needs SolidCraft 0.69 or newer"
+        );
+    }
+    why
 }
 
 /// The first body-building feature as a base sheet, with its place in `preceding`, when it is a
@@ -3810,5 +3836,24 @@ mod untried_position_tests {
         );
         let stated = serde_json::json!({"bend_position": "inside"});
         assert_eq!(untried_position(&stated, older), "");
+    }
+}
+
+#[cfg(test)]
+mod pad_release_tests {
+    use super::*;
+
+    #[test]
+    fn a_wall_on_a_pad_names_the_release_below_0_69() {
+        let older: crate::SolidCraftVersion = "0.68.0".parse().unwrap();
+        let pad = [serde_json::json!({"type": "extrude"})];
+        let wall = serde_json::json!({});
+        let why = || "no sheet".to_owned();
+        assert!(pad_release(&wall, older, &pad, why()).ends_with("needs SolidCraft 0.69 or newer"));
+        assert_eq!(pad_release(&wall, older, &[], why()), why());
+        assert_eq!(
+            pad_release(&wall, crate::SolidCraftVersion::V0_69_0, &pad, why()),
+            why()
+        );
     }
 }
