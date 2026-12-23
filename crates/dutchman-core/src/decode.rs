@@ -705,18 +705,7 @@ fn decode_onshape(
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<Model, Error> {
-    // cadmpeg states an assembly's instances, but the model holds its placed Part Studios as
-    // separate parts, which only the in-tree reader builds.
-    if crate::onshape::is_assembly(bytes) {
-        report.push_coded_at(
-            Stage::Decode,
-            Severity::Info,
-            "history",
-            crate::report::ONSHAPE_IN_TREE_READER,
-            "the Part Studios of an Onshape assembly are read by Dutchman's own Onshape reader",
-        );
-        return onshape_in_tree(path, bytes, &policy, planning, report, progress);
-    }
+    let original_report = report.clone();
     let mut refusal = None;
     let routed = decode_native(
         format,
@@ -732,7 +721,59 @@ fn decode_onshape(
         &mut refusal,
     );
     let reason = match routed {
-        Ok(model) => return Ok(model),
+        Ok(model) => {
+            // cadmpeg keeps an assembly's subassemblies nested. The in-tree reader does not, so
+            // an assembly goes there only when its rollback evidence is incomplete.
+            let incomplete = report.losses().iter().any(|loss| {
+                matches!(
+                    loss.code.as_deref(),
+                    Some("onshape/history.evaluation-boundary-partial")
+                        | Some("onshape/history.not-supported")
+                )
+            });
+            if !incomplete || !crate::onshape::is_assembly(bytes) {
+                return Ok(model);
+            }
+            // The file states no rollback position: that holds whichever reader is used. The
+            // codec's other history findings are about its own reading, which is not used here.
+            let history_losses: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some("onshape/history.rollback-unread"))
+                .cloned()
+                .collect();
+            *report = original_report;
+            report.push_at(
+                Stage::Decode,
+                Severity::Info,
+                "history",
+                "cadmpeg's history does not state complete rollback evidence; the Part Studio history is read by Dutchman's own Onshape reader instead",
+            );
+            let mut fallback = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
+            for loss in history_losses {
+                if let Some(code) = loss.code.as_deref() {
+                    if !report.losses().iter().any(|existing| {
+                        existing.code == loss.code && existing.detail == loss.detail
+                    }) {
+                        report.push_coded_at(
+                            loss.stage,
+                            loss.severity,
+                            loss.subject,
+                            code,
+                            loss.detail,
+                        );
+                    }
+                }
+            }
+            // Keep typed source history for inspection and diagnosis. The native
+            // Onshape namespace remains authoritative for conversion's history view.
+            // An assembly's model only holds its placed Part Studios, each with its own
+            // history: the whole bundle's design would name bodies the holder doesn't have.
+            if fallback.assembly.is_none() {
+                fallback.ir.design = model.ir.design;
+            }
+            return Ok(fallback);
+        }
         Err(error) => match refusal {
             Some(reason) => reason,
             None => return Err(error),
