@@ -4586,7 +4586,7 @@ mod tests {
                 assert!(point[1] > 0.75 && point[1] < top);
             }
             let (low, high) = trimmed_bounds(&uses, &entities, |p| p[1]).unwrap();
-            assert!(low <= 0.75 && low > 0.7499 && high >= 1.0 && high < 1.0003);
+            assert!(low <= 0.75 && low > 0.7499 && (1.0..1.0003).contains(&high));
         }
         let outside = [
             json!({"entity":"hill","parameter_range":[0.25,1.5],"reversed":false}),

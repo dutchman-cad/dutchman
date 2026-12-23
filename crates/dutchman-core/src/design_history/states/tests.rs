@@ -2190,7 +2190,7 @@ fn a_missing_state_ends_the_states_built_on_it_and_is_not_tried_again() {
     assert_eq!(Some(&*last), written_input(&ir, &feature_id(41)).as_ref());
 
     // The first state builds on a position the design does not have: composing it fails, once.
-    let mut wire = serde_json::to_value(&long_history(Stored::Forward)).unwrap();
+    let mut wire = serde_json::to_value(long_history(Stored::Forward)).unwrap();
     wire["design"]["evaluations"][0]["content"]["base"] = json!({"kind":"current","value":
         {"kind":"after","value":{"kind":"feature","value":feature_id(999)}}});
     let ir = crate::ir_wire::from_value(wire).unwrap();
@@ -3460,7 +3460,7 @@ fn the_pass_marks_a_corner_whose_step_changes_the_stored_body() {
         );
         assert_eq!(
             own_input(&plan, 2).get("corner_changes"),
-            changes.then(|| json!(true)).as_ref()
+            changes.then_some(json!(true)).as_ref()
         );
     }
 }

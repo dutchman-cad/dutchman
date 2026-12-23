@@ -1051,11 +1051,12 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                 })
             })
             .collect();
-        let mut field = json!({"bodies": bodies});
+        let mut field = serde_json::Map::new();
+        field.insert("bodies".to_owned(), json!(bodies));
         if let Some(message) = report.edge_gap_message() {
-            field["message"] = json!(message);
+            field.insert("message".to_owned(), json!(message));
         }
-        out.insert("edge_gaps".to_owned(), field);
+        out.insert("edge_gaps".to_owned(), Value::Object(field));
     }
     if let Some(message) = report.failed_step_message() {
         let steps: Vec<Value> = report

@@ -2657,8 +2657,7 @@ fn a_ruled_loft_through_three_sections_is_a_loft_per_pair_and_mirrors_whole() {
         &json!({"seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}],
             "pattern": {"kind": "mirror", "plane_origin": {"x": 10.0, "y": 0.0, "z": 0.0},
                 "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}),
-    )
-    .into();
+    );
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -25075,7 +25074,7 @@ fn solidcraft_rebuilds_chamfer_sets_of_different_directions() {
             .filter(|f| f["type"] == "chamfer")
             .map(|f| f.get("flip").cloned())
             .collect();
-        let behind = (spec.0 != spec.1).then(|| json!(true));
+        let behind = (spec.0 != spec.1).then_some(json!(true));
         assert_eq!(flips, [None, behind], "{document}");
         // Each corner's cross-section: its area and its center in (Y, Z).
         let a = front.0 * front.1 * 5.0;
@@ -42592,6 +42591,7 @@ fn cut_report() -> Report {
 }
 
 /// What became of the feature `name`, which the report must have exactly one row for.
+#[allow(clippy::panic)] // A helper of tests.
 fn feature_verdict(report: &Report, name: &str) -> (dutchman_core::FeatureStatus, Option<String>) {
     let rows: Vec<_> = report
         .outcome()
@@ -43326,6 +43326,7 @@ fn one_region_document(change: impl FnOnce(&mut Value)) -> (Value, Report) {
     (document, report)
 }
 
+#[allow(clippy::panic)] // A helper of tests.
 fn extrude_of<'a>(document: &'a Value, report: &Report) -> &'a Value {
     document["features"]
         .as_array()
@@ -46284,6 +46285,7 @@ fn object_offset_face_start_with_offset_refuses_an_object_end() {
 /// `face_extrude`'s top face, extruded from the cube's bottom face in z = 0, whose boundary
 /// joins the input topology. `outward` is the side of the top face the replay reports.
 #[cfg(unix)]
+#[allow(clippy::panic)] // A helper of tests.
 fn face_extrude_from_bottom(
     outward: f64,
     change: impl FnOnce(&mut Value),
@@ -47420,6 +47422,7 @@ fn a_creo_shell_whose_face_is_not_settled_is_left_out() {
 /// The example cube reshaped to a block from `x0` to `x1` and 10 mm along Z, whose height along
 /// Y goes from `h0` at `x0` to `h1` at `x1`. With `h0` and `h1` apart it has no mirror plane
 /// square to X.
+#[allow(clippy::panic)] // A helper of tests.
 fn sloped_block(x0: f64, x1: f64, h0: f64, h1: f64) -> Model {
     use cadmpeg_ir::geometry::analytic::{LineCurve, PlaneSurface};
     use cadmpeg_ir::geometry::{
@@ -48716,6 +48719,7 @@ const GATED: [&str; 3] = ["Ring", "Slant", "Bore"];
 /// then a plain join. The ring turns a different angle to each side of its sketch, the second
 /// extrude ends at a slanted plane, and the bore is drilled to both sides of its sketch. The ring
 /// and both extrudes stay inside the cube.
+#[allow(clippy::panic)] // A helper of tests.
 fn gated_history(first: usize) -> Model {
     let base = holed_cube(2.0, |hole| hole["both_sides"] = json!(true));
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();

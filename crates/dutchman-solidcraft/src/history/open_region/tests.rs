@@ -32,7 +32,7 @@ fn assert_crossing_sides(rows: &[Value], expected: f64) {
 }
 #[test]
 fn meeting_line_extensions_preserve_both_material_sides() {
-    let rows = vec![
+    let rows = [
         line([-1.0, 0.0], [-2.0, 1.0], 0).row,
         line([-2.0, 1.0], [2.0, 1.0], 1).row,
         line([2.0, 1.0], [1.0, 0.0], 2).row,
