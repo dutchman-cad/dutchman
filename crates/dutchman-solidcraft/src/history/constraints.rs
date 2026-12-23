@@ -57,7 +57,13 @@ pub(crate) fn map(
                     if let Some(note) = mapper.parameter_mismatch(&constraint, definition) {
                         report.push(Severity::Info, label, note);
                     }
+                    let agrees = definition
+                        .get("stated")
+                        .and_then(|stated| agrees_with(&constraint, stated.as_f64()));
                     if let Some(fields) = constraint.as_object_mut() {
+                        if let Some(agrees) = agrees {
+                            fields.insert(super::dof::STATED.to_owned(), json!(agrees));
+                        }
                         if driven {
                             fields.insert("driven".to_owned(), json!(true));
                         }
@@ -115,6 +121,22 @@ pub(crate) fn map(
         );
     }
     out
+}
+
+/// For a constraint mapped from a dimension: whether the number the source states for it, if
+/// any, is the one the sketch measures. `None` for a constraint that holds no number, such as
+/// the parallel written beside a line spacing.
+fn agrees_with(constraint: &Value, stated: Option<f64>) -> Option<bool> {
+    let measured = number(constraint.get("value"))?;
+    let angle = matches!(
+        constraint.get("type").and_then(Value::as_str),
+        Some("angle" | "line_angle")
+    );
+    Some(stated.is_none_or(|stated| {
+        // A distance along an axis is written as its magnitude.
+        let stated = if angle { stated } else { stated.abs() };
+        (stated - measured).abs() <= 1e-6 * measured.abs().max(1.0)
+    }))
 }
 
 /// How many dropped constraints a reason names before it says how many more there are.
@@ -1637,12 +1659,15 @@ impl Mapper<'_, '_> {
         Some(out)
     }
 
+    /// The number the source gives a distance dimension: its parameter's, or the one it
+    /// states itself.
     fn distance_value(&self, definition: &Value) -> Option<f64> {
         definition
             .get("parameter")
             .and_then(Value::as_str)
             .and_then(|id| self.ctx.row("parameters", id))
             .and_then(|parameter| number(parameter.pointer("/value/value")))
+            .or_else(|| number(definition.get("stated")))
     }
 
     /// A generic entity distance may refer to the infinite line or its finite end.
@@ -1904,7 +1929,9 @@ impl Mapper<'_, '_> {
 
     /// The evaluated angle (radians) of a dimension's parameter.
     fn angle_value(&self, definition: &Value) -> Option<f64> {
-        let id = definition.get("parameter")?.as_str()?;
+        let Some(id) = definition.get("parameter").and_then(Value::as_str) else {
+            return number(definition.get("stated"));
+        };
         let value = self.ctx.row("parameters", id)?.get("value")?;
         (value.get("kind")?.as_str()? == "angle")
             .then(|| number(value.get("value")))
@@ -2964,6 +2991,18 @@ mod tests {
             detail.contains("×11 [#1, #2, #3, #4, #5, #6, #7, #8 and 3 more]"),
             "{detail}"
         );
+    }
+
+    #[test]
+    fn a_stated_dimension_is_marked_by_whether_the_sketch_measures_it() {
+        for (stated, agrees) in [(40.0, true), (25.0, false)] {
+            let (out, _) = run(vec![json!({"kind": "distance", "entities": ["b"],
+                "stated": stated})]);
+            assert_eq!(out.len(), 1, "{out:?}");
+            assert_eq!(out[0]["value"], 40.0);
+            assert_eq!(out[0]["_stated"], agrees, "{stated}");
+            assert!(out[0].get("param").is_none());
+        }
     }
 
     #[test]

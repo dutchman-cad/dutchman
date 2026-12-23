@@ -422,3 +422,218 @@ fn each_cut_of_a_step_needs_a_wall_of_its_own() {
     assert!(group_differs(1000.0, &cuts(&[984.0, 968.0]), 900.0).is_err());
     assert!(group_differs(1000.0, &cuts(&[f64::NAN]), 900.0).is_err());
 }
+
+/// The volume of each body after a cut of area 1 through a block of 100 whose walls, ahead of
+/// the sketch, fill `walls`.
+fn cut_walls(walls: &[(f64, f64)], start: f64, to_next: bool) -> Result<Vec<f64>, String> {
+    let mut removed = 0.0;
+    for &(near, far) in walls.iter().filter(|wall| wall.1 > start) {
+        if to_next && removed == 0.0 && near > start {
+            return Err("the profile starts outside the bodies".to_owned());
+        }
+        removed += far - near.max(start);
+        if to_next {
+            break;
+        }
+    }
+    Ok(vec![100.0 - removed])
+}
+
+fn stretch(walls: &[(f64, f64)]) -> Option<String> {
+    let whole = cut_walls(walls, 0.0, false).unwrap();
+    first_stretch_differs(&whole, 40.0, &mut |start, to_next| {
+        Ok(cut_walls(walls, start, to_next))
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_sketch_outside_one_wall_cuts_the_same_through_everything() {
+    assert_eq!(stretch(&[(15.0, 35.0)]), None);
+}
+
+#[test]
+fn a_second_wall_behind_the_first_stretch_is_not_proven() {
+    assert_eq!(
+        stretch(&[(15.0, 20.0), (30.0, 35.0)]).as_deref(),
+        Some("material lies behind the first face")
+    );
+    assert!(stretch(&[]).is_some());
+}
+
+#[test]
+fn a_cut_starts_away_from_its_sketch_only_from_the_sketch_plane() {
+    let cut = json!({"id": 2, "type": "extrude", "operation": "cut",
+        "extent": {"direction": "negative", "through_all": true}});
+    let mut history = History {
+        features: vec![cut],
+        sources: [(2, 0)].into(),
+        ..History::default()
+    };
+    assert!(start_at(&mut history, 2, -15.0, true));
+    assert_eq!(
+        history.features[0]["extent"],
+        json!({"direction": "negative", "to_next": true, "start_offset": "-15 mm"})
+    );
+    assert!(!start_at(&mut history, 2, -15.0, false));
+}
+
+/// A flat face of area `area` that looks along `z`, at height `height`.
+fn flat(z: f64, height: f64, area: f64) -> ReplayedFace {
+    ReplayedFace {
+        name: format!("face {z} {height}"),
+        area,
+        normal: Some([0.0, 0.0, z]),
+        cylinder: None,
+        point: [1.0, 2.0, height],
+    }
+}
+
+/// Two walls of 10 by 10 below the sketch, from z 20 down to 15 and from 10 down to 0.
+fn two_walls() -> Vec<Vec<ReplayedFace>> {
+    vec![vec![
+        flat(1.0, 20.0, 100.0),
+        flat(-1.0, 15.0, 100.0),
+        flat(1.0, 10.0, 100.0),
+        flat(-1.0, 0.0, 100.0),
+    ]]
+}
+
+#[test]
+fn the_face_a_cut_leaves_through_is_the_one_exit_plane_that_lost_area() {
+    let down = [0.0, 0.0, -1.0];
+    let mut after = two_walls();
+    after[0][0].area = 96.0;
+    after[0][1].area = 96.0;
+    assert_eq!(
+        exit_point(&two_walls(), &after, down),
+        Some([1.0, 2.0, 15.0])
+    );
+    // A face that is used up altogether lost its area too.
+    after[0].remove(1);
+    assert_eq!(
+        exit_point(&two_walls(), &after, down),
+        Some([1.0, 2.0, 15.0])
+    );
+}
+
+#[test]
+fn a_cut_that_leaves_through_no_plane_or_two_names_no_face() {
+    let down = [0.0, 0.0, -1.0];
+    // Nothing lost area, as with a cut that ends inside the material.
+    assert_eq!(exit_point(&two_walls(), &two_walls(), down), None);
+    // A stepped wall: the profile leaves through two planes.
+    let mut stepped = two_walls();
+    stepped[0].push(flat(-1.0, 16.0, 50.0));
+    let mut after = stepped.clone();
+    after[0][1].area = 98.0;
+    after[0][4].area = 48.0;
+    assert_eq!(exit_point(&stepped, &after, down), None);
+    // A round wall has no plane.
+    let mut round = two_walls();
+    round[0][1].normal = None;
+    let mut after = round.clone();
+    after[0][1].area = 96.0;
+    assert_eq!(exit_point(&round, &after, down), None);
+}
+
+#[test]
+fn a_cut_ends_at_a_point_of_its_face_only_from_a_cut_through_everything() {
+    let mut mapping = mapping(&["Slot"], false);
+    through_everything(&mut mapping);
+    let history = mapping.result.as_mut().unwrap();
+    assert!(end_to(history, 2, [1.0, 2.0, 15.0]));
+    assert_eq!(
+        history.features[1]["extent"],
+        json!({"direction": "positive", "to": [1.0, 2.0, 15.0]})
+    );
+    assert!(!end_to(history, 2, [1.0, 2.0, 15.0]));
+}
+
+#[test]
+fn bodies_are_the_same_only_when_every_measure_is() {
+    let body = Placed {
+        lengths: Some([10.0, 10.0, 20.0]),
+        center: Some([0.0, 0.0, 9.0]),
+        size: None,
+        volume: Some(1480.0),
+        faces: Some(14),
+    };
+    let same = |other: Placed| same_bodies(std::slice::from_ref(&body), &[other]);
+    assert!(same(body));
+    assert!(!same(Placed {
+        volume: Some(1479.0),
+        ..body
+    }));
+    assert!(!same(Placed {
+        center: Some([0.0, 0.0, 9.5]),
+        ..body
+    }));
+    assert!(!same(Placed {
+        faces: Some(12),
+        ..body
+    }));
+    assert!(!same(Placed {
+        volume: None,
+        ..body
+    }));
+    assert!(!same_bodies(std::slice::from_ref(&body), &[]));
+}
+
+/// Proves a cut whose sketch or result needs the body before the step, with `stretch` and
+/// `exit` as those two comparisons, and gives the mapping.
+fn behind(shown: &str, stretch: Fit, exit: Fit) -> (Mapping, Vec<ResultCheck>) {
+    let mut mapping = mapping(&["Slot"], false);
+    through_everything(&mut mapping);
+    mapping.result.as_mut().unwrap().stop = Some("a later step".to_owned());
+    let mut asked = Vec::new();
+    prove(&mut mapping, &mut |history, id, _, check| {
+        asked.push(check);
+        match check {
+            ResultCheck::NextWitness => Ok(Fit::Differs(shown.to_owned())),
+            ResultCheck::NextStretch => Ok(stretch.clone()),
+            ResultCheck::NextExit => {
+                if matches!(exit, Fit::Matches(_)) {
+                    assert!(end_to(history, id, [1.0, 2.0, 15.0]));
+                }
+                Ok(exit.clone())
+            }
+            other => panic!("{other:?}"),
+        }
+    });
+    (mapping, asked)
+}
+
+#[test]
+fn material_behind_the_first_face_ends_the_cut_at_the_face_it_leaves_through() {
+    for shown in ["material lies behind the first face", STARTS_OUTSIDE] {
+        let stretch = Fit::Differs("material lies behind the first face".to_owned());
+        let (kept, asked) = behind(shown, stretch, matches().unwrap());
+        assert_eq!(asked.last(), Some(&ResultCheck::NextExit));
+        assert_eq!(names(&kept), ["Base", "Slot"]);
+        let extent = &kept.result.as_ref().unwrap().features[1]["extent"];
+        assert_eq!(extent["to"], json!([1.0, 2.0, 15.0]));
+        let note = &kept.notes.losses()[0];
+        assert_eq!(note.code.as_deref(), Some("history/next-end-as-object"));
+    }
+}
+
+#[test]
+fn a_cut_with_no_face_to_end_at_stays_refused_with_the_condition() {
+    let shown = "material lies behind the first face";
+    for left in [NO_EXIT, NO_ENTRY, EXIT_DIFFERS] {
+        let exit = Fit::Differs(left.to_owned());
+        let (stopped, _) = behind(shown, matches().unwrap(), exit);
+        assert_eq!(names(&stopped), ["Base"]);
+        let why = stopped.features[1].reason.as_deref().unwrap();
+        assert!(why.contains(left), "{why}");
+    }
+}
+
+#[test]
+fn nothing_behind_the_first_stretch_keeps_the_cut_through_everything() {
+    let (kept, asked) = behind(STARTS_OUTSIDE, matches().unwrap(), Fit::Unknown);
+    assert_eq!(asked.last(), Some(&ResultCheck::NextStretch));
+    let extent = &kept.result.as_ref().unwrap().features[1]["extent"];
+    assert_eq!(extent["through_all"], true);
+}

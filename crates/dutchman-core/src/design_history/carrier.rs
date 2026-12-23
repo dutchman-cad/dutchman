@@ -63,6 +63,9 @@ pub(super) fn faces(selection: &Value) -> Option<Result<Value, String>> {
 
 /// One face as the writer reads it: its plane, the curves around it and its outward side when
 /// the witness states them, and the feature that made it when the pick names one.
+///
+/// The writer compares lines and circles. Another curve, such as a spline, is left out and the
+/// row says that its boundary is partial, so the plane, the side and the rest still find the face.
 fn row(witness: &Value, surface: &Value, producer: Option<&str>) -> Result<Value, String> {
     refuse_stated(witness, &["surface", "curves", "direction"], &[])?;
     if kind(surface) != Some("plane") {
@@ -78,17 +81,19 @@ fn row(witness: &Value, surface: &Value, producer: Option<&str>) -> Result<Value
     }});
     let fields = row.as_object_mut().ok_or(PLANE)?;
     if let Some(curves) = witness.get("curves").filter(|curves| stated(curves)) {
-        if !curves.as_array().is_some_and(|curves| {
-            curves
-                .iter()
-                .all(|curve| matches!(kind(curve), Some("line" | "circle")))
-        }) {
-            return Err(
-                "the boundary its face pick states has a curve other than a line or circle, which is not supported yet"
-                    .to_owned(),
-            );
+        let curves = curves
+            .as_array()
+            .ok_or("the boundary its face pick states is incomplete")?;
+        let compared: Vec<&Value> = curves
+            .iter()
+            .filter(|curve| matches!(kind(curve), Some("line" | "circle")))
+            .collect();
+        if compared.len() != curves.len() {
+            fields.insert("partial_boundary".to_owned(), json!(true));
         }
-        fields.insert("curves".to_owned(), curves.clone());
+        if !compared.is_empty() {
+            fields.insert("curves".to_owned(), json!(compared));
+        }
     }
     if let Some(side) = witness.get("direction").filter(|side| stated(side)) {
         let side = vector(side).ok_or("the side its face pick states is incomplete")?;

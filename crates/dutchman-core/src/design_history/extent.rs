@@ -1666,6 +1666,37 @@ mod tests {
         );
     }
 
+    /// `start` is the end of the second direction, so neither may be lost.
+    #[test]
+    fn every_pair_of_two_direction_ends_keeps_both_directions() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let amount = |v: f64| json!({"kind":"amount","value":{"kind":"literal","value":v}});
+        let ends = [
+            (amount(3.0), blind(3.0)),
+            (json!({"kind":"through_all"}), through_all()),
+            (
+                json!({"kind":"next"}),
+                json!({"termination":{"kind":"through_next"}}),
+            ),
+        ];
+        for (second_limit, second) in &ends {
+            for (first_limit, first) in &ends {
+                let span = json!({"kind":"between","start":second_limit,"end":first_limit});
+                let (row, against) = extrude(&span, &binder).unwrap();
+                assert!(!against);
+                if second == &through_all() && first == &through_all() {
+                    assert_eq!(row, json!({"kind":"symmetric","side":through_all()}));
+                } else {
+                    assert_eq!(
+                        row,
+                        json!({"kind":"two_sided","first":first,"second":second})
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_side_of_zero_length_leaves_only_the_other_side() {
         let design = json!({});

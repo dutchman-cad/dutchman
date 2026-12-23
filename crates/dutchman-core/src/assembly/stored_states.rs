@@ -253,6 +253,7 @@ impl Index {
                                 | "assembly_joint"
                                 | "insert_component"
                                 | "component_transfer"
+                                | "mirror_components"
                         )
                     ) && !matches!(
                         row.pointer("/definition/operation/value/kind")

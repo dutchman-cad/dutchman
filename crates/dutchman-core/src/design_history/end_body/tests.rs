@@ -21,6 +21,7 @@ fn face(id: &str, row: Value) -> EndFace {
     EndFace {
         id: id.to_owned(),
         carrier: carrier(&json!({"kind": "solved", "value": row})),
+        corners: None,
     }
 }
 
@@ -117,4 +118,51 @@ fn only_a_whole_body_pick_is_read_as_a_body_end() {
         picked_body(&pick(json!([{"kind": "face", "value": "f"}]))),
         None
     );
+}
+
+/// A design with one sheet body of the given faces, and the plan of one offset step of `rows`.
+fn built_from(sheet: &[Value], rows: &[Value], distance: f64) -> BTreeMap<String, Value> {
+    let copy = [copy(rows, distance)];
+    let body: Vec<EndFace> = sheet
+        .iter()
+        .enumerate()
+        .map(|(index, row)| face(&format!("f{index}"), row.clone()))
+        .collect();
+    offset_rows(&[("o", &copy[0])], &[("b", true, body)])
+}
+
+#[test]
+fn an_offset_that_makes_one_stored_sheet_is_built_with_its_side() {
+    let built = built_from(&[round(0.0, 7.0)], &[round(0.0, 10.0)], -3.0);
+    assert_eq!(
+        built.get("o"),
+        Some(&json!({"body": "b", "hidden": true, "distance": -3.0,
+                "faces": [{"face": "f0", "source": round(0.0, 10.0)}]}))
+    );
+}
+
+#[test]
+fn an_offset_that_no_stored_sheet_shows_is_not_built() {
+    assert!(built_from(&[round(0.0, 7.0)], &[round(0.0, 10.0)], 2.0).is_empty());
+}
+
+#[test]
+fn a_copy_of_a_construction_surface_is_not_built() {
+    let second = [copy(&[round(0.0, 10.0)], 3.0)];
+    let sheets = [
+        ("source", false, vec![face("s", round(0.0, 10.0))]),
+        ("made", false, vec![face("m", round(0.0, 13.0))]),
+    ];
+    assert!(offset_rows(&[("o", &second[0])], &sheets).is_empty());
+}
+
+#[test]
+fn two_offsets_that_claim_one_sheet_are_not_built() {
+    let copies = [
+        copy(&[round(0.0, 10.0)], 3.0),
+        copy(&[round(0.0, 15.0)], -2.0),
+    ];
+    let sheets = [("b", false, vec![face("f", round(0.0, 13.0))])];
+    let rows = offset_rows(&[("o", &copies[0]), ("p", &copies[1])], &sheets);
+    assert!(rows.is_empty(), "{rows:?}");
 }

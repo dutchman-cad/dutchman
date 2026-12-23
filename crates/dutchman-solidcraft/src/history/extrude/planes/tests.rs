@@ -32,12 +32,9 @@ fn square() -> Option<Vec<V3>> {
 }
 
 fn mapped(extent_row: &Value, base: &Base) -> Result<Option<Map<String, Value>>, String> {
-    extent(
-        Some(extent_row),
-        base,
-        crate::SolidCraftVersion::V0_69_0,
-        square,
-    )
+    ends(Some(extent_row), base, crate::SolidCraftVersion::V0_69_0)?
+        .map(|ends| ends.extent(&square().unwrap_or_default()))
+        .transpose()
 }
 
 fn between(first: Value, second: Value) -> Value {
@@ -85,4 +82,19 @@ fn one_slanted_plane_must_lie_along_the_extrude_side() {
 fn parallel_planes_are_left_to_the_ordinary_mapping() {
     let extent = between(plane(5.0, 0.0), plane(1.0, 0.0));
     assert!(mapped(&extent, &base(true)).unwrap().is_none());
+}
+
+#[test]
+fn an_arc_is_held_by_the_square_around_its_circle() {
+    let rows = [
+        json!({"geometry": {"kind": "arc", "center": {"u": 1.0, "v": 2.0}, "radius": 3.0,
+            "start_angle": 0.0, "end_angle": 1.0}}),
+        json!({"geometry": {"kind": "point", "position": {"u": 50.0, "v": 50.0}}}),
+    ];
+    let frame = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let points = outline(frame, &rows).unwrap();
+    assert_eq!(points.len(), 4);
+    assert!(points.contains(&[-2.0, -1.0, 0.0]) && points.contains(&[4.0, 5.0, 0.0]));
+    let unknown = [json!({"geometry": {"kind": "parabola"}})];
+    assert!(outline(frame, &unknown).is_none());
 }

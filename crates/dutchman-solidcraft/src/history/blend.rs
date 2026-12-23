@@ -2062,6 +2062,8 @@ const CARRIER: &str = "its edge witness carrier is incomplete";
 /// position tolerance of the curve for the edges a part holds.
 const SPLINE_SAMPLES: usize = 16384;
 
+const SPLINE_FIT: f64 = crate::tolerances::EDGE_SPLINE_FIT_MM;
+
 /// The point halfway along a polyline by length, and its length.
 fn halfway(points: &[V3]) -> Option<(V3, f64)> {
     let chords = || points.iter().zip(points.iter().skip(1));
@@ -2096,6 +2098,9 @@ pub(super) enum Carrier {
     /// An open spline, sampled from its first end to its last.
     Spline {
         points: Vec<V3>,
+        /// Whether the edge's middle and length may stand off the spline by
+        /// [`crate::tolerances::EDGE_SPLINE_FIT_MM`]. Its ends may not.
+        approximate: bool,
     },
     /// The source names the edge and gives no geometry for it, so no rebuilt edge is chosen.
     Unread,
@@ -2154,13 +2159,19 @@ impl Carrier {
                             && (distance(point, circle.centre) - circle.radius).abs() <= TOLERANCE
                     })
             }
-            Self::Spline { ref points } => {
+            Self::Spline {
+                ref points,
+                approximate,
+            } => {
                 let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
                     return false;
                 };
                 same((first, last), (edge.start, edge.end))
                     && halfway(points).is_some_and(|(middle, total)| {
-                        near(edge.mid, middle) && same_length(edge.length, total)
+                        let fits = approximate
+                            && distance(edge.mid, middle) <= SPLINE_FIT
+                            && (edge.length - total).abs() <= SPLINE_FIT;
+                        fits || near(edge.mid, middle) && same_length(edge.length, total)
                     })
             }
             Self::Unread => false,
@@ -2169,12 +2180,50 @@ impl Carrier {
 
     /// The whole edge an open spline witness states. Its two ends, the point halfway along it
     /// and its length must all be a rebuilt edge's, so a part of the spline proves nothing.
-    fn spline(curve: &Value) -> Result<Self, String> {
+    /// A source stores the intersection of two curved faces as a spline near it, so
+    /// `approximate` lets the middle and the length differ by that much.
+    fn spline(curve: &Value, approximate: bool) -> Result<Self, String> {
         let (_, points) = spatial::nurbs(Some(curve), Some(SPLINE_SAMPLES)).map_err(|_| CARRIER)?;
         match (points.first(), points.last()) {
-            (Some(&first), Some(&last)) if !near(first, last) => Ok(Self::Spline { points }),
+            (Some(&first), Some(&last)) if !near(first, last) => Ok(Self::Spline {
+                points,
+                approximate,
+            }),
             _ => Err(CARRIER.to_owned()),
         }
+    }
+
+    /// How many of the ends this arc states lie on the circular `edge`.
+    fn ends_on(&self, edge: &ReplayedEdge) -> usize {
+        let Self::Circle {
+            circle,
+            ends: Some((first, second)),
+        } = *self
+        else {
+            return 0;
+        };
+        let radial = |point: V3| sub(point, circle.centre);
+        // Angles about the axis, turning from the edge's start through its midpoint.
+        let from = radial(edge.start);
+        let side = cross(circle.axis, from);
+        let angle = |point: V3| {
+            let at = radial(point);
+            dot(at, side)
+                .atan2(dot(at, from))
+                .rem_euclid(std::f64::consts::TAU)
+        };
+        let (middle, last) = (angle(edge.mid), angle(edge.end));
+        let holds = |point: V3| {
+            if near(point, edge.start) || near(point, edge.end) || closed(edge) {
+                return true;
+            }
+            if middle < last {
+                angle(point) < last
+            } else {
+                angle(point) > last
+            }
+        };
+        [first, second].into_iter().filter(|p| holds(*p)).count()
     }
 
     /// Whether `edge` has the ends this arc states, in either order.
@@ -2211,7 +2260,9 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
             }
             let curve = row.get("curve").unwrap_or(&Value::Null);
             if curve.get("kind").and_then(Value::as_str) == Some("nurbs") {
-                return Carrier::spline(curve);
+                let approximate =
+                    crate::VersionGate::ApproximateSplineWitness.supported(ctx.target_version);
+                return Carrier::spline(curve, approximate);
             }
             let mut carrier = Carrier::read(curve)?;
             if let (Carrier::Circle { ends, .. }, Some(stated)) = (&mut carrier, row.get("ends")) {
@@ -2283,6 +2334,17 @@ fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<S
             .collect();
         if on.len() > 1 && on.iter().any(|(_, _, _, edge, _)| carrier.ends_at(edge)) {
             on.retain(|(_, _, _, edge, _)| carrier.ends_at(edge));
+        } else if on.len() > 1 {
+            // A rebuilt edge can run past the picked ends. It is the pick only when no other
+            // edge on the circle reaches either of them.
+            let reached: Vec<_> = on
+                .iter()
+                .map(|(_, _, _, edge, _)| carrier.ends_on(edge))
+                .collect();
+            if reached.iter().filter(|held| **held > 0).count() == 1 && reached.contains(&2) {
+                let mut reached = reached.iter();
+                on.retain(|_| reached.next() == Some(&2));
+            }
         }
         let mut on = on.into_iter();
         let found = match (on.next(), on.next()) {
@@ -6173,7 +6235,7 @@ mod tests {
         let curve = json!({"kind":"nurbs","degree":2,"knots":[0.0,0.0,0.0,1.0,1.0,1.0],
             "poles":{"kind":"polynomial","points":[{"x":0.0,"y":0.0,"z":0.0},
                 {"x":1.0,"y":2.0,"z":0.0},{"x":2.0,"y":0.0,"z":0.0}]},"periodic":false});
-        let carrier = super::Carrier::spline(&curve).unwrap();
+        let carrier = super::Carrier::spline(&curve, false).unwrap();
         let edge = crate::verify::ReplayedEdge {
             start: [2.0, 0.0, 0.0],
             end: [0.0, 0.0, 0.0],
@@ -6193,6 +6255,49 @@ mod tests {
         part.mid = [0.5, 0.75, 0.0];
         part.length /= 2.0;
         assert!(!carrier.holds(&part));
+    }
+
+    #[test]
+    fn an_approximate_spline_witness_takes_the_one_edge_near_its_middle() {
+        // The parabola y = 2x - x^2 over [0, 2], as a stored approximation of an edge whose
+        // middle stands 0.0005 mm off it.
+        let curve = json!({"kind":"nurbs","degree":2,"knots":[0.0,0.0,0.0,1.0,1.0,1.0],
+            "poles":{"kind":"polynomial","points":[{"x":0.0,"y":0.0,"z":0.0},
+                {"x":1.0,"y":2.0,"z":0.0},{"x":2.0,"y":0.0,"z":0.0}]},"periodic":false});
+        let edge = |off: f64| crate::verify::ReplayedEdge {
+            start: [0.0, 0.0, 0.0],
+            end: [2.0, 0.0, 0.0],
+            mid: [1.0, 1.0 + off, 0.0],
+            length: 5.0_f64.sqrt() + 2.0_f64.asinh() / 2.0,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let model = blend_edges();
+        let mut ctx = Context::testing(&model);
+        let selection = json!({"kind":"carrier_edge","value":{"edges":[{"curve": curve}]}});
+        let prove = |ctx: &Context, edges| {
+            let carriers = super::carrier_edges(&selection, ctx).unwrap();
+            super::prove_carriers(&carriers, &vec![("Body".to_owned(), edges)])
+        };
+        let picked = prove(&ctx, vec![edge(5e-4)]).unwrap();
+        assert_eq!(picked[0].points, vec![[1.0, 1.0005, 0.0]]);
+        assert!(prove(&ctx, vec![edge(5e-2)])
+            .unwrap_err()
+            .contains("no rebuilt edge"));
+        assert!(prove(&ctx, vec![edge(5e-4), edge(-5e-4)])
+            .unwrap_err()
+            .contains("more than one rebuilt edge"));
+        // Its ends are vertices, which the source stores exactly.
+        let mut moved = edge(0.0);
+        moved.end = [2.0005, 0.0, 0.0];
+        assert!(prove(&ctx, vec![moved])
+            .unwrap_err()
+            .contains("no rebuilt edge"));
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        assert!(prove(&ctx, vec![edge(5e-4)])
+            .unwrap_err()
+            .contains("no rebuilt edge"));
     }
 
     #[test]
@@ -6269,6 +6374,14 @@ mod tests {
                 .unwrap_err()
                 .contains("more than one rebuilt edge"));
         }
+        // An arc that runs past both picked ends is the pick when no other arc reaches them.
+        let past = |side: f64| [[side * 2.0, 0.0, 0.0], [side * half, half, 0.0]];
+        let picked = prove(Some(past(1.0)), both()).unwrap();
+        assert_eq!(picked[0].points, vec![[2.0, 0.0, 0.0]]);
+        // Ends on two different arcs do not.
+        assert!(prove(Some([[2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]]), both())
+            .unwrap_err()
+            .contains("more than one rebuilt edge"));
         // The only arc on the circle needs no ends to choose it.
         assert!(prove(Some([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]]), vec![arc(1.0)]).is_ok());
     }

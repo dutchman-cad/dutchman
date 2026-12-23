@@ -1737,6 +1737,69 @@ pub(super) fn finished_bodies(feature: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
+/// `history` with the construction bodies of `model` that no base feature holds added as one
+/// Import of their own, and what to say of them. They are hidden through their STEP's
+/// INVISIBILITY. `None` when there are none, when the timeline is rolled back (an Import after
+/// the bar would not be built), and when they cannot be written.
+pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(History, String)> {
+    if history.marker.is_some() {
+        return None;
+    }
+    let marked = model.ir.construction_bodies();
+    let mut held: BTreeSet<&str> = history.features.iter().flat_map(finished_bodies).collect();
+    // A surface a step builds is in the history already.
+    held.extend(
+        history
+            .surface_bodies
+            .iter()
+            .filter(|(id, _)| {
+                history
+                    .features
+                    .iter()
+                    .any(|feature| feature.get("id").and_then(Value::as_u64) == Some(*id))
+            })
+            .map(|(_, body)| body.as_str()),
+    );
+    let ids: Vec<&str> = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| body.visible == Some(false))
+        .map(|body| body.id.as_str())
+        .filter(|id| marked.contains(*id) && !held.contains(id))
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let name = "Construction bodies";
+    let part = dutchman_core::with_bodies(model, &ids, name.to_owned()).ok()?;
+    let text = step::restate(&part, &mut Report::default()).ok()?;
+    let mut kept = history.clone();
+    let id = kept.next_id;
+    kept.next_id = id.checked_add(1)?;
+    kept.features.push(json!({
+        "id": id,
+        "name": name,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{name}.step"),
+        "step": "",
+        BODIES: ids,
+        STEP: text,
+    }));
+    let (bodies, them) = if ids.len() == 1 {
+        ("construction body", "it")
+    } else {
+        ("construction bodies", "them")
+    };
+    let note = format!(
+        "no step builds {} {bodies}; the history holds {them} as hidden imported shape",
+        ids.len()
+    );
+    Some((kept, note))
+}
+
 /// Restates the bodies of each base feature in `history` as STEP, from `model`, the design
 /// the history was mapped from; why one cannot be, else.
 pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String> {

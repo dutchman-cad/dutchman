@@ -5414,7 +5414,7 @@ fn placements_it_cannot_map_are_refused_by_name() {
         ),
         (
             json!({"kind":"mirror_components","value":{}}),
-            "mirroring components across a plane is not supported yet",
+            "the occurrences it mirrors are not resolved",
         ),
     ] {
         // These deliberately incomplete operands test the projection's named
@@ -5442,6 +5442,33 @@ fn placements_it_cannot_map_are_refused_by_name() {
                 .any(|loss| loss.detail.contains(reason)),
             "{reason}"
         );
+    }
+}
+
+#[test]
+fn mirrored_components_stand_as_a_marker_that_stops_nothing() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Mirrored",
+            json!({"kind":"place_set","value":{
+                "occurrences":[],"native_options":{},"source_settings":{}}}),
+        )],
+        Vec::new(),
+        None,
+    );
+    // A reversed axis, the opposite hand and a native orientation project alike: the marker
+    // moves no body, and only the writer reads the orientation.
+    for orientation in [
+        json!({"kind":"seed_axes","value":{"reversed":"x"}}),
+        Value::Null,
+        json!({"kind":"native","value":"stored_placement"}),
+    ] {
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        design["features"][0]["definition"]["operation"] = json!({"kind":"mirror_components",
+            "value":{"results":[{"occurrence":"test:model:occ#2","orientation":orientation}]}});
+        let (_, written) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+        assert_eq!(written.unprojected, 0);
     }
 }
 
@@ -7016,6 +7043,35 @@ fn a_sweep_or_loft_note_names_a_recorded_recipe() {
                 .starts_with(&format!("{family} options were not read: creo:recipe;")),
             "{}",
             note.detail
+        );
+    }
+}
+
+#[test]
+fn a_part_copy_with_a_stored_body_says_its_link_is_severed() {
+    let ir = design_only(vec![], vec![], None);
+    let body = ir.geometry.bodies.first().unwrap().id.as_str().to_owned();
+    for (origin, severed) in [("linked", true), ("base", false)] {
+        let mut ir = design_only(
+            vec![feature(
+                1,
+                "Copied block",
+                json!({"kind":"stored","value":{
+                    "bodies":[body], "tessellations":[], "origin":{"kind":origin},
+                    "native_options":{}, "source_settings":{}
+                }}),
+            )],
+            vec![],
+            None,
+        );
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        assert_eq!(
+            report.losses().iter().any(|loss| {
+                loss.code.as_deref() == Some(super::CODE_LINK_SEVERED)
+                    && loss.to_string().contains("Copied block")
+            }),
+            severed
         );
     }
 }

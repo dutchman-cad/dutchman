@@ -75,6 +75,11 @@ pub(crate) const EDGE_GAP_PARTIAL_DIAGONAL: f64 = 2e-3;
 /// Fillet and chamfer input-edge proof: how far apart two positions may be, in millimeters.
 pub(crate) const EDGE_POSITION_MM: f64 = 1e-6;
 
+/// Fillet and chamfer input-edge proof: how far, in millimeters, a rebuilt edge's middle and
+/// length may be from those of a spline witness whose ends it has. A source stores the
+/// intersection of two curved faces as a spline that approximates it.
+pub(crate) const EDGE_SPLINE_FIT_MM: f64 = 1e-3;
+
 /// Fillet and chamfer input-edge proof: the most, in millimeters, that the source's own position
 /// tolerance may add for the ends it stores of an edge whose middle is proven.
 pub(crate) const EDGE_STORED_END_MM: f64 = 1e-5;
@@ -179,6 +184,7 @@ pub fn report() -> Value {
         "edge_proof": {
             "position_mm": EDGE_POSITION_MM,
             "stored_end_mm": EDGE_STORED_END_MM,
+            "spline_fit_mm": EDGE_SPLINE_FIT_MM,
             "direction": EDGE_DIRECTION,
             "blame_distance_mm": EDGE_BLAME_MM,
         },
@@ -240,6 +246,7 @@ mod tests {
             (1e-6, 1e-6, 0.01)
         );
         assert_eq!(EDGE_STORED_END_MM, 1e-5);
+        assert_eq!(EDGE_SPLINE_FIT_MM, 1e-3);
         assert_eq!((FACE_POSITION_MM, FACE_DIRECTION), (1e-5, 1e-5));
         assert_eq!((FACE_AREA_STRAIGHT, FACE_AREA_CURVED), (1e-4, 0.02));
         assert_eq!((FACE_PLANE_MM, FACE_LINE_COVER), (1e-4, 1e-4));

@@ -121,9 +121,22 @@ pub struct ModelIr {
     document: CadIr,
     kept: Mutex<Kept>,
     unstated_faces: u64,
+    construction: BTreeSet<String>,
 }
 
 impl ModelIr {
+    /// The bodies the decoder marked as construction geometry, by CADIR id. CADIR has no field
+    /// for it.
+    #[must_use]
+    pub fn construction_bodies(&self) -> &BTreeSet<String> {
+        &self.construction
+    }
+
+    /// Records the bodies the decoder marked as construction geometry.
+    pub fn set_construction_bodies(&mut self, bodies: BTreeSet<String>) {
+        self.construction = bodies;
+    }
+
     fn kept(&self) -> MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -308,6 +321,7 @@ impl From<CadIr> for ModelIr {
             document,
             kept: Mutex::default(),
             unstated_faces: 0,
+            construction: BTreeSet::new(),
         }
     }
 }
@@ -334,6 +348,7 @@ impl Clone for ModelIr {
             document: self.document.clone(),
             kept: Mutex::new(self.kept().clone()),
             unstated_faces: self.unstated_faces,
+            construction: self.construction.clone(),
         }
     }
 }

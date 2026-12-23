@@ -4,6 +4,9 @@
 //! SolidCraft picks the side of a sketch-point hole itself, and `flip` takes the other one. When
 //! material lies on both sides, only a replay shows which side it picked, so the replay settles
 //! the two flips before anything later is proven on these holes.
+//!
+//! A hole at sketch points that ends at a stated point, to both sides or not, has one side that
+//! reaches the point. SolidCraft refuses the other one, so [`settle_ends`] turns such a hole.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -222,7 +225,7 @@ fn same_depth(a: Option<f64>, b: Option<f64>) -> bool {
     }
 }
 
-fn vector(value: Option<&Value>) -> Option<V3> {
+pub(super) fn vector(value: Option<&Value>) -> Option<V3> {
     let [x, y, z] = value?.as_array()?.as_slice() else {
         return None;
     };
@@ -260,8 +263,71 @@ pub(super) fn note(history: &mut History, before: usize) {
     }
 }
 
+/// The words of SolidCraft's refusal of an end point behind the hole.
+const END_BEHIND: &str = "To object is not ahead of the hole";
+const NO_SIDE: &str = "SolidCraft finds its stated end behind the hole both with and without `flip`: from its sketch plane neither setting drills toward the end at every sketch point; not supported yet";
+
 /// A hole that cannot stay: its feature id and why.
 type Stop = (u64, String);
+
+/// Turns each hole at sketch points whose stated end SolidCraft's replay finds behind it, and
+/// keeps the turn only where the replay then accepts the hole. A hole whose replay gives no
+/// answer stays as written. Returns the holes that cannot stay.
+pub(super) fn settle_ends(
+    mapping: &mut Mapping,
+    replay: &mut impl FnMut(&History, &[u64], bool) -> Replayed,
+) -> Vec<Stop> {
+    let mut stops = Vec::new();
+    let Ok(history) = &mut mapping.result else {
+        return stops;
+    };
+    for at in 0..history.features.len() {
+        let Some(row) = history.features.get(at) else {
+            continue;
+        };
+        if row.get("points").is_none() || row.get("to").is_none() {
+            continue;
+        }
+        let (Some(id), Some(name)) = (
+            row.get("id").and_then(Value::as_u64),
+            row.get("name").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let own = format!("feature \"{name}\" failed there");
+        // SolidCraft's answer on this hole: `None` when an earlier step fails or nothing
+        // answers, and so the hole was not tried.
+        let mut tried = |history: &History| -> Option<Result<(), String>> {
+            match replay(history, &[id], false).ok()?.pop()? {
+                Ok(_) => Some(Ok(())),
+                Err(why) if why.starts_with(&own) => Some(Err(why)),
+                Err(_) => None,
+            }
+        };
+        if !matches!(tried(history), Some(Err(why)) if why.contains(END_BEHIND)) {
+            continue;
+        }
+        if let Some(row) = history.features.get_mut(at) {
+            flip(row);
+        }
+        let turned = tried(history);
+        if matches!(turned, Some(Ok(()))) {
+            continue;
+        }
+        if let Some(row) = history.features.get_mut(at) {
+            flip(row);
+        }
+        if let Some(Err(why)) = turned {
+            let why = if why.contains(END_BEHIND) {
+                NO_SIDE.to_owned()
+            } else {
+                format!("SolidCraft refuses the hole turned toward its stated end: {why}")
+            };
+            stops.push((id, why));
+        }
+    }
+    stops
+}
 
 /// Settles which side each hole of a pair drills, on SolidCraft's replay. A pair whose replay
 /// fails stays listed in [`History::hole_sides`]. Returns the first pair that cannot stay.
@@ -401,7 +467,7 @@ pub(super) fn unsettled(mapping: &Mapping) -> Option<Stop> {
 
 /// Where an edge lies from the sketch plane, seen along the stated drilling direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Side {
+pub(super) enum Side {
     Along,
     Against,
     /// On the plane, or on both sides of it.
@@ -409,9 +475,9 @@ enum Side {
 }
 
 /// An edge by its place in nanometers, with the side it lies on.
-type Edge = (Side, [i64; 10]);
+pub(super) type Edge = (Side, [i64; 10]);
 
-fn edges(replay: &crate::verify::Replay, position: V3, direction: V3) -> BTreeSet<Edge> {
+pub(super) fn edges(replay: &crate::verify::Replay, position: V3, direction: V3) -> BTreeSet<Edge> {
     let height = |point: V3| dot(point, direction) - dot(position, direction);
     #[allow(clippy::cast_possible_truncation)]
     let rounded = |value: f64| (value * 1e6).round() as i64;
@@ -438,7 +504,7 @@ fn edges(replay: &crate::verify::Replay, position: V3, direction: V3) -> BTreeSe
 
 /// Whether a step made an edge that lies wholly on `side`. An edge it only cut short ends at
 /// the plane.
-fn made(before: &BTreeSet<Edge>, after: &BTreeSet<Edge>, side: Side) -> bool {
+pub(super) fn made(before: &BTreeSet<Edge>, after: &BTreeSet<Edge>, side: Side) -> bool {
     after.difference(before).any(|(lies, _)| *lies == side)
 }
 

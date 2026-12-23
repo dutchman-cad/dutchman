@@ -4,7 +4,8 @@
 //! its boundary is known: the pick states its plane, and sometimes curves around it and its
 //! outward side. The face is found on the body SolidCraft rebuilds just before the step
 //! ([`find`]): the rebuilt faces on the plane, with the stated side and curves, must be as many
-//! as the picks that state exactly those faces. One pick then needs one face, and the two open
+//! as the picks that state exactly those faces. A boundary that also had curves of another kind
+//! than lines and circles is partial: only its lines and circles must be along the face's edges. One pick then needs one face, and the two open
 //! faces of a thin wall on one plane are both of the two faces there. Any other count refuses
 //! the step; no face is ever chosen for being near or large.
 //!
@@ -38,6 +39,8 @@ struct CarriedFace {
     /// it belongs to the surface, whichever side the material is on.
     side: Option<V3>,
     curves: Vec<Carrier>,
+    /// The boundary has more curves than `curves`, of kinds that are not compared.
+    partial: bool,
 }
 
 /// What a found face is written to.
@@ -252,6 +255,7 @@ fn read(selection: &Value, ctx: &Context) -> Result<Vec<CarriedFace>, String> {
                 normal,
                 side,
                 curves,
+                partial: row.get("partial_boundary").and_then(Value::as_bool) == Some(true),
             })
         })
         .collect()
@@ -287,12 +291,10 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
         .iter()
         .map(|face| matching(face, replay, carried.fill))
         .collect::<Result<Vec<_>, _>>()?;
-    for faces in &stated {
+    for (face, faces) in carried.faces.iter().zip(&stated) {
         // Picks that state the same faces take one each, so there must be as many of them.
         if stated.iter().filter(|other| *other == faces).count() < faces.len() {
-            return Err(
-                "more than one rebuilt face lies on the plane its face pick states".to_owned(),
-            );
+            return Err(several(face));
         }
         let (body, index) = *faces
             .iter()
@@ -351,6 +353,17 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
         ]),
         Fill::Body { .. } => Found::Fields(vec![("body", json!(name))]),
     })
+}
+
+/// Why `face` does not say which of several rebuilt faces it means.
+fn several(face: &CarriedFace) -> String {
+    let more = match (face.partial, face.curves.is_empty(), face.side) {
+        (true, ..) => " and fits what can be compared of it; curves of its boundary other than lines and circles are not compared",
+        (false, false, _) => " and has the boundary it states",
+        (false, true, Some(_)) => " and faces the side it states; it states no boundary to tell them apart",
+        (false, true, None) => "",
+    };
+    format!("more than one rebuilt face lies on the plane its face pick states{more}")
 }
 
 /// The index of the one rebuilt body that has every face of `stored`. A face two bodies share,
@@ -414,7 +427,7 @@ fn matching(
         }
     }
     if !face.curves.is_empty() {
-        found.retain(|(_, _, _, candidate, edges)| surrounds(&face.curves, candidate, edges));
+        found.retain(|(_, _, _, candidate, edges)| surrounds(face, candidate, edges));
         if found.is_empty() {
             return Err(
                 "no rebuilt face on the plane its face pick states has the boundary the pick states"
@@ -446,16 +459,18 @@ fn flat_on(candidate: &ReplayedFace, edges: &[ReplayedEdge], on: impl Fn(V3) -> 
 }
 
 /// Whether the edges of `candidate` are the stated curves: each edge on one of them, and each of
-/// them along an edge.
-fn surrounds(curves: &[Carrier], candidate: &ReplayedFace, edges: &[ReplayedEdge]) -> bool {
+/// them along an edge. An edge of a partial boundary may lie on a curve that is not compared.
+fn surrounds(face: &CarriedFace, candidate: &ReplayedFace, edges: &[ReplayedEdge]) -> bool {
+    let curves = &face.curves;
     let named: Vec<&ReplayedEdge> = edges
         .iter()
         .filter(|edge| edge.name.split('|').any(|name| name == candidate.name))
         .collect();
     !named.is_empty()
-        && named
-            .iter()
-            .all(|edge| curves.iter().any(|curve| curve.holds(edge)))
+        && (face.partial
+            || named
+                .iter()
+                .all(|edge| curves.iter().any(|curve| curve.holds(edge))))
         && curves
             .iter()
             .all(|curve| named.iter().any(|edge| curve.holds(edge)))

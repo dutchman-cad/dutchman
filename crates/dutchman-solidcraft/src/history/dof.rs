@@ -46,7 +46,9 @@ fn index(value: &Value, key: &str) -> Option<usize> {
 }
 
 impl Sketch {
-    fn read(points: &[Value], curves: &[Value]) -> Option<Sketch> {
+    /// `skip` leaves a curve this analysis does not model without a shape, so that only the
+    /// constraints that name it go unmodeled; otherwise the whole sketch is not read.
+    fn read(points: &[Value], curves: &[Value], skip: bool) -> Option<Sketch> {
         let mut start = Vec::new();
         let mut fixed = Vec::new();
         for point in points {
@@ -68,6 +70,10 @@ impl Sketch {
                     Shape::Circle(index(curve, "c")?, start.len() - 1)
                 }
                 "arc" => Shape::Arc(index(curve, "c")?, index(curve, "a")?, index(curve, "b")?),
+                _ if skip => {
+                    shapes.push(None);
+                    continue;
+                }
                 _ => return None,
             };
             if held {
@@ -336,31 +342,39 @@ fn residuals(sketch: &Sketch, constraint: &Value, v: &[f64]) -> Option<Vec<f64>>
     })
 }
 
-/// The Jacobian rows of every equation, by central differences.
+/// The Jacobian rows of one constraint, by central differences.
+fn constraint_rows(sketch: &Sketch, constraint: &Value) -> Option<Vec<Vec<f64>>> {
+    let n = sketch.start.len();
+    let mut v = sketch.start.clone();
+    residuals(sketch, constraint, &v)?;
+    let mut columns: Vec<Vec<f64>> = Vec::with_capacity(n);
+    for k in 0..n {
+        let at = v[k];
+        v[k] = at + STEP;
+        let up = residuals(sketch, constraint, &v)?;
+        v[k] = at - STEP;
+        let down = residuals(sketch, constraint, &v)?;
+        v[k] = at;
+        columns.push(
+            up.iter()
+                .zip(&down)
+                .map(|(u, d)| (u - d) / (2.0 * STEP))
+                .collect(),
+        );
+    }
+    Some(
+        (0..columns.first().map_or(0, Vec::len))
+            .map(|equation| columns.iter().map(|c| c[equation]).collect())
+            .collect(),
+    )
+}
+
+/// The Jacobian rows of every equation.
 fn jacobian(sketch: &Sketch, constraints: &[&Value]) -> Option<Vec<Vec<f64>>> {
     let n = sketch.start.len();
     let mut rows: Vec<Vec<f64>> = Vec::new();
-    let mut v = sketch.start.clone();
     for constraint in constraints {
-        residuals(sketch, constraint, &v)?;
-        let mut columns: Vec<Vec<f64>> = Vec::with_capacity(n);
-        for k in 0..n {
-            let at = v[k];
-            v[k] = at + STEP;
-            let up = residuals(sketch, constraint, &v)?;
-            v[k] = at - STEP;
-            let down = residuals(sketch, constraint, &v)?;
-            v[k] = at;
-            columns.push(
-                up.iter()
-                    .zip(&down)
-                    .map(|(u, d)| (u - d) / (2.0 * STEP))
-                    .collect(),
-            );
-        }
-        for equation in 0..columns.first().map_or(0, Vec::len) {
-            rows.push(columns.iter().map(|c| c[equation]).collect());
-        }
+        rows.extend(constraint_rows(sketch, constraint)?);
     }
     // An arc's end points lie on its circle about the center.
     for shape in sketch.shapes.iter().flatten() {
@@ -428,6 +442,120 @@ fn free_columns(rows: &mut [Vec<f64>], n: usize) -> Vec<usize> {
     (0..n).filter(|c| !pivots.contains(c)).collect()
 }
 
+/// The mark of a dimension [`keep_dimensions`] judges: `false` where the number the source
+/// states is not what the sketch measures.
+pub(super) const STATED: &str = "_stated";
+
+/// A row of unit length that the basis does not span has at least this much left over.
+const INDEPENDENT: f64 = 1e-6;
+
+/// Adds to the orthonormal `basis` what `row` states beyond it. Returns whether it states
+/// anything.
+fn extend(basis: &mut Vec<Vec<f64>>, mut row: Vec<f64>) -> bool {
+    let length = row.iter().map(|c| c * c).sum::<f64>().sqrt();
+    if !length.is_finite() || length <= PIVOT {
+        return false;
+    }
+    row.iter_mut().for_each(|c| *c /= length);
+    for held in basis.iter() {
+        let along: f64 = row.iter().zip(held).map(|(a, b)| a * b).sum();
+        row.iter_mut().zip(held).for_each(|(a, b)| *a -= along * b);
+    }
+    let left = row.iter().map(|c| c * c).sum::<f64>().sqrt();
+    if left <= INDEPENDENT {
+        return false;
+    }
+    row.iter_mut().for_each(|c| *c /= left);
+    basis.push(row);
+    true
+}
+
+/// A constraint as [`residuals`] models it: two points level or one above the other state the
+/// same equation as a distance along the other axis.
+fn modeled(constraint: &Value) -> Value {
+    let mut constraint = constraint.clone();
+    let kind = match constraint.get("type").and_then(Value::as_str) {
+        Some("horizontal_points") => "distance_y",
+        Some("vertical_points") => "distance_x",
+        _ => return constraint,
+    };
+    if let Some(fields) = constraint.as_object_mut() {
+        fields.insert("type".to_owned(), json!(kind));
+    }
+    constraint
+}
+
+/// What the constraints that are not judged already state, as an orthonormal basis.
+fn stated_basis(sketch: &Sketch, constraints: &[Value]) -> Option<Vec<Vec<f64>>> {
+    let others: Vec<Value> = constraints
+        .iter()
+        .filter(|c| c.get(STATED).is_none())
+        .filter(|c| c.get("driven").and_then(Value::as_bool) != Some(true))
+        .map(modeled)
+        .collect();
+    let mut basis = Vec::new();
+    for row in jacobian(sketch, &others.iter().collect::<Vec<_>>())? {
+        extend(&mut basis, row);
+    }
+    Some(basis)
+}
+
+/// Judges the dimensions marked [`STATED`], in their order, and removes each one that would
+/// over-constrain the sketch or move it: its number is not the sketch's, or the other
+/// constraints already fix what it measures. Where this analysis cannot model the sketch,
+/// that is not ruled out, so each driving one goes. A driven dimension drives nothing and
+/// stays. The geometry is only read. Returns how many were removed.
+pub(crate) fn keep_dimensions(
+    points: &[Value],
+    curves: &[Value],
+    constraints: &mut Vec<Value>,
+) -> usize {
+    if !constraints.iter().any(|c| c.get(STATED).is_some()) {
+        return 0;
+    }
+    let sketch = Sketch::read(points, curves, true);
+    let mut basis = sketch
+        .as_ref()
+        .and_then(|sketch| stated_basis(sketch, constraints));
+    let before = constraints.len();
+    constraints.retain_mut(|constraint| {
+        let Some(agrees) = constraint
+            .as_object_mut()
+            .and_then(|fields| fields.remove(STATED))
+        else {
+            return true;
+        };
+        if agrees.as_bool() != Some(true) {
+            return false;
+        }
+        if constraint.get("driven").and_then(Value::as_bool) == Some(true) {
+            return true;
+        }
+        let (Some(sketch), Some(basis)) = (sketch.as_ref(), basis.as_mut()) else {
+            return false;
+        };
+        let Some(rows) = constraint_rows(sketch, constraint) else {
+            return false;
+        };
+        // Every equation must be new: a dimension holds one.
+        let held = basis.len();
+        let independent = !rows.is_empty() && rows.into_iter().all(|row| extend(basis, row));
+        if !independent {
+            basis.truncate(held);
+        }
+        independent
+    });
+    let removed = before - constraints.len();
+    if removed > 0 {
+        for (at, constraint) in constraints.iter_mut().enumerate() {
+            if let Some(fields) = constraint.as_object_mut() {
+                fields.insert("id".to_owned(), json!(format!("k{}", at + 1)));
+            }
+        }
+    }
+    removed
+}
+
 /// The dimensions that hold what the sketch's constraints leave free, as SolidCraft
 /// constraints appended after `constraints`. Empty when the sketch has no parameter-driven
 /// dimension, is fully determined, or uses a curve or constraint this analysis does not model.
@@ -439,7 +567,7 @@ pub(crate) fn holds(points: &[Value], curves: &[Value], constraints: &[Value]) -
     {
         return Vec::new();
     }
-    let Some(sketch) = Sketch::read(points, curves) else {
+    let Some(sketch) = Sketch::read(points, curves, false) else {
         return Vec::new();
     };
     let active: Vec<&Value> = constraints
@@ -514,6 +642,95 @@ mod tests {
 
     fn point(id: &str, x: f64, y: f64) -> Value {
         json!({"id": id, "pos": [x, y], "fixed": id == "origin"})
+    }
+
+    fn stated(mut constraint: Value, agrees: bool) -> Value {
+        constraint[STATED] = json!(agrees);
+        constraint
+    }
+
+    /// A 4 by 1 step: a line along x from the origin, then one down.
+    fn step() -> (Vec<Value>, Vec<Value>) {
+        let points = vec![
+            point("origin", 0.0, 0.0),
+            point("p1", 0.0, 0.0),
+            point("p2", 4.0, 0.0),
+            point("p3", 4.0, -1.0),
+        ];
+        let curves = vec![
+            json!({"type": "line", "a": 1, "b": 2}),
+            json!({"type": "line", "a": 2, "b": 3}),
+        ];
+        (points, curves)
+    }
+
+    #[test]
+    fn redundant_and_disagreeing_dimensions_are_removed() {
+        let (points, curves) = step();
+        let mut constraints = vec![
+            json!({"type": "coincident", "p": 1, "q": 0}),
+            json!({"type": "horizontal", "l": 0}),
+            json!({"type": "vertical", "l": 1}),
+            stated(
+                json!({"type": "distance_x", "p": 1, "q": 2, "value": 4.0}),
+                true,
+            ),
+            // The width again, as the line's length.
+            stated(json!({"type": "length", "l": 0, "value": 4.0}), true),
+            // The source states another number than the sketch measures.
+            stated(json!({"type": "length", "l": 1, "value": 1.0}), false),
+            stated(json!({"type": "length", "l": 1, "value": 1.0}), true),
+        ];
+        let before = points.clone();
+        assert_eq!(keep_dimensions(&points, &curves, &mut constraints), 2);
+        assert_eq!(points, before);
+        let kept: Vec<&str> = constraints
+            .iter()
+            .filter_map(|c| c["type"].as_str())
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                "coincident",
+                "horizontal",
+                "vertical",
+                "distance_x",
+                "length"
+            ]
+        );
+        assert_eq!(constraints[4]["id"], "k5");
+        assert!(constraints.iter().all(|c| c.get(STATED).is_none()));
+    }
+
+    #[test]
+    fn level_points_count_as_held_and_a_driven_dimension_stays() {
+        let (points, curves) = step();
+        let mut constraints = vec![
+            json!({"type": "horizontal_points", "p": 1, "q": 2}),
+            // Level points already make the line horizontal, so its ends are 0 apart in y.
+            stated(
+                json!({"type": "distance_y", "p": 1, "q": 2, "value": 0.0}),
+                true,
+            ),
+            stated(
+                json!({"type": "length", "l": 0, "value": 4.0, "driven": true}),
+                true,
+            ),
+        ];
+        assert_eq!(keep_dimensions(&points, &curves, &mut constraints), 1);
+        assert_eq!(constraints.len(), 2);
+        assert_eq!(constraints[1]["driven"], true);
+    }
+
+    #[test]
+    fn a_dimension_that_cannot_be_checked_is_removed() {
+        let (points, curves) = step();
+        let mut constraints = vec![
+            json!({"type": "symmetric", "p": 1, "q": 2, "l": 1}),
+            stated(json!({"type": "length", "l": 0, "value": 4.0}), true),
+        ];
+        assert_eq!(keep_dimensions(&points, &curves, &mut constraints), 1);
+        assert_eq!(constraints.len(), 1);
     }
 
     #[test]

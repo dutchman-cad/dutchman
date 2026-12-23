@@ -2450,6 +2450,16 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
         let parameter = || {
             bound(design, v.get("value").filter(|quantity| kind(quantity) == Some("parameter"))?)
         };
+        // Solid Edge states a driving dimension as a number on the relation itself. Its
+        // dimensions are marked, so that the writer can leave out one that would
+        // over-constrain the sketch.
+        let solid_edge = sketch.starts_with("solidedge:");
+        let stated = v.get("value")
+            .filter(|quantity| solid_edge && kind(quantity) == Some("literal"))
+            .and_then(|quantity| payload(quantity).as_f64())
+            .filter(|number| number.is_finite());
+        // The parameter a dimension binds, or null for one that states only its number.
+        let binding = || parameter().map(Value::from).or_else(|| stated.map(|_| Value::Null));
         let locus = |key: &str| {
             let operand = v.get(key)?;
             if kind(operand) != Some("entity") { return None; }
@@ -2473,7 +2483,7 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
             });
             curve.and_then(kind) == Some("line")
         };
-        let stated = || -> Option<Value> { Some(match kind(relation)? {
+        let formed = || -> Option<Value> { Some(match kind(relation)? {
             // A mirror about a default plane names model geometry the writer can still state.
             "symmetric" if mirror_axis(v).is_some()
                 && ["a", "b"].iter().all(|key| v.get(*key).and_then(kind) == Some("entity")) =>
@@ -2488,7 +2498,7 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                     "native_kind": format!("{relation} to {}", outside_operand(v)?),
                     "entities":[], "operands":[], "native_properties":{}, "outside":true})
             }
-            "length" | "distance" | "radial" | "angle" if parameter().is_none() =>
+            "length" | "distance" | "radial" | "angle" if binding().is_none() =>
                 json!({"kind":"native", "native_kind":"dimension with unresolved parameter",
                     "entities":[], "operands":[], "native_properties":{}}),
             "coincident" if v.get("contact").is_none_or(Value::is_null)
@@ -2591,7 +2601,7 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                     _ => return None,
                 };
                 json!({"kind":axis, "first":first, "second":second,
-                    "parameter":parameter()?})
+                    "parameter":binding()?})
                 }
             }
             // A doubled distance is Inventor's dimension to an axis line: its parameter is twice
@@ -2614,12 +2624,12 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                         "entities":[], "operands":[], "native_properties":{}}),
                 }
             }
-            "length" => json!({"kind": "distance", "entities": v.get("of")?, "parameter": parameter()?}),
-            "radial" => json!({"kind": text(v, "measure")?, "entity": v.get("of")?, "parameter": parameter()?}),
+            "length" => json!({"kind": "distance", "entities": v.get("of")?, "parameter": binding()?}),
+            "radial" => json!({"kind": text(v, "measure")?, "entity": v.get("of")?, "parameter": binding()?}),
             "angle" => {
                 let operands = v.pointer("/between/value")?.as_array()?;
                 let [a, b] = operands.as_slice() else { return None };
-                json!({"kind": "angle", "first": payload(a), "second": payload(b), "parameter": parameter()?})
+                json!({"kind": "angle", "first": payload(a), "second": payload(b), "parameter": binding()?})
             }
             "native" if text(v, "kind") == Some("polygon") => {
                 let operands = v.get("operands")?.as_array().filter(|rows| rows.len() <= 10_000)?.iter()
@@ -2683,10 +2693,17 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 "entities": [], "operands": [], "native_properties": {}}),
         }) };
         // A relation with no projected form is still named, so the writer reports it.
-        let definition = stated().unwrap_or_else(|| {
+        let mut definition = formed().unwrap_or_else(|| {
             json!({"kind":"native", "native_kind":kind(relation).unwrap_or("design relation"),
                 "entities":[], "operands":[], "native_properties":{}})
         });
+        if solid_edge && matches!(kind(relation), Some("length" | "distance" | "radial" | "angle")) {
+            if let Some(fields) = definition.as_object_mut().filter(|fields| fields.get("kind")
+                .and_then(Value::as_str) != Some("native"))
+            {
+                fields.insert("stated".into(), json!(stated));
+            }
+        }
         let mut projected = json!({"id": row.get("id")?, "sketch": sketch, "definition": definition});
         // A dimension whose parameter geometry determines is a reference dimension: it reports
         // the value the sketch has and drives nothing.
@@ -3057,6 +3074,29 @@ mod curve_tests {
     }
 
     use super::*;
+    #[test]
+    fn solid_edge_dimensions_that_state_a_number_are_marked() {
+        let radial = json!({"kind":"radial","value":{"measure":"radius","of":"circle",
+            "value":{"kind":"literal","value":3.0}}});
+        for (source, stated) in [("solidedge", true), ("f3d", false)] {
+            let sketch = format!("{source}:model:sketch#1");
+            let design = json!({"sketch_constraints":[{"id":"c","sketch":sketch,
+                "relation":radial}]});
+            let rows = constraints_base(&design, &[json!({"id": sketch})]);
+            let definition = &rows[0]["definition"];
+            if stated {
+                assert_eq!(definition["kind"], "radius");
+                assert_eq!(definition["stated"], 3.0);
+                assert!(definition["parameter"].is_null());
+            } else {
+                assert_eq!(
+                    definition["native_kind"],
+                    "dimension with unresolved parameter"
+                );
+            }
+        }
+    }
+
     #[test]
     fn dimensions_keep_expression_bindings_without_numeric_caches() {
         for (relation, expected) in [

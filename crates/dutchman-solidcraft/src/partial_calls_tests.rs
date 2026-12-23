@@ -513,3 +513,227 @@ fn an_inside_out_original_is_not_an_open_one() {
          with a negative volume; keeping the original geometry"
     ));
 }
+
+/// Answers the original with cubes at the x positions `original`, and a replay with cubes at
+/// `made`, with one more at x = 50 when the design imports construction bodies.
+#[derive(Debug)]
+struct Surface {
+    original: Vec<f64>,
+    made: Vec<f64>,
+}
+
+impl SolidCraftEvaluator for Surface {
+    fn evaluate(&self, design: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let imported = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["name"] == "Construction bodies");
+        let mut places = if label == "original" {
+            self.original.clone()
+        } else {
+            self.made.clone()
+        };
+        if label != "original" && imported {
+            places.push(50.0);
+        }
+        let bodies: Vec<Value> = places
+            .iter()
+            .enumerate()
+            .map(|(at, x)| {
+                json!({"name": format!("Body{at}"), "volume_mm3": 1000.0, "area_mm2": 600.0,
+                    "faces": 6, "closed": true,
+                    "bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 10.0]}})
+            })
+            .collect();
+        Ok(json!({"bodies": bodies, "timeline": []}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands expected".to_owned())
+    }
+}
+
+/// The full replay check of a history, with the model's body marked and hidden as a
+/// construction body when `marked`: the outcome, the history's last feature and the report.
+fn checked_with_construction(
+    original: &[f64],
+    made: &[f64],
+    marked: bool,
+) -> (verify::Outcome, Value, usize, Report) {
+    let (mut model, step, mapping) = stopped(&["sketch", "extrude"]);
+    if marked {
+        model.ir.geometry.bodies[0].visible = Some(false);
+        let id = model.ir.geometry.bodies[0].id.as_str().to_owned();
+        model.ir.set_construction_bodies([id].into_iter().collect());
+    }
+    let mut history = mapping.result.unwrap();
+    history.stop = None;
+    let writer = SolidCraftWriter::new()
+        .evaluator(Arc::new(Surface {
+            original: original.to_vec(),
+            made: made.to_vec(),
+        }))
+        .target_version(Some(SolidCraftVersion::default()));
+    let written = writer
+        .history_design(&model, &history, &step, Live::History, false)
+        .unwrap();
+    let mut report = Report::default();
+    let outcome = writer
+        .check_replay(&model, &mut history, &step, &written, None, &mut report)
+        .unwrap();
+    let last = history.features.last().unwrap().clone();
+    (outcome, last, history.features.len(), report)
+}
+
+#[test]
+fn a_hidden_construction_body_that_no_step_builds_is_no_missing_body() {
+    let (outcome, last, features, report) = checked_with_construction(&[0.0, 50.0], &[0.0], true);
+    assert_eq!(outcome, verify::Outcome::Matches);
+    assert_eq!(features, 3);
+    assert_eq!(last["type"], "import");
+    assert_eq!(last["name"], "Construction bodies");
+    assert_eq!(last["suppressed"], false);
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("no step builds 1 construction body")));
+}
+
+#[test]
+fn a_design_body_is_not_passed_over_beside_a_construction_body() {
+    for (original, made) in [
+        // A design body the history does not make.
+        (&[0.0, 25.0, 50.0][..], &[0.0][..]),
+        // A design body the history makes in the wrong place.
+        (&[0.0, 50.0][..], &[25.0][..]),
+    ] {
+        let (outcome, _, features, _) = checked_with_construction(original, made, true);
+        assert!(
+            matches!(outcome, verify::Outcome::Differs(_)),
+            "{outcome:?}"
+        );
+        assert_eq!(features, 2);
+    }
+}
+
+#[test]
+fn a_body_no_decoder_marked_stays_missing() {
+    let (outcome, _, features, _) = checked_with_construction(&[0.0, 50.0], &[0.0], false);
+    assert!(
+        matches!(outcome, verify::Outcome::Differs(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(features, 2);
+}
+
+/// A history of an extrude, an offset surface named Skin and a later extrude, with `stop`.
+fn with_surface(stop: Option<&str>) -> (Model, String, history::Mapping) {
+    let (model, step, mut mapping) = stopped(&["extrude", "surface_offset", "extrude"]);
+    if let Ok(history) = &mut mapping.result {
+        history.features[1]["name"] = json!("Skin");
+        history.stop = stop.map(str::to_owned);
+    }
+    (model, step, mapping)
+}
+
+fn types(mapping: &history::Mapping) -> Vec<String> {
+    mapping.result.as_ref().map_or_else(
+        |_| Vec::new(),
+        |history| {
+            history
+                .features
+                .iter()
+                .map(|f| f["type"].as_str().unwrap().to_owned())
+                .collect()
+        },
+    )
+}
+
+#[test]
+fn a_refused_offset_surface_is_left_out_of_a_whole_history() {
+    let (model, step, mut mapping) = with_surface(None);
+    let host = Arc::new(Recording {
+        refused: Some("Skin"),
+        ..Recording::default()
+    });
+    let outcome = writer(&host)
+        .check_whole(&model, &mut mapping, &step, None, &mut Report::default())
+        .unwrap();
+    assert_eq!(outcome, Some(verify::Outcome::Matches));
+    assert_eq!(types(&mapping), ["extrude", "extrude"]);
+    assert!(mapping.result.as_ref().unwrap().stop.is_none());
+    assert!(mapping
+        .notes
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("the offset surface is left out")));
+}
+
+#[test]
+fn a_refused_offset_surface_does_not_stop_a_partial_history() {
+    let (model, step, mut mapping) = with_surface(Some("feature \"Later\": not supported yet"));
+    let host = Arc::new(Recording {
+        refused: Some("Skin"),
+        ..Recording::default()
+    });
+    let check = writer(&host)
+        .partial(
+            &model,
+            &mut mapping,
+            &step,
+            None,
+            &mut Report::default(),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(matches!(check, Check::Partial(_)), "{check:?}");
+    assert_eq!(types(&mapping), ["extrude", "extrude"]);
+    assert_eq!(
+        mapping.result.unwrap().stop.as_deref(),
+        Some("feature \"Later\": not supported yet")
+    );
+}
+
+/// The cube with its body marked as a hidden construction body, and a second marked body when
+/// `two`; a history whose offset surface builds the bodies `built`.
+fn surfaces(two: bool, built: &[usize]) -> (Model, history::History, Vec<String>) {
+    let (mut model, _, mapping) = stopped(&["surface_offset"]);
+    model.ir.geometry.bodies[0].visible = Some(false);
+    let mut ids = vec![model.ir.geometry.bodies[0].id.as_str().to_owned()];
+    if two {
+        let mut other = model.ir.geometry.bodies[0].clone();
+        ids.push(format!("{}9", ids[0]));
+        other.id = serde_json::from_value(json!(ids[1])).unwrap();
+        model.ir.geometry.bodies.push(other);
+    }
+    model
+        .ir
+        .set_construction_bodies(ids.iter().cloned().collect());
+    let mut history = mapping.result.unwrap();
+    history.surface_bodies = built.iter().map(|at| (1, ids[*at].clone())).collect();
+    (model, history, ids)
+}
+
+#[test]
+fn only_the_construction_bodies_that_no_step_builds_are_imported() {
+    // Every one is built by a step.
+    let (model, history, _) = surfaces(false, &[0]);
+    assert!(history::base::with_construction(&history, &model).is_none());
+    // None is.
+    let (model, history, ids) = surfaces(false, &[]);
+    let (kept, _) = history::base::with_construction(&history, &model).unwrap();
+    assert_eq!(kept.features.last().unwrap()["_bodies"], json!(ids));
+    // One of two is.
+    let (model, history, ids) = surfaces(true, &[1]);
+    let (kept, note) = history::base::with_construction(&history, &model).unwrap();
+    assert_eq!(kept.features.last().unwrap()["_bodies"], json!([ids[0]]));
+    assert!(
+        note.contains("no step builds 1 construction body"),
+        "{note}"
+    );
+}

@@ -2,7 +2,8 @@
 //!
 //! The region such a join adds can also fill a hole or a gap, so only the source's bodies prove
 //! it. The first later step with stored bodies, or else the finished body, compares the join
-//! together with every step up to there.
+//! together with every step up to there. Where the history stops before either, the faces the
+//! join makes must be faces of the finished body ([`walls`]).
 
 use std::collections::BTreeMap;
 
@@ -10,6 +11,8 @@ use dutchman_core::FeatureStatus;
 use serde_json::Value;
 
 use super::{extrude, infer::Fit, next_end, shorten, History, Mapping, ResultCheck};
+
+pub(crate) mod walls;
 
 const UNPROVEN: &str =
     "an open profile join is not proved against the recorded result or final solid; not supported yet";
@@ -43,7 +46,8 @@ fn refusal(fit: Result<Fit, String>, place: &str) -> Option<String> {
 
 /// Keeps each join of [`History::late_joins`] that the bodies stored after a later step prove,
 /// or else the finished body. Joins that share a comparison stay or go together: the history
-/// stops at the first of them.
+/// stops at the first of them. A history that stops before the finished body keeps each join
+/// whose own faces the finished body has.
 pub(super) fn prove(
     mapping: &mut Mapping,
     result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<Fit, String>,
@@ -71,22 +75,30 @@ pub(super) fn prove(
         .collect();
     let mut compared: BTreeMap<Option<u64>, Option<String>> = BTreeMap::new();
     let stop = waiting.into_iter().find_map(|(id, subject, witness)| {
-        let why = compared
-            .entry(witness)
-            .or_insert_with(|| match (witness, ids.last()) {
-                (Some(step), _) => refusal(
-                    result(history, step, false, ResultCheck::Shape),
-                    "after a later step",
-                ),
-                (None, Some(last)) if history.stop.is_none() => refusal(
-                    result(history, *last, true, ResultCheck::NextCut),
-                    "with the finished body",
-                ),
-                _ => Some(format!(
-                    "{UNPROVEN}: the file stores no body at this step or a later one, and the history stops at a later step"
-                )),
+        let why = if witness.is_none() && history.stop.is_some() {
+            refusal(
+                result(history, id, false, ResultCheck::FinishedFaces),
+                "with the faces of the finished body",
+            )
+            .map(|why| {
+                format!("{why}; the file stores no body at this step or a later one, and the history stops at a later step")
             })
-            .clone()?;
+        } else {
+            compared
+                .entry(witness)
+                .or_insert_with(|| match (witness, ids.last()) {
+                    (Some(step), _) => refusal(
+                        result(history, step, false, ResultCheck::Shape),
+                        "after a later step",
+                    ),
+                    (None, Some(last)) => refusal(
+                        result(history, *last, true, ResultCheck::NextCut),
+                        "with the finished body",
+                    ),
+                    (None, None) => Some(format!("{UNPROVEN}: the history holds no step")),
+                })
+                .clone()
+        }?;
         Some((history.sources.get(&id).copied(), subject, why))
     });
     let Some((source, subject, why)) = stop else {

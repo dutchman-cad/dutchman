@@ -2054,6 +2054,146 @@ fn a_flange_whose_stored_edge_or_relief_is_not_complete_is_refused() {
 }
 
 #[test]
+fn a_mitered_contour_flange_is_refused() {
+    let position = |code: i64| json!({"kind":"integer","value":{"kind":"literal","value":code}});
+    let mut value = contour(json!({"kind":"symmetric","measure":"total",
+        "amount":{"kind":"literal","value":12.0}}));
+    value["native_options"] = json!({"solidedge:miter_position":position(44)});
+    assert!(run_in(&open_design(), &value).is_ok());
+    for code in [6, 29] {
+        value["native_options"] = json!({"solidedge:miter_position":position(code)});
+        let refused = run_in(&open_design(), &value).unwrap_err();
+        assert!(refused.contains("mitered"), "{refused}");
+    }
+}
+
+/// A Solid Edge closed corner with the relief `relief`, after `change`.
+fn closed(relief: Value, change: impl FnOnce(&mut Value)) -> Result<(Value, Vec<String>), String> {
+    let edge = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":"corner edge"},
+        "witness":{"endpoints":[{"x":40.0,"y":0.0,"z":0.0},{"x":40.0,"y":0.0,"z":2.0}],
+            "direction":{"x":0.0,"y":0.0,"z":1.0}}}]}});
+    let unread = json!({"at":{"kind":"input"},"picks":{"kind":"unread"}});
+    let length = |value: f64| json!({"kind":"length","value":{"kind":"literal","value":value}});
+    let mut corner = sheet(
+        "corner_seam",
+        json!({"corners":[[unread.clone(), unread]],
+            "seam":{"kind":"native","value":"solidedge:corner-closed"},"relief":relief}),
+    );
+    corner["native_options"] = json!({"solidedge:corner_edge":{"kind":"selection","value":edge},
+        "solidedge:corner_gap":length(0.5),"solidedge:corner_relief_offset":length(0.0)});
+    change(&mut corner);
+    run(corner)
+}
+
+#[test]
+fn a_closed_corner_carries_its_edge_gap_and_relief() {
+    let size = |key: &str| json!({ key: {"kind":"literal","value":3.0}});
+    for (relief, shape, written) in [
+        (
+            json!({"kind":"round","value":size("diameter")}),
+            "round",
+            json!(3.0),
+        ),
+        (
+            json!({"kind":"square","value":size("width")}),
+            "rectangular",
+            json!(3.0),
+        ),
+        (json!({"kind":"absent"}), "tear", Value::Null),
+        (
+            json!({"kind":"native","value":"solidedge:corner-relief-intersect"}),
+            "tear",
+            Value::Null,
+        ),
+        // A square that is not offset from the corner point removes nothing.
+        (
+            json!({"kind":"native","value":"solidedge:corner-relief-square"}),
+            "tear",
+            Value::Null,
+        ),
+    ] {
+        let (row, dependencies) = closed(relief, |_| {}).unwrap();
+        assert_eq!(row["kind"], "sheet_metal_closed_corner");
+        assert_eq!(
+            row["value"]["edge"]["end"],
+            json!({"x":40.0,"y":0.0,"z":2.0})
+        );
+        assert_eq!(row["value"]["gap"], 0.5);
+        assert_eq!(row["value"]["relief_shape"], shape);
+        assert_eq!(row["value"]["relief_size"], written);
+        assert!(dependencies.is_empty());
+    }
+}
+
+#[test]
+fn a_closed_corner_that_cannot_be_written_names_its_condition() {
+    let none = || json!({"kind":"absent"});
+    for (relief, reason) in [
+        (
+            json!({"kind":"native","value":"solidedge:corner-relief-u"}),
+            "no u corner relief",
+        ),
+        (
+            json!({"kind":"native","value":"solidedge:corner-relief-v"}),
+            "no v corner relief",
+        ),
+        (
+            json!({"kind":"native","value":"solidedge:corner-relief-miter"}),
+            "no miter corner relief",
+        ),
+        (json!({"kind":"round","value":{}}), "states no size"),
+        (Value::Null, "states no corner relief"),
+    ] {
+        let why = closed(relief, |_| {}).unwrap_err();
+        assert!(why.contains(reason), "{why}");
+    }
+    let offset = closed(
+        json!({"kind":"native","value":"solidedge:corner-relief-square"}),
+        |corner| {
+            corner["native_options"]["solidedge:corner_relief_offset"]["value"]["value"] =
+                json!(1.0);
+        },
+    )
+    .unwrap_err();
+    assert!(offset.contains("not centred"), "{offset}");
+    type Change = fn(&mut Value);
+    let cases: [(Change, &str); 6] = [
+        (
+            |c| c["kind"]["value"]["seam"]["value"] = json!("solidedge:corner-overlapped"),
+            "not a Solid Edge closed corner",
+        ),
+        (
+            |c| c["kind"]["value"]["seam"] = json!({"kind":"butt","value":{}}),
+            "not a Solid Edge closed corner",
+        ),
+        (
+            |c| c["kind"]["value"]["corners"] = json!([]),
+            "exactly one corner",
+        ),
+        (
+            |c| c["native_options"]["solidedge:corner_gap"] = Value::Null,
+            "states no gap",
+        ),
+        (
+            |c| {
+                c["native_options"]["solidedge:corner_edge"]["value"]["picks"]["value"][0]
+                    ["witness"] = Value::Null
+            },
+            "without both end points",
+        ),
+        (
+            |c| c["native_options"]["synthetic:option"] = json!({"kind":"bool","value":true}),
+            "corner option synthetic:option",
+        ),
+    ];
+    for (change, reason) in cases {
+        let why = closed(none(), change).unwrap_err();
+        assert!(why.contains(reason), "{why}");
+    }
+}
+
+#[test]
 fn a_flange_set_back_from_its_ends_names_the_end_its_first_setback_is_measured_from() {
     let mut d = design();
     table_rule(&mut d);

@@ -120,6 +120,16 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/sheet-cut-solid",
+        "A cut reaches a bend where SolidCraft can't keep the sheet, so the part is a plain solid from that step on, with no flat pattern.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/sheet-cut-flat",
+        "A cut was made with the sheet unfolded and folded back; there is nothing to do.",
+        Shown::No,
+    ),
+    coded(
         "history/sketch-profiles-measured",
         "Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.",
         Shown::Yes,

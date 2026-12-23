@@ -143,6 +143,14 @@ pub(crate) fn map(
         .filter(|fields| !from_faces && !fields.contains_key("thin"))
     {
         fields.insert(super::next_end::NEXT_RESULT.to_owned(), Value::Bool(true));
+        let reference = definition.get("profile").map(super::profile::planar);
+        let id = fields.get("id").and_then(Value::as_u64);
+        if let (Some(id), Ok((sketch, _))) = (id, profile(reference, ctx)) {
+            if let Some(sketch) = ctx.sketches.get(&sketch) {
+                let plane = (sketch.origin, sketch.normal);
+                ctx.next_planes.insert(id, plane);
+            }
+        }
     }
     Ok(out)
 }
@@ -342,8 +350,8 @@ fn map_ends(
     };
     let unfit = if surface || thin.is_some() || face_profile || spatial_profile {
         Some("for a surface, thin wall, face, or spatial profile")
-    } else if cuts_a_region(definition) {
-        Some("for a cut or join that reaches past its profile")
+    } else if cuts_outside(definition) {
+        Some("for a cut of everything outside its profile")
     } else if !matches!(
         definition.pointer("/start/kind").and_then(Value::as_str),
         None | Some("profile_plane")
@@ -352,7 +360,7 @@ fn map_ends(
     } else {
         None
     };
-    let slanted = planes::extent(
+    let ends = planes::ends(
         definition.get("extent"),
         &planes::Base {
             normal: sketch.normal,
@@ -360,14 +368,10 @@ fn map_ends(
             unfit,
         },
         ctx.target_version,
-        || {
-            super::profile::sweep_samples(reference, ctx)
-                .or_else(|| super::profile::sweep_enclosure(reference, ctx))
-        },
     )?;
     // An extrude between slanted planes stays one feature.
     {
-        let definition = if slanted.is_some() {
+        let definition = if ends.is_some() {
             &Value::Null
         } else {
             definition
@@ -406,6 +410,8 @@ fn map_ends(
     let mut outside_proof = false;
     let mut closing_over_removed = false;
     let mut outside_bounds = None;
+    // Points around the region an open profile is closed to, to measure slanted ends over.
+    let mut closed_outline = None;
     let mut kept = None;
     let open_side = definition.get("open_side");
     // A sketch that closes no region has nothing to extrude; SolidCraft would refuse it. A cut
@@ -468,10 +474,17 @@ fn map_ends(
             if open_side.is_none() {
                 return Err("an outside join is not supported yet".to_owned());
             }
-            let (region, removed) =
-                open_join::region(feature, definition, &sketch_id, &enclosure_profiles, ctx)?;
-            closing_over_removed = removed;
-            (region, true)
+            let closed = open_join::region(
+                feature,
+                definition,
+                &sketch_id,
+                &enclosure_profiles,
+                ends.as_ref(),
+                ctx,
+            )?;
+            closing_over_removed = closed.removed;
+            closed_outline = closed.outline;
+            (closed.sketch, true)
         } else {
             outside_region(feature, &sketch_id, &enclosure_profiles, ctx)?
         };
@@ -489,6 +502,9 @@ fn map_ends(
             ),
             None => (None, None),
         };
+        if ends.is_some() && closed_outline.is_none() && open_side.is_some() {
+            closed_outline = bounds.as_ref().and_then(enclosed_outline);
+        }
         // Without a resolved nesting the cut takes every region of the sketch, so there is no
         // kept loop to prove anything about.
         kept = selection.as_ref().and_then(|_| {
@@ -509,6 +525,27 @@ fn map_ends(
     )? {
         sketch_feature = copy;
     }
+    let slanted = match &ends {
+        None => None,
+        Some(ends) if open_side.is_some() => {
+            let outline = closed_outline.ok_or(
+                "the region its open profile is closed to cannot be measured against its \
+                 slanted planes",
+            )?;
+            Some(
+                ends.extent(&outline).map_err(|why| {
+                    format!("over the region its open profile is closed to, {why}")
+                })?,
+            )
+        }
+        Some(ends) => {
+            let samples = super::profile::sweep_samples(reference, ctx)
+                .or_else(|| super::profile::sweep_enclosure(reference, ctx))
+                .filter(|samples| !samples.is_empty())
+                .ok_or("an extrude to a slanted plane needs resolved profile boundary samples")?;
+            Some(ends.extent(&samples)?)
+        }
+    };
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
     let mut axial_reduced = false;
@@ -1178,6 +1215,8 @@ fn map_ends(
     }
     let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
         .filter(|_| !slanted_start);
+    let span =
+        swept_span(definition, &extent, &sketch, start_height, forward).filter(|_| !slanted_start);
     if surface && operation != "new_body" {
         return Err("sheet extrude boolean operations are not supported yet".to_owned());
     }
@@ -1336,12 +1375,31 @@ fn map_ends(
             if let Some(targets) = targets {
                 fields.insert(OUTSIDE_TARGETS.to_owned(), json!(targets));
             }
-            if let Some(bounds) = outside_bounds {
+            if let Some(mut bounds) = outside_bounds {
+                // The copies of the first protrusion are parts of the source's one body.
+                if open_side.is_some() && operation == "cut" {
+                    if let Some(region) = bounds.as_object_mut() {
+                        if one_body && sole_unnamed_seed(preceding) {
+                            region.insert(crate::verify::ONE_SOURCE_BODY.to_owned(), json!(true));
+                        }
+                        if let Some((low, high)) = span {
+                            region.insert(
+                                crate::verify::SWEPT_SPAN.to_owned(),
+                                json!({"normal": sketch.normal, "low": low, "high": high}),
+                            );
+                        }
+                    }
+                }
                 fields.insert(OUTSIDE_BOUNDS.to_owned(), bounds);
             }
             fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
         }
         ctx.blends.push(result_only());
+    }
+    if definition.get("open_side").is_some()
+        && definition.get("op").and_then(Value::as_str) == Some("join")
+    {
+        super::open_evidence::Evidence::read(definition).mark(&mut out);
     }
     if closing_over_removed {
         if let Some(fields) = out.as_object_mut() {
@@ -2033,6 +2091,40 @@ fn symmetric_ends(
         travel: 1.0,
     };
     Some((end, start_height - half))
+}
+
+/// The lowest and highest height over the sketch plane that the sweep of `definition` reaches,
+/// `None` on the side it runs through all. No span for a drafted, two-sided, or to-object sweep.
+fn swept_span(
+    definition: &Value,
+    extent: &Map<String, Value>,
+    sketch: &super::sketch::Mapped,
+    start_height: f64,
+    forward: bool,
+) -> Option<(Option<f64>, Option<f64>)> {
+    if let Some(end) = end_of_sweep(definition, extent, sketch, start_height, forward) {
+        return Some((
+            Some(start_height.min(end.height)),
+            Some(start_height.max(end.height)),
+        ));
+    }
+    if let Some((end, base)) = symmetric_ends(definition, extent, sketch, start_height) {
+        return Some((Some(base), Some(end.height)));
+    }
+    let side = definition.pointer("/extent/side")?;
+    if extent.contains_key("taper")
+        || extent.contains_key("draft")
+        || definition.pointer("/extent/kind")?.as_str()? != "one_sided"
+        || side.pointer("/termination/kind")?.as_str()? != "through_all"
+        || number(side.get("draft")).is_some_and(|draft| draft != 0.0)
+    {
+        return None;
+    }
+    Some(if forward {
+        (Some(start_height), None)
+    } else {
+        (None, Some(start_height))
+    })
 }
 
 /// The sides an extent can state.
@@ -4024,10 +4116,12 @@ fn legacy_outside_region(
     if points.is_empty() {
         return Err(refused.to_owned());
     }
-    points.extend(
+    let outline =
         super::profile::sweep_enclosure(Some(&json!({"kind":"sketch","value":sketch_id})), ctx)
-            .ok_or(refused)?,
-    );
+            .ok_or(refused)?;
+    if profiles.get("open_side").is_none() {
+        points.extend(outline);
+    }
     enclose_outside(sketch_id, profiles, ctx, points, 0.01)
 }
 
@@ -4191,6 +4285,8 @@ fn enclosed_sketch_side(
         low_v = low_v.min(v);
         high_v = high_v.max(v);
     }
+    // An arc of an open profile runs on along its circle until it is clear of this box.
+    let material = [[low_u, low_v], [high_u, high_v]];
     // A profile can reach past the measured bodies; a boundary across it would close
     // another region.
     for [u, v] in entities.iter().flat_map(curve_extent) {
@@ -4221,7 +4317,8 @@ fn enclosed_sketch_side(
         [high_u + pad, high_v + pad],
         [low_u - pad, high_v + pad],
     ];
-    enclosed_in(id, frame, entities, corners, margin, source, open_side)
+    let open = open_side.map(|side| (side, material));
+    enclosed_in(id, frame, entities, corners, margin, source, open)
 }
 
 /// The region sketch of `entities` inside the rectangle `corners`, listed counterclockwise.
@@ -4232,18 +4329,22 @@ fn enclosed_in(
     corners: [[f64; 2]; 4],
     margin: f64,
     source: Option<&Value>,
-    open_side: Option<&Value>,
+    open: Option<(&Value, [[f64; 2]; 2])>,
 ) -> Result<Value, String> {
     let refused =
         "an outside cut has no finite bounds inside SolidCraft size limits; not supported yet";
     let (origin, x, y) = frame;
+    let open_side = open.map(|(side, _)| side);
     let profile_entities = entities.clone();
     let [low, _, high, _] = corners;
     let mut meeting = None;
     let mut extensions = Vec::new();
-    if let Some(side) = open_side {
-        let closed = super::open_region::enclose(&entities, corners, side.as_str())?;
+    let mut gap = Vec::new();
+    let mut round = false;
+    if let Some((side, material)) = open {
+        let closed = super::open_region::enclose(&entities, corners, material, side.as_str())?;
         (entities, meeting, extensions) = (closed.rows, closed.meeting, closed.extensions);
+        (gap, round) = (closed.gap, closed.round);
     } else {
         for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
             let [u, v] = *a;
@@ -4296,16 +4397,82 @@ fn enclosed_in(
             }),
         );
     }
-    if let Some(side) = open_side {
+    if let Some((side, material)) = open {
         if let Some(bounds) = copy.get_mut(OUTSIDE_BOUNDS).and_then(Value::as_object_mut) {
             bounds.insert("open_side".to_owned(), side.clone());
             bounds.insert("extensions".to_owned(), json!(extensions));
+            bounds.insert("material".to_owned(), json!(material));
+            if !gap.is_empty() {
+                bounds.insert("gap".to_owned(), json!(gap));
+            }
+            if round {
+                bounds.insert("round".to_owned(), json!(true));
+            }
             if let Some(meeting) = meeting {
                 bounds.insert("meeting".to_owned(), json!(meeting));
             }
         }
     }
     Ok(copy)
+}
+
+/// Points around the region an open cut is closed to, from the record of its helper rectangle.
+fn enclosed_outline(bounds: &Value) -> Option<Vec<[f64; 3]>> {
+    let vector = |key: &str| v3(bounds.get(key));
+    let corner =
+        |key: &str| -> Option<[f64; 2]> { serde_json::from_value(bounds.get(key)?.clone()).ok() };
+    let [left, bottom] = corner("low")?;
+    let [right, top] = corner("high")?;
+    let entities = bounds.get("entities")?.as_array()?;
+    let material: [[f64; 2]; 2] = serde_json::from_value(bounds.get("material")?.clone()).ok()?;
+    let closed = super::open_region::enclose(
+        entities,
+        [[left, bottom], [right, bottom], [right, top], [left, top]],
+        material,
+        bounds.get("open_side").and_then(Value::as_str),
+    )
+    .ok()?;
+    planes::outline(
+        [vector("origin")?, vector("x")?, vector("y")?],
+        &closed.rows,
+    )
+}
+
+/// The edges of the region an open cut removes, in sketch coordinates, when its whole outline
+/// is straight lines. `None` for a curved or unreadable outline.
+pub(crate) fn open_region_edges(bounds: &Value) -> Option<Vec<[[f64; 2]; 2]>> {
+    let pair =
+        |key: &str| -> Option<[f64; 2]> { serde_json::from_value(bounds.get(key)?.clone()).ok() };
+    let [left, bottom] = pair("low")?;
+    let [right, top] = pair("high")?;
+    let material: [[f64; 2]; 2] = serde_json::from_value(bounds.get("material")?.clone()).ok()?;
+    let closed = super::open_region::enclose(
+        bounds.get("entities")?.as_array()?,
+        [[left, bottom], [right, bottom], [right, top], [left, top]],
+        material,
+        bounds.get("open_side").and_then(Value::as_str),
+    )
+    .ok()?;
+    let mut edges = Vec::new();
+    for row in &closed.rows {
+        let kind = row.pointer("/geometry/kind").and_then(Value::as_str);
+        if row.get("construction").and_then(Value::as_bool) == Some(true) || kind == Some("point") {
+            continue;
+        }
+        if kind != Some("line") {
+            return None;
+        }
+        let end = |key: &str| super::sketch::p2(row.get("geometry").and_then(|g| g.get(key)));
+        edges.push([end("start")?, end("end")?]);
+    }
+    // Every corner joins an even number of edges, so the outline has an inside.
+    let near =
+        |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= super::sketch::COINCIDENT;
+    let closes = edges.iter().flatten().all(|&corner| {
+        let joined = edges.iter().flatten().filter(|&&other| near(corner, other));
+        joined.count() % 2 == 0
+    });
+    (!edges.is_empty() && closes).then_some(edges)
 }
 
 /// Prefer a complete recorded polyhedral input; curved or missing caches use a
@@ -4355,7 +4522,10 @@ fn outside_region(
                 let profile = json!({"kind":"sketch","value":sketch_id});
                 let outline = super::profile::sweep_enclosure(Some(&profile), ctx)
                     .ok_or("an outside cut profile is not resolved; not supported yet")?;
-                points.extend(outline);
+                // An open profile's arc counts here as its whole circle, which is not material.
+                if profiles.get("open_side").is_none() {
+                    points.extend(outline);
+                }
                 return enclose_outside(sketch_id, profiles, ctx, points, 0.01)
                     .map(|id| (id, false));
             }
@@ -4382,6 +4552,9 @@ fn outside_region(
         }
     }
     for id in ctx.sketches.keys() {
+        if id.as_str() == sketch_id && profiles.get("open_side").is_some() {
+            continue;
+        }
         if let Some(part) =
             super::profile::sweep_enclosure(Some(&json!({"kind":"sketch","value":id})), ctx)
         {
@@ -4390,6 +4563,12 @@ fn outside_region(
         if points.len() > 100_000 {
             return Err("an outside cut has no bounded enclosure; not supported yet".to_owned());
         }
+    }
+    if points.is_empty() {
+        points.extend(
+            super::profile::sweep_enclosure(Some(&json!({"kind":"sketch","value":sketch_id})), ctx)
+                .unwrap_or_default(),
+        );
     }
     if points.is_empty() {
         return Err("an outside cut has no bounds; not supported yet".to_owned());
@@ -4539,15 +4718,11 @@ pub(crate) fn stop_at_first_exit(
         &profile,
     )
     .ok_or(refused)?;
-    let copy = enclosed_in(
-        sketch,
-        frame,
-        entities,
-        corners,
-        margin,
-        None,
-        bounds.get("open_side"),
-    )?;
+    let material: [[f64; 2]; 2] =
+        serde_json::from_value(bounds.get("material").cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())?;
+    let open = bounds.get("open_side").map(|side| (side, material));
+    let copy = enclosed_in(sketch, frame, entities, corners, margin, None, open)?;
     replace_region(history, at, sketch, copy)
 }
 
@@ -4562,7 +4737,7 @@ fn replace_region(
     let crossing_selection = copy
         .as_object_mut()
         .and_then(|fields| fields.remove(OUTSIDE_PROFILES));
-    let bounds = copy
+    let mut bounds = copy
         .as_object_mut()
         .and_then(|fields| fields.remove(OUTSIDE_BOUNDS))
         .ok_or(refused)?;
@@ -4583,6 +4758,16 @@ fn replace_region(
         .get_mut(at)
         .and_then(Value::as_object_mut)
         .ok_or(refused)?;
+    // The rebuilt region cuts the same bodies.
+    for key in [crate::verify::ONE_SOURCE_BODY, crate::verify::SWEPT_SPAN] {
+        let mark = cut
+            .get(OUTSIDE_BOUNDS)
+            .and_then(|old| old.get(key))
+            .cloned();
+        if let (Some(mark), Some(region)) = (mark, bounds.as_object_mut()) {
+            region.insert(key.to_owned(), mark);
+        }
+    }
     if bounds.get("open_side").is_some() {
         cut.insert(
             "profiles".to_owned(),
@@ -4858,9 +5043,10 @@ mod open_cut_tests {
         )
         .unwrap();
         let selection = &region[OUTSIDE_PROFILES];
-        let meeting: [f64; 2] =
-            serde_json::from_value(region[OUTSIDE_BOUNDS]["meeting"].clone()).unwrap();
-        assert!((meeting[0] - 1.0).abs() < 1e-9 && (meeting[1] + 1.0).abs() < 1e-9);
+        // The rest of the circle, a quarter turn from (0, -1) to (1, 0), has to leave the body.
+        let gap: Vec<[f64; 2]> =
+            serde_json::from_value(region[OUTSIDE_BOUNDS]["gap"].clone()).unwrap();
+        assert!(gap.iter().all(|[u, v]| *u > -1e-9 && *v < 1e-9), "{gap:?}");
         assert_eq!(selection["type"], "whole_boundaries");
         assert_eq!(selection["profiles"].as_array().unwrap().len(), 1);
         assert_eq!(
@@ -5004,6 +5190,28 @@ mod open_cut_tests {
         )
     }
 
+    /// An extent ending at the plane `z = height + slope * x`.
+    fn to_slanted(height: f64, slope: f64) -> Value {
+        let length = f64::hypot(slope, 1.0);
+        json!({"kind":"one_sided","side":{"termination":{"kind":"to_plane","plane":{
+            "origin":[0.0,0.0,height],
+            "normal":[-slope / length,0.0,1.0 / length],
+            "u_axis":[1.0 / length,0.0,slope / length]}}}})
+    }
+
+    #[test]
+    fn an_open_cut_takes_a_slanted_end_that_keeps_its_side_over_the_closed_region() {
+        let model = open_cut_model();
+        let mut ctx = Context::testing(&model);
+        let cut = mapped_open_cut(&mut ctx, &model, to_slanted(4.0, 0.25)).unwrap();
+        assert_eq!(cut["extent"]["to_ref"]["type"], "plane");
+        assert_eq!(cut[OUTSIDE_BOUNDS]["open_side"], "left");
+        // z = 3 / 2 + x stays above the sketch along the drawn line, not out to x = -2.
+        let mut ctx = Context::testing(&model);
+        let why = mapped_open_cut(&mut ctx, &model, to_slanted(1.5, 1.0)).unwrap_err();
+        assert!(why.contains("closed to"), "{why}");
+    }
+
     #[test]
     fn a_hole_center_in_the_profile_sketch_does_not_stop_an_open_cut() {
         let model = open_cut_model();
@@ -5018,6 +5226,51 @@ mod open_cut_tests {
             .iter()
             .any(|row| row["type"] == "sketch" && row["id"] == cut["sketch"]));
         assert_eq!(cut[OUTSIDE_BOUNDS]["open_side"], "left");
+    }
+
+    #[test]
+    fn an_open_cut_of_a_one_body_part_takes_every_mirrored_part_of_it() {
+        for (bodies, id, marked) in [
+            (json!([{"id":"body"}]), "solidedge:model:feature#2", true),
+            (
+                json!([{"id":"body"},{"id":"other"}]),
+                "solidedge:model:feature#2",
+                false,
+            ),
+            (json!([{"id":"body"}]), "f3d:design:feature#2", false),
+        ] {
+            let mut model = open_cut_model();
+            model["bodies"] = bodies;
+            let mut ctx = Context::testing(&model);
+            let entities = model["sketch_entities"].as_array().unwrap();
+            let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let sketch = ctx.id();
+            let (_, mapped) =
+                super::super::sketch::synthesized(sketch, "Profile", frame, entities).unwrap();
+            ctx.sketches.insert("profile".into(), mapped);
+            let definition = json!({"profile":{"kind":"sketch","value":"profile"},"op":"cut",
+                "open_side":"left","solid":true,"start":{"kind":"profile_plane"},
+                "direction":{"kind":"profile_normal"},
+                "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":4.0}}}});
+            let preceding = [
+                json!({"type":"extrude","operation":"new_body","name":"Seed"}),
+                json!({"type":"mirror","features":["Seed"]}),
+            ];
+            let cut = map(
+                &json!({"id":id,"name":"Cut","ordinal":2}),
+                &definition,
+                &mut ctx,
+                &preceding,
+            )
+            .unwrap();
+            assert_eq!(
+                cut[OUTSIDE_BOUNDS]
+                    .get(crate::verify::ONE_SOURCE_BODY)
+                    .is_some(),
+                marked,
+                "{id}"
+            );
+        }
     }
 
     #[test]

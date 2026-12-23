@@ -19,8 +19,9 @@ use cadmpeg_registry::{
 use crate::{Error, Format, Model, Report, Severity, Stage, FILE_DID_NOT_CONVERT, MAX_INPUT_BYTES};
 
 /// cadmpeg states no construction role in CADIR: a Solid Edge construction body arrives as a
-/// `body.construction` note, "the body of node N is a construction body". The body's id key holds
-/// the node in its low 32 bits. A note that names exactly one body hides it (kept, not dropped).
+/// `body.construction` note, "the body of node N of partition P is a construction body". The
+/// body's id key holds the partition in its high 32 bits and the node in its low 32 bits. Older
+/// notes state no partition. A note that names exactly one body hides it (kept, not dropped).
 /// A note that names none or several keeps every body as it is, and one counted warning says a
 /// construction surface may show as a body.
 /// Returns the messages of the notes it acted on.
@@ -43,7 +44,7 @@ fn hide_solid_edge_construction(
         if note.code.to_string().rsplit('/').next() != Some("body.construction") {
             continue;
         }
-        let Some(node) = construction_node(&note.message) else {
+        let Some((node, partition)) = construction_node(&note.message) else {
             unmatched = unmatched.saturating_add(1);
             continue;
         };
@@ -52,7 +53,11 @@ fn hide_solid_edge_construction(
             .bodies
             .iter()
             .enumerate()
-            .filter(|(_, body)| solid_edge_body_node(body.id.as_str()) == Some(node))
+            .filter(|(_, body)| {
+                solid_edge_body(body.id.as_str()).is_some_and(|(held, stream)| {
+                    held == node && partition.is_none_or(|named| named == stream)
+                })
+            })
             .map(|(at, _)| at)
             .collect();
         let [at] = named.as_slice() else {
@@ -101,19 +106,30 @@ fn hide_solid_edge_construction(
     acted
 }
 
-/// N in "the body of node N is a construction body".
-fn construction_node(message: &str) -> Option<u32> {
+/// N and P in "the body of node N of partition P is a construction body"; no P in the older
+/// message.
+fn construction_node(message: &str) -> Option<(u32, Option<u32>)> {
     let rest = message.strip_prefix("the body of node ")?;
-    let (number, tail) = rest.split_once(' ')?;
-    tail.starts_with("is a construction body")
-        .then(|| number.parse().ok())
-        .flatten()
+    let (node, tail) = rest.split_once(' ')?;
+    let (partition, tail) = match tail.strip_prefix("of partition ") {
+        Some(rest) => {
+            let (partition, tail) = rest.split_once(' ')?;
+            (Some(partition.parse().ok()?), tail)
+        }
+        None => (None, tail),
+    };
+    if !tail.starts_with("is a construction body") {
+        return None;
+    }
+    Some((node.parse().ok()?, partition))
 }
 
-/// The node a Solid Edge B-rep body id was made from: the low 32 bits of its key.
-fn solid_edge_body_node(id: &str) -> Option<u32> {
+/// The node and partition a Solid Edge B-rep body id was made from: the low and high 32 bits of
+/// its key.
+fn solid_edge_body(id: &str) -> Option<(u32, u32)> {
     let key: u64 = id.strip_prefix("solidedge:brep:body#")?.parse().ok()?;
-    u32::try_from(key & u64::from(u32::MAX)).ok()
+    let node = u32::try_from(key & u64::from(u32::MAX)).ok()?;
+    Some((node, u32::try_from(key >> 32).ok()?))
 }
 
 /// Uses cadmpeg's bounded detector to distinguish Creo and NX part files.
@@ -1548,6 +1564,7 @@ fn decode_native(
     // stay with the document for them.
     let mut ir = crate::ModelIr::from(ir);
     ir.set_unstated_faces(unstated_faces(&decode_report.losses));
+    ir.set_construction_bodies(report.body_roles.construction.clone());
     ir.keep_history().tell(report);
 
     let source_step = (format == Format::Step)
@@ -5329,10 +5346,73 @@ mod tests {
     }
 
     #[test]
+    fn a_construction_note_with_a_partition_hides_only_that_body() {
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        let mut model = cube();
+        let id = |partition: u64, node: u64| -> cadmpeg_ir::ids::BodyId {
+            serde_json::from_value(serde_json::json!(format!(
+                "solidedge:brep:body#{}",
+                (partition << 32) | node
+            )))
+            .unwrap()
+        };
+        let body = model.ir.geometry.bodies[0].clone();
+        model.ir.geometry.bodies = [(1, 7), (2, 9), (2, 11), (3, 9)]
+            .map(|(partition, node)| {
+                let mut body = body.clone();
+                body.id = id(partition, node);
+                body
+            })
+            .to_vec();
+        let note = |node: u32, partition: u32| {
+            LossNote::new(
+                NamespacedLossKind::new(
+                    cadmpeg_ir::report::loss::LossNamespace::new("solidedge").unwrap(),
+                    "body.construction",
+                    LossTaxonomy::MetadataNotTransferred,
+                ),
+                format!(
+                    "the body of node {node} of partition {partition} is a construction body: its \
+                     construction partition holds it without the construction role"
+                ),
+            )
+        };
+        let mut report = Report::default();
+        // Node 9 is in two partitions, and partition 2 holds two bodies.
+        let acted = hide_solid_edge_construction(
+            Format::SolidEdgePart,
+            &mut model.ir,
+            &[note(9, 2), note(11, 2)],
+            &mut report,
+        );
+        assert_eq!(acted.len(), 2);
+        let visible: Vec<_> = model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|body| body.visible != Some(false))
+            .collect();
+        assert_eq!(visible, [true, false, false, true]);
+        assert_eq!(report.body_roles.unmatched, 0);
+        assert_eq!(report.body_roles.construction.len(), 2);
+    }
+
+    #[test]
     fn construction_nodes_are_read_only_from_the_construction_message() {
         assert_eq!(
             construction_node("the body of node 12 is a construction body, not design geometry"),
-            Some(12)
+            Some((12, None))
+        );
+        assert_eq!(
+            construction_node("the body of node 12 of partition 3 is a construction body"),
+            Some((12, Some(3)))
+        );
+        assert_eq!(
+            construction_node(
+                "a construction partition holds a body without the construction role"
+            ),
+            None
         );
         assert_eq!(
             construction_node("the body of node x is a construction body"),
@@ -5343,10 +5423,10 @@ mod tests {
             None
         );
         assert_eq!(
-            solid_edge_body_node("solidedge:brep:body#4294967305"),
-            Some(9)
+            solid_edge_body("solidedge:brep:body#4294967305"),
+            Some((9, 1))
         );
-        assert_eq!(solid_edge_body_node("inventor:brep:body#9"), None);
+        assert_eq!(solid_edge_body("inventor:brep:body#9"), None);
     }
 
     fn cube() -> Model {

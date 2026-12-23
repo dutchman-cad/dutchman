@@ -264,6 +264,18 @@ pub(crate) fn map(
     if projected_origin(&entities) || origin_point_tied(&entities, &ties) {
         builder.anchor_at_origin(&mut constraints);
     }
+    let left_out = super::dof::keep_dimensions(&builder.points, &builder.curves, &mut constraints);
+    if left_out > 0 {
+        report.push(
+            Severity::Degraded,
+            format!("sketch \"{name}\""),
+            format!(
+                "{left_out} dimension{} left out, so that the sketch is not over-constrained or \
+                 moved; its geometry is exact",
+                if left_out == 1 { "" } else { "s" },
+            ),
+        );
+    }
     for mut hold in super::dof::holds(&builder.points, &builder.curves, &constraints) {
         if let Some(fields) = hold.as_object_mut() {
             fields.insert(
@@ -2096,6 +2108,52 @@ mod tests {
         json!({"placement": {"kind": "resolved", "frame": {
             "origin": v(origin), "normal": v(normal), "u_axis": v(u)
         }}})
+    }
+
+    #[test]
+    fn a_redundant_or_conflicting_dimension_leaves_the_geometry_as_it_was() {
+        let corners = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]];
+        let entities: Vec<Value> = ["a", "b", "c", "d"]
+            .iter()
+            .zip(corners.iter().zip(corners.iter().cycle().skip(1)))
+            .map(|(id, (from, to))| {
+                json!({"id": id, "sketch": "s", "geometry": {"kind": "line",
+                    "start": {"u": from[0], "v": from[1]}, "end": {"u": to[0], "v": to[1]}}})
+            })
+            .collect();
+        let mut row = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        row["id"] = json!("s");
+        let mapped = |dimensions: &[(&str, f64)]| {
+            let constraints: Vec<Value> = dimensions
+                .iter()
+                .enumerate()
+                .map(|(at, (line, stated))| {
+                    json!({"id": format!("k{at}"), "sketch": "s", "definition":
+                        {"kind": "distance", "entities": [line], "stated": stated}})
+                })
+                .collect();
+            let model = json!({"sketches": [row], "sketch_entities": entities,
+                "sketch_constraints": constraints});
+            let mut ctx = Context::testing(&model);
+            let mut report = Report::default();
+            let definition = json!({"sketch": {"kind": "planar", "sketch": "s"}});
+            let sketch = map(&json!({}), &definition, &mut ctx, &mut report).unwrap();
+            (sketch["sketch"].clone(), report)
+        };
+        let (plain, _) = mapped(&[("a", 40.0)]);
+        // The same side again, and another side with a number it does not measure.
+        let (judged, report) = mapped(&[("a", 40.0), ("a", 40.0), ("b", 99.0)]);
+        assert_eq!(judged["points"], plain["points"]);
+        assert_eq!(judged["curves"], plain["curves"]);
+        assert_eq!(judged["constraints"], plain["constraints"]);
+        let notes: Vec<&str> = report
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.as_str())
+            .filter(|detail| detail.contains("left out"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("2 dimensions left out"), "{notes:?}");
     }
 
     #[test]

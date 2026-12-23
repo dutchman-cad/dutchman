@@ -383,6 +383,120 @@ fn stated_boundary_curves_must_be_the_faces_own() {
     refused("offset", &offset(&[part]), &cube(), other);
 }
 
+/// The top plane with the outward side up and these lines of the plane, each by a point of it
+/// and its direction.
+fn outlined(lines: &[(V3, V3)]) -> Value {
+    let mut face = top();
+    face["side"] = xyz([0.0, 0.0, 1.0]);
+    face["curves"] = lines
+        .iter()
+        .map(|&(origin, along)| {
+            json!({"kind": "line", "origin": xyz(origin), "direction": xyz(along)})
+        })
+        .collect();
+    face
+}
+
+/// The lines of the first top that both tops have, and the one only it has at x = 0.
+const BOTH: [(V3, V3); 2] = [
+    ([0.0, 0.0, 10.0], [1.0, 0.0, 0.0]),
+    ([0.0, 10.0, 10.0], [1.0, 0.0, 0.0]),
+];
+const FIRST: (V3, V3) = ([0.0, 0.0, 10.0], [0.0, 1.0, 0.0]);
+
+#[test]
+fn a_partial_boundary_needs_its_compared_curves_and_exactly_one_face() {
+    // The boundary of the cube's top also had a spline, which is not compared.
+    let mut face = outlined(&[FIRST, BOTH[0], BOTH[1]]);
+    face["partial_boundary"] = json!(true);
+    assert!(written("offset", &offset(std::slice::from_ref(&face)), &cube()).is_ok());
+    let features = written("offset", &offset(&[face]), &two_tops()).unwrap();
+    let found = point(&features.last().unwrap()["faces"][0]);
+    assert!(found[0] < 10.0, "{found:?}");
+
+    let mut shared = outlined(&BOTH);
+    shared["partial_boundary"] = json!(true);
+    refused(
+        "offset",
+        &offset(std::slice::from_ref(&shared)),
+        &two_tops(),
+        "fits what can be compared of it",
+    );
+    // As many picks as faces still take them all.
+    let both = offset(&[shared.clone(), shared]);
+    assert!(written("offset", &both, &two_tops()).is_ok());
+
+    // Nothing compared: the plane and the side decide, as they did without a boundary.
+    let mut bare = outlined(&[]);
+    bare.as_object_mut().unwrap().remove("curves");
+    bare["partial_boundary"] = json!(true);
+    assert!(written("offset", &offset(&[bare]), &cube()).is_ok());
+}
+
+#[test]
+fn faces_on_one_plane_with_opposite_sides_are_told_apart() {
+    let steps = replay(&[(
+        "Block",
+        &[
+            ("a", [0.0; 3], [10.0; 3]),
+            ("b", [20.0, 0.0, 10.0], [30.0, 10.0, 15.0]),
+        ],
+    )]);
+    let one = "more than one rebuilt face lies on the plane";
+    refused("offset", &offset(&[top()]), &steps, one);
+    for (side, low, high) in [(1.0, 0.0, 10.0), (-1.0, 20.0, 30.0)] {
+        let mut face = top();
+        face["side"] = xyz([0.0, 0.0, side]);
+        let features = written("offset", &offset(&[face]), &steps).unwrap();
+        let found = point(&features.last().unwrap()["faces"][0]);
+        assert!(found[0] > low && found[0] < high, "{found:?}");
+    }
+}
+
+#[test]
+fn a_hole_is_part_of_the_outline_that_chooses_a_face() {
+    // Two tops with one side; only the first has a hole.
+    let mut before = two_tops();
+    before.bodies[0].1.push(ReplayedEdge {
+        start: [7.0, 5.0, 10.0],
+        end: [7.0, 5.0, 10.0],
+        mid: [3.0, 5.0, 10.0],
+        length: TAU * 2.0,
+        name: "az1|awall".to_owned(),
+        index: None,
+        circle: Some(crate::verify::ReplayedCircle {
+            center: [5.0, 5.0, 10.0],
+            axis: [0.0, 0.0, 1.0],
+            radius: 2.0,
+            length: TAU * 2.0,
+            whole: true,
+        }),
+    });
+    for face in &mut before.faces[0] {
+        if face.name == "az1" {
+            face.area -= std::f64::consts::PI * 4.0;
+        }
+    }
+    let square = [
+        FIRST,
+        BOTH[0],
+        BOTH[1],
+        ([10.0, 0.0, 10.0], [0.0, 1.0, 0.0]),
+    ];
+    let mut holed = outlined(&square);
+    holed["curves"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "circle",
+        "center": xyz([5.0, 5.0, 10.0]), "axis": xyz([0.0, 0.0, 1.0]), "radius": 2.0}));
+    let features = written("offset", &offset(&[holed]), &before).unwrap();
+    let found = point(&features.last().unwrap()["faces"][0]);
+    assert!(found[0] < 10.0, "{found:?}");
+    // Without its hole the outline is no face's.
+    let other = "has the boundary the pick states";
+    refused("offset", &offset(&[outlined(&square)]), &before, other);
+}
+
 #[test]
 fn faces_of_several_bodies_are_told_apart_by_their_planes() {
     let apart = replay(&[

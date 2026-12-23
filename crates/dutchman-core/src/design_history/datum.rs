@@ -36,15 +36,19 @@ fn has_stated_plane(datum: &Value) -> bool {
 /// plane does not follow.
 pub(super) fn fixes_a_constructed_plane(operation: &Value) -> bool {
     let datum = payload(operation);
-    has_stated_plane(datum)
-        && datum
-            .get("native_options")
-            .and_then(Value::as_object)
-            .is_some_and(|options| {
-                PLANE_CONSTRUCTION_KEYS
-                    .iter()
-                    .any(|key| options.contains_key(*key))
-            })
+    let recorded = datum
+        .get("native_options")
+        .and_then(Value::as_object)
+        .is_some_and(|options| {
+            PLANE_CONSTRUCTION_KEYS
+                .iter()
+                .any(|key| options.contains_key(*key))
+        });
+    let stated = datum
+        .pointer("/element/value/inputs")
+        .and_then(Value::as_array)
+        .is_some_and(|inputs| !inputs.is_empty());
+    has_stated_plane(datum) && (recorded || stated)
 }
 
 struct Datum {
@@ -994,6 +998,17 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_plane_stating_its_inputs_is_noted_as_fixed() {
+        let mut wire = feature("plane", plane());
+        assert!(!fixes_a_constructed_plane(&wire["definition"]["operation"]));
+        wire["definition"]["operation"]["value"]["element"]["value"]["inputs"] =
+            json!([{"reference":{"kind":"picks","value":{"picks":{"kind":"unread"}}}}]);
+        assert!(fixes_a_constructed_plane(&wire["definition"]["operation"]));
+        wire["definition"]["operation"]["value"]["element"]["value"]["resolved"] = Value::Null;
+        assert!(!fixes_a_constructed_plane(&wire["definition"]["operation"]));
+    }
+
+    #[test]
     fn several_creo_points_are_kept_as_one_construction_row() {
         let mut wire = feature("points", json!({"x":0.0,"y":0.0,"z":0.0}));
         let points = wire
@@ -1214,6 +1229,37 @@ pub(super) mod tests {
         assert!(project(&marked_principal).is_err());
         wire["definition"]["operation"]["value"]["element"]["value"]["resolved"] = Value::Null;
         assert!(project(&wire).is_err());
+    }
+
+    #[test]
+    fn a_plane_that_states_its_parents_stays_at_its_stored_frame() {
+        let parent = json!({"kind":"picks","value":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"principal",
+                "value":{"entity":"xy_plane"}}}]}}});
+        for (relation, value) in [
+            (
+                "offset",
+                json!({"kind":"length","value":{"kind":"literal","value":4.0}}),
+            ),
+            (
+                "angle",
+                json!({"kind":"angle","value":{"kind":"literal","value":0.5}}),
+            ),
+            ("coincident", Value::Null),
+        ] {
+            let mut input = json!({"role":{"subject":"whole","relation":{"kind":relation}},
+                "reference":parent});
+            if !value.is_null() {
+                input["value"] = value;
+            }
+            let mut wire = feature("plane", plane());
+            wire["definition"]["operation"]["value"]["element"]["value"]["inputs"] = json!([input]);
+            assert_eq!(
+                project(&wire).unwrap()["value"]["frame"]["origin"],
+                plane()["origin"],
+                "{relation}"
+            );
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
+use super::live::Slot;
 use super::sketch::{cross, dot, number, synthesized, unit, v3, Mapped, Shape, V3};
 use super::{describe, name, Context};
 
@@ -37,6 +38,12 @@ pub(crate) fn map(
     let normalized = datum_start(definition, ctx)?;
     let definition = &normalized;
     let (position, direction, points) = placement(feature, definition, ctx)?;
+    // A hole to both sides settles the sides of its pair itself.
+    let side_unproven = definition.get("both_sides").is_none()
+        && side_unproven(feature, points.as_ref(), direction, ctx);
+    if side_unproven && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("a hole drilled along its sketch normal, with no proven material side, needs SolidCraft 0.60 or newer".to_owned());
+    }
     let infers_body = definition.get("infer_target_body").and_then(Value::as_bool) == Some(true);
     if infers_body {
         ctx.blends.push(super::face_profile::inferred_hole_body(
@@ -331,9 +338,13 @@ pub(crate) fn map(
         // without them every body of its component.
         fields.insert("participants".to_owned(), json!(targets));
     }
+    if let (true, Some(fields)) = (side_unproven, out.as_object_mut()) {
+        fields.insert(super::placed_start::PENDING.to_owned(), json!(true));
+    }
     let plain = (first_faces.len() > 1).then(|| (out.clone(), tapped.clone()));
     let end = HoleEnd { wall, depth, to };
     let thread_note = finish(&mut out, end, points.clone(), tapped, form, ctx);
+    offer_parameters(&mut out, feature, diameter, depth, form, ctx);
     if let Some((plain, tapped)) = plain {
         let sketch_points = points
             .as_ref()
@@ -419,6 +430,13 @@ pub(crate) fn map(
             "This hole points away from the material and changes nothing",
         );
     }
+    if definition.get("plane_end").and_then(Value::as_bool) == Some(true) {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            "it ends at a plane in the source; that end is now a fixed depth and no longer follows the plane",
+        );
+    }
     if let Some(note) = thread_note {
         report.push(Severity::Degraded, describe(feature), note);
     }
@@ -439,6 +457,46 @@ fn keeps_open_side(points: Option<&Value>) -> bool {
         .and_then(|points| points.get("flip"))
         .and_then(Value::as_bool)
         == Some(true)
+}
+
+/// Offers the parameter that the design binds to each of the hole's written sizes.
+fn offer_parameters(
+    out: &mut Value,
+    feature: &Value,
+    diameter: f64,
+    depth: Option<f64>,
+    form: &Value,
+    ctx: &Context,
+) {
+    let recess = |key: &str| number(form.get(key));
+    let sizes = [
+        ("diameter", Slot::HoleDiameter, Some(diameter)),
+        ("depth", Slot::HoleDepth, depth),
+        (
+            "/hole/cb_diameter",
+            Slot::CounterboreDiameter,
+            recess("diameter"),
+        ),
+        ("/hole/cb_depth", Slot::CounterboreDepth, recess("depth")),
+    ];
+    for (key, slot, size) in sizes {
+        let Some(size) = size else { continue };
+        // Only a field that still holds that size can take its name.
+        let written = if key.starts_with('/') {
+            out.pointer(key)
+        } else {
+            out.get(key)
+        };
+        if written.and_then(Value::as_str) != Some(format!("{size} mm").as_str()) {
+            continue;
+        }
+        if let (Some(name), Some(fields)) = (
+            super::live::expression(ctx, feature, slot, size),
+            out.as_object_mut(),
+        ) {
+            super::live::offer(fields, key, name);
+        }
+    }
 }
 
 /// Where a hole ends: the depth of its bore to the shoulder, and how it is written, as a depth
@@ -1028,6 +1086,11 @@ fn placement(
                     && ctx.target_version >= crate::SolidCraftVersion::V0_69_0;
                 // Every release from 0.69 also has the side control the condition asks for.
                 let datum_start = on_datum || inferred;
+                // A start away from the sketch is written `from_position`, which keeps the
+                // stated direction and takes no sketch points.
+                if super::placed_start::applies(feature, definition) {
+                    return Ok((position, direction, None));
+                }
                 if (datum_start
                     && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version))
                     || (definition.pointer("/extent/kind").and_then(Value::as_str)
@@ -1354,6 +1417,27 @@ fn sketch_locations(
         }
     }
     Ok((position, direction, Some(points), worlds))
+}
+
+/// Whether a Solid Edge hole at sketch points drills along the sketch normal where no earlier
+/// step proves the material there. A sketch plane inside the material has SolidCraft drill the
+/// other way, so replay has to settle the side.
+fn side_unproven(feature: &Value, points: Option<&Value>, direction: V3, ctx: &Context) -> bool {
+    let solid_edge = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("solidedge:"));
+    let Some(points) = points.filter(|points| solid_edge && points.get("flip").is_none()) else {
+        return false;
+    };
+    let sketch = points.get("sketch").and_then(Value::as_u64);
+    // A helper sketch is not among these, and its side is chosen where it is written.
+    ctx.sketches
+        .values()
+        .find(|known| Some(known.feature) == sketch)
+        .is_some_and(|sketch| {
+            dot(direction, sketch.normal) > 0.0 && material_side(feature, sketch, ctx).is_none()
+        })
 }
 
 /// The way from `sketch`'s plane into the material, when the hole's sketch lies on or beyond
@@ -2936,6 +3020,44 @@ mod tests {
             &mut ctx,
             &mut Report::default(),
         )
+    }
+
+    #[test]
+    fn a_solid_edge_hole_up_from_an_unproven_sketch_plane_waits_for_replay() {
+        let written = |id: &str, z: f64| {
+            let model = json!({});
+            let mut ctx = Context::testing(&model);
+            ctx.sketches.insert("s".to_owned(), sketch());
+            let definition = hole(json!({"direction": {"x": 0.0, "y": 0.0, "z": z},
+                "extent": {"kind": "blind", "length": 6.0}}));
+            map(
+                &json!({"id": id, "name": "Hole"}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap()
+        };
+        let mark = super::super::placed_start::PENDING;
+        assert_eq!(written("solidedge:model:feature#1", 1.0)[mark], true);
+        // Against the normal is the way SolidCraft drills from a plane inside the material.
+        assert!(written("solidedge:model:feature#1", -1.0)
+            .get(mark)
+            .is_none());
+        assert!(written("creo:model:feature#1", 1.0).get(mark).is_none());
+    }
+
+    #[test]
+    fn a_thread_on_a_plain_hole_keeps_the_tap_drill_as_its_bore() {
+        let definition = hole(
+            json!({"shape": {"diameter": 5.0, "construction": {"kind": "form",
+            "value": {"kind": {"kind": "simple"},
+                "specification": {"kind": "threaded", "designation": "M6"}}}}}),
+        );
+        let out = mapped(&definition).unwrap();
+        assert_eq!(out["diameter"], "5 mm");
+        assert_eq!(out["thread"], "M6x1");
+        assert_eq!(out["hole"], json!({"type": "simple"}));
     }
 
     /// A new body extruded 10 mm (or `length`) from the whole sketch `s`.

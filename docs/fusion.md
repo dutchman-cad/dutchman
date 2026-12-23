@@ -605,8 +605,11 @@ Some designs store no evaluation for any step, so a picked face has no input sta
 up in: the pick states only the plane the face lies on. For these designs Dutchman finds the face
 on the body SolidCraft rebuilds just before the step. Exactly one rebuilt flat face must lie on
 the plane, within the same position and angle limits as other face checks. When the pick also
-states curves around the face or its outward side, the face must have them. A plane's own normal is
-not taken as the outward side, as it belongs to the surface.
+states curves around the face or its outward side, the face must have them: the side first, then
+the outline, holes included. Only lines and circles are compared. When the boundary also has another
+curve, such as a spline, the face must have the stated lines and circles, and the other edges are not
+checked; the plane, the side and those curves must still leave one face for each pick. A plane's own
+normal is not taken as the outward side, as it belongs to the surface.
 
 This keeps Offset Face, Delete Face, Move Face, and Shell editable, and extrudes whose profile is
 one flat body face: the profile is that whole face with its holes, and the extrude runs along its

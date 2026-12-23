@@ -598,6 +598,109 @@ pub(super) fn interior_points(
     points_on(feature, value, ctx, false)
 }
 
+/// A point inside the planar face `id` of the input topology `state`, more than `reach` from each
+/// of its edges, and the unit normal that points from it into the body. The body must be closed
+/// with all faces planar and straight-edged, nothing of it may lie beyond the face's plane, and
+/// every face beside it must be square to it. Then a wall of another thickness behind this face
+/// is the common shell with its inner face offset.
+pub(super) fn wall_point(
+    feature: &Value,
+    state: &str,
+    id: &str,
+    ctx: &Context,
+    reach: f64,
+) -> Result<(V3, V3), String> {
+    const SHAPE: &str = "faces with their own shell thickness are supported only on a body whose \
+                         faces are all planar with straight edges";
+    let read = |face: &Value| boundaries(feature, &json!({"state": state, "faces": [face]}), ctx);
+    let own = read(&json!(id))?;
+    let row = ctx.row("feature_input_topologies", state).ok_or(BAD)?;
+    let row = ctx.whole(row);
+    let members = row
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|faces| faces.len() <= FACES)
+        .ok_or("its input body has more faces than the face limit")?;
+    let edges = row
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .ok_or(NO_EDGE_GEOMETRY)?;
+    let mut beside: Vec<&Value> = Vec::new();
+    for edge in edges {
+        let pair = edge
+            .get("faces")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice);
+        let Some([a, b]) = pair else {
+            return Err(SHAPE.to_owned());
+        };
+        if a == b || !members.contains(a) || !members.contains(b) {
+            return Err(SHAPE.to_owned());
+        }
+        for (face, other) in [(a, b), (b, a)] {
+            if face.as_str() == Some(id) {
+                beside.push(other);
+            }
+        }
+    }
+    let [face] = own.as_slice() else {
+        return Err(BAD.to_owned());
+    };
+    let (origin, normal) = plane(&own, &samples(face)).map_err(|_| SHAPE)?;
+    let (mut low, mut high) = (0.0_f64, 0.0_f64);
+    for member in members {
+        let other = read(member)?;
+        let [boundary] = other.as_slice() else {
+            return Err(BAD.to_owned());
+        };
+        if !boundary
+            .edges
+            .iter()
+            .all(|edge| matches!(edge, Edge::Line { .. }))
+        {
+            return Err(SHAPE.to_owned());
+        }
+        let points = samples(boundary);
+        let (_, across) = plane(&other, &points).map_err(|_| SHAPE)?;
+        if beside.contains(&member) && dot(across, normal).abs() > ANGLE {
+            return Err(
+                "a face with its own shell thickness that meets a neighbour at another than a \
+                 right angle is not supported yet"
+                    .to_owned(),
+            );
+        }
+        for point in points {
+            let beyond = dot(sub(point, origin), normal);
+            low = low.min(beyond);
+            high = high.max(beyond);
+        }
+    }
+    let inward = if high <= NEAR && low < -NEAR {
+        scale(normal, -1.0)
+    } else if low >= -NEAR && high > NEAR {
+        normal
+    } else {
+        return Err(
+            "a face with its own shell thickness that is not on the outside of its body is not \
+             supported yet"
+                .to_owned(),
+        );
+    };
+    let point = point_in(face, true, true)?;
+    let clear = face.edges.iter().all(|edge| {
+        let (start, end) = edge.ends();
+        let along = sub(end, start);
+        let at = (dot(sub(point, start), along) / dot(along, along)).clamp(0.0, 1.0);
+        norm(sub(point, add(start, scale(along, at)))) > reach + NEAR
+    });
+    if !clear {
+        return Err(
+            "a face with its own shell thickness is too narrow to pick its wall".to_owned(),
+        );
+    }
+    Ok((point, inward))
+}
+
 /// Like [`interior_points`], but every face must be planar.
 pub(super) fn planar_points(
     feature: &Value,

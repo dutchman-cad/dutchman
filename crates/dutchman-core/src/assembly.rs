@@ -5860,7 +5860,12 @@ fn slice(
                 || owned_elsewhere
                 || matches!(
                     kind,
-                    Some("insert_component" | "component_transfer" | "assembly_joint")
+                    Some(
+                        "insert_component"
+                            | "component_transfer"
+                            | "mirror_components"
+                            | "assembly_joint"
+                    )
                 )
                 || row.get("suppressed").and_then(Value::as_bool) == Some(true)
                 || row.pointer("/source_properties/rolled_back").is_some()

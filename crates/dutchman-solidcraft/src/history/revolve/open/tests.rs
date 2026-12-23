@@ -283,10 +283,88 @@ fn a_join_closes_inside_the_cylinder_and_adds_a_collar() {
     let mut ctx = Context::testing(&model);
     ctx.feature_ids.insert("base".into(), 50);
     let feature = json!({"id":"turn","ordinal":5});
-    let (rows, removed) =
-        join_rows(&feature, AXIS, &meridian, &collar, Some("right"), &ctx).unwrap();
+    let (rows, removed) = join_rows(
+        &feature,
+        AXIS,
+        &meridian,
+        &collar,
+        Some("right"),
+        None,
+        &ctx,
+    )
+    .unwrap();
     assert!(!removed);
     close_to(volume(&rows, RADIUS, 100.0), PI * (144.0 - 100.0) * 3.0);
     ctx.feature_ids.clear();
-    assert!(join_rows(&feature, AXIS, &meridian, &collar, Some("right"), &ctx).is_err());
+    assert!(join_rows(
+        &feature,
+        AXIS,
+        &meridian,
+        &collar,
+        Some("right"),
+        None,
+        &ctx
+    )
+    .is_err());
+}
+
+/// The collar joined on the cylinder, and with `narrow` also on a cylinder of radius 7, whose
+/// surface closes it lower. The stored box holds a body of radius `held`.
+fn boxed_collar(narrow: bool, held: f64) -> Result<Vec<Value>, String> {
+    let collar = lines(&[[5.0, 8.0], [5.0, 12.0], [8.0, 12.0], [8.0, 8.0]]);
+    let meridian = Meridian::holding(FRAME, AXIS, &collar).unwrap();
+    let mut model = model(&collar);
+    if narrow {
+        let mut step = model["features"][0].clone();
+        step["id"] = json!("narrow");
+        step["ordinal"] = json!(1);
+        step["definition"]["value"]["value"]["profile"]["value"] = json!("small");
+        let mut sketch = model["sketches"][1].clone();
+        sketch["id"] = json!("small");
+        model["features"].as_array_mut().unwrap().push(step);
+        model["sketches"].as_array_mut().unwrap().push(sketch);
+        model["sketch_entities"].as_array_mut().unwrap().push(
+            json!({"id":"small","sketch":"small","geometry":{"kind":"circle",
+            "center":{"u":0.0,"v":0.0},"radius":7.0}}),
+        );
+    }
+    let mut ctx = Context::testing(&model);
+    ctx.feature_ids.insert("base".into(), 50);
+    ctx.feature_ids.insert("narrow".into(), 51);
+    let turned = Turn {
+        origin: AXIS.origin,
+        direction: AXIS.direction,
+        angle: TAU,
+        symmetric: false,
+    };
+    let stored = [FRAME.0, FRAME.1, FRAME.2, [0.0, 0.0, 1.0]];
+    let corners = ([0.0, -held, -held], [LENGTH, held, held]);
+    let holds = move |p| open_evidence::revolved(stored, turned, corners, p);
+    let feature = json!({"id":"turn","ordinal":5});
+    join_rows(
+        &feature,
+        AXIS,
+        &meridian,
+        &collar,
+        Some("right"),
+        Some(&holds),
+        &ctx,
+    )
+    .map(|(rows, _)| rows)
+}
+
+#[test]
+fn a_boxed_revolve_join_needs_one_closing_inside_the_box() {
+    close_to(
+        volume(&boxed_collar(false, 12.0).unwrap(), RADIUS, 100.0),
+        PI * (144.0 - 100.0) * 3.0,
+    );
+    assert_eq!(
+        boxed_collar(false, 11.0).unwrap_err(),
+        open_evidence::OUTSIDE_BOX
+    );
+    assert_eq!(
+        boxed_collar(true, 12.0).unwrap_err(),
+        open_evidence::TWO_CLOSINGS
+    );
 }

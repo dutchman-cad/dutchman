@@ -10829,6 +10829,31 @@ fn a_feature_pattern_names_its_seed() {
     assert_eq!(pattern["features"], json!(["Block"]));
 }
 
+/// A skipped copy is absent from SolidCraft's own pattern, at the position the design counts.
+#[test]
+fn solidcraft_leaves_out_a_skipped_pattern_copy() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let mut model = patterned(
+        json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 3, "omitted_instances": [], "symmetric": false}),
+    );
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let copies = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    copies["definition"]["operation"]["value"]["instances"] =
+        json!({"kind": "implicit", "value": [{"index": [1], "change": {"kind": "skipped"}}]});
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let mut starts: Vec<f64> = bounds(&cli, &written(&model).0)
+        .iter()
+        .map(|(min, _)| min[0])
+        .collect();
+    starts.sort_by(f64::total_cmp);
+    assert_eq!(starts, [0.0, 40.0]);
+}
+
 #[test]
 fn solidcraft_replays_feature_patterns() {
     let _integration_test = crate::parallel_test();
@@ -37908,14 +37933,22 @@ fn a_next_face_cut_without_input_geometry_is_kept_only_on_proof() {
             && loss.detail.contains("link to the next face is not kept")
     }));
 
-    // The same cut as through all would also remove the cube behind the plate.
-    let (_, report) = convert(&next_ended_cut(true), &writer);
-    assert_ne!(report.outcome().unwrap().check, Check::Verified);
+    // The same cut as through all would also remove the cube behind the plate, so it ends at
+    // the face it leaves the plate through.
+    let (document, report) = convert(&next_ended_cut(true), &writer);
     assert!(
-        history_line(&report).contains("its end at the next face is not supported yet here"),
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["extent"]["to"].is_array()),
         "{}",
         history_line(&report)
     );
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("history/next-end-as-object")));
 }
 
 const NEXT: &str = "Next extrude";

@@ -142,12 +142,26 @@ fn a_later_group_that_differs_keeps_the_earlier_one() {
 }
 
 #[test]
-fn a_stopped_history_needs_a_later_stored_body() {
+fn a_stopped_history_proves_each_join_by_its_own_faces() {
     let mut mapping = mapping(&[]);
     mapping.result.as_mut().unwrap().stop = Some("a later step".to_owned());
-    assert!(proven(&mut mapping, None).is_empty());
-    assert_eq!(names(&mapping), ["Base"]);
-    let why = mapping.features[1].reason.as_deref().unwrap();
+    assert_eq!(
+        proven(&mut mapping, None),
+        [
+            (2, false, ResultCheck::FinishedFaces),
+            (4, false, ResultCheck::FinishedFaces)
+        ]
+    );
+    assert_eq!(names(&mapping), ["Base", "Rib", "Slot", "Lip", "Round"]);
+}
+
+#[test]
+fn a_stopped_history_stops_at_the_join_its_faces_do_not_prove() {
+    let mut mapping = mapping(&[]);
+    mapping.result.as_mut().unwrap().stop = Some("a later step".to_owned());
+    proven(&mut mapping, Some(4));
+    assert_eq!(names(&mapping), ["Base", "Rib", "Slot"]);
+    let why = mapping.features[3].reason.as_deref().unwrap();
     assert!(why.contains("stops at a later step"), "{why}");
 }
 
