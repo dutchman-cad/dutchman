@@ -56,12 +56,12 @@ fn fixed(matrix: &Value) -> Value {
 #[test]
 fn a_fixed_translation_keeps_its_stored_coordinates() {
     let matrix = json!([
-        [1.0, 0.0, 0.0, 12.300_000_000_000_001],
+        [1.0, 0.0, 0.0, 12.3],
         [0.0, 1.0, 0.0, -4.7],
         [0.0, 0.0, 1.0, 0.0]
     ]);
     let (delta, rotation) = motion(&fixed(&matrix)).unwrap();
-    assert_eq!(delta, [12.300_000_000_000_001, -4.7, 0.0]);
+    assert_eq!(delta, [12.3, -4.7, 0.0]);
     assert!(rotation.is_none());
 }
 

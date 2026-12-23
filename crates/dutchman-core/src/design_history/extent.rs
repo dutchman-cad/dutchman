@@ -14,8 +14,10 @@ pub(super) const PINNED_PLANE: &str = "pinned_plane";
 const PLANE_POSITION_MM: f64 = 1e-5;
 const PLANE_DIRECTION: f64 = 1e-5;
 
+mod extended;
 mod fixed;
 mod placed;
+pub(super) use extended::stored_plane as extended_plane;
 pub(super) use fixed::fix_ends;
 pub(super) use placed::{place_planes, starts_at_a_constructed_plane, Profile};
 
@@ -908,32 +910,7 @@ fn input_faces_in<'a>(
         .and_then(Value::as_array)
         .filter(|rows| !rows.is_empty() && rows.len() <= 10_000)
         .ok_or("its extent face picks are missing or exceed the limit")?;
-    // Prefer the explicitly stored pin. Use the ordinary input only when its
-    // preceding feature proves the same anchor and no explicit pin is stored.
-    let stored_pin = pinned
-        && states.clone().any(|s| {
-            s.get("input_of").and_then(Value::as_str) == Some(feature)
-                && s.get("selection_at") == Some(at)
-        });
-    let mut inputs = states
-        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
-        .filter(|s| {
-            if pinned {
-                s.get("selection_at") == Some(at)
-                    || (!stored_pin
-                        && s.get("selection_at").is_none()
-                        && at_input(at, state_input_after(s)))
-            } else {
-                s.get("selection_at").is_none()
-            }
-        });
-    let state = inputs.next().ok_or("its input topology is missing")?;
-    if inputs.next().is_some() {
-        return Err("its input topology is ambiguous".into());
-    }
-    if state.get("selection_at") != Some(at) && !at_input(at, state_input_after(state)) {
-        return Err("its extent faces are not named input picks".into());
-    }
+    let state = input_state(at, pinned, feature, states)?;
     let members = state
         .get("faces")
         .and_then(Value::as_array)
@@ -1061,6 +1038,42 @@ fn input_faces_in<'a>(
     Ok(
         json!({"kind":"historical","value":{"state":state.get("id").ok_or("its input topology has no id")?,"faces":ids,"native":"design input faces"}}),
     )
+}
+
+/// The one stored state that the faces picked `at` this position of `feature` are faces of.
+fn input_state<'a>(
+    at: &Value,
+    pinned: bool,
+    feature: &str,
+    states: impl Iterator<Item = &'a Value> + Clone,
+) -> Result<&'a Value, String> {
+    // Prefer the explicitly stored pin. Use the ordinary input only when its
+    // preceding feature proves the same anchor and no explicit pin is stored.
+    let stored_pin = pinned
+        && states.clone().any(|s| {
+            s.get("input_of").and_then(Value::as_str) == Some(feature)
+                && s.get("selection_at") == Some(at)
+        });
+    let mut inputs = states
+        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
+        .filter(|s| {
+            if pinned {
+                s.get("selection_at") == Some(at)
+                    || (!stored_pin
+                        && s.get("selection_at").is_none()
+                        && at_input(at, state_input_after(s)))
+            } else {
+                s.get("selection_at").is_none()
+            }
+        });
+    let state = inputs.next().ok_or("its input topology is missing")?;
+    if inputs.next().is_some() {
+        return Err("its input topology is ambiguous".into());
+    }
+    if state.get("selection_at") != Some(at) && !at_input(at, state_input_after(state)) {
+        return Err("its extent faces are not named input picks".into());
+    }
+    Ok(state)
 }
 
 /// Checks the point and direction a pick caches against the face its name selects. They place
@@ -1212,11 +1225,24 @@ pub(super) fn mark_unsettled_offsets(
     Ok(())
 }
 
-/// Object limits retain historical face identities for the existing mapper's geometry proof.
+/// [`extrude_between`] where every face has to be read with its bounds.
+#[cfg(test)]
 pub(super) fn extrude_selected(
     span: &Value,
     binder: &Binder<'_>,
     resolve: impl Fn(&Value) -> Result<Value, String>,
+) -> Result<(Value, bool), String> {
+    extrude_between(span, binder, resolve, |_| None)
+}
+
+/// Object limits retain historical face identities for the existing mapper's geometry proof, as
+/// `resolve` reads them. An end that runs on past the bounds of its face
+/// needs only the face's surface, so `extended` may answer for a face `resolve` refuses.
+pub(super) fn extrude_between(
+    span: &Value,
+    binder: &Binder<'_>,
+    resolve: impl Fn(&Value) -> Result<Value, String>,
+    extended: impl Fn(&Value) -> Option<Result<Value, String>>,
 ) -> Result<(Value, bool), String> {
     let span = &*settle_zero_side(span, binder);
     let start = span.get("start").unwrap_or(&Value::Null);
@@ -1344,7 +1370,11 @@ pub(super) fn extrude_selected(
                 .and_then(Value::as_bool)
                 .ok_or("its limit extension is not resolved")?,
         };
-        let face = resolve(body.get("target").ok_or("its limit target is missing")?)?;
+        let target = body.get("target").ok_or("its limit target is missing")?;
+        let face = match resolve(target) {
+            Err(why) if extend => extended(target).unwrap_or(Err(why))?,
+            other => other?,
+        };
         let offset = match body.get("offset") {
             None => 0.0,
             Some(offset) if matches!(kind(offset), Some("translated" | "distance")) => {

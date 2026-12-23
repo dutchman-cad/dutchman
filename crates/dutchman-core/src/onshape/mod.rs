@@ -26,6 +26,18 @@ pub(crate) use archive::{failure as bundle_failure, is_assembly};
 type Mapping<T> = Result<T, String>;
 const ROWS: usize = 10_000;
 
+/// The millimetres of an Onshape length expression of plain numbers and units, such as `4.0 mm`
+/// or `0.5 mm * 2`. One that names a variable has no value here.
+pub(crate) fn plain_length(expression: &str) -> Mapping<f64> {
+    expression::evaluate(
+        expression,
+        expression::Dimension::Length,
+        &History::default(),
+        &std::collections::BTreeSet::new(),
+    )
+    .map(|found| found.value)
+}
+
 fn text<'a>(row: &'a Value, key: &str) -> Mapping<&'a str> {
     row.get(key)
         .and_then(Value::as_str)
