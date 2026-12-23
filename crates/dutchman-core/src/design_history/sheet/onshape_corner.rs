@@ -24,10 +24,20 @@ fn length(sheet: &Value, name: &str, what: &str) -> Result<f64, String> {
         .ok_or_else(|| {
             format!("walls that meet at a corner whose {what} is not stated are not supported yet")
         })?;
-    crate::onshape::plain_length(stored)
-        .ok()
+    millimetres(stored)
         .filter(|value| value.is_finite() && *value > 0.0)
         .ok_or_else(|| format!("walls that meet at a corner whose {what} is not a plain positive length are not supported yet"))
+}
+
+#[cfg(feature = "onshape")]
+fn millimetres(expression: &str) -> Option<f64> {
+    crate::onshape::plain_length(expression).ok()
+}
+
+/// A build without the Onshape reader has no expression evaluator, so no length is read.
+#[cfg(not(feature = "onshape"))]
+fn millimetres(_: &str) -> Option<f64> {
+    None
 }
 
 /// The one sheet-metal start whose rule the flange uses.
