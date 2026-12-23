@@ -1024,6 +1024,11 @@ SolidCraft 0.69.0 folds its design format and still opens earlier designs, inclu
 format 23 designs. We keep the 0.18.2 floor and every writer gate. No command we
 write changed.
 
+SolidCraft 0.70.0 still opens our format 23 designs. We keep the 0.18.2 floor and every
+writer gate. No command we write changed. SolidCraft lists very large designs saved by
+earlier versions, with large sketches, as not opening in 0.70.0
+([tangency-labs/solidcraft#36938](https://github.com/tangency-labs/solidcraft/issues/36938)).
+
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved, and Dutchman writes for the version it finds, so an installed
 SolidCraft 0.60 to 0.68 gets the same history as before.

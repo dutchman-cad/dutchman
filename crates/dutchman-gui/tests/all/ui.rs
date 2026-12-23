@@ -5345,7 +5345,11 @@ fn solidcraft_target_default_screenshots() {
     } else {
         "Match installed SolidCraft (0.69 if none is found)"
     };
-    // The newest release has an entry of its own only while the default is older.
+    let newest = if de {
+        "SolidCraft 0.70 (neueste)"
+    } else {
+        "SolidCraft 0.70 (newest)"
+    };
     let default = "SolidCraft 0.69";
     let legacy = if de {
         "Öffnet in SolidCraft 0.25 und neuer"
@@ -5396,13 +5400,13 @@ fn solidcraft_target_default_screenshots() {
         );
         h.get_by_label(target).click_accesskit();
         h.run_steps(8);
-        for label in [automatic, default, legacy] {
+        for label in [automatic, newest, default, legacy] {
             assert!(
                 viewport.contains_rect(h.get_by_label(label).rect()),
                 "{language}: {label}"
             );
         }
-        for (above, below) in [(automatic, default), (default, legacy)] {
+        for (above, below) in [(automatic, newest), (newest, default), (default, legacy)] {
             assert!(
                 h.get_by_label(above).rect().center().y < h.get_by_label(below).rect().center().y,
                 "{language}: {above} must precede {below}"
@@ -5411,7 +5415,7 @@ fn solidcraft_target_default_screenshots() {
         // egui does not report menu selection through AccessKit (is_selected() is None for every
         // entry), so the single highlighted entry is checked in the screenshot; here, no entry
         // other than the automatic one may claim to be selected.
-        for label in [default, legacy] {
+        for label in [newest, default, legacy] {
             use egui_kittest::kittest::NodeT;
             assert_ne!(
                 h.get_by_label(label).accesskit_node().is_selected(),
