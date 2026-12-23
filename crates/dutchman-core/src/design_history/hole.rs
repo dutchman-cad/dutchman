@@ -1345,6 +1345,7 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
         .filter(|(id, row)| {
             plan.positions.get(*id).is_some_and(|p| p < before)
                 && plan.owners.get(*id) == plan.owners.get(feature)
+                && !plan.constructions.contains(*id)
                 && !matches!(
                     row.pointer("/definition/operation/kind")
                         .and_then(Value::as_str),

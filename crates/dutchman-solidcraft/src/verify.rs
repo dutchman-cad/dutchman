@@ -2748,6 +2748,35 @@ pub(crate) fn recorded_shape_matches(
     profile_bodies_differ(stored, replayed).is_none()
 }
 
+/// How the material a step leaves differs from the bodies the source stores after it. Centers
+/// alone cannot show a small cut through a second wall, so every body needs a volume on both
+/// sides; `Err` when one has none.
+pub(crate) fn stored_material_differs(
+    stored: &[StoredBody],
+    replayed: Option<&[Placed]>,
+) -> Result<Option<String>, String> {
+    let replayed = replayed.ok_or("no replayed result bodies are available")?;
+    if stored.is_empty()
+        || stored.iter().any(|body| body.volume.is_none())
+        || replayed
+            .iter()
+            .any(|body| body.volume.is_none() || body.center.is_none() || body.size.is_none())
+    {
+        return Err("a result body has no measured volume at this step".to_owned());
+    }
+    if stored.len() != replayed.len() {
+        return Ok(Some(
+            "the body count differs from the recorded result at this step".to_owned(),
+        ));
+    }
+    Ok(
+        profile_bodies_differ(Some(stored), Some(replayed)).or_else(|| {
+            (!recorded_shape_matches(Some(stored), Some(replayed)))
+                .then(|| "a body's box differs from the recorded result at this step".to_owned())
+        }),
+    )
+}
+
 fn box_lengths(bounds: Option<([f64; 3], [f64; 3])>) -> Option<[f64; 3]> {
     let (low, high) = bounds?;
     let lengths = [
@@ -4305,6 +4334,51 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn stored_material_needs_equal_volumes_on_both_sides() {
+        let stored = StoredBody {
+            center: [0.0; 3],
+            lengths: Some([10.0; 3]),
+            exact: true,
+            volume: Some(900.0),
+            faces: None,
+        };
+        let right = Placed {
+            center: Some([0.0; 3]),
+            lengths: Some([10.0; 3]),
+            size: Some(18.0),
+            volume: Some(900.0),
+            faces: None,
+        };
+        let differs = |stored: StoredBody, replayed: &[Placed]| {
+            stored_material_differs(&[stored], Some(replayed))
+        };
+        assert_eq!(differs(stored, &[right]), Ok(None));
+        // The cut also went through a second wall: same place and box, less material.
+        let further = Placed {
+            volume: Some(890.0),
+            ..right
+        };
+        assert!(differs(stored, &[further]).unwrap().is_some());
+        assert!(differs(stored, &[right, right]).unwrap().is_some());
+        let longer = Placed {
+            lengths: Some([20.0, 10.0, 10.0]),
+            ..right
+        };
+        assert!(differs(stored, &[longer]).unwrap().is_some());
+        let unmeasured = Placed {
+            volume: None,
+            ..right
+        };
+        assert!(differs(stored, &[unmeasured]).is_err());
+        let placed_only = StoredBody {
+            volume: None,
+            ..stored
+        };
+        assert!(differs(placed_only, &[right]).is_err());
+        assert!(stored_material_differs(&[stored], None).is_err());
+    }
 
     #[test]
     fn outside_results_require_the_paired_box_and_body_count() {

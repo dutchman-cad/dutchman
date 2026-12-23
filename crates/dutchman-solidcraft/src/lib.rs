@@ -865,6 +865,8 @@ impl SolidCraftWriter {
         let mut circles = false;
         // All containment replays share a fixed evaluator-call allowance.
         let containment = work::Budget::calls(self.timeout, "outside-cut containment");
+        // Its own allowance: this check only adds a note, or finds the reading that matches.
+        let reach = work::Budget::calls(self.timeout, "open-profile cut reach");
         history::prove_blends(
             mapping,
             |history, after, faces| {
@@ -914,15 +916,50 @@ impl SolidCraftWriter {
             |history, budget| {
                 self.bounded_profile_check(model, history, step, None, true, budget, progress)
             },
-            |history, id, final_state, outside| {
+            |history, id, final_state, check| {
                 use history::infer::{Fit, Measure};
+                let outside = check == history::ResultCheck::Outside;
+                let next_cut = check == history::ResultCheck::NextCut;
+                if next_cut && final_state {
+                    return self.finished_fit(model, history, step, progress);
+                }
                 let cli = self
                     .selected_evaluator(&self.verification)
                     .map_err(|_| "result verification is unavailable".to_owned())?;
                 let prefix = through_last(history, &[id]);
                 let prefix = prefix.as_ref().unwrap_or(history);
+                let second_parts = |history: &history::History| {
+                    self.second_parts(model, history, id, step, cli.as_ref(), &reach)
+                };
                 let contained = |history: &mut history::History| {
-                    self.outside_contained(model, history, id, step, cli.clone(), &containment)
+                    let fit = self.outside_contained(
+                        model,
+                        history,
+                        id,
+                        step,
+                        cli.clone(),
+                        &containment,
+                    )?;
+                    if let (Fit::Matches(_), Some(at)) = (&fit, open_cut(history, id)) {
+                        match second_parts(history) {
+                            Ok(stops) if stops.is_empty() => {}
+                            Ok(_) => note_reach(history, at, history::CUTS_SECOND_PART),
+                            Err(_) => note_reach(history, at, history::REACH_UNCHECKED),
+                        }
+                    }
+                    Ok(fit)
+                };
+                // The same history with the cut ended at the first exit from the body, when that
+                // makes a difference.
+                let first_exit = |history: &history::History| -> Option<history::History> {
+                    let at = open_cut(history, id)?;
+                    let stops = second_parts(history)
+                        .ok()
+                        .filter(|stops| !stops.is_empty())?;
+                    let mut other = history.clone();
+                    history::stop_at_first_exit(&mut other, at, &stops).ok()?;
+                    note_reach(&mut other, at, history::STOPS_AT_FIRST_EXIT);
+                    Some(other)
                 };
                 if !final_state && !history.stored_bodies.contains_key(&id) {
                     let agrees = history.stored_results.get(&id).map(|stored| {
@@ -942,7 +979,29 @@ impl SolidCraftWriter {
                             against: dutchman_core::InferredAgainst::OriginalShape,
                             deviation: None,
                         })),
-                        Ok(verify::Outcome::Differs(why)) => Ok(Fit::Differs(why)),
+                        Ok(verify::Outcome::Differs(why)) => {
+                            let other = first_exit(history).filter(|other| {
+                                let prefix = through_last(other, &[id]);
+                                let prefix = prefix.as_ref().unwrap_or(other);
+                                self.history_design(model, prefix, step, Live::History, false)
+                                    .and_then(|design| {
+                                        self.check_measurements(
+                                            model, prefix, step, &design, progress, false,
+                                        )
+                                    })
+                                    .is_ok_and(|outcome| {
+                                        matches!(outcome, verify::Outcome::Matches)
+                                    })
+                            });
+                            let Some(other) = other else {
+                                return Ok(Fit::Differs(why));
+                            };
+                            *history = other;
+                            Ok(Fit::Matches(Measure {
+                                against: dutchman_core::InferredAgainst::OriginalShape,
+                                deviation: None,
+                            }))
+                        }
                         Ok(verify::Outcome::Unverified(why)) => {
                             // A recorded body outranks containment, so it must not be skipped.
                             if outside && !history.stored_bodies.contains_key(&id) {
@@ -968,11 +1027,46 @@ impl SolidCraftWriter {
                     }
                 }
                 if outside {
-                    verify::outside_bodies_match(stored, bodies.as_deref())?;
+                    let as_stored = |other: &history::History| {
+                        let prefix = through_last(other, &[id]);
+                        let prefix = prefix.as_ref().unwrap_or(other);
+                        self.history_design(model, prefix, step, Live::History, false)
+                            .is_ok_and(|design| {
+                                let (outcome, bodies) =
+                                    verify::replay(cli.as_ref(), self.timeout, &design);
+                                matches!(outcome, verify::Outcome::Matches)
+                                    && verify::outside_bodies_match(stored, bodies.as_deref())
+                                        .is_ok()
+                            })
+                    };
+                    let fit = verify::outside_bodies_match(stored, bodies.as_deref());
+                    let other = first_exit(history).filter(as_stored);
+                    match (fit, other) {
+                        (Ok(()), None) => {}
+                        // The stored centers and boxes fit both readings, so they decide nothing.
+                        (Ok(()), Some(_)) => {
+                            if let Some(at) = open_cut(history, id) {
+                                note_reach(history, at, history::CUTS_SECOND_PART);
+                            }
+                        }
+                        (Err(_), Some(other)) => *history = other,
+                        (Err(why), None) => return Err(why),
+                    }
                     return Ok(Fit::Matches(Measure {
                         against: dutchman_core::InferredAgainst::StoredBodies,
                         deviation: None,
                     }));
+                }
+                if next_cut {
+                    return verify::stored_material_differs(stored, bodies.as_deref()).map(
+                        |difference| match difference {
+                            Some(why) => Fit::Differs(why),
+                            None => Fit::Matches(Measure {
+                                against: dutchman_core::InferredAgainst::StoredBodies,
+                                deviation: None,
+                            }),
+                        },
+                    );
                 }
                 if verify::bodies_match(Some(stored), bodies.as_deref()) {
                     Ok(Fit::Matches(Measure {
@@ -1067,6 +1161,90 @@ impl SolidCraftWriter {
         ))
     }
 
+    /// Where the extended profile of the open cut `id` meets a second part of the body, read from
+    /// the edges of the replayed bodies before and after the cut.
+    fn second_parts(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+        cli: &dyn evaluator::SolidCraftEvaluator,
+        work: &work::Budget,
+    ) -> Result<Vec<history::Stop>, String> {
+        let missing = "the open profile cut has no input body";
+        let at = open_cut(history, id).ok_or(missing)?;
+        let cut = history.features.get(at).ok_or(missing)?;
+        if cut.pointer("/extent/taper").is_some() {
+            return Err("a drafted open profile cut has slanted walls".to_owned());
+        }
+        let before = at
+            .checked_sub(1)
+            .and_then(|before| history.features.get(before))
+            .and_then(|feature| feature.get("id"))
+            .and_then(Value::as_u64)
+            .ok_or(missing)?;
+        let mut prefix = history.clone();
+        prefix.features.truncate(at.saturating_add(1));
+        let design = self
+            .history_design(model, &prefix, step, Live::History, false)
+            .map_err(|err| err.to_string())?;
+        let counted = evaluator::Counted {
+            evaluator: cli,
+            work,
+        };
+        let steps = [before, id];
+        let replays = verify::replay_edges(&counted, self.timeout, &design, &steps, false, false)?;
+        let mut edges = replays.into_iter().map(|replay| {
+            replay.map(|replay| {
+                replay
+                    .bodies
+                    .into_iter()
+                    .flat_map(|(_, edges)| edges)
+                    .collect::<Vec<_>>()
+            })
+        });
+        let before = edges.next().ok_or(missing)??;
+        let after = edges.next().ok_or(missing)??;
+        let bounds = cut.get(history::OUTSIDE_BOUNDS).ok_or(missing)?;
+        history::second_parts(bounds, &before, &after)
+    }
+
+    /// Compares the whole rebuilt history with the source's finished bodies. Every body needs
+    /// its volume, area, box, and place on both sides, and the evaluator calls are counted.
+    fn finished_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let mut writer = self.clone();
+        let bounded = std::sync::Arc::new(evaluator::Budgeted::new(evaluator, self.timeout));
+        writer.evaluator = Some(bounded.clone());
+        let _measuring = progress.map(|p| p.measuring());
+        let design = writer
+            .history_design(model, history, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let outcome = writer.check_measurements(model, history, step, &design, progress, true);
+        if let Some(why) = bounded.refusal() {
+            return Ok(Fit::Exhausted(why));
+        }
+        match outcome {
+            Ok(verify::Outcome::Matches) => Ok(Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            })),
+            Ok(verify::Outcome::Differs(why)) => Ok(Fit::Differs(why)),
+            Ok(verify::Outcome::Unverified(why)) => Err(why),
+            Err(_) => Err("the final solid could not be prepared for comparison".to_owned()),
+        }
+    }
+
     /// Proves an estimated outside-cut region without a recorded result: the bodies before the
     /// cut, measured on SolidCraft's replay, lie inside the region, so nothing is left outside it.
     fn outside_contained(
@@ -1091,7 +1269,15 @@ impl SolidCraftWriter {
             .position(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
             .ok_or(missing)?;
         let cut = history.features.get(at).ok_or(missing)?;
-        let bounds = cut.get(history::OUTSIDE_BOUNDS).ok_or(missing)?;
+        let several = cut.get(history::SEVERAL_RESULT).is_some();
+        let Some(bounds) = cut.get(history::OUTSIDE_BOUNDS) else {
+            // The last of several sweeps can cut a closed profile, which needs no region.
+            return if several {
+                self.replays_through(model, history, at, step, &cli, true)
+            } else {
+                Err(missing.to_owned())
+            };
+        };
         let mut prefix = history.clone();
         prefix.features.truncate(at);
         let design = self
@@ -1126,12 +1312,32 @@ impl SolidCraftWriter {
             }
             other => other?,
         }
+        self.replays_through(model, history, at, step, &cli, several)
+    }
+
+    /// Checks that SolidCraft replays the history through the feature at `at`, and with
+    /// `leaves_body` that a body is left there.
+    fn replays_through(
+        &self,
+        model: &Model,
+        history: &history::History,
+        at: usize,
+        step: &str,
+        cli: &dyn evaluator::SolidCraftEvaluator,
+        leaves_body: bool,
+    ) -> Result<history::infer::Fit, String> {
         let mut prefix = history.clone();
         prefix.features.truncate(at.saturating_add(1));
         let design = self
             .history_design(model, &prefix, step, Live::History, false)
-            .map_err(unprepared)?;
-        match verify::replay(&cli, budget, &design).0 {
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let (outcome, bodies) = verify::replay(cli, self.timeout, &design);
+        match outcome {
+            verify::Outcome::Matches
+                if leaves_body && bodies.as_deref().is_none_or(<[_]>::is_empty) =>
+            {
+                Err("the cuts of its sketches together leave no body".to_owned())
+            }
             verify::Outcome::Matches => Ok(history::infer::Fit::Matches(history::infer::Measure {
                 against: dutchman_core::InferredAgainst::StoredBodies,
                 deviation: None,
@@ -2244,6 +2450,8 @@ impl SolidCraftWriter {
                 .copied();
             let mut repaired = false;
             let mut dropped = 0usize;
+            // A sketch with no row of its own takes the first step that uses it along.
+            let mut user = None;
             // The refused feature is dropped below; a written replay keeps its command.
             // A sketch is not a command, so only the features built from one are kept.
             if let Some(feature) = history
@@ -2303,6 +2511,16 @@ impl SolidCraftWriter {
                     }
                 } else {
                     let removed = history.features.remove(at);
+                    if let Some(id) = removed.get("id").and_then(Value::as_u64) {
+                        user = history
+                            .features
+                            .iter()
+                            .find(|step| history::order::sketches(step).any(|used| used == id))
+                            .and_then(|step| {
+                                let row = history.sources.get(&step.get("id")?.as_u64()?)?;
+                                Some((*row, step.get("name")?.as_str()?.to_owned()))
+                            });
+                    }
                     if let Some(marker) = history.marker.as_mut() {
                         if at < *marker {
                             *marker -= 1;
@@ -2322,6 +2540,12 @@ impl SolidCraftWriter {
             }
             if let Some(source) = source {
                 history::shorten(mapping, source, why.to_owned());
+            } else if let Some((source, name)) = user {
+                history::shorten(
+                    mapping,
+                    source,
+                    format!("step \"{name}\" uses a sketch that was left out: {why}"),
+                );
             } else {
                 let detail = if repaired {
                     format!(
@@ -2797,6 +3021,20 @@ fn final_live(history: &history::History, model: &Model) -> Live {
         Live::Whole
     } else {
         Live::History
+    }
+}
+
+/// The position of the feature `id`, when it cuts with an open profile.
+fn open_cut(history: &history::History, id: u64) -> Option<usize> {
+    history.features.iter().position(|feature| {
+        feature.get("id").and_then(Value::as_u64) == Some(id) && history::is_open_cut(feature)
+    })
+}
+
+/// Keeps what the report has to say about the reach of the open profile cut at `at`.
+fn note_reach(history: &mut history::History, at: usize, note: &str) {
+    if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
+        fields.insert(history::OUTSIDE_NOTE.to_owned(), Value::from(note));
     }
 }
 
