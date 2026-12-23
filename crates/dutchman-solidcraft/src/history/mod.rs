@@ -9070,6 +9070,23 @@ mod tests {
     }
 
     #[test]
+    fn only_stored_geometry_without_a_face_is_unheld() {
+        let mut source = cube();
+        *source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let mut ctx = Context::new(&wire["model"]).with_geometry(&wire["geometry"]);
+        ctx.set_source(&source);
+        let stored = |body: &str| {
+            json!({"id": "f#1", "outputs": [body], "definition": {"kind": "operation",
+                "value": {"kind": "stored_geometry", "value": {}}}})
+        };
+        assert_eq!(base::unheld(&stored("synthetic:cube:body#0"), &ctx), None);
+        let ids = base::unheld(&stored("synthetic:none:body#0"), &ctx).unwrap();
+        assert!(ids.contains("synthetic:none:body#0"));
+        assert!(ids.contains("f#1"));
+    }
+
+    #[test]
     fn stored_geometry_without_outputs_is_reported_not_guessed() {
         assert_eq!(stored_outputs(json!([])).unwrap_err(), "it holds no bodies");
     }
