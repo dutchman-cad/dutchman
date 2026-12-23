@@ -132,6 +132,14 @@ pub(crate) fn map(
         .filter(|fields| !fields.contains_key("thin"))
     {
         fields.insert(super::next_end::NEXT_RESULT.to_owned(), Value::Bool(true));
+        let reference = definition.get("profile").map(super::profile::planar);
+        let id = fields.get("id").and_then(Value::as_u64);
+        if let (Some(id), Ok((sketch, _))) = (id, profile(reference, ctx)) {
+            if let Some(sketch) = ctx.sketches.get(&sketch) {
+                let plane = (sketch.origin, sketch.normal);
+                ctx.next_planes.insert(id, plane);
+            }
+        }
     }
     Ok(out)
 }

@@ -841,6 +841,7 @@ mod history_tests {
             blends: Vec::new(),
             next_ends: Default::default(),
             next_groups: Default::default(),
+            next_planes: Default::default(),
             late_joins: Default::default(),
             hole_sides: Default::default(),
             hidden: Vec::new(),

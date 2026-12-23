@@ -893,6 +893,9 @@ impl SolidCraftWriter {
             if check == history::ResultCheck::NextWitness {
                 return self.next_witness(model, history, id, step);
             }
+            if check == history::ResultCheck::NextStretch {
+                return self.next_stretch(model, history, id, step);
+            }
             if let history::ResultCheck::StepBox(stored) = check {
                 return self.step_box_fit(model, history, id, step, stored);
             }
@@ -1438,26 +1441,8 @@ impl SolidCraftWriter {
         let evaluator = self
             .selected_evaluator(&self.verification)
             .map_err(|_| "result verification is unavailable".to_owned())?;
-        // The volume of each body, or the step that fails.
-        let volumes = |prefix: &history::History| -> Result<Result<Vec<f64>, String>, String> {
-            let design = self
-                .history_design(model, prefix, step, Live::History, false)
-                .map_err(|_| "the result could not be prepared for verification".to_owned())?;
-            let (outcome, bodies) = verify::replay(evaluator.as_ref(), self.timeout, &design);
-            match outcome {
-                verify::Outcome::Matches => bodies
-                    .and_then(|bodies| {
-                        bodies
-                            .iter()
-                            .map(|body| body.volume)
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .map(Ok)
-                    .ok_or_else(|| "a body has no measured volume at this step".to_owned()),
-                verify::Outcome::Differs(why) => Ok(Err(why)),
-                verify::Outcome::Unverified(why) => Err(why),
-            }
-        };
+        let volumes =
+            |prefix: &history::History| self.body_volumes(model, prefix, step, evaluator.as_ref());
         // SolidCraft refuses To Next where part of the profile has no next face.
         let ended = match volumes(&next)? {
             Ok(ended) => ended,
@@ -1465,6 +1450,99 @@ impl SolidCraftWriter {
         };
         let whole = volumes(&through)??;
         Ok(match history::material_differs(&whole, &ended) {
+            Some(why) => Fit::Differs(why),
+            None => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            }),
+        })
+    }
+
+    /// The volume of each body `prefix` rebuilds, or why one of its steps fails.
+    fn body_volumes(
+        &self,
+        model: &Model,
+        prefix: &history::History,
+        step: &str,
+        evaluator: &dyn evaluator::SolidCraftEvaluator,
+    ) -> Result<Result<Vec<f64>, String>, String> {
+        let design = self
+            .history_design(model, prefix, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let (outcome, bodies) = verify::replay(evaluator, self.timeout, &design);
+        match outcome {
+            verify::Outcome::Matches => bodies
+                .and_then(|bodies| {
+                    bodies
+                        .iter()
+                        .map(|body| body.volume)
+                        .collect::<Option<Vec<_>>>()
+                })
+                .map(Ok)
+                .ok_or_else(|| "a body has no measured volume at this step".to_owned()),
+            verify::Outcome::Differs(why) => Ok(Err(why)),
+            verify::Outcome::Unverified(why) => Err(why),
+        }
+    }
+
+    /// Whether the cut `id`, through everything, cuts only the first stretch of material ahead
+    /// of its sketch ([`history::first_stretch_differs`]).
+    fn next_stretch(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let Some(&(origin, normal)) = history.next_planes.get(&id) else {
+            return Ok(Fit::Unknown);
+        };
+        let through = through_last(history, &[id]).unwrap_or_else(|| history.clone());
+        let mut before = through.clone();
+        let Some(row) = before.features.pop() else {
+            return Ok(Fit::Unknown);
+        };
+        if row.get("id").and_then(Value::as_u64) != Some(id) {
+            return Ok(Fit::Unknown);
+        }
+        // The side of the sketch the cut runs to, along its normal.
+        let way = match row.pointer("/extent/direction").and_then(Value::as_str) {
+            Some("negative") => -1.0,
+            _ => 1.0,
+        };
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let design = self
+            .history_design(model, &before, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let (outcome, bodies) = verify::replay(evaluator.as_ref(), self.timeout, &design);
+        if let verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) = outcome {
+            return Err(why);
+        }
+        let mut reach = 0.0_f64;
+        for body in bodies.ok_or("the bodies before the cut were not measured")? {
+            let (Some(center), Some(lengths)) = (body.center, body.lengths) else {
+                return Err("a body before the cut has no measured size".to_owned());
+            };
+            let mut far = 0.0;
+            for (((center, length), origin), normal) in
+                center.into_iter().zip(lengths).zip(origin).zip(normal)
+            {
+                far += (center - origin) * normal * way + (length * normal).abs() / 2.0;
+            }
+            reach = reach.max(far);
+        }
+        let whole = self.body_volumes(model, &through, step, evaluator.as_ref())??;
+        let why = history::first_stretch_differs(&whole, reach, &mut |ahead, to_next| {
+            let mut moved = through.clone();
+            if !history::start_at(&mut moved, id, ahead * way, to_next) {
+                return Err("the cut cannot be started away from its sketch".to_owned());
+            }
+            self.body_volumes(model, &moved, step, evaluator.as_ref())
+        })?;
+        Ok(match why {
             Some(why) => Fit::Differs(why),
             None => Fit::Matches(Measure {
                 against: dutchman_core::InferredAgainst::OriginalShape,
