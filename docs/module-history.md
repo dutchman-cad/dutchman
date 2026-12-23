@@ -157,7 +157,7 @@ they did), `bodies` (whole bodies, by id), or `faces` (picked faces, as in a fil
 | `as_seed_steps` | Each copy does what its seed step does: it adds, joins, or cuts. |
 | `merged_with_seed` | Copies of bodies join the body they came from. |
 | `new_bodies` | Copies of bodies are bodies of their own. |
-| `faces_added_to_body` | Each copy of the faces is added to the body they are on. |
+| `faces_repeated_on_body` | Each copy of the faces changes the body they are on, as the originals did: copied hole walls make another hole. |
 | `not_stated` | The source doesn't say. |
 
 With `steps`, `copies` is `plain` when the source says each copy is the seed's result moved to its
@@ -176,7 +176,9 @@ place, and `not_stated` otherwise. A pattern that rebuilds each copy against the
   Instance k is the original turned k steps right-handed about the axis direction.
   `orientation` is `turns_with_axis` when the source says each copy turns with the layout.
 - **`path`** has the `path` (a whole `sketch`, or some of its `curves`), a `count`, and a `spacing`
-  in mm measured along the path's arc length from the original, in the path's own direction.
+  in mm measured along the path's arc length from the original. `path_direction` is `as_listed` when the instances
+  go from the first of the `curves` toward the next. With one curve or a whole sketch it's
+  `not_stated`: the file doesn't say which way.
   `orientation` is `fixed` when each copy keeps the original's orientation.
 
 `count` always includes the original (`count_includes_original` says so), so a count of 3 makes 2

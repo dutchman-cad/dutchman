@@ -135,7 +135,7 @@ fn repeats(
         }
         Some("faces") => (
             json!({"kind": "faces", "faces": faces(source, id, seeds)?}),
-            "faces_added_to_body",
+            "faces_repeated_on_body",
         ),
         _ => return Err("what it repeats is not stated".to_owned()),
     };
@@ -379,6 +379,12 @@ fn path(source: &Source<'_>, pattern: &Value, layout: &Value) -> Result<Value, S
         .ok_or("its run has no count")?;
     let (spacing, count) = spacing(source, stated.pointer("/run/spacing"), "mm", n)?;
     let along = pattern.get("path").ok_or("its path is not stated")?;
+    // The curves of a path are in path order. One curve, or a whole sketch, has no order to read.
+    let ordered = kind(along) == Some("sketch_curves")
+        && payload(along)
+            .get("curves")
+            .and_then(Value::as_array)
+            .is_some_and(|curves| curves.len() > 1);
     let along = match kind(along) {
         Some("sketch") => {
             json!({"kind": "sketch", "sketch": payload(along)})
@@ -400,6 +406,7 @@ fn path(source: &Source<'_>, pattern: &Value, layout: &Value) -> Result<Value, S
         "count": count,
         "spacing": spacing,
         "measured": "arc_length_from_seed",
+        "path_direction": if ordered { "as_listed" } else { "not_stated" },
         "orientation": orientation
     }))
 }
@@ -641,6 +648,7 @@ mod tests {
             json!({"kind": "sketch", "sketch": sketch_id(2)})
         );
         assert_eq!(layout["measured"], "arc_length_from_seed");
+        assert_eq!(layout["path_direction"], "not_stated");
         assert_eq!(layout["count"], json!({"value": 4}));
         assert_eq!(layout["spacing"]["pitch"]["value"], 12.0);
     }
