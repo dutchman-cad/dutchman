@@ -168,7 +168,9 @@ one that went. A Combine that picks one body as both its target and a tool stays
 
 A tool can come from a step of another component. When the stored states show the Combine using
 it up, it is imported just before the Combine, with the shape it had there. The rebuilt history
-is then used only if a replay in SolidCraft matches. A tool the Combine keeps is not imported.
+is then used only if a replay in SolidCraft matches, and a `history/combine-tool-imported` loss
+says that the tool is a stored shape. A tool the Combine keeps is not imported, and no tool is
+imported while this part holds a body without a name.
 
 A target body keeps the name of the step that made it. The bodies a step makes are those its
 stored end state holds and the state before it does not. After a sketch or a work plane, which

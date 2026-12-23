@@ -3610,6 +3610,7 @@ fn map_into(
                     }
                     let name = ctx.unique_name(&extra, history.features.iter());
                     if let Some(fields) = extra.as_object_mut() {
+                        base::report_tool_import(fields, &describe(feature), report);
                         fields.insert("name".to_owned(), Value::String(name));
                     }
                     history.features.push(extra);

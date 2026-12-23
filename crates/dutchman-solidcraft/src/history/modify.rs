@@ -2072,6 +2072,15 @@ mod tests {
         assert_eq!(mapped["target"], "Seed body");
         assert_eq!(mapped["tools"], import["body_names"]);
         assert_ne!(mapped["tools"][0], mapped["target"]);
+        // The report says once that the tool is a stored shape.
+        let mut fields = import.as_object().unwrap().clone();
+        let mut report = dutchman_core::Report::default();
+        super::super::base::report_tool_import(&mut fields, "feature", &mut report);
+        super::super::base::report_tool_import(&mut fields, "feature", &mut report);
+        let [loss] = report.losses() else {
+            panic!("{:?}", report.losses())
+        };
+        assert_eq!(loss.code.as_deref(), Some("history/combine-tool-imported"));
         // The history stays hidden until a replay confirms it, and the tool is gone after it.
         assert!(ctx.topological_replay_required);
         assert_eq!(
@@ -2087,10 +2096,46 @@ mod tests {
         assert!(ctx.extra.is_empty());
 
         // With a body without a name in this part, the tool could be that one.
-        let mut ctx = start(&model);
-        ctx.unnamed_bodies = true;
-        assert!(combine(&row, &join(tool, false), &mut ctx).is_err());
-        assert!(ctx.extra.is_empty());
+        for mirrored in [false, true] {
+            let mut ctx = start(&model);
+            if mirrored {
+                ctx.unnamed_mirror_copies.push("mirror".into());
+            } else {
+                ctx.unnamed_bodies = true;
+            }
+            assert!(combine(&row, &join(tool, false), &mut ctx).is_err());
+            assert!(ctx.extra.is_empty());
+        }
+
+        // Bodies one step made together, taken all at once beside the other component's tool.
+        let mut wide = input.clone();
+        wide["bodies"] = json!([cube, tool, "g1", "g2"]);
+        let step = |id: &str, ordinal: u64, kind: &str, value: Value| {
+            json!({"id": id, "ordinal": ordinal, "name": id,
+                "definition": {"kind": "operation", "value": {"kind": kind, "value": value}}})
+        };
+        let all = |tools: &[&str]| {
+            json!({"operands": {"target": operand(cube), "tools":
+                {"kind": "historical", "value": {"state": input["id"], "bodies": tools}}},
+                "op": "join", "keep_tools": false})
+        };
+        let maker = step("many", 1, "extrude", json!({}));
+        let grouped = json!({"feature_input_topologies": [wide], "features":
+            [maker.clone(), step(id, 2, "combine", all(&["g1", "g2", tool]))]});
+        let formed = |ctx: &mut Context| {
+            super::super::body_groups::form(&maker, &["g1", "g2"], ctx).unwrap()
+        };
+        let mut ctx = start(&grouped);
+        let names = formed(&mut ctx);
+        let mapped = combine(&row, &all(&["g1", "g2", tool]), &mut ctx).unwrap();
+        let imported = ctx.extra[0]["body_names"][0].clone();
+        assert_eq!(mapped["tools"], json!([names[0], names[1], imported]));
+        assert!(!names.iter().any(|name| imported == json!(name)));
+        // While the group is held back, one of its bodies could be the tool.
+        let mut ctx = start(&grouped);
+        formed(&mut ctx);
+        assert!(combine(&row, &all(&[tool]), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty() && ctx.unnamed());
 
         // A step of this part made it: importing it would leave it there twice.
         let model = json!({"feature_input_topologies": [input], "features": [

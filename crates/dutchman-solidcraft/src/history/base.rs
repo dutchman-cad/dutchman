@@ -1253,6 +1253,26 @@ pub(super) fn import_consumed(
     Ok(Some(body))
 }
 
+/// Marks the import of a Combine tool until [`report_tool_import`] has noted it.
+const TOOL_IMPORT: &str = "_tool_import";
+
+/// Says in `report` that the feature `fields`, written for the step `subject`, is the stored
+/// shape of a Combine tool, when it is one.
+pub(super) fn report_tool_import(
+    fields: &mut serde_json::Map<String, Value>,
+    subject: &str,
+    report: &mut Report,
+) {
+    if fields.remove(TOOL_IMPORT).is_some() {
+        report.push_coded(
+            Severity::Degraded,
+            subject,
+            "history/combine-tool-imported",
+            "A tool body of this Combine was not built by the history: its stored shape was imported just before the Combine, and that shape can't be edited",
+        );
+    }
+}
+
 /// The names of the tools a Combine uses up, when a step outside this part made some of them:
 /// each of those is imported just before the Combine, as the source stores it there. `None`
 /// when that is not proven: the stored states around the Combine have to show each picked body
@@ -1262,7 +1282,11 @@ pub(super) fn import_tools(
     selection: &Value,
     ctx: &mut Context,
 ) -> Result<Option<Vec<String>>, String> {
-    if selection.get("kind").and_then(Value::as_str) != Some("historical") || ctx.unnamed_bodies {
+    // A tool could be a body this part made and could not name, and would then be there twice.
+    if selection.get("kind").and_then(Value::as_str) != Some("historical")
+        || ctx.unnamed()
+        || !ctx.unnamed_mirror_copies.is_empty()
+    {
         return Ok(None);
     }
     let Some(picked) = selection
@@ -1332,6 +1356,7 @@ pub(super) fn import_tools(
             "step": "",
             STEP: text,
             "body_names": [body],
+            TOOL_IMPORT: true,
         });
         ctx.extra.push(import);
         ctx.named_bodies.push((nest.id, body.clone()));
