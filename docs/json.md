@@ -345,6 +345,9 @@ rolled-back features are written as active features.
 `design-history/face-from-producer` (Info, subject the shell's name) says the file stores no
 model before that shell, so its removed face was found on the earlier extrude by the surface
 the file states for the face.
+`history/foreign-sketch-fixed` (Info, subject `components`) names a part and a sketch it takes
+over from another component with fixed curves, because the sketch's dimensions depend on other
+geometry of that component.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
 not state which entities of that sketch are construction geometry and they were read as
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema

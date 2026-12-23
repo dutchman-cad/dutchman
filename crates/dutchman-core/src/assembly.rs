@@ -7,6 +7,7 @@
 //! part file is read once, however often it is placed.
 
 mod export;
+mod foreign;
 mod freecad;
 mod history_slice;
 mod part_list;
@@ -1471,6 +1472,14 @@ fn local_components_in_document(
         slices.refused.lock().map(|r| r.clone()).unwrap_or_default(),
         report,
     );
+    for note in slices.notes.lock().map(|n| n.clone()).unwrap_or_default() {
+        report.push_coded(
+            Severity::Info,
+            "components",
+            "history/foreign-sketch-fixed",
+            note,
+        );
+    }
     if tree.placed != occurrences.len() {
         return Err(
             "some components are placed inside components the design does not place".to_owned(),
@@ -5021,6 +5030,9 @@ fn slice(
     // instance whose selected profile fits the stored part.
     let mut carried: BTreeMap<String, Placement3x4> = BTreeMap::new();
     let mut carried_features: BTreeSet<String> = BTreeSet::new();
+    // The datums taken over, as this part states them, the sketches taken over with their
+    // dimensions, and why a datum or sketch a step needs is not in the part.
+    let mut taken = Taken::default();
     if history && !bodies.is_empty() {
         let occurrences = wire
             .get("occurrences")
@@ -5030,6 +5042,10 @@ fn slice(
         // Sketches this component's own features use (a profile, a path), not every sketch
         // its rows happen to reach.
         let mut used: BTreeSet<String> = BTreeSet::new();
+        // The datums they use, each with the first step that does.
+        let mut datums: BTreeMap<String, String> = BTreeMap::new();
+        let mut unprojected: Vec<&str> = Vec::new();
+        let lookup = slices.lookup(&model.ir)?;
         // A step that isn't projected names its sketches only in the design.
         let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = model
             .ir
@@ -5044,7 +5060,40 @@ fn slice(
             };
             let value = entry.row.value()?;
             let row = value.as_ref();
-            if !(owned(row) || adopted(row)) || sketched(row).is_some() {
+            if !(owned(row) || adopted(row)) {
+                continue;
+            }
+            if let Some(feature) = stated.get(id) {
+                let needs = lookup.needs(&model.ir, feature)?;
+                for datum in needs.datums {
+                    // The earliest step decides: components can have moved after any of them.
+                    let rank = |step: &str| {
+                        histories
+                            .iter()
+                            .find_map(|history| history.members.iter().position(|m| m == step))
+                    };
+                    let first = datums.entry(datum).or_insert_with(|| (*id).to_owned());
+                    if rank(id) < rank(first) {
+                        *first = (*id).to_owned();
+                    }
+                }
+                if sketched(row).is_none() {
+                    used.extend(
+                        needs
+                            .sketches
+                            .into_iter()
+                            .filter(|id| rows.get(id).is_some_and(|e| e.arena == "sketches")),
+                    );
+                }
+                // The part's own sketch that can't be projected has no row, so the walk has not
+                // reached it: without it the part would lose why its step stops.
+                unprojected.extend(
+                    lookup
+                        .sketch_of_step(id)
+                        .filter(|sketch| !rows.contains_key(*sketch)),
+                );
+            }
+            if sketched(row).is_some() {
                 continue;
             }
             let native = row
@@ -5065,7 +5114,15 @@ fn slice(
                     .map(str::to_owned),
             );
         }
+        for id in unprojected {
+            keep.insert(id, ());
+        }
         for sketch in used.iter().map(String::as_str) {
+            let why = |reason: &str| {
+                format!(
+                    "a sketch it uses belongs to another component and isn't taken over: {reason}"
+                )
+            };
             let Some(builders) = binders.get(sketch) else {
                 continue;
             };
@@ -5090,7 +5147,13 @@ fn slice(
             } else {
                 match there.map_or(Some(IDENTITY), world) {
                     Some(there) => Some(there),
-                    None => continue,
+                    None => {
+                        taken.left_out.insert(
+                            sketch.to_owned(),
+                            why("the component it belongs to doesn't have one place in the design"),
+                        );
+                        continue;
+                    }
                 }
             };
             let resolved = rows
@@ -5102,6 +5165,10 @@ fn slice(
                     && row.pointer("/placement/frame").is_some()
             });
             if !movable {
+                taken.left_out.insert(
+                    sketch.to_owned(),
+                    why("the plane it lies on is not resolved"),
+                );
                 continue;
             }
             let movement = match (here, there) {
@@ -5124,8 +5191,39 @@ fn slice(
                         .filter(|row| owned(row) || adopted(row)),
                 )?,
             };
-            let Some(movement) = movement else { continue };
+            let Some(movement) = movement else {
+                taken.left_out.insert(
+                    sketch.to_owned(),
+                    why("this part's component is placed more than once, and not exactly one of its places fits the sketch"),
+                );
+                continue;
+            };
             carried.insert(sketch.to_owned(), movement);
+            // Dimensions that need nothing else of the sketch's component come along.
+            if !same
+                && model
+                    .ir
+                    .design
+                    .sketch_constraints
+                    .iter()
+                    .any(|constraint| constraint.sketch.as_str() == sketch)
+            {
+                if foreign::dimensions_stand_alone(&model.ir, sketch)? {
+                    taken.dimensioned.insert(sketch.to_owned());
+                } else if let Ok(mut notes) = slices.notes.lock() {
+                    let shown = model
+                        .ir
+                        .design
+                        .features
+                        .iter()
+                        .find(|feature| lookup.sketch_of_step(feature.id.as_str()) == Some(sketch))
+                        .and_then(|feature| feature.name.as_deref())
+                        .unwrap_or("a sketch");
+                    notes.insert(format!(
+                        "{name}: {shown} of another component comes with fixed curves, without its dimensions, because they depend on other geometry of that component"
+                    ));
+                }
+            }
             for id in builders {
                 keep.insert(id, ());
                 carried_features.insert((*id).to_owned());
@@ -5159,6 +5257,63 @@ fn slice(
                             reached.push(id.as_str());
                         }
                     }
+                }
+            }
+        }
+        // The planes, axes and points of other components, moved the same way. Nothing of how
+        // they were made comes along.
+        for (datum, step) in &datums {
+            let Some((id, entry)) = rows.get_key_value(datum.as_str()) else {
+                continue;
+            };
+            let value = entry.row.value()?;
+            if owned(value.as_ref()) {
+                continue;
+            }
+            // Without a stated owner there is nothing to move it from.
+            let Some(there) = feature_owner(value.as_ref()) else {
+                continue;
+            };
+            let there = Some(there.as_str());
+            let here_id = match frame_of {
+                HistoryOwner::Definition(id) => Some(id),
+                HistoryOwner::Root => None,
+                HistoryOwner::Unknown => continue,
+            };
+            let by = if here_id == there {
+                Ok(IDENTITY)
+            } else {
+                lookup.movement(
+                    &histories,
+                    occurrences,
+                    (step, datum),
+                    (here_id, here),
+                    (there, there.and_then(world)),
+                )
+            };
+            // One already here, at the same place, is right as it is.
+            if keep.contains_key(id.as_str()) && by == Ok(IDENTITY) {
+                continue;
+            }
+            let moved = by.and_then(|by| {
+                let feature = stated
+                    .get(datum.as_str())
+                    .ok_or("the design doesn't state it")?;
+                let row = serde_json::to_value(feature).map_err(|err| err.to_string())?;
+                crate::design_history::datum::moved(&row, &by)
+            });
+            match moved {
+                Ok(row) => {
+                    keep.insert(id.as_str(), ());
+                    carried_features.insert(datum.clone());
+                    taken.datums.insert(datum.clone(), row);
+                }
+                Err(why) => {
+                    keep.remove(id.as_str());
+                    taken.left_out.insert(
+                        datum.clone(),
+                        format!("a plane, axis or point it uses belongs to another component and isn't taken over: {why}"),
+                    );
                 }
             }
         }
@@ -5197,6 +5352,7 @@ fn slice(
         &keep,
         &carried,
         &carried_features,
+        &taken,
         definition,
     )?;
     Ok(Model {
@@ -5213,6 +5369,17 @@ fn slice(
     })
 }
 
+/// What a part takes over from other components beside the planes of their sketches.
+#[derive(Default)]
+struct Taken {
+    /// The datum features, by id, as the part states them.
+    datums: BTreeMap<String, Value>,
+    /// The sketches that keep their constraints and dimensions.
+    dimensioned: BTreeSet<String>,
+    /// Why a datum or sketch a step needs is not in the part, by id.
+    left_out: BTreeMap<String, String>,
+}
+
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
 /// slice makes, and the document's other fields whole. Native records are left out.
 fn typed_part(
@@ -5221,6 +5388,7 @@ fn typed_part(
     keep: &BTreeMap<&str, ()>,
     carried: &BTreeMap<String, Placement3x4>,
     carried_features: &BTreeSet<String>,
+    taken: &Taken,
     definition: Option<&str>,
 ) -> Result<cadmpeg_ir::CadIr, String> {
     let kept = |id: &str| keep.contains_key(id);
@@ -5233,6 +5401,17 @@ fn typed_part(
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
+    for feature in &mut ir.design.features {
+        if let Some(row) = taken.datums.get(feature.id.as_str()) {
+            *feature = serde_json::from_value(row.clone()).map_err(|err| err.to_string())?;
+        }
+    }
+    for constraint in &source.design.sketch_constraints {
+        if taken.dimensioned.contains(constraint.sketch.as_str()) && !kept(constraint.id.as_str()) {
+            ir.design.sketch_constraints.push(constraint.clone());
+        }
+    }
+    crate::design_history::left_out::record(&mut ir, &taken.left_out);
     history_slice::parameters(&mut ir.design, &source.design)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design
@@ -6931,6 +7110,258 @@ mod tests {
             .find(|part| part.name == "Block")
             .unwrap();
         assert!(!feature_ids(block).contains(&builder));
+    }
+
+    /// `model` with its first placements turned and moved, as a Fusion design, so that what a
+    /// part leaves out can be named.
+    fn placed_at(model: Model, placements: &[Value]) -> Model {
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+        for (key, placement) in placements.iter().enumerate() {
+            let id = format!("f3d:model:occurrence#{key}");
+            wire["model"]["occurrences"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == id.as_str())
+                .unwrap()["transform"] = placement.clone();
+        }
+        Model {
+            ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+            ..model
+        }
+    }
+
+    /// Component `Block` splits its body by a plane it does not own: one of component `Layout`,
+    /// or of the design's root. Block is turned a quarter around x and stands at x = 25, Layout
+    /// is turned a quarter around z and stands at x = 30. The plane is x = 5 in the coordinates
+    /// of its owner. `position` is where Block's history captures a position, if it does.
+    fn split_by_another_plane(of_root: bool, extra: usize, position: Option<&str>) -> Model {
+        use crate::design_history::tests as design;
+        let pick = |target: Value| {
+            json!({"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [{"target": target}]}})
+        };
+        let split = json!({"kind": "split", "value": {
+            "mode": {"kind": "by_tools",
+                "targets": pick(json!({"kind": "body", "value": "synthetic:cube:body#0"})),
+                "tools": {"kind": "plane", "inputs": [{
+                    "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+                    "reference": {"kind": "picks", "value": pick(
+                        json!({"kind": "datum", "value": {"feature": design::feature_id(2)}}))}}],
+                    "after": [], "resolved_in": {}},
+                "kept": {"kind": "all", "value": {"form": "bodies"}}},
+            "native_options": {}, "source_settings": {}}});
+        let plane = |n: u32| {
+            design::datum(
+                n,
+                "Plane",
+                "plane",
+                design::construction(json!({"origin": design::xyz([5.0, 0.0, 0.0]),
+                    "normal": design::xyz([1.0, 0.0, 0.0]),
+                    "x_axis": design::xyz([0.0, 1.0, 0.0])})),
+            )
+        };
+        let captured = || design::feature(3, "Position", design::native("f3d:Position"));
+        let mut features = vec![design::feature(1, "Split", split), plane(2)];
+        match position {
+            Some("before") => features.insert(0, captured()),
+            Some(_) => features.push(captured()),
+            None => {}
+        }
+        // The third scope is the root's, so the root's plane needs a step in the second.
+        let others: &[&[u32]] = if of_root {
+            features.push(plane(4));
+            &[&[4], &[2]]
+        } else {
+            &[&[2]]
+        };
+        let model = component_histories(
+            design::scopes(features, vec![], others),
+            "layout",
+            false,
+            extra,
+        );
+        placed_at(
+            model,
+            &[
+                json!([
+                    [1.0, 0.0, 0.0, 25.0],
+                    [0.0, 0.0, -1.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0]
+                ]),
+                json!([
+                    [0.0, -1.0, 0.0, 30.0],
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0]
+                ]),
+            ],
+        )
+    }
+
+    /// The document of the part `Block`, and what the conversion reports.
+    fn block_of(model: &Model) -> (Value, Report) {
+        let mut report = Report::default();
+        let (assembly, _) = local_components_with_threads(
+            model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::Smart,
+            &mut report,
+        )
+        .unwrap()
+        .unwrap();
+        let block = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        (crate::ir_wire::to_value(&block.ir).unwrap(), report)
+    }
+
+    /// The row with `id` in one of the document's lists.
+    fn row_of<'a>(rows: &'a Value, id: &str) -> Option<&'a Value> {
+        rows.as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["id"] == id)
+    }
+
+    #[test]
+    fn a_split_takes_over_the_plane_of_another_component_at_its_place() {
+        use crate::design_history::tests as design;
+        for (of_root, origin, normal, x_axis) in [
+            (false, [5.0, 0.0, -5.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]),
+            (true, [-20.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        ] {
+            // A position captured before the split has no effect on it.
+            for position in [None, Some("before")] {
+                let (wire, _) = block_of(&split_by_another_plane(of_root, 0, position));
+                let plane = row_of(&wire["design"]["features"], &design::feature_id(2))
+                    .expect("the plane is taken over");
+                assert_eq!(plane["component"], "f3d:model:component#block");
+                let construction = &plane["definition"]["operation"]["value"]["element"]["value"];
+                for (key, expected) in [("origin", origin), ("normal", normal), ("x_axis", x_axis)]
+                {
+                    for (axis, expected) in ["x", "y", "z"].into_iter().zip(expected) {
+                        let found = construction["resolved"][key][axis].as_f64().unwrap();
+                        assert!(
+                            (found - expected).abs() < 1e-9,
+                            "root {of_root}: {key} {construction}"
+                        );
+                    }
+                }
+                let split = &row_of(&wire["model"]["features"], &design::feature_id(1)).unwrap()
+                    ["definition"]["value"];
+                assert_eq!(split["kind"], "split_body", "{split}");
+                assert_eq!(
+                    split["value"]["tool"]["value"]["plane"],
+                    design::feature_id(2)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_plane_without_one_proven_place_is_not_taken_over() {
+        use crate::design_history::tests as design;
+        for (extra, position, why) in [
+            (1, None, "placed more than once"),
+            (0, Some("after"), "can have moved after this step"),
+        ] {
+            let (wire, _) = block_of(&split_by_another_plane(false, extra, position));
+            assert!(row_of(&wire["design"]["features"], &design::feature_id(2)).is_none());
+            let split = &row_of(&wire["model"]["features"], &design::feature_id(1)).unwrap()
+                ["definition"]["value"];
+            assert_eq!(split["kind"], "native", "{split}");
+            let reason = split["value"]["projection_reason"].as_str().unwrap();
+            assert!(reason.contains(why), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_carried_sketch_keeps_dimensions_only_when_they_need_nothing_else() {
+        use crate::design_history::tests as design;
+        let (model, _) = with_layout_sketch(0);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let side = "test:design:sketch-entity#20";
+        wire["design"]["sketch_constraints"] = json!([{
+            "id": "test:design:sketch-constraint#length", "sketch": design::sketch_id(2),
+            "relation": {"kind": "length", "value": {"of": [side],
+                "value": {"kind": "literal", "value": 10.0}}},
+            "native_options": {}, "source_settings": {}}]);
+        for projected in [false, true] {
+            if projected {
+                let line = wire["design"]["sketch_entities"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|row| row["id"] == side)
+                    .unwrap();
+                let solved = line["definition"]["value"].clone();
+                line["definition"] = json!({"kind": "defined", "value": {
+                    "form": {"kind": "derived", "value": {"mode": {"kind": "project"},
+                        "source": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                            {"target": {"kind": "body", "value": "synthetic:copy:body#copy"}}]}}}},
+                    "solved": solved}});
+            }
+            let (model, _) = with_layout_sketch(0);
+            let model = Model {
+                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+                ..model
+            };
+            let (part, report) = block_of(&model);
+            let sketches = part["design"]["sketches"].as_array().unwrap();
+            assert_eq!(sketches.len(), 1);
+            let kept = part["design"]["sketch_constraints"]
+                .as_array()
+                .map_or(0, Vec::len);
+            assert_eq!(kept, usize::from(!projected));
+            let noted = report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("history/foreign-sketch-fixed"));
+            assert_eq!(noted, projected);
+        }
+    }
+
+    #[test]
+    fn a_parts_own_sketch_that_is_not_read_names_why() {
+        use crate::design_history::tests as design;
+        let (sketch, mut entities) = design::square_sketch(1, 3);
+        entities.push(design::sketch_text(9, 1));
+        let model = component_histories(
+            design::two_scopes(
+                vec![
+                    design::feature(
+                        3,
+                        "Label",
+                        json!({"kind": "sketch", "value": design::sketch_id(1)}),
+                    ),
+                    design::feature(
+                        1,
+                        "Block",
+                        design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                    ),
+                    design::feature(
+                        2,
+                        "Layout",
+                        design::extrude(2, Some(design::blind(1.0)), design::new_body()),
+                    ),
+                ],
+                vec![(sketch, entities), design::square_sketch(2, 2)],
+                &[2],
+            ),
+            "layout",
+            false,
+            0,
+        );
+        let (wire, _) = block_of(&model);
+        assert!(row_of(&wire["design"]["sketches"], &design::sketch_id(1)).is_some());
+        let label = &row_of(&wire["model"]["features"], &design::feature_id(3)).unwrap()
+            ["definition"]["value"];
+        let reason = label["value"]["projection_reason"].as_str().unwrap();
+        assert!(reason.contains("defined by a text"), "{reason}");
     }
 
     #[test]

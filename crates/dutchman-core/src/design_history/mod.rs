@@ -37,7 +37,7 @@ mod boolean_scope;
 mod carrier;
 mod coil;
 pub(crate) mod configuration;
-mod datum;
+pub(crate) mod datum;
 mod dress_up;
 mod extent;
 mod helix;
@@ -45,6 +45,7 @@ pub mod hidden;
 mod hole;
 mod imported;
 mod json;
+pub(crate) mod left_out;
 mod loft;
 mod native_picks;
 pub mod omitted;
@@ -57,6 +58,7 @@ mod primitive;
 mod profile_reference;
 #[cfg(feature = "onshape")]
 mod reference;
+pub(crate) mod references;
 pub mod retention;
 mod shape_binder;
 mod sheet;
@@ -397,6 +399,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         plan.references = reference::references(ir, &plan.features);
     }
     plan.split_out = ir.fragment;
+    plan.left_out = left_out::reasons(ir);
     plan.final_solids = ir
         .geometry
         .bodies
@@ -882,6 +885,8 @@ struct Plan<'a> {
     target_windows: BTreeMap<String, states::BodyWindow>,
     datum_inputs: BTreeSet<String>,
     unevaluated: BTreeSet<String>,
+    /// Why planes and sketches of other components aren't in this part, by id.
+    left_out: BTreeMap<String, String>,
     /// The number of solid bodies the finished design or part holds.
     final_solids: usize,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
@@ -1200,6 +1205,7 @@ impl<'a> Plan<'a> {
             target_windows: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated: BTreeSet::new(),
+            left_out: BTreeMap::new(),
             final_solids: 0,
             split_out: false,
             final_body_count: None,
@@ -1213,6 +1219,43 @@ impl<'a> Plan<'a> {
             borrowed,
             owners,
         })
+    }
+
+    /// The component whose coordinates the feature is in: the one it states, or else the one
+    /// whose timeline holds it.
+    fn component(&self, id: &str) -> Option<&str> {
+        self.owners.get(id).and_then(Option::as_deref).or_else(|| {
+            self.order
+                .scopes
+                .iter()
+                .find(|scope| scope.members.iter().any(|member| member == id))
+                .map(|scope| scope.definition.as_str())
+        })
+    }
+
+    /// `reason`, why the feature stops, with why a plane or sketch it uses isn't in this part.
+    fn with_left_out(
+        &self,
+        feature: &Value,
+        sketches: &sketch::Sketches<'_>,
+        reason: String,
+    ) -> String {
+        if self.left_out.is_empty() {
+            return reason;
+        }
+        let why = references::of(feature, None, std::iter::empty::<&Value>())
+            .into_iter()
+            .filter(|reference| !reference.solved)
+            .find_map(|reference| match reference.target {
+                references::Target::Feature(id)
+                | references::Target::Sketch(id)
+                | references::Target::SketchPart(id) => self.left_out.get(&id),
+                references::Target::SketchEntity(id) => self.left_out.get(sketches.sketch_of(&id)?),
+            });
+        match why {
+            Some(why) => format!("{reason}; {why}"),
+            None => reason,
+        }
     }
 
     /// Every stored input state of the feature. More than one is ambiguous, so all are kept.
@@ -1695,7 +1738,8 @@ impl<'a> Plan<'a> {
                         .map_err(Clone::clone)
                 }),
             None => ops::project(&normalized, id, self, sketches, binder),
-        };
+        }
+        .map_err(|reason| self.with_left_out(feature, sketches, reason));
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let evaluated = binder.evaluated();

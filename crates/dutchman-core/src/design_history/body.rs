@@ -184,11 +184,10 @@ pub(super) fn project(
                         {
                             return Err("its splitting feature is not a datum plane".into());
                         }
-                        // A datum's frame is in its own component's coordinates.
-                        if all
-                            && plan.owners.get(id).and_then(Option::as_ref)
-                                != plan.owners.get(feature).and_then(Option::as_ref)
-                        {
+                        // A datum's frame is in its own component's coordinates. One that the
+                        // part took over from another component is the part's own by now, with
+                        // its frame moved.
+                        if all && plan.component(id) != plan.component(feature) {
                             return Err(
                                 "splitting by a plane of another component is not supported yet"
                                     .into(),
