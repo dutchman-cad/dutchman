@@ -310,11 +310,10 @@ fn inside_flat(surface: &Value, edges: &[&Value]) -> Option<P3> {
             .map(|([ax, ay], [bx, by])| ax + (bx - ax) * (cut - ay) / (by - ay))
             .collect();
         hits.sort_by(f64::total_cmp);
-        if hits.len() % 2 != 0 {
+        if !hits.len().is_multiple_of(2) {
             continue;
         }
-        for pair in hits.chunks_exact(2) {
-            let [a, b] = pair else { continue };
+        for [a, b] in hits.as_chunks::<2>().0 {
             if best.is_none_or(|(width, _)| b - a > width) {
                 best = Some((b - a, [(a + b) / 2.0, cut]));
             }

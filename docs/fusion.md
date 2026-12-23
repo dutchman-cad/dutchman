@@ -884,7 +884,7 @@ tolerances, both face counts, and the largest distance between the two surfaces 
 `inspect.compare` with the source loaded beside the replay, within the box allowance of 0.01 mm
 or 2e-4 of the body's diagonal. When a later feature builds geometry, the same comparison uses
 the body the source stores right after this feature instead of the final shape. That needs
-exactly one body, made or changed by this feature, in exactly one current stored state. When the
+exactly one body that this feature made or changed, in exactly one current stored state. When the
 state is missing, stored twice, or belongs to another feature, the feature stays blocked; the
 final body is never used in its place, and a stored body center alone never proves a new
 region. Exactly one match is kept, with
@@ -1630,8 +1630,8 @@ changes, it changes bodies of several parts, or its part sits elsewhere. Rebuilt
 rows add up to the source's steps; placements and joints are stated with the assembly.
 
 Open circular blend edges can match a complete measured partition on one rebuilt
-body. Gaps, overlaps, missing measurements and ambiguous picks still stop the
-history; path, trimmed and unequal chamfer selections retain their existing rules.
+body. Gaps, overlaps, missing measurements, and ambiguous picks still stop the
+history; path, trimmed, and unequal chamfer selections retain their existing rules.
 When an input pick lies away from the rebuilt edge, the reason names the source
 feature the rebuilt body was checked after.
 
@@ -1695,7 +1695,7 @@ A Move or Remove can pick a body by a reference only Fusion understands. Dutchma
 either the body that reference resolves to, or one face or edge that belongs to a single body
 in the stored shape before the step. A pick of a body inside a component instance, a pick
 that fits no body or several, and a body missing from that stored shape are not supported
-yet. Dutchman never chooses a body by its name, order or position.
+yet. Dutchman never chooses a body by its name, order, or position.
 
 An extrude that ends at an offset from a flat face keeps that offset. A positive offset ends
 farther along the extrude's own direction and a negative one ends short of the face, whichever

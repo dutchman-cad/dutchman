@@ -326,7 +326,7 @@ fn unread_bend_relief(sheet: &Value, feature: &str, plan: &Plan) -> Option<Strin
         return None;
     }
     let rule = sheet.pointer("/kind/value/rule")?.as_str()?;
-    let relief = super::json::rows(&plan.design, "sheet_metal_rules")
+    let relief = super::json::rows(plan.design, "sheet_metal_rules")
         .find(|row| text(row, "id") == Some(rule))?
         .pointer("/bend/relief")?;
     let shape = relief.get("shape")?;
