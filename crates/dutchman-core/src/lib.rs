@@ -603,6 +603,7 @@ pub fn read_with_progress(
         search.part_positions,
         report,
     );
+    assembly::refuse_without_parts(format, &model, report)?;
     report.note_part_positions(search.part_positions);
     if matches!(format, Format::FusionArchive | Format::FusionMultiDocument) {
         record_up_axis(&model, input, search, report);
@@ -717,6 +718,9 @@ fn local_components_with(
         report.set_completeness(completeness);
     }
     let missing = missing_linked_components(model, inserted);
+    for name in &missing {
+        report.record_missing_part(name);
+    }
     let fusion_f3d = model
         .source_file
         .as_deref()

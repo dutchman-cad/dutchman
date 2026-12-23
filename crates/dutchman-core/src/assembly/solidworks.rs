@@ -290,17 +290,7 @@ pub(super) fn resolve(
                     .unwrap_or("unnamed part")
             })
             .collect();
-        let missing: Vec<&str> = missing_files.iter().copied().take(3).collect();
-        return Err(Error::Assembly(format!(
-            "none of the assembly's parts could be found or read ({}{}); if they are elsewhere, \
-             give the project folder that holds them",
-            missing.join(", "),
-            if missing_files.len() > missing.len() {
-                ", ..."
-            } else {
-                ""
-            }
-        )));
+        return Err(missing_parts::none_found(&missing_files));
     }
     let components = local_components_with_threads(
         model,

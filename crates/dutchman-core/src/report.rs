@@ -274,6 +274,9 @@ pub struct Report {
     /// The writer was asked for no history (`--import-only`): a history the decoder left out
     /// is then not a stop.
     history_not_asked: bool,
+    /// Part files an assembly places that were not there to read, where no other record of
+    /// the assembly says so: its placement was kept empty.
+    missing_parts: std::collections::BTreeSet<String>,
     /// What to tell the person about the result, when it is not a failure and not a loss: a
     /// part that holds only sketches.
     result_note: Option<String>,
@@ -1529,6 +1532,8 @@ impl Report {
 
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
+        self.missing_parts
+            .extend(other.missing_parts.iter().cloned());
         self.missing_geometry
             .extend(other.missing_geometry.iter().cloned());
         self.edge_gaps.extend(other.edge_gaps.iter().cloned());
@@ -1590,6 +1595,8 @@ impl Report {
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
+        self.missing_parts
+            .extend(other.missing_parts.iter().cloned());
         self.released_meshes
             .extend(other.released_meshes.iter().cloned());
         for missing in &other.missing_geometry {
@@ -1815,6 +1822,20 @@ impl Report {
             n => said.push(format!("{n} parts are left out; the report says why.")),
         }
         (!said.is_empty()).then(|| said.join(" "))
+    }
+
+    /// Notes that the part file `name` an assembly places was not there to read.
+    pub(crate) fn record_missing_part(&mut self, name: &str) {
+        let name = if name.is_empty() {
+            "unnamed part"
+        } else {
+            name
+        };
+        self.missing_parts.insert(name.to_owned());
+    }
+
+    pub(crate) fn missing_parts(&self) -> &std::collections::BTreeSet<String> {
+        &self.missing_parts
     }
 
     /// The source places linked components whose designs aren't in the file. The written
