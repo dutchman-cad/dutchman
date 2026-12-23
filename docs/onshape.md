@@ -10,10 +10,8 @@ and inspection while the fallback history drives conversion. Malformed container
 Unsupported individual features remain named native operations.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
-existing `.onshape-bundle` to convert it offline. **Assembly** links can be fetched,
-but assembly bundle conversion is not supported yet. For placed assembly geometry,
-request the optional assembly STEP and convert that file separately; it supplies
-geometry without Onshape feature history or mates.
+existing `.onshape-bundle` to convert it offline. Bundles fetched from **Assembly** links
+convert with each instance at its saved position; mates are not supported yet.
 
 In the desktop app, choose **Connect Onshape** (or **Onshape connected ✓**), then
 paste the tab's browser address. The panel first offers **Export without an API key
@@ -22,6 +20,16 @@ route, use **Or use your own API keys** and the **Open** button after connecting
 The API route spends calls from your Onshape allowance; offline conversion spends none.
 
 ## Convert a local bundle
+
+Assembly bundles also convert offline. Cadmpeg supplies the product identities and saved
+occurrence transforms; Dutchman converts each captured Part Studio through the same
+history path as a standalone studio and reuses its parts for repeated instances.
+Rotations and translations are retained (cadmpeg normalizes meters to millimeters).
+Subassembly placements compose through their parents. Mates are not converted yet;
+instances keep their stored positions. Missing studios, unavailable external documents,
+and parts that cannot be matched are reported as losses while the remaining instances
+convert. Captured external parts use cadmpeg's decoded geometry and supported history.
+Single-Part-Studio bundles retain their existing conversion behavior.
 
 Dutchman reads a local `.onshape-bundle` containing a root Part Studio at one pinned
 microversion, plus any captured Derived studios at their own pinned versions. Conversion is offline. No account, API keys, network connection, or
@@ -48,7 +56,7 @@ Sketch-only bundles omit STEP and convert to a design with sketches. Older fetch
 Part Studio sketch-information response. New fetches use the shared FeatureScript
 snapshot described below. Features and bodydetails remain raw REST responses.
 The reader accepts stored and deflated members, without
-extracting them to disk. Assemblies are not supported yet. A manifest with several Part Studio elements must
+extracting them to disk. A manifest with several Part Studio elements and no assembly must
 name its root with `root_element`; conversion starts with that studio.
 
 A Part Studio with several parts converts as one design holding every part as a
@@ -124,7 +132,7 @@ before construction, including when several midpoints share a sketch.
 | Fillet | Circular, constant radius, explicit input edges and resolvable tangent chains (Onshape's default) | Variable, partial, conic, curvature, and overflow forms are not supported yet. Tangent propagation needs complete shared vertex IDs and endpoint tangents; the chain is resolved from the feature's own rollback `bodydetails`. The written fillet blends exactly the listed edges (SolidCraft's tangent chain off), so it needs a SolidCraft 0.40 or newer target. The writer must prove every edge on replay. |
 | Chamfer | Equal offsets, two offsets, distance, and angle in CADIR, with explicit input edges and resolvable tangent chains | The writer maps equal setbacks (including two equal offsets and a 45° distance-and-angle chamfer on perpendicular input faces). Asymmetric chamfers report missing input reference-face ordering; neither face nor direction is guessed. Tangent propagation has the same completeness requirement as fillets, and the chamfer likewise blends exactly the listed edges on SolidCraft 0.40 or newer. Replay proof still applies. |
 | Hole | Explicit sketch point `locations`; simple, counterbore, and countersink entries; through or blind with a unique explicit drill-point angle and an explicit depth reference for an angled bottom, or an explicit flat 180° bottom; tapped holes from the hole table's thread standard, drilled at the tap-drill diameter | A standard must state its hand and modeled/cosmetic facts. A supported tapped hole keeps its ISO metric thread label, with its thread length in a blind hole (SolidCraft 0.40 and newer); otherwise the thread length is reported, and other thread standards keep the bore only. Reversed drilling, other hole tables, and standard types, mate connectors, and other ends are not supported yet. |
-| Assigned variables | SolidCraft parameters retaining units, with the same names and expressions (`#len / 2` becomes `len / 2`) | Earlier variables, literal units, parentheses, and `+`, `-`, `*`, `/` with compatible units; measured variables, reassignment, forward references, and FeatureScript functions are not supported yet. A refused replacement blocks each later consumer of that name; earlier parameters remain historical records. Sketch dimensions, blind and symmetric extrude depths and one-direction revolve angles that use variables stay driven by them, so editing the parameter in SolidCraft rebuilds the part. Other values that use variables (fillet and chamfer sizes, hole sizes) are written as their evaluated values with an `onshape/history.variable-evaluated` loss naming each one. Suppressed features, including parent-suppressed features, do not produce these losses. |
+| Assigned variables | SolidCraft parameters retaining units, with the same names and expressions (`#len / 2` becomes `len / 2`) | Earlier variables, literal units, parentheses, and `+`, `-`, `*`, `/` with compatible units; measured variables, reassignment, forward references, and FeatureScript functions are not supported yet. A length written without a unit takes the value the bundle stores; without one it is left out, with the reason. A refused replacement blocks each later consumer of that name; earlier parameters remain historical records. Sketch dimensions, blind and symmetric extrude depths and one-direction revolve angles that use variables stay driven by them, so editing the parameter in SolidCraft rebuilds the part. Other values that use variables (fillet and chamfer sizes, hole sizes) are written as their evaluated values with an `onshape/history.variable-evaluated` loss naming each one. Suppressed features, including parent-suppressed features, do not produce these losses. |
 | Derived / Part Studio insert | A linked SolidCraft Insert Design of the captured studio, followed by resolved body booleans | Whole default-configuration studios at a pinned document/version/element reference, with unique body names and unchanged placement. SolidCraft 0.44 or newer keeps the link; earlier targets keep frozen derived bodies with `design/reference.frozen`. Part subsets, transformed inserts, configuration changes, and unresolved references stop history with a named reason. |
 | Body Boolean after a Derived insert | Join, cut or intersect with one target, disjoint tools, and an explicit keep-tools choice | Every deterministic body identity must exist at the Boolean's own rollback index and resolve uniquely to an earlier captured feature result. |
 | Custom FeatureScript | Named `onshape/history.not-supported` loss explaining the missing per-feature body geometry | Bundle v1 cannot prove a frozen step; history stops here, with the final STEP shape visible and the editable prefix retained where possible. |
@@ -895,3 +903,9 @@ If a derived Part Studio is missing or a Part Studio response is truncated,
 Dutchman names the missing or unreadable data in the conversion report. Parts
 available in the final STEP export still convert; unavailable history is reported
 as a loss. Download the bundle again with CAD Lifeboat to recover the missing data.
+
+Linked source histories stay in their referenced companion design rather than
+running again in the host timeline. Boolean replay still requires captured result
+evidence; a final STEP export alone does not establish that evidence. Sketch
+dimensions retain a unique parameter binding when its numeric cache is absent.
+A stated cache must still be a finite number.

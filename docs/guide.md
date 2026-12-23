@@ -104,7 +104,8 @@ See [the port audit](cadir-v11.md) for the pinned reader contract.
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
 `dutchman convert bracket.onshape-bundle bracket.sc`. The reader works offline on
 a root Part Studio plus its captured Derived studios, including sketch-only bundles
-without STEP. Onshape assemblies are not supported yet. Supported history includes
+without STEP. Assembly bundles convert with each instance at its saved position; mates
+are not supported yet. Supported history includes
 built-in-plane sketches, tangent chains, construction-line revolve axes,
 counterbore/countersink holes, midpoint relations, assigned variables, and symmetric
 blind extrudes. Variables become SolidCraft parameters that keep sketch dimensions,
@@ -391,6 +392,12 @@ end face survives in the stored model, the area of the region the extrude sweeps
 that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polygons); a mismatch blocks the extrude, and the history stops
 there. An extrude whose region cannot be checked this way stays kept and is marked
 `profile_unverified` in the JSON report (see [json.md](json.md)).
+
+When a history stops early, Dutchman compares the kept features with the bodies the source
+stores at that point, and in a Fusion design also with those stored right after each feature.
+Many files store only the final shape, so the kept features can't be confirmed. The report then
+says for how many rebuilt features that holds: they replay, but could be in the wrong place or
+have the wrong shape. The imported final shape is not affected.
 
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
@@ -732,7 +739,7 @@ what can be read; **Converts** describes what the output can keep.
 | Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
+| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
 | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
@@ -1904,9 +1911,8 @@ An older electronics module must be updated before we can offer these choices.
 
 Before you convert in the desktop app, a short note below **Convert** explains what
 to expect for selected Fusion files and Onshape bundles or pasted links. Fusion
-linked components need a .f3z export; Dutchman converts one Onshape Part Studio at a
-time and does not convert Onshape assemblies yet. Each note links to the export
-guide.
+linked components need a .f3z export; Onshape assembly instances keep their saved
+positions, but mates are not converted yet. Each note links to the export guide.
 
 ### Missing linked components
 
@@ -1956,6 +1962,10 @@ Changed notes naming only internal face, edge, or decoder identities are collect
 as **Developer details (N)**. This group starts collapsed in the desktop app and HTML;
 text reports and CLI summaries show one count line. Expand the group for the individual
 notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
+
+When only some bodies of a design fail the model checks, Dutchman leaves those bodies out and
+converts the rest. The report names each body left out and the check it failed. When every body
+fails, or a check doesn't say which body it means, the conversion still stops.
 
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
 
