@@ -297,13 +297,15 @@ from another direction kind. For another kind, it lists the kind and the directi
 and payload field names, without operand values. Keep the original geometry when
 that direction is not supported yet.
 
-Through-all bore holes with placed positions and an unread target can use the one
-rebuilt input face containing every resolved position and facing against the
-stated drilling direction. Planar faces are considered first; a cylindrical face
-needs unique matching positions and two complete measured rims. Missing or
-ambiguous matches stop the feature. Parameter-bound placements use their stated
-resolved positions. A successful inference adds an informational report note:
-"its target face is not stated in the file; Dutchman used the one face at the hole positions".
+Through-all bore holes with placed positions and an unread target can use the
+one rebuilt input face containing every resolved position and facing against the
+stated drilling direction. A single hole that points out of the material
+(SolidCraft 0.54 or newer, see below) can use a face that faces along it. Planar
+faces are considered first; a cylindrical face needs unique matching positions
+and two complete measured rims. Missing or ambiguous matches stop the feature.
+Parameter-bound placements use their stated resolved positions. A successful
+inference adds an informational report note: "its target face is not stated in
+the file; Dutchman used the one face at the hole positions".
 
 If the hole's body target is unread and its stored input state has one body,
 Dutchman uses that body only after replay confirms exactly one body still exists
@@ -341,3 +343,15 @@ stored state after that feature must hold exactly one new body, and the input of
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
 bodies as well, a Boolean on only some of them stays refused.
+
+An inferred single placed entry can point out of the material. SolidCraft 0.54 or
+newer keeps that side with a one-point helper sketch when the only earlier body
+operation, a box or a blind extrusion, proves where the material lies. Such a hole
+removes nothing and the report says so. Other entries, and older targets, keep the
+signed-entry path. The rebuilt face at the entry must face the way the hole points;
+a face that faces against it, or several faces there, refuse the hole. When the
+outward hole is the last active feature that changes a body, it must also reproduce
+the stored source result. If it does not, or the result cannot be compared, that hole
+is refused and the prior editable history is retained. An outward hole that a later
+body operation follows is not compared, and neither is one in a history cut short
+with `--stop-at-feature`.

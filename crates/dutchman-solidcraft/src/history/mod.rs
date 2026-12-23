@@ -3423,6 +3423,7 @@ pub(crate) fn prove_blends(
             }
         }
         let admitted = proven.is_ok();
+        let inferred_hole = matches!(&proven, Ok(Proven::InferredHole(_)));
         match proven {
             Ok(proven @ (Proven::Bodies { .. } | Proven::Path)) => {
                 let (added, changed) = match proven {
@@ -3505,12 +3506,6 @@ pub(crate) fn prove_blends(
                     replayed = replay_for(&mut replay, history, &remaining, later);
                     step = 0;
                 }
-                let note = if pending.face.as_ref().is_some_and(|f| f.inferred_body) {
-                    "its target body is not stated in the file; Dutchman used the only body at this point"
-                } else {
-                    "its target face is not stated in the file; Dutchman used the one face at the hole positions"
-                };
-                mapping.notes.push(Severity::Info, &pending.subject, note);
             }
             Ok(Proven::Hole(direction)) => {
                 let target = history
@@ -3554,14 +3549,20 @@ pub(crate) fn prove_blends(
             .and_then(Value::as_object_mut)
             .and_then(|fields| fields.remove(extrude::SHAPE_RESULT))
             .and_then(|v| v.as_bool());
+        let hole_result = history
+            .features
+            .get_mut(at)
+            .and_then(Value::as_object_mut)
+            .and_then(|fields| fields.remove(hole::ENTRY_RESULT))
+            .and_then(|v| v.as_bool());
         if admitted {
-            if let Some(final_state) = shape_result {
+            if let Some(final_state) = shape_result.or(hole_result) {
                 let id = history
                     .features
                     .get(at)
                     .and_then(|f| f.get("id"))
                     .and_then(Value::as_u64);
-                let final_result = final_state && history.stop.is_none();
+                let final_result = final_state && (hole_result.is_some() || history.stop.is_none());
                 let fit = id
                     .map(|id| result(history, id, final_result, outside))
                     .unwrap_or_else(|| Err("the mapped cut has no feature identifier".to_owned()));
@@ -3573,6 +3574,20 @@ pub(crate) fn prove_blends(
                             "an outside cut is not proved against the recorded result or final solid; not supported yet: {why}"
                         )),
                         Ok(infer::Fit::Unknown) => Some("an outside cut is not proved against the recorded result or final solid; not supported yet: result verification is unavailable".to_owned()),
+                    }
+                } else if hole_result.is_some() {
+                    match fit {
+                        Ok(infer::Fit::Matches(_)) => None,
+                        Ok(infer::Fit::Exhausted(why)) => Some(why),
+                        Ok(infer::Fit::Differs(why)) => Some(format!(
+                            "its inferred hole entry differs from the source result: {why}"
+                        )),
+                        Ok(infer::Fit::Unknown) => {
+                            Some("its inferred hole entry needs a verified final body".to_owned())
+                        }
+                        Err(why) => Some(format!(
+                            "its inferred hole entry is not verified against the final body: {why}"
+                        )),
                     }
                 } else {
                     match fit {
@@ -3594,6 +3609,19 @@ pub(crate) fn prove_blends(
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(extrude::OUTSIDE_BOUNDS);
             fields.remove(extrude::OUTSIDE_TARGETS);
+        }
+        if inferred_hole
+            && mapping
+                .features
+                .get(pending.outcome)
+                .is_some_and(|outcome| outcome.status == FeatureStatus::Mapped)
+        {
+            let note = if pending.face.as_ref().is_some_and(|f| f.inferred_body) {
+                "its target body is not stated in the file; Dutchman used the only body at this point"
+            } else {
+                "its target face is not stated in the file; Dutchman used the one face at the hole positions"
+            };
+            mapping.notes.push(Severity::Info, &pending.subject, note);
         }
         let result_proof = history
             .features
@@ -5220,6 +5248,133 @@ mod tests {
         let mut suppressed = with_op("extrude", "join");
         suppressed["suppressed"] = json!(true);
         assert_eq!(growth_of(&suppressed), Growth::Inert);
+    }
+
+    #[test]
+    fn a_recovered_final_hole_is_kept_only_when_the_result_matches() {
+        type Verdict = fn() -> Result<infer::Fit, String>;
+        let cases: [(Verdict, Option<&str>); 4] = [
+            (
+                || {
+                    Ok(infer::Fit::Matches(infer::Measure {
+                        against: dutchman_core::InferredAgainst::OriginalShape,
+                        deviation: None,
+                    }))
+                },
+                None,
+            ),
+            (
+                || Ok(infer::Fit::Differs("volume".to_owned())),
+                Some("differs from the source result: volume"),
+            ),
+            (
+                || Ok(infer::Fit::Unknown),
+                Some("needs a verified final body"),
+            ),
+            (
+                || Err("no evaluator".to_owned()),
+                Some("not verified against the final body: no evaluator"),
+            ),
+        ];
+        for (verdict, refusal) in cases {
+            let placement = json!({"position":{"x":0.0,"y":0.0,"z":0.0},
+                "direction":{"x":0.0,"y":0.0,"z":1.0}});
+            let mut pending = face_profile::inferred_hole_target(&[placement]).unwrap();
+            pending.feature = 1;
+            pending.face.as_mut().unwrap().inferred_point_side = true;
+            let mut mapping = Mapping {
+                notes: Report::default(),
+                result: Ok(History {
+                    features: vec![
+                        json!({"id": 1, "type": "extrude"}),
+                        json!({"id": 2, "type": "hole", "_hole_entry_result": true}),
+                    ],
+                    blends: vec![pending],
+                    ..History::default()
+                }),
+                features: vec![FeatureOutcome {
+                    source_id: None,
+                    selected_face_ids: Vec::new(),
+                    fillet_order_evidence: None,
+                    blend_diagnostics: Vec::new(),
+                    output: Default::default(),
+                    name: None,
+                    kind: "hole".to_owned(),
+                    status: FeatureStatus::Mapped,
+                    reason: None,
+                    ordinal: None,
+                    variant: None,
+                    profile_unverified: false,
+                    reapplied: false,
+                    final_body: false,
+                    inferred: None,
+                }],
+                references: History::default(),
+                keep_sketches: false,
+            };
+            prove_blends(
+                &mut mapping,
+                |_, after, _| {
+                    Ok(after
+                        .iter()
+                        .map(|_| {
+                            Ok(crate::verify::Replay {
+                                bodies: vec![(
+                                    "round".to_owned(),
+                                    vec![crate::verify::ReplayedEdge {
+                                        start: [5.0, 0.0, 0.0],
+                                        end: [5.0, 0.0, 0.0],
+                                        mid: [-5.0, 0.0, 0.0],
+                                        length: std::f64::consts::TAU * 5.0,
+                                        name: "entry|wall".to_owned(),
+                                        index: None,
+                                        circle: Some(crate::verify::ReplayedCircle {
+                                            center: [0.0, 0.0, 0.0],
+                                            axis: [0.0, 0.0, 1.0],
+                                            radius: 5.0,
+                                            length: std::f64::consts::TAU * 5.0,
+                                            whole: true,
+                                        }),
+                                    }],
+                                )],
+                                faces: vec![vec![crate::verify::ReplayedFace {
+                                    name: "entry".to_owned(),
+                                    area: std::f64::consts::PI * 25.0,
+                                    normal: Some([0.0, 0.0, 1.0]),
+                                    cylinder: None,
+                                    point: [0.0, 0.0, 0.0],
+                                }]],
+                            })
+                        })
+                        .collect())
+                },
+                |_, _| infer::Fit::Unknown,
+                |_, _, final_state, _| {
+                    assert!(final_state);
+                    verdict()
+                },
+            );
+            let row = &mapping.features[0];
+            let noted = mapping
+                .notes
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("one face at the hole positions"));
+            match refusal {
+                None => {
+                    assert_eq!(row.status, FeatureStatus::Mapped, "{:?}", row.reason);
+                    assert!(noted);
+                    let history = mapping.result.unwrap();
+                    assert_eq!(history.features[1]["body"], "round");
+                    assert!(history.features[1].get("_hole_entry_result").is_none());
+                }
+                Some(expected) => {
+                    assert_eq!(row.status, FeatureStatus::Blocked);
+                    assert!(row.reason.as_ref().unwrap().contains(expected));
+                    assert!(!noted);
+                }
+            }
+        }
     }
 
     #[test]

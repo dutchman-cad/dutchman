@@ -3070,9 +3070,12 @@ the kind diagnostic. These reasons use existing history and loss fields; report
 schemas are unchanged.
 
 When a through-all hole's target is unread but one rebuilt entry face contains
-all resolved positions with the required inward direction, an `info` loss entry
+all resolved positions with the required drilling direction, an `info` loss entry
 says "its target face is not stated in the file; Dutchman used the one face at the hole positions".
-No match or several matches remain feature refusals.
+A single hole written to point out of the material (SolidCraft 0.54 or newer)
+accepts a face that faces along the stated direction and keeps that direction.
+It is compared with the source result only when it is the last feature that
+changes a body. No match or several matches remain feature refusals.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
 

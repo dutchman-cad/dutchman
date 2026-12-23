@@ -9,6 +9,10 @@ use serde_json::{json, Value};
 use super::sketch::{cross, dot, number, synthesized, unit, v3, Mapped, Shape, V3};
 use super::{describe, name, Context};
 
+/// A recovered final entry must reproduce the source result before it can
+/// displace a previously retained prefix. Removed after replay proof.
+pub(super) const ENTRY_RESULT: &str = "_hole_entry_result";
+
 /// Maps a hole feature whose operation is `definition`.
 pub(crate) fn map(
     feature: &Value,
@@ -24,13 +28,25 @@ pub(crate) fn map(
             position, direction,
         )?);
     }
+    let mut inferred_point_side = false;
     if definition.get("infer_target_face").and_then(Value::as_bool) == Some(true) {
         let placements = definition
             .get("placements")
             .and_then(Value::as_array)
             .ok_or("its unstated target needs resolved placed hole positions")?;
-        ctx.blends
-            .push(super::face_profile::inferred_hole_target(placements)?);
+        let mut pending = super::face_profile::inferred_hole_target(placements)?;
+        // A hole written with `flip` keeps a side that leaves the material, so
+        // its entry face may face along the stated direction.
+        inferred_point_side = placements.len() == 1
+            && points
+                .as_ref()
+                .and_then(|points| points.get("flip"))
+                .and_then(Value::as_bool)
+                == Some(true);
+        if let Some(proof) = &mut pending.face {
+            proof.inferred_point_side = inferred_point_side;
+        }
+        ctx.blends.push(pending);
     }
 
     let shape = definition.get("shape").unwrap_or(&Value::Null);
@@ -234,6 +250,11 @@ pub(crate) fn map(
         "hole": hole,
         "position": position,
     });
+    if inferred_point_side && last_body_change(feature, ctx) {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(ENTRY_RESULT.to_owned(), json!(true));
+        }
+    }
     if let (Some(depth), Some(fields)) = (depth, out.as_object_mut()) {
         fields.insert("depth".to_owned(), json!(format!("{depth} mm")));
     }
@@ -324,6 +345,39 @@ fn datum_start(definition: &Value, ctx: &Context) -> Result<Value, String> {
         }
     }
     Ok(out)
+}
+
+/// Only the final body-changing source feature can be compared with final geometry.
+fn last_body_change(feature: &Value, ctx: &Context) -> bool {
+    let Some(ordinal) = feature.get("ordinal").and_then(Value::as_u64) else {
+        return false;
+    };
+    ctx.arena("features").iter().all(|row| {
+        if row
+            .get("ordinal")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n < ordinal)
+            || row
+                .get("id")
+                .is_some_and(|id| Some(id) == feature.get("id"))
+            || row.get("suppressed").and_then(Value::as_bool) == Some(true)
+        {
+            return true;
+        }
+        matches!(
+            super::operation_kind(row),
+            Some(
+                "sketch"
+                    | "spatial_sketch"
+                    | "datum_plane"
+                    | "datum_axis"
+                    | "datum_point"
+                    | "tree_node"
+                    | "cosmetic_thread"
+                    | "reference_image"
+            )
+        )
+    })
 }
 
 /// SolidCraft measures the cylindrical depth to the shoulder for every entry form.
@@ -668,8 +722,15 @@ fn placement(
                 // Datum starts are new work, so they take the window's side-control gate.
                 let datum_start =
                     definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum");
-                if (datum_start
-                    && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version))
+                // An inferred entry has only its direction to say which side it is on,
+                // so it takes the side control as soon as the target has it.
+                let inferred = definition.get("infer_target_face").and_then(Value::as_bool)
+                    == Some(true)
+                    && crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version);
+                if inferred
+                    || (datum_start
+                        && crate::VersionGate::DirectedThroughHoleSide
+                            .supported(ctx.target_version))
                     || (definition.pointer("/extent/kind").and_then(Value::as_str)
                         == Some("through_all")
                         && crate::VersionGate::DirectedThroughHoleSide
@@ -2112,6 +2173,75 @@ mod tests {
             &mut Report::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn inferred_single_placed_holes_keep_the_stated_side_without_a_source_sketch() {
+        for (z, outward) in [(1.0, true), (-1.0, false)] {
+            let definition = hole(json!({"profile":null,"infer_target_face":true,
+                "placements":[{"kind":"directed","position":{"x":3.0,"y":4.0,"z":10.0},
+                    "direction":{"x":0.0,"y":0.0,"z":z}}]}));
+            let out = mapped_on_box(&definition);
+            assert_eq!(out["direction"], json!([0.0, 0.0, z]));
+            // Only the outward hole needs the helper sketch and the result check.
+            assert_eq!(out.get(ENTRY_RESULT).is_some(), outward);
+            assert_eq!(out.get("points").is_some(), outward);
+            if outward {
+                assert_eq!(out["points"]["flip"], true);
+                assert_eq!(out["points"]["ids"].as_array().unwrap().len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn an_outward_inferred_hole_takes_the_side_control_from_0_54() {
+        for (version, outward) in [("0.53.0", false), ("0.54.0", true), ("0.60.0", true)] {
+            let model = json!({"features": [
+                {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                    "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+                        "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                      [0.0, 0.0, 1.0, 0.0]]}}}},
+            ]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = version.parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            let definition = hole(json!({"profile":null,"infer_target_face":true,
+                "placements":[{"kind":"directed","position":{"x":3.0,"y":4.0,"z":10.0},
+                    "direction":{"x":0.0,"y":0.0,"z":1.0}}]}));
+            let out = map(
+                &json!({"name":"Hole","ordinal":1}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap();
+            assert_eq!(out.get("points").is_some(), outward, "{version}");
+            assert_eq!(ctx.extra.len(), usize::from(outward), "{version}");
+            assert_eq!(
+                ctx.blends[0].face.as_ref().unwrap().inferred_point_side,
+                outward,
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn later_body_operations_prevent_comparing_a_hole_with_the_final_result() {
+        let row = |kind: &str| json!({"id":"later","ordinal":2,"definition":{"kind":"operation","value":{"kind":kind,"value":{}}}});
+        for (kind, last) in [
+            ("datum_plane", true),
+            ("sketch", true),
+            ("fillet", false),
+            ("pattern", false),
+        ] {
+            let model = json!({"features":[row(kind)]});
+            let ctx = Context::testing(&model);
+            assert_eq!(
+                last_body_change(&json!({"id":"hole","ordinal":1}), &ctx),
+                last
+            );
+        }
     }
 
     #[test]
