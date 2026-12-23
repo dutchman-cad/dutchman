@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 use super::omitted::OmittedBodies;
 
 mod chains;
+mod hole_change;
 pub mod measures;
 mod qualified;
 
@@ -38,10 +39,6 @@ use chains::Chains;
 /// Stands in an input topology's body list for the bodies its state leaves out, so that no rule
 /// reads the listed bodies as all of them. No body has this id.
 pub(super) const OMITTED_BODIES: &str = "dutchman:omitted-state-bodies";
-
-mod hole_change;
-pub mod measures;
-mod qualified;
 
 /// What the state reads of this thread's tests did.
 #[cfg(test)]
