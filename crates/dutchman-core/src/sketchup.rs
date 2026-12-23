@@ -10,8 +10,9 @@
 //! unpainted faces different colors: the model has no color for one placement that a writer
 //! keeps, so each color then has its own definition.
 //!
-//! The crate marks a body hidden or tagged only when all its faces agree, so a single hidden face
-//! shows, and faces that differ in tag leave their body untagged.
+//! The crate marks the outside of a body, and each cavity, hidden or tagged only when all faces there
+//! agree. A body here is hidden when its outside and all its cavities are, so a single hidden face
+//! shows. It has the tag of its outside and those of its cavities.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -49,6 +50,8 @@ pub const TAGS_NOT_WRITTEN: &str = "sketchup/tags-not-written";
 pub const TAG_UNNAMED: &str = "sketchup/tag-unnamed";
 /// Code for what the file holds that is not read, such as texts and textures.
 pub const LEFT_OUT: &str = "sketchup/left-out";
+/// Code for faces the reader found a fault in, or could not check for one.
+pub const FACE_FAULTS: &str = "sketchup/face-faults";
 /// Code for bodies that stay surfaces, as their faces do not close.
 pub const OPEN_BODIES: &str = "sketchup/open-bodies";
 /// Code for components repeated so that each color has its own.
@@ -75,9 +78,25 @@ pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<CadIr, Error> {
         ..Default::default()
     };
     let document = dutchman_skp::read(bytes, &limits)
-        .and_then(|document| document.with_rigid_placements(&limits))
+        .and_then(|document| with_rigid_placements(&document, &limits))
         .map_err(refusal)?;
     build(&document, report)
+}
+
+/// The document with no scaled placements. Its `thin_faces` are then only those that
+/// [`FACE_DEGENERATE`] does not count.
+fn with_rigid_placements(
+    document: &dutchman_skp::Document,
+    limits: &dutchman_skp::Limits,
+) -> Result<dutchman_skp::Document, dutchman_skp::Error> {
+    // The reader also counts the thin faces it keeps, which we leave out and count ourselves.
+    // Those that scaling makes thin are all kept, so what it counts from here on is ours too.
+    let bodies = document.parts.iter().flat_map(|part| &part.bodies);
+    let faces = bodies.flat_map(|body| body.all_faces());
+    let ours = faces.filter(|face| normal(&face.outer).is_none()).count();
+    let mut rigid = document.with_rigid_placements(limits)?;
+    rigid.thin_faces = document.thin_faces.saturating_sub(ours);
+    Ok(rigid)
 }
 
 fn refusal(error: dutchman_skp::Error) -> Error {
@@ -198,6 +217,7 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
     ir.model.product_definitions = std::mem::take(&mut written.list);
     written.report(&ir, document.unnamed_tags, report);
     report_open(document, report);
+    report_faults(document, report);
     report_left_out(&document.left_out, report);
     ir.finalize();
     Ok(ir)
@@ -246,6 +266,9 @@ fn report_open(document: &dutchman_skp::Document, report: &mut Report) {
                 OpenReason::FaceTwice => "a face that runs along one of its edges twice",
                 OpenReason::OneSided => "a surface that has only one side",
                 OpenReason::NoVolume => "a flat shell that encloses no space",
+                OpenReason::ThinFace => "a face too thin to have a plane",
+                OpenReason::BentFace => "a face whose corners do not lie in one plane",
+                OpenReason::ShortEdge => "an edge too short to keep its two ends apart",
             };
             format!("{count} with {what}")
         })
@@ -278,6 +301,40 @@ fn report_open(document: &dutchman_skp::Document, report: &mut Report) {
             "{count} {stay}: {}. To find the first, look in {place} at ({x}, {y}, {z}) mm, in its own coordinates.",
             why.join("; ")
         ),
+    );
+}
+
+/// One note for the faces the reader found a fault in, by kind, as a face can have more than one.
+/// The reader counts each once per part. The thin ones are those we don't leave out ourselves.
+fn report_faults(document: &dutchman_skp::Document, report: &mut Report) {
+    let kinds = [
+        (document.thin_faces, "too thin to have a plane"),
+        (
+            document.bent_faces,
+            "with corners out of one plane, split into triangles where that is certain",
+        ),
+        (
+            document.invalid_faces,
+            "with an outline that crosses or touches itself or another, or a hole outside it, kept as drawn",
+        ),
+        (
+            document.unchecked_faces,
+            "not checked for such outlines, as that would take too long",
+        ),
+    ];
+    let found: Vec<String> = kinds
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    report.push_coded(
+        Severity::Degraded,
+        "faces",
+        FACE_FAULTS,
+        format!("faces with a fault in the file: {}", found.join("; ")),
     );
 }
 
@@ -393,7 +450,8 @@ impl Definitions {
             let key = IdentityKey::from(number as u64).colon(at as u64);
             self.degenerate += add_body(ir, &key, body, paint, &mut self.paints)?;
             let body_id = id!(BodyId, "body", key);
-            if let Some(tag) = &body.layer {
+            let hollows = body.cavities.iter().map(|cavity| &cavity.layer);
+            for tag in std::iter::once(&body.layer).chain(hollows).flatten() {
                 self.tagged.push((body_id.clone(), tag.clone()));
             }
             definition.bodies.push(body_id);
@@ -505,7 +563,7 @@ fn add_body(
     let mut dropped = 0;
     // The outside first, then each cavity, whose faces already look into the hollow.
     for (number, faces) in std::iter::once(&body.faces)
-        .chain(&body.cavities)
+        .chain(body.cavities.iter().map(|cavity| &cavity.faces))
         .enumerate()
     {
         let shell_key = if number == 0 {
@@ -536,7 +594,7 @@ fn add_body(
         transform: None,
         name: None,
         color: None,
-        visible: Some(!body.hidden),
+        visible: Some(!(body.hidden && body.cavities.iter().all(|cavity| cavity.hidden))),
         unstated: None,
     });
     Ok(dropped)
@@ -980,14 +1038,22 @@ mod tests {
         assert_eq!(ir.model.appearances.len(), 1);
     }
 
+    /// A hollow the shape of a cube, its faces looking inward.
+    fn cavity(low: f64, high: f64) -> dutchman_skp::Cavity {
+        let mut faces = cube(low, high);
+        for face in &mut faces {
+            face.outer.reverse();
+        }
+        dutchman_skp::Cavity {
+            faces,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn a_cavity_is_an_inner_shell_of_its_solid() {
         let mut hollow = part(cube(0.0, 10.0));
-        let mut inner = cube(2.0, 8.0);
-        for face in &mut inner {
-            face.outer.reverse();
-        }
-        hollow.bodies[0].cavities = vec![inner];
+        hollow.bodies[0].cavities = vec![cavity(2.0, 8.0)];
         let document = dutchman_skp::Document {
             parts: vec![hollow],
             root: Some(0),
@@ -1002,6 +1068,71 @@ mod tests {
         assert_eq!(ir.geometry.faces.len(), 12);
         assert_eq!(ir.geometry.edges.len(), 24);
         assert!(report.losses().is_empty(), "{:?}", report.losses());
+    }
+
+    #[test]
+    fn two_cavities_are_two_inner_shells_after_the_outer_one() {
+        let mut hollow = part(cube(0.0, 10.0));
+        hollow.bodies[0].cavities = vec![cavity(1.0, 3.0), cavity(5.0, 9.0)];
+        let colors: [Paint; 3] = [RED, BLUE, [0, 255, 0, 255]];
+        let body = &mut hollow.bodies[0];
+        body.faces[0].color = Some(colors[0]);
+        body.cavities[0].faces[0].color = Some(colors[1]);
+        body.cavities[1].faces[0].color = Some(colors[2]);
+        let document = dutchman_skp::Document {
+            parts: vec![hollow],
+            root: Some(0),
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        let ir = build(&document, &mut report).unwrap();
+        assert_eq!(ir.geometry.bodies[0].kind, BodyKind::Solid);
+        let shells: Vec<_> = ir.geometry.regions[0].stated_shells().collect();
+        assert_eq!(shells.len(), 3);
+        // Each shell has its own six faces, and the painted one tells which shell it is.
+        for (shell, paint) in shells.into_iter().zip(colors) {
+            let faces = ir.geometry.faces.iter().filter(|face| face.shell == *shell);
+            let faces: Vec<_> = faces.map(|face| face.id.clone()).collect();
+            assert_eq!(faces.len(), 6);
+            let bindings = ir.model.appearance_bindings.iter();
+            let painted: Vec<_> = bindings
+                .filter(|binding| match &binding.target.entity {
+                    AppearanceTarget::Face(face) => faces.contains(face),
+                    _ => false,
+                })
+                .map(|binding| binding.appearance.clone())
+                .collect();
+            let wanted = id!(
+                AppearanceId,
+                "appearance",
+                u64::from(u32::from_be_bytes(paint))
+            );
+            assert_eq!(painted, [wanted]);
+        }
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+    }
+
+    #[test]
+    fn a_body_is_hidden_with_its_cavities_and_has_their_tags() {
+        for (hidden, visible) in [(true, false), (false, true)] {
+            let mut hollow = part(cube(0.0, 10.0));
+            hollow.bodies[0].hidden = true;
+            hollow.bodies[0].layer = Some("Walls".to_owned());
+            let mut inner = cavity(2.0, 8.0);
+            inner.hidden = hidden;
+            inner.layer = Some("Core".to_owned());
+            hollow.bodies[0].cavities = vec![inner];
+            let document = dutchman_skp::Document {
+                parts: vec![hollow],
+                root: Some(0),
+                ..Default::default()
+            };
+            let ir = build(&document, &mut Report::default()).unwrap();
+            assert_eq!(ir.geometry.bodies[0].visible, Some(visible));
+            let layers = ir.model.presentation_layers.iter();
+            let tags: BTreeSet<_> = layers.map(|layer| layer.name.as_str()).collect();
+            assert_eq!(tags, BTreeSet::from(["Core", "Walls"]));
+        }
     }
 
     #[test]
@@ -1085,6 +1216,107 @@ mod tests {
               To find the first, look in the part \"Lid\" at (25.4, 12.7, 0) mm, \
               in its own coordinates."
             ]
+        );
+    }
+
+    #[test]
+    fn each_reason_about_a_face_or_a_short_edge_is_said() {
+        use dutchman_skp::OpenReason;
+        for (reason, said) in [
+            (
+                OpenReason::ThinFace,
+                "1 with a face too thin to have a plane.",
+            ),
+            (
+                OpenReason::BentFace,
+                "1 with a face whose corners do not lie in one plane.",
+            ),
+            (
+                OpenReason::ShortEdge,
+                "1 with an edge too short to keep its two ends apart.",
+            ),
+        ] {
+            let document = dutchman_skp::Document {
+                parts: vec![open_part("Lid", reason)],
+                root: Some(0),
+                ..Default::default()
+            };
+            let mut report = Report::default();
+            build(&document, &mut report).unwrap();
+            let notes = details(&report, OPEN_BODIES);
+            assert_eq!(notes.len(), 1);
+            assert!(notes[0].contains(said), "{notes:?}");
+        }
+    }
+
+    #[test]
+    fn faces_with_a_fault_are_one_note_by_kind() {
+        let mut document = dutchman_skp::Document {
+            parts: vec![part(cube(0.0, 1.0))],
+            root: Some(0),
+            thin_faces: 2,
+            bent_faces: 1,
+            invalid_faces: 3,
+            unchecked_faces: 4,
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        build(&document, &mut report).unwrap();
+        assert_eq!(report.losses().len(), 1);
+        assert_eq!(
+            details(&report, FACE_FAULTS),
+            [
+                "faces with a fault in the file: 2 too thin to have a plane; \
+              1 with corners out of one plane, split into triangles where that is certain; \
+              3 with an outline that crosses or touches itself or another, or a hole outside it, \
+              kept as drawn; \
+              4 not checked for such outlines, as that would take too long"
+            ]
+        );
+        (document.thin_faces, document.bent_faces) = (0, 0);
+        document.unchecked_faces = 0;
+        let mut report = Report::default();
+        build(&document, &mut report).unwrap();
+        assert_eq!(
+            details(&report, FACE_FAULTS),
+            [
+                "faces with a fault in the file: 3 with an outline that crosses or touches itself \
+              or another, or a hole outside it, kept as drawn"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_thin_face_is_in_one_note_only() {
+        // The reader found three thin faces and kept one, which has no area.
+        let mut open = open_part("Lid", dutchman_skp::OpenReason::ThinFace);
+        open.bodies[0].faces.push(dutchman_skp::Face {
+            outer: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.5, 0.0, 0.0]],
+            holes: Vec::new(),
+            color: None,
+        });
+        // Placed at two sizes, it is in two parts.
+        let mut large = placed(0, None, None);
+        for at in [0, 5, 10] {
+            large.transform[at] = 2.0;
+        }
+        let document = dutchman_skp::Document {
+            parts: vec![open],
+            instances: vec![placed(0, None, None), large],
+            thin_faces: 3,
+            ..Default::default()
+        };
+        let document = with_rigid_placements(&document, &dutchman_skp::Limits::default()).unwrap();
+        assert_eq!(document.parts.len(), 2);
+        let mut report = Report::default();
+        build(&document, &mut report).unwrap();
+        assert_eq!(
+            details(&report, FACE_FAULTS),
+            ["faces with a fault in the file: 2 too thin to have a plane"]
+        );
+        assert_eq!(
+            details(&report, FACE_DEGENERATE),
+            ["2 faces left out: too thin to have a plane"]
         );
     }
 
