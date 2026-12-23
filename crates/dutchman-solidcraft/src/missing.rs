@@ -218,7 +218,7 @@ fn mergeable_faces(geometry: &Topology) -> Option<u64> {
     // Each face's group, as the index of another face of it; a group's root names itself.
     let mut groups: Vec<usize> = (0..geometry.faces.len()).collect();
     // For each edge, the first face found there on each surface.
-    let mut at_edge: HashMap<_, Vec<_>> = HashMap::new();
+    let mut at_edge: HashMap<_, Vec<(usize, _, &SurfaceGeometry)>> = HashMap::new();
     let mut merged = 0u64;
     for (index, face) in geometry.faces.iter().enumerate() {
         if !sheet_shells.contains(&face.shell) {
