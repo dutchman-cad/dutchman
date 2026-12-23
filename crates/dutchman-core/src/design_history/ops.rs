@@ -422,11 +422,25 @@ fn parameter_step(feature: &str, plan: &Plan) -> Projection {
         })
         .collect();
     if assigned.is_empty() {
+        // The variable that another assignment of the scope names by id is not this one's.
+        let of_another = |row: &Value| {
+            text(row, "id").is_some_and(|id| {
+                let id = id.replacen(":parameter#", ":feature#", 1);
+                id != feature
+                    && plan
+                        .features
+                        .get(&id)
+                        .and_then(|row| row.pointer("/definition/operation/value/kind"))
+                        .and_then(Value::as_str)
+                        == Some("onshape:assignVariable")
+            })
+        };
         assigned = parameters
             .iter()
             .copied()
             .filter(|row| {
                 unowned(row)
+                    && !of_another(row)
                     && position.is_some()
                     && row.get("position").and_then(Value::as_u64) == position
             })

@@ -5989,6 +5989,31 @@ fn a_scope_variable_is_found_by_the_id_of_its_feature() {
     assert_eq!(operation(&rows(&ir)[0])["kind"], "tree_node");
 }
 
+/// The first assignment has no variable. The second one's stands in the variable table at the
+/// first one's place in the history.
+#[test]
+fn an_assignment_without_a_variable_does_not_take_that_of_another() {
+    let mut parameter = length_parameter(2, "Depth", Some(7.5));
+    parameter["position"] = json!(0);
+    parameter["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
+        "value":{"text":"7.5[mm]","refs":[],"measures":[]}}});
+    let mut ir = design_with_parameters(
+        vec![
+            feature(1, "Unread", native("onshape:assignVariable")),
+            feature(2, "Assignment", native("onshape:assignVariable")),
+        ],
+        vec![],
+        None,
+        vec![parameter],
+    );
+    let mut report = Report::default();
+    let projected = project(&mut ir, &mut report).unwrap();
+    assert!(projected.unprojected > 0);
+    let first = &rows(&ir)[0];
+    assert_eq!(operation(first)["kind"], "native");
+    assert!(first.to_string().contains("no decoded design parameter"));
+}
+
 #[test]
 fn a_step_the_reader_left_out_ends_the_history_where_its_place_is_in_doubt() {
     let ir = design_only(
