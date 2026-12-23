@@ -3797,6 +3797,10 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
             if crate::design_history::replay_only_diagnostic(&loss.detail) {
                 continue;
             }
+            if loss.code.as_deref() == Some("onshape/history.parameter-not-projected") {
+                keep_unread_control(rows, &loss.detail);
+                continue;
+            }
             let refusal = match loss.code.as_deref() {
                 Some("onshape/history.not-supported" | "onshape/history.hole-default-assumed") => Some(loss.detail.clone()),
                 Some("onshape/record.malformed") if loss.detail.starts_with("a feature repeats an earlier feature") =>
@@ -3839,6 +3843,32 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
     ir.design.features = serde_json::from_value(features)
         .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
     Ok(())
+}
+
+/// Stops the features that a reader's note names when the setting it did not read changes
+/// their shape. A refusal the feature already has is kept.
+fn keep_unread_control(rows: &mut [serde_json::Value], detail: &str) {
+    let Some((_, subject)) = detail.rsplit_once("; subject: ") else {
+        return;
+    };
+    for row in rows
+        .iter_mut()
+        .filter(|row| row.get("name").and_then(serde_json::Value::as_str) == Some(subject))
+    {
+        let Some(reason) = crate::design_history::unread_control(detail, row) else {
+            continue;
+        };
+        if let Some(settings) = row
+            .pointer_mut("/definition/operation/value/source_settings")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            settings
+                .entry("dutchman:projection_refusal")
+                .or_insert_with(
+                    || serde_json::json!({"kind":"text","value":{"kind":"literal","value":reason}}),
+                );
+        }
+    }
 }
 
 fn validation_diagnostics(
@@ -5009,6 +5039,79 @@ mod tests {
             .losses()
             .iter()
             .any(|loss| loss.code.as_deref() == Some(crate::report::HISTORY_LEFT_OUT)));
+    }
+
+    #[test]
+    fn a_sweep_stops_at_an_unread_setting_that_shapes_it() {
+        use crate::design_history::tests::{
+            cut, design_only, feature, feature_id, output, square_sketch, whole_sketch,
+        };
+        use serde_json::json;
+        // The reason a cut along a path stops for, after the reader's note on `parameter`.
+        let refusal = |parameter: &str, orientation: &str| {
+            let mut section = whole_sketch(1);
+            section["kind"] = json!("profile");
+            let sweep = json!({"kind":"sweep","value":{"section":section,"path":whole_sketch(2),
+                "controls":{"orientation":{"kind":orientation}},"guides":[],"limits":{},
+                "output":output(cut()),"native_options":{},"source_settings":{}}});
+            let sketch = |n: u32| json!({"kind":"sketch","value":crate::design_history::tests::sketch_id(n)});
+            let mut ir = design_only(
+                vec![
+                    feature(1, "Profile", sketch(1)),
+                    feature(2, "Path", sketch(2)),
+                    feature(3, "Groove", sweep),
+                ],
+                vec![square_sketch(1, 1), square_sketch(2, 2)],
+                None,
+            );
+            let mut report = Report::default();
+            report.push_coded(
+                Severity::Degraded,
+                "history",
+                "onshape/history.parameter-not-projected",
+                format!("parameter {parameter} has no projected design field; subject: Groove"),
+            );
+            preserve_onshape_refusals(&mut ir, &report).unwrap();
+            let design = serde_json::to_value(&ir.design).unwrap();
+            let row = design["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == feature_id(3))
+                .unwrap();
+            let kept = row
+                .pointer("/definition/operation/value/source_settings/dutchman:projection_refusal/value/value")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            // The history built from the design later stops at the sweep for the same reason.
+            let (rows, _) = crate::design_history::project(&ir, &mut Report::default()).unwrap();
+            let groove = rows["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == feature_id(3))
+                .unwrap();
+            let value = &groove["definition"]["value"];
+            if let Some(kept) = &kept {
+                assert_eq!(value["kind"], "native");
+                let reason = value["value"]["projection_reason"].as_str().unwrap();
+                assert!(reason.contains(kept.as_str()), "{reason}");
+            }
+            kept
+        };
+        for (parameter, reason) in [
+            ("hasTwist", "twists"),
+            ("extendToFullPath", "full path"),
+            ("trimEnds", "trims"),
+            ("keepProfileOrientation", "orientation"),
+        ] {
+            let kept = refusal(parameter, "follow_path").unwrap_or_default();
+            assert!(kept.contains(reason), "{parameter}: {kept}");
+        }
+        assert!(refusal("trimEnds", "fixed").is_some());
+        // Neither changes the shape.
+        assert_eq!(refusal("keepProfileOrientation", "fixed"), None);
+        assert_eq!(refusal("showIsocurves", "follow_path"), None);
     }
 
     #[test]

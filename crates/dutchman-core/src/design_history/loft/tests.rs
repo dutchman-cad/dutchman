@@ -98,6 +98,16 @@ fn recorded_dependencies_do_not_stop_a_loft() {
 }
 
 #[test]
+fn a_loft_without_its_guide_list_is_refused() {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("guides");
+    assert_eq!(operand(&doc).unwrap_err(), "loft guides are missing");
+}
+
+#[test]
 fn unread_topological_edge_rails_keep_the_named_refusal() {
     let mut doc = document();
     let path =
