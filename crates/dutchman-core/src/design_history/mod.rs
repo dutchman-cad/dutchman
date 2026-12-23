@@ -1035,32 +1035,34 @@ impl<'a> Plan<'a> {
             .collect()
     }
 
-    /// The extrudes and revolves whose target names a feature that made several bodies.
-    fn targets_one_of_several(&self) -> Vec<String> {
+    /// The features the targets of an extrude or a revolve name.
+    fn named_targets(&self, id: &str) -> impl Iterator<Item = &str> {
         self.features
-            .iter()
-            .filter(|(_, feature)| {
+            .get(id)
+            .filter(|feature| {
                 matches!(
                     feature
                         .pointer("/definition/operation/kind")
                         .and_then(Value::as_str),
                     Some("extrude" | "revolve")
-                ) && feature
-                    .pointer("/definition/operation/value/output/boolean/targets/picks/value")
-                    .and_then(Value::as_array)
-                    .is_some_and(|picks| {
-                        picks
-                            .iter()
-                            .filter_map(body::named_feature)
-                            .any(|producer| {
-                                self.target_producers
-                                    .get(producer)
-                                    .is_some_and(|made| made.len() > 1)
-                            })
-                    })
+                )
             })
-            .map(|(id, _)| id.clone())
-            .collect()
+            .and_then(|feature| {
+                feature.pointer("/definition/operation/value/output/boolean/targets/picks/value")
+            })
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(body::named_feature)
+    }
+
+    /// Whether the target of the extrude or revolve `id` names a feature that made several bodies.
+    fn targets_one_of_several(&self, id: &str) -> bool {
+        self.named_targets(id).any(|producer| {
+            self.target_producers
+                .get(producer)
+                .is_some_and(|made| made.len() > 1)
+        })
     }
 
     /// Whether a native feature nothing refers to may be left out, once the states before and
