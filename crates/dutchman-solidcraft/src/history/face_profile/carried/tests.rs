@@ -267,6 +267,26 @@ fn an_offset_stops_unless_each_plane_holds_one_face() {
 }
 
 #[test]
+fn as_many_picks_of_one_plane_as_there_are_faces_on_it_take_them_all() {
+    // The two tops are at x 0 to 10 and x 20 to 30; the picks may state different points.
+    let other = plane_row([-5.0, 3.0, 10.0], [0.0, 0.0, 1.0]);
+    let features = written("offset", &offset(&[top(), other.clone()]), &two_tops()).unwrap();
+    let faces = features.last().unwrap()["faces"].as_array().unwrap();
+    assert_eq!(faces.len(), 2);
+    let (a, b) = (point(&faces[0]), point(&faces[1]));
+    assert!((a[2] - 10.0).abs() < 1e-9 && (b[2] - 10.0).abs() < 1e-9);
+    assert!((a[0] < 10.0) != (b[0] < 10.0), "{a:?} {b:?}");
+    // A third pick of the plane has no face left to take.
+    let twice = "repeats a rebuilt face";
+    refused(
+        "offset",
+        &offset(&[top(), other, top()]),
+        &two_tops(),
+        twice,
+    );
+}
+
+#[test]
 fn a_flat_face_held_as_another_surface_is_not_passed_over() {
     let mut replay = two_tops();
     let top_of_b = replay.faces[0]

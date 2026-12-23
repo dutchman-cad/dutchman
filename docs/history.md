@@ -1536,6 +1536,10 @@ that vertex on one side and goes equally far on the other. It becomes a fixed
 length of twice the distance from the profile plane to the point, whichever side
 the point is on, and the report says so.
 
+A face pick that states only its plane takes a face of the rebuilt body on that plane. Picks
+that match the same faces take one each when there are as many picks as faces; any other count
+keeps the original geometry.
+
 Shell face overrides equal to the default thickness use the uniform wall only
 after proving every selected face in the feature's input topology. Unequal walls
 remain unsupported. Face and full-round fillet sets receive a named refusal before

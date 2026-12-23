@@ -241,8 +241,10 @@ Two ends on the same side of the sketch, at planes, vertices, or lengths, become
 between their stored positions. See [history](history.md) for the other
 pairs of ends.
 
-A thin wall rebuilds as a shell when each open face lies on a plane that finds exactly one face
-of the rebuilt body. If the file has an open face that is not read, the step is not mapped.
+A thin wall rebuilds as a shell when the file's open faces are found by their planes on the
+rebuilt body. A plane must hold exactly as many faces of that body as the file picks on it: one
+face for one pick, and two faces for two picks. If the file has an open face
+that is not read, the step is not mapped.
 
 An open profile with a stated material side rebuilds as described in
 [Holes and open profiles](history.md#holes-and-open-profiles). Any other extrude or cutout whose
