@@ -942,6 +942,53 @@ fn input_after_skips_planes_and_sketches_between_the_feature_and_the_consumer() 
 }
 
 #[test]
+fn typed_and_projected_steps_agree_on_what_shapes_no_body() {
+    use crate::design_history::tests::{decal, ground, native};
+    let unresolved = |family: &str| {
+        json!({"kind": "unresolved", "value": {"family": family,
+            "native_options": {}, "source_settings": {}}})
+    };
+    let marked = |marker: &str| {
+        let mut operation = native("f3d:Item");
+        operation["value"]["marker"] = json!(marker);
+        operation
+    };
+    for (operation, inert) in [
+        (json!({"kind": "sketch", "value": sketch_id(1)}), true),
+        (plane_feature(1)["definition"]["operation"].clone(), true),
+        (decal(), true),
+        (ground(), true),
+        (marked("reference_image"), true),
+        (native("f3d:Canvas"), true),
+        (unresolved("decal"), true),
+        (unresolved("datum"), true),
+        (unresolved("joint"), false),
+        (unresolved("extrude"), false),
+        (marked("component_creation"), false),
+        (marked("position_capture"), false),
+        (native("f3d:Ground"), false),
+        (native("f3d:MotionLink"), false),
+        (extrude(1, Some(blind(5.0)), new_body()), false),
+    ] {
+        assert_eq!(
+            crate::design_history::ops::shapes_no_body(&operation),
+            inert,
+            "{operation}"
+        );
+        let ir = design_only(
+            vec![feature(1, "Step", operation.clone())],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        assert_eq!(
+            super::shapes_no_body(&ir.design.features[0].definition.operation),
+            inert,
+            "{operation}"
+        );
+    }
+}
+
+#[test]
 fn input_after_skips_a_decal_and_a_ground_step() {
     use crate::design_history::tests::{decal, ground};
     assert_eq!(

@@ -305,6 +305,10 @@ pub const CODE_CUT_NORMAL: &str = "design-history/sheet-cut-normal";
 /// The loss code of sketch texts that are kept as the curves of their outline.
 pub const CODE_TEXT_OUTLINE: &str = "design-history/text-as-outline";
 
+/// Notes that the reader's report holds for every step of the file, which a writer that projects
+/// the same history doesn't repeat.
+pub(crate) const TOLD_ONCE: [&str; 2] = [CODE_DECAL, CODE_GROUNDING];
+
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Projected {
@@ -2619,9 +2623,7 @@ fn after_possible_body(
             copies.add(holders, id, id, component);
             continue;
         }
-        if !constructions.contains(id)
-            && !matches!(operation.and_then(kind), Some("sketch" | "datum"))
-        {
+        if !constructions.contains(id) && !operation.is_some_and(ops::shapes_no_body) {
             producing.insert(owner);
         }
     }
@@ -2908,7 +2910,7 @@ impl Rows {
                     (
                         Severity::Degraded,
                         CODE_GROUNDING,
-                        "left out: this step fixes a component in place, but which one can't be read yet. It changes no shape. Check that the component is fixed in the converted design.",
+                        "fix this step's component in place yourself in the converted design: Dutchman doesn't carry the grounding over yet, because it can't read which component the step holds. The step changes no shape.",
                     )
                 };
                 report.push_coded(severity, &header.name, code, detail);

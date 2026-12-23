@@ -3310,7 +3310,7 @@ fn map_into(
     }
     // One projection answers both whether the design layer projects a history and what it is.
     let projection = model.ir.take_history();
-    projection.tell(report);
+    projection.tell_writer(report);
     let stated = projection.stated().clone();
     check.start_history();
     if crate::design_only_history(model) {

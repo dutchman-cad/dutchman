@@ -99,7 +99,7 @@ for the body, so later features can rebuild. The report says these reference ite
 were left out. A feature that needs an unresolved reference to one still refuses,
 naming the reference; a resolved placement or axis continues through the usual checks.
 Decals and Ground steps don't stop later features either. The report says that
-a decal's image is left out, and asks you to check the component a Ground step fixes.
+a decal's image is left out, and asks you to fix a Ground step's component yourself.
 
 Features whose source records that they changed no geometry are reported as `left_out`
 with reason "changes no geometry in the source"; later features can keep editable history.

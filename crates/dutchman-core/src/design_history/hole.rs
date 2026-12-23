@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Map, Value};
 
 use super::json::{kind, literal, payload, vector, xyz};
-use super::ops::{carrier, refuse_stated};
+use super::ops::{carrier, refuse_stated, shapes_no_body};
 use super::parameters::Binder;
 use super::pick::WITH_RESOLVED;
 use super::sketch::Sketches;
@@ -1668,11 +1668,9 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
             plan.positions.get(*id).is_some_and(|p| p < before)
                 && plan.owners.get(*id) == plan.owners.get(feature)
                 && !plan.constructions.contains(*id)
-                && !matches!(
-                    row.pointer("/definition/operation/kind")
-                        .and_then(Value::as_str),
-                    Some("sketch" | "datum" | "hole")
-                )
+                && !row
+                    .pointer("/definition/operation")
+                    .is_some_and(|step| shapes_no_body(step) || kind(step) == Some("hole"))
         })
         .collect();
     // Only a named through hole stops here. The other forms fall back to the ordinary

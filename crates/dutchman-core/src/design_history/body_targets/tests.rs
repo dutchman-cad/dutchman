@@ -381,3 +381,18 @@ fn a_folder_over_the_members_changes_no_order() {
     no_stops(&report);
     assert_eq!(rows["features"], plain["features"]);
 }
+
+#[test]
+fn a_decal_canvas_or_ground_step_does_nothing_to_the_bodies() {
+    use super::super::tests::{decal, ground};
+    let effect = |operation: Value| {
+        super::effect("step", &feature(1, "Step", operation), &Default::default())
+    };
+    for inert in [decal(), ground(), native("f3d:Canvas")] {
+        assert!(matches!(effect(inert), super::Effect::None));
+    }
+    assert!(matches!(
+        effect(native("f3d:Ground")),
+        super::Effect::Unknown
+    ));
+}

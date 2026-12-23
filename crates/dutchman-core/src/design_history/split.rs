@@ -6,7 +6,7 @@
 
 use super::body::{combine_selection, earlier_results, historical, input_bodies};
 use super::json::{kind, literal, payload, text, vector, xyz};
-use super::ops::{refuse_stated, stated};
+use super::ops::{refuse_stated, shapes_no_body, stated};
 use super::{sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -682,7 +682,7 @@ fn between<'a>(maker: &str, feature: &str, plan: &'a Plan) -> Option<Vec<&'a Val
                     .is_some_and(|position| position > made && position < used)
             })
             .filter_map(|(_, row)| row.pointer("/definition/operation"))
-            .filter(|operation| !matches!(kind(operation), Some("sketch" | "datum")))
+            .filter(|operation| !shapes_no_body(operation))
             .collect(),
     )
 }

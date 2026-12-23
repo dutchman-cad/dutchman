@@ -6197,7 +6197,7 @@ fn design_history_decals_and_grounding_keep_the_timeline() {
 }
 
 #[test]
-fn a_native_step_without_a_marker_still_stops_the_history() {
+fn a_native_step_without_a_marker_is_not_taken_as_body_free() {
     for kind in ["f3d:Ground", "f3d:MotionLink"] {
         assert_eq!(super::ops::body_free_marker(&native(kind)), None);
     }

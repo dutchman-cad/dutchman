@@ -61,6 +61,14 @@ impl History {
         report.append(self.notes.clone());
     }
 
+    /// [`History::tell`] for a writer, whose report follows the reader's: without the notes the
+    /// reader gave for the whole file.
+    pub fn tell_writer(&self, report: &mut Report) {
+        let mut notes = self.notes.clone();
+        notes.drop_coded(&crate::design_history::TOLD_ONCE);
+        report.append(notes);
+    }
+
     /// The projected arenas by name, or `None` when the design layer projects no history.
     #[must_use]
     pub fn rows(&self) -> Option<&Value> {

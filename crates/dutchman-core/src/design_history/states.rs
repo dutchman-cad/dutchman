@@ -296,6 +296,28 @@ fn walk(
     }
 }
 
+/// `ops::shapes_no_body` for a typed operation.
+fn shapes_no_body(operation: &FeatureOperation) -> bool {
+    match operation {
+        FeatureOperation::Sketch(_)
+        | FeatureOperation::SpatialSketch(_)
+        | FeatureOperation::Spreadsheet(_)
+        | FeatureOperation::Datum(_)
+        | FeatureOperation::Decal(_) => true,
+        FeatureOperation::Unresolved { family, .. } => {
+            matches!(family, OperationFamily::Datum | OperationFamily::Decal)
+        }
+        FeatureOperation::Native { kind, marker, .. } => match marker {
+            Some(marker) => matches!(
+                marker,
+                TimelineMarker::ReferenceImage | TimelineMarker::Grounding
+            ),
+            None => kind.as_str() == "f3d:Canvas",
+        },
+        _ => false,
+    }
+}
+
 /// Timeline positions shared by all output lookups in one projection.
 pub(super) struct OutputIndex<'a> {
     places: BTreeMap<String, Place<'a>>,
@@ -341,34 +363,19 @@ impl<'a> OutputIndex<'a> {
                     .push(body.as_str().to_owned());
             }
         }
-        // Features that only state a sketch, a datum, a spreadsheet, a decal or the grounding of an
-        // occurrence: the model after one is the model before it.
+        // Features that shape no body: the model after one is the model before it.
         let bodyless: BTreeSet<&str> = ir
             .design
             .features
             .iter()
             .filter(|feature| {
                 !producers.contains(feature.id.as_str())
-                    && (matches!(
-                        feature.definition.operation,
-                        FeatureOperation::Sketch(_)
-                            | FeatureOperation::SpatialSketch(_)
-                            | FeatureOperation::Spreadsheet(_)
-                            | FeatureOperation::Datum(_)
-                            | FeatureOperation::Decal(_)
-                            | FeatureOperation::Unresolved {
-                                family: OperationFamily::Decal,
-                                ..
-                            }
-                            | FeatureOperation::Native {
-                                marker: Some(TimelineMarker::Grounding),
-                                ..
-                            }
-                    ) || matches!(
-                        feature.definition.operation,
-                        FeatureOperation::Native { .. } | FeatureOperation::Mesh(_)
-                    ) && serde_json::to_value(&feature.definition.operation)
-                        .is_ok_and(|operation| crate::only_meshes(&operation)))
+                    && (shapes_no_body(&feature.definition.operation)
+                        || matches!(
+                            feature.definition.operation,
+                            FeatureOperation::Native { .. } | FeatureOperation::Mesh(_)
+                        ) && serde_json::to_value(&feature.definition.operation)
+                            .is_ok_and(|operation| crate::only_meshes(&operation)))
             })
             .map(|feature| feature.id.as_str())
             .collect();

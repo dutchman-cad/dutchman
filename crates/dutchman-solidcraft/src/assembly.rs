@@ -1793,6 +1793,14 @@ impl Builder<'_> {
     /// part where the source places it. `joints` leaves out those the source suppresses,
     /// which tie nothing together.
     fn ground(&mut self, joints: &[&Value]) {
+        let ground_step = self.source_losses.iter().any(|loss| {
+            loss.code.as_deref() == Some(dutchman_core::design_history::CODE_GROUNDING)
+        });
+        let why = if ground_step {
+            "the source fixes a part with a Ground step, but which one can't be read yet"
+        } else {
+            "the source grounds none of the parts its joints tie together"
+        };
         let side = |row: &Value, key: &str| row.pointer(&format!("/{key}/occurrence"))?.as_u64();
         // Union-find over the occurrences the joints name, 0 being the design.
         let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
@@ -1853,8 +1861,8 @@ impl Builder<'_> {
                     Severity::Info,
                     "joints",
                     format!(
-                        "\"{name}\" is grounded, inferred: the source grounds none of the parts \
-                         its joints tie together, so the fixed side of \"{joint}\" holds them"
+                        "\"{name}\" is grounded, inferred: {why}, so the fixed side of \"{joint}\" \
+                         holds the parts its joints tie together"
                     ),
                 );
             }

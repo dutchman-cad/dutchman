@@ -151,7 +151,7 @@ fn effect(id: &str, feature: &Value, named: &BTreeSet<String>) -> Effect {
     let Some(operation) = feature.pointer("/definition/operation") else {
         return Effect::Unknown;
     };
-    if timeline::independent_group_feature(feature) {
+    if timeline::independent_group_feature(feature) || super::ops::shapes_no_body(operation) {
         return Effect::None;
     }
     let unread = if named.contains(id) {
@@ -160,7 +160,7 @@ fn effect(id: &str, feature: &Value, named: &BTreeSet<String>) -> Effect {
         Effect::Unknown
     };
     match kind(operation) {
-        Some("datum" | "joint" | "rigid_group") => Effect::None,
+        Some("joint" | "rigid_group") => Effect::None,
         Some("hole" | "thread" | "fillet" | "chamfer" | "shell" | "draft") => Effect::InPlace,
         Some("pattern") => seeds(operation).map_or(Effect::Unknown, Effect::Repeats),
         Some("extrude" | "revolve" | "sweep" | "helical_sweep" | "loft") => {
