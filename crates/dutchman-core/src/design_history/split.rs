@@ -226,7 +226,7 @@ fn one_pick<'a>(
 
 /// The body or face of the stored state that a pick names, by its resolved identity or by the
 /// source's own id for it.
-pub(super) fn held<'a>(pick: &'a Value, state: &'a Value, what: &str) -> Option<&'a str> {
+fn held<'a>(pick: &'a Value, state: &'a Value, what: &str) -> Option<&'a str> {
     if let Some(resolved) = pick.get("resolved").and_then(Value::as_array) {
         let [entity] = resolved.as_slice() else {
             return None;
@@ -401,31 +401,25 @@ fn constructed_plane(
         .and_then(frame)
 }
 
-/// The step a pick's target names, which can be a datum.
-pub(super) fn named_datum(target: &Value) -> Option<&str> {
-    match kind(target)? {
-        "datum" => text(payload(target), "feature"),
-        "feature" | "feature_result" => payload(target).as_str(),
-        "native" => target
-            .pointer("/value/within")
-            .filter(|within| kind(within) == Some("feature"))
-            .and_then(|within| payload(within).as_str()),
-        _ => None,
-    }
-}
-
 /// The datum or origin plane a pick names, `None` when it names something else.
 fn plane_pick(pick: &Value, feature: &str, plan: &Plan) -> Result<Option<Tool>, String> {
     let target = pick.get("target").unwrap_or(&Value::Null);
-    match kind(target) {
-        Some("datum") if payload(target).get("part").is_some_and(stated) => {
-            return Err("splitting by one part of a datum is not supported yet".into());
+    let id = match kind(target) {
+        Some("datum") => {
+            if payload(target).get("part").is_some_and(stated) {
+                return Err("splitting by one part of a datum is not supported yet".into());
+            }
+            text(payload(target), "feature")
         }
+        Some("feature" | "feature_result") => payload(target).as_str(),
+        Some("native") => target
+            .pointer("/value/within")
+            .filter(|within| kind(within) == Some("feature"))
+            .and_then(|within| payload(within).as_str()),
         Some("principal") => return principal(payload(target)).map(Some),
-        _ => {}
-    }
-    let Some((id, row)) = named_datum(target).and_then(|id| Some((id, plan.features.get(id)?)))
-    else {
+        _ => None,
+    };
+    let Some((id, row)) = id.and_then(|id| Some((id, plan.features.get(id)?))) else {
         return Ok(None);
     };
     if row
