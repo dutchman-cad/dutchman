@@ -8,6 +8,7 @@ use super::sketch::Sketches;
 use super::Plan;
 
 mod chain;
+mod onshape_corner;
 
 /// The miter position code of a contour flange without miters.
 const NO_MITER: f64 = 44.0;
@@ -17,6 +18,10 @@ const RULE_RELIEF_DROPPED: &str =
     "the bend relief of its sheet-metal rule isn't kept; a bend over a whole edge has no notch";
 const RELIEF_DROPPED: &str =
     "its bend relief isn't kept; a flange over a whole edge has no notch at its ends";
+const PARTIAL_RELIEF: &str = "the reliefs beside the ends where its flange stops short are the ones SolidCraft cuts by its sheet rule; the source's reliefs there are not read";
+/// Onshape cuts the sheet back to the bend line along the whole edge, not only under the flange,
+/// and sizes the reliefs by scales whose length basis isn't established.
+const ONSHAPE_PARTIAL: &str = "a flange over only part of its edge is not supported yet for Onshape: Onshape also trims the rest of that edge back to the bend and cuts its own bend reliefs, which a SolidCraft flange doesn't do";
 const FACTOR_DROPPED: &str = "its neutral factor isn't kept, because it is not a number from 0 to 1; the flat pattern uses SolidCraft's default";
 const ATTACHED_FACTOR_DROPPED: &str =
     "its own neutral factor isn't kept; its bends unfold by the rule of the sheet it is attached to";
@@ -40,10 +45,10 @@ pub(super) fn project(
     if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("corner_seam") {
         return Ok((closed_corner(sheet, binder)?, Vec::new()));
     }
-    let inherited = governing_sheet(sheet, feature, plan, binder)?;
-    let sheet = &inherited;
+    let (governed, inherited_unread) = governed(sheet, feature, plan, binder)?;
+    let sheet = &governed;
     let source_settings = unread_source_settings(sheet, plan);
-    if source_settings > 0 && !checked_construction(sheet) {
+    if source_settings > 0 && !defers_options(sheet) {
         return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
     }
     let mut row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
@@ -62,7 +67,7 @@ pub(super) fn project(
         .and_then(Value::as_object_mut)
         .and_then(|fields| fields.get(READ_OPTIONS).cloned())
         .unwrap_or(Value::Null);
-    if unread_options(sheet, &read, plan) || source_settings > 0 {
+    if inherited_unread || unread_options(sheet, &read, plan) || source_settings > 0 {
         if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
             fields.insert("unread_sheet_options".into(), json!(true));
             if source_settings > 0 {
@@ -159,6 +164,50 @@ pub(super) fn checked_attachment_options(sheet: &Value) -> Result<Value, String>
     Ok(checked)
 }
 
+/// `sheet` with the rule that governs it (`governing_sheet`), and whether applying that rule
+/// left options unread. The rule is copied as values, so what it left unread is found here.
+fn governed(
+    sheet: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<(Value, bool), String> {
+    let governed = governing_sheet(sheet, feature, plan, binder)?;
+    if governed == *sheet {
+        return Ok((governed, false));
+    }
+    // `governing_sheet` passes at most one application before this step.
+    let mut unread = false;
+    for id in plan
+        .order
+        .scopes
+        .iter()
+        .find(|scope| scope.members.iter().any(|id| id == feature))
+        .into_iter()
+        .flat_map(|scope| scope.members.iter().take_while(|id| id.as_str() != feature))
+    {
+        let Some(record) = plan.features.get(id) else {
+            continue;
+        };
+        let Some(application) = record
+            .pointer("/definition/operation")
+            .filter(|operation| kind(operation) == Some("sheet_metal"))
+            .map(payload)
+            .filter(|sheet| {
+                sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("apply_rule")
+            })
+        else {
+            continue;
+        };
+        if super::suppressed(record)? == Some(true) {
+            continue;
+        }
+        unread |= unread_options(application, &Value::Null, plan)
+            || unread_source_settings(application, plan) > 0;
+    }
+    Ok((governed, unread))
+}
+
 // A rule applies only within its own ordered scope. Multiple preceding applications
 // cannot be assigned to a body without an explicit rule reference.
 fn governing_sheet(
@@ -201,6 +250,9 @@ fn governing_sheet(
                     .and_then(Value::as_str)
                     == Some("apply_rule")
             {
+                if plan.owners.get(id) != plan.owners.get(feature) {
+                    return Err("a sheet-metal rule is applied in another component, and the file does not state whether it governs this step".into());
+                }
                 candidates.push((id, payload(operation)));
             }
         }
@@ -294,6 +346,14 @@ pub(super) const READ_OPTIONS: &str = "read_sheet_options";
 pub(super) fn is_read(read: &Value, key: &str) -> bool {
     read.as_array()
         .is_some_and(|read| read.iter().any(|used| used.as_str() == Some(key)))
+}
+
+/// Whether options that are not read can wait. A step that only applies a rule builds nothing
+/// itself: the SolidWorks reader keeps its own dimensions there, and they reach every step the
+/// rule governs.
+fn defers_options(sheet: &Value) -> bool {
+    checked_construction(sheet)
+        || sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("apply_rule")
 }
 
 // Only constructions whose rebuilt geometry can be checked may defer option maps.
@@ -431,7 +491,7 @@ fn rule(
                 }
             }
         }
-        // Every construction that reads a rule bends whole edges or none, so no notch is cut.
+        // A bend over a whole edge has no notch. A partial flange takes this out again.
         if !onshape && bend.get("relief").is_some_and(super::ops::stated) {
             assumed.push(RULE_RELIEF_DROPPED);
         }
@@ -504,7 +564,7 @@ fn operation(
 ) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
-        if checked_construction(sheet) && sheet.get(key).is_some_and(Value::is_object) {
+        if defers_options(sheet) && sheet.get(key).is_some_and(Value::is_object) {
             continue;
         }
         if sheet
@@ -1135,7 +1195,13 @@ fn historical_edges(picks: &[Value], feature: &str, plan: &Plan) -> Result<Value
         return Err("its selected flange edge does not belong to its input body".into());
     }
     for (pick, edge) in picks.iter().zip(&edges) {
-        if pick.get("target").and_then(kind) == Some("native")
+        // An Onshape pick without a stated identity was placed by its witness alone; its
+        // native id names no producing feature and can't be compared.
+        let witnessed_only = feature.starts_with("onshape:")
+            && pick.get("resolved").is_none()
+            && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape");
+        if !witnessed_only
+            && pick.get("target").and_then(kind) == Some("native")
             && super::native_picks::resolve(pick, state, Some("edge"))
                 != Some(json!({"kind":"edge","value":edge}))
         {
@@ -1196,10 +1262,44 @@ fn sheet_edges(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, S
     historical_edges(picks, feature, plan)
 }
 
+/// The setback (mm) up to which an Onshape flange between two bounds covers its whole edge.
+const ONSHAPE_WHOLE_EDGE: f64 = 1e-6;
+
+/// A width set back from the two ends of one edge. CADIR measures `first` from the first end
+/// point of the edge's witness and `second` from the other. A `selection` has to state that
+/// witness; without one, the edge itself orders its ends.
+fn from_ends(
+    width: &Value,
+    selection: Option<&Value>,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
+    let mut row = json!({"kind":"from_ends",
+        "start":setback(payload(width), "first", binder)?,
+        "end":setback(payload(width), "second", binder)?});
+    let Some(selection) = selection else {
+        return Ok(row);
+    };
+    let Some([pick]) = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return Err("a partial flange on several edges is not supported yet".into());
+    };
+    let first_end = pick
+        .pointer("/witness/endpoints/0")
+        .filter(|point| super::json::vector(point).is_some())
+        .ok_or("its setbacks are measured from an end that its edge pick does not state")?;
+    if let Some(row) = row.as_object_mut() {
+        row.insert("first_end".into(), first_end.clone());
+    }
+    Ok(row)
+}
+
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
-        if checked_construction(sheet) && sheet.get(key).is_some_and(Value::is_object) {
+        if defers_options(sheet) && sheet.get(key).is_some_and(Value::is_object) {
             continue;
         }
         if sheet
@@ -1270,12 +1370,26 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     if let Some(angle) = data.get("angle") {
         row.insert("angle".into(), json!(binder.angle(angle)?));
     }
+    let mut partial = false;
     if let Some(width) = data.get("width") {
         let width = match kind(width) {
             Some("full") => json!({"kind":"full_edge"}),
-            Some("from_ends") => json!({"kind":"from_ends",
-                "start":setback(payload(width), "first", binder)?,
-                "end":setback(payload(width), "second", binder)?}),
+            Some("from_ends") if feature.starts_with("onshape:") => {
+                let ends = from_ends(width, None, binder)?;
+                let short = |end: &str| {
+                    ends.get(end)
+                        .and_then(Value::as_f64)
+                        .is_none_or(|setback| setback > ONSHAPE_WHOLE_EDGE)
+                };
+                if short("start") || short("end") {
+                    return Err(ONSHAPE_PARTIAL.into());
+                }
+                json!({"kind":"full_edge"})
+            }
+            Some("from_ends") => {
+                partial = !feature.starts_with("fcstd:");
+                from_ends(width, partial.then_some(selection), binder)?
+            }
             _ => return Err("a flange spanning only part of its edge is not supported yet".into()),
         };
         row.insert("width".into(), width);
@@ -1334,6 +1448,25 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let mut row = Value::Object(row);
     assumed.extend(rule(data, feature, &mut row, plan, binder)?);
     freecad_wall_options(sheet, &mut row, binder)?;
+    let several = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| picks.len() > 1);
+    if several && feature.starts_with("onshape:") {
+        // Only the writer knows whether the edges meet, so a corner that can't be read is a
+        // refusal only there.
+        let (key, value) = match onshape_corner::read(sheet, &row, plan) {
+            Ok(corner) => ("corner", corner),
+            Err(reason) => ("corner_refusal", json!(reason)),
+        };
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert(key.into(), value);
+        }
+    }
+    if partial {
+        assumed.retain(|why| *why != RULE_RELIEF_DROPPED);
+        assumed.push(PARTIAL_RELIEF);
+    }
     let mut row = json!({"kind":"sheet_metal_edge_flange","value":row});
     assume(&mut row, &assumed);
     Ok(row)
@@ -1790,6 +1923,7 @@ fn corner_edges(
     if states.next().is_some() {
         return Err("the stored model before its corner break is ambiguous".into());
     }
+    let state = plan.whole(state);
     let members = state
         .get("edges")
         .and_then(Value::as_array)
@@ -1805,7 +1939,7 @@ fn corner_edges(
     }
     let mut edges = Vec::new();
     for pick in picks {
-        let edge = corner_edge(pick, state, members)?;
+        let edge = corner_edge(pick, &state, members)?;
         let mut found = samples.iter().filter(|s| text(s, "edge") == Some(edge));
         let (Some(sample), None) = (found.next(), found.next()) else {
             return Err("its corner has no single stored edge geometry".into());
@@ -1839,7 +1973,7 @@ fn corner_edges(
 }
 
 /// The one input edge a corner pick names. Onshape names a corner by its stored id alone, which
-/// the input state repeats beside the edge it belongs to.
+/// the input state repeats beside the edge it belongs to, and can state that edge in the pick.
 fn corner_edge<'a>(
     pick: &Value,
     state: &'a Value,
@@ -1852,11 +1986,7 @@ fn corner_edge<'a>(
         return Err("its corner pick is not a whole edge, which is not supported yet".into());
     }
     let native = pick.get("native").filter(|v| !v.is_null());
-    let (Some("native"), Some(native), None) = (
-        pick.get("target").and_then(kind),
-        native,
-        pick.get("resolved").filter(|v| !v.is_null()),
-    ) else {
+    let (Some("native"), Some(native)) = (pick.get("target").and_then(kind), native) else {
         return super::ops::resolve_blend_edge(pick, state, members);
     };
     let mut named: Vec<&Value> = Vec::new();
@@ -1865,6 +1995,20 @@ fn corner_edge<'a>(
             if found == native && !named.contains(&entity) {
                 named.push(entity);
             }
+        }
+    }
+    // The source can also state the entity beside the name. The two must then be the same one.
+    if let Some(stated) = pick.get("resolved").filter(|v| !v.is_null()) {
+        let stated = stated.as_array().map_or(&[][..], Vec::as_slice);
+        let [entity] = stated else {
+            return Err(
+                "its corner pick states no single entity, so it names no single corner".into(),
+            );
+        };
+        if named.is_empty() {
+            named.push(entity);
+        } else if named != [entity] {
+            return Err(super::native_picks::DISAGREEMENT.into());
         }
     }
     match named.as_slice() {

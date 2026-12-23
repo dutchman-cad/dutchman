@@ -16,10 +16,15 @@ mod loci;
 
 #[path = "sketch_blocks.rs"]
 mod blocks;
+#[path = "text_outline.rs"]
+mod text_outline;
+
+#[path = "sketch_text.rs"]
+mod letters;
 
 use super::json::{kind, payload, rows, text, vector, xyz};
-use super::references::{self, Target};
 use fragments::Loops;
+pub(super) use letters::Fate;
 
 /// Two rings closer than this, in millimeters, may be joined into one when they are built.
 const RING_GAP: f64 = 1e-3;
@@ -107,9 +112,8 @@ pub(super) struct Sketches<'a> {
     entity_by_id: BTreeMap<&'a str, Option<&'a Value>>,
     sketch_ids: Ids<'a>,
     entity_ids: Ids<'a>,
-    /// The sketches with text that a step uses as a whole or for a region. The letters can be
-    /// part of what such a step takes, so its sketch can't do without them.
-    text_used: BTreeSet<String>,
+    /// The numbers of the design's parameters, for a text whose height is bound to one.
+    numbers: BTreeMap<&'a str, Option<f64>>,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -145,8 +149,8 @@ impl<'a> Sketches<'a> {
                 entities.entry(canonical).or_default().push(entity);
             }
         }
-        let text_used = text_used(design, &entities, &sketch_ids);
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        let taken_whole = taken_whole(design, &sketch_ids);
         for feature in rows(design, "features") {
             let operation = feature
                 .pointer("/definition/operation/value")
@@ -155,8 +159,19 @@ impl<'a> Sketches<'a> {
                 .get("profile")
                 .into_iter()
                 .chain(operation.pointer("/kind/value/profile"))
-                .chain(rows(operation, "sections").filter_map(|section| section.get("form")));
-            for selection in selections {
+                .chain(rows(operation, "sections").filter_map(|section| section.get("form")))
+                .map(|selection| (selection, false));
+            // A sweep's own section, and a coil's.
+            let section = operation
+                .get("section")
+                .filter(|_| {
+                    matches!(
+                        feature.pointer("/definition/operation").and_then(kind),
+                        Some("sweep" | "helical_sweep")
+                    )
+                })
+                .map(|section| (section.get("value").unwrap_or(section), true));
+            for (selection, swept) in selections.chain(section) {
                 for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
                     let target = pick.get("target").unwrap_or(&Value::Null);
                     if kind(target) == Some("sketch_region") {
@@ -165,6 +180,11 @@ impl<'a> Sketches<'a> {
                             payload(target).get("region"),
                         ) {
                             let canonical = sketch_ids.find(sketch, true).unwrap_or(sketch);
+                            // A feature that takes the whole sketch takes every listed loop,
+                            // so a section adds no loop to that sketch's list.
+                            if swept && taken_whole.contains(canonical) {
+                                continue;
+                            }
                             let list = regions.entry(canonical).or_default();
                             if !list.contains(&region) {
                                 list.push(region);
@@ -197,8 +217,8 @@ impl<'a> Sketches<'a> {
             regions,
             entity_ids: Ids::new(entity_by_id.keys().copied()),
             entity_by_id,
-            text_used,
             sketch_ids,
+            numbers: letters::numbers(design),
         }
     }
 
@@ -322,10 +342,12 @@ impl<'a> Sketches<'a> {
         if edges.iter().any(|edge| {
             text(edge, "entity")
                 .and_then(|id| self.entity(id))
-                .and_then(|entity| entity.get("definition"))
-                .is_some_and(|definition| form_name(definition) == "sldprt:text")
+                .is_some_and(letters::is_text)
         }) {
-            return Err("the sketch contains text, which is not projected yet".into());
+            return Err(
+                "its picked boundary names a sketch text, whose letters are not supported there yet"
+                    .into(),
+            );
         }
         let is_point = |edge: &Value| {
             text(edge, "entity")
@@ -396,6 +418,28 @@ impl<'a> Sketches<'a> {
         let entity_picks = picks
             .iter()
             .all(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
+        // Picks of every drawn letter are a pick of the whole sketch.
+        let letters = entity_picks && self.picks_all_letters(sketch, picks)?;
+        if letters {
+            *picks = vec![json!({"target":{"kind":"sketch","value":sketch}})];
+        }
+        let whole =
+            |pick: &Value| pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch");
+        if !picks.is_empty() && picks.iter().all(whole) {
+            if let Some(regions) = self.text_regions(sketch) {
+                *picks = regions?
+                    .into_iter()
+                    .map(|region| {
+                        json!({"target":{"kind":"sketch_region",
+                            "value":{"sketch":sketch,"region":region}}})
+                    })
+                    .collect();
+                return Ok(selected);
+            }
+        }
+        if letters {
+            return Ok(selected);
+        }
         if entity_picks && !picks.is_empty() {
             let boundary = json!(picks
                 .iter()
@@ -426,6 +470,9 @@ impl<'a> Sketches<'a> {
             if let Some(region) = pick.pointer_mut("/target/value/region") {
                 self.clean_region(sketch, region)?;
             } else if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch") {
+                if self.takes_letters(sketch)? {
+                    continue;
+                }
                 let boundary = self.solid_boundary(sketch);
                 // Only exact native helper forms may be omitted from a whole-sketch
                 // pick. An explicit entity pick must retain its stated operand.
@@ -486,6 +533,43 @@ impl<'a> Sketches<'a> {
             }
         }
         Ok(selected)
+    }
+
+    /// The regions of a whole sketch that holds text outlines: the letters with the sketch's
+    /// other closed curves. `None` for a sketch without a text outline.
+    fn text_regions(&self, sketch: &str) -> Option<Result<Vec<Value>, String>> {
+        let profile = match self.text_profile(sketch)? {
+            Ok(profile) => profile,
+            Err(reason) => return Some(Err(reason)),
+        };
+        let table = self.boundaries(sketch);
+        // The sketch's table can list a loop from another start; name the loop as it does.
+        let ring = |index: &usize| {
+            let (ring, _) = profile.rings.get(*index)?;
+            table
+                .iter()
+                .find(|stated| same_curves(stated, ring))
+                .cloned()
+        };
+        Some(
+            profile
+                .regions
+                .iter()
+                .map(|(outer, holes)| {
+                    Some(json!({"outer": ring(outer)?,
+                        "holes": holes.iter().map(ring).collect::<Option<Vec<_>>>()?}))
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    "a closed loop of its sketch with text has no direction that is proved; this is not supported yet"
+                        .to_owned()
+                }),
+        )
+    }
+
+    /// How messages name the texts of a sketch that are kept as the curves of their outline.
+    pub(super) fn texts_kept_as_outlines(&self, sketch: &str) -> Vec<String> {
+        self.outlined_texts(sketch).into_values().collect()
     }
 
     /// A resolved region stays as stated when the sketch's profile list holds every ring.
@@ -1001,7 +1085,13 @@ impl<'a> Sketches<'a> {
             .ok_or_else(|| "reading an unstated sketch is not supported yet".to_owned())?;
         let mut rows = Vec::new();
         let mut unstated = false;
+        let outlined = self.outlined_texts(sketch);
         for entity in self.entities.get(sketch).into_iter().flatten() {
+            // Its outline is in the sketch as curves. Beside them the text would be a second
+            // solid profile.
+            if text(entity, "id").is_some_and(|id| outlined.contains_key(id)) {
+                continue;
+            }
             unstated |= entity
                 .get("construction")
                 .and_then(Value::as_bool)
@@ -1033,7 +1123,8 @@ impl<'a> Sketches<'a> {
                     return Err("an instanced sketch member has no block instance; expansion is not supported yet".into());
                 }
                 continue;
-            } else if self.leaves_out(entity, sketch) {
+            } else if letters::is_text(entity) {
+                rows.extend(self.text_row(entity, sketch));
                 continue;
             } else if let Some(row) = entity_row(entity, sketch)? {
                 rows.push(row);
@@ -1066,72 +1157,15 @@ impl<'a> Sketches<'a> {
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
         }
-        Ok((row, rows, unstated))
-    }
-
-    /// Whether `entity` is a text the sketch is built without: no letters are stored, and no
-    /// step uses anything they could be part of.
-    fn leaves_out(&self, entity: &Value, sketch: &str) -> bool {
-        is_text(entity) && unsolved(entity) && !self.text_used.contains(sketch)
-    }
-
-    /// Whether `sketch` is built without a text it holds.
-    pub(super) fn leaves_out_text(&self, sketch: &str) -> bool {
-        let sketch = self.resolve(sketch).unwrap_or(sketch);
-        self.entities
-            .get(sketch)
-            .into_iter()
-            .flatten()
-            .any(|entity| self.leaves_out(entity, sketch))
-    }
-}
-
-/// Whether an entity is a text.
-fn is_text(entity: &Value) -> bool {
-    entity
-        .pointer("/definition/value/form/kind")
-        .and_then(Value::as_str)
-        == Some("text")
-}
-
-/// The sketches with text that a step picks as a whole, by a region or the text itself.
-fn text_used(
-    design: &Value,
-    entities: &BTreeMap<&str, Vec<&Value>>,
-    ids: &Ids<'_>,
-) -> BTreeSet<String> {
-    let texts: BTreeMap<&str, &str> = entities
-        .iter()
-        .flat_map(|(sketch, list)| list.iter().map(move |entity| (*sketch, *entity)))
-        .filter(|(_, entity)| is_text(entity))
-        .filter_map(|(sketch, entity)| Some((text(entity, "id")?, sketch)))
-        .collect();
-    let mut used = BTreeSet::new();
-    if texts.is_empty() {
-        return used;
-    }
-    let built: BTreeMap<&str, &str> = rows(design, "features")
-        .filter_map(|feature| {
-            let operation = feature.pointer("/definition/operation")?;
-            let sketch = (kind(operation) == Some("sketch"))
-                .then(|| payload(operation).as_str())
-                .flatten()?;
-            Some((text(feature, "id")?, sketch))
-        })
-        .collect();
-    for feature in rows(design, "features") {
-        for reference in references::of(feature, None, std::iter::empty::<&Value>()) {
-            let sketch = match &reference.target {
-                Target::Sketch(id) | Target::SketchPart(id) => Some(id.as_str()),
-                Target::Feature(id) => built.get(id.as_str()).copied(),
-                Target::SketchEntity(id) => texts.get(id.as_str()).copied(),
-            };
-            if let Some(sketch) = sketch {
-                used.insert(ids.find(sketch, true).unwrap_or(sketch).to_owned());
+        // The profile table holds every loop of the drawn letters, and nothing else is drawn.
+        let letters = self.letter_loops(sketch).map(|loops| json!(loops));
+        if letters.is_some() && letters.as_ref() == row.get("profiles") {
+            if let Some(object) = row.as_object_mut() {
+                object.insert("letter_loops".to_owned(), json!(true));
             }
         }
+        Ok((row, rows, unstated))
     }
-    used
 }
 
 /// The lines grouped by shared corners, each group in the order its lines are stored.
@@ -1255,7 +1289,10 @@ pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Ve
         .get(sketch)
         .into_iter()
         .flatten()
-        .filter(|entity| unsolved(entity) && !blocks::is_instance(entity))
+        // A text is reported by what becomes of its letters.
+        .filter(|entity| {
+            unsolved(entity) && !blocks::is_instance(entity) && !letters::is_text(entity)
+        })
         .filter_map(|entity| {
             let definition = entity.get("definition")?;
             Some(format!(
@@ -1275,12 +1312,16 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
         Some("defined") => {
             let body = payload(definition);
             let form = body.get("form").unwrap_or(&Value::Null);
-            // Text and block instances put more than a curve on the sketch.
-            if matches!(kind(form), Some("text" | "block_instance")) {
+            // A block instance puts more than a curve on the sketch.
+            if kind(form) == Some("block_instance") {
                 return Err(format!(
                     "a sketch entity is defined by a {}, which is not supported yet",
                     kind(form).unwrap_or("form")
                 ));
+            }
+            // A text is no curve: `build` gives it its own row.
+            if letters::is_text(entity) {
+                return Ok(None);
             }
             // A defined entity without a solved curve carries no geometry.
             if unsolved(entity) {
@@ -1358,16 +1399,58 @@ fn retraced_loop(boundary: &Value) -> Option<Value> {
     })
 }
 
+/// Whether a projected spline starts and ends at its end poles, up to rounding of its end knots.
+fn clamped_ends(geometry: &Value) -> bool {
+    let knots: Option<Vec<f64>> = geometry
+        .pointer("/curve/knots")
+        .and_then(Value::as_array)
+        .and_then(|knots| knots.iter().map(Value::as_f64).collect());
+    let order = geometry
+        .pointer("/curve/degree")
+        .and_then(Value::as_u64)
+        .and_then(|degree| usize::try_from(degree).ok()?.checked_add(1));
+    let (Some(knots), Some(order)) = (knots, order) else {
+        return false;
+    };
+    let (Some(first), Some(last)) = (knots.first(), knots.last()) else {
+        return false;
+    };
+    let near = 1e-9 * (last - first);
+    knots.iter().take(order).all(|k| (k - first).abs() <= near)
+        && knots
+            .iter()
+            .rev()
+            .take(order)
+            .all(|k| (k - last).abs() <= near)
+}
+
+/// Whether two loops name the same curves, in any order.
+fn same_curves(a: &Value, b: &Value) -> bool {
+    let names = |ring: &Value| {
+        let mut names: Vec<String> = ring
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|edge| text(edge, "entity"))
+            .map(str::to_owned)
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    names(a) == names(b)
+}
+
 /// Whether one projected curve closes on itself.
 fn closed_carrier(geometry: &Value) -> bool {
     match kind(geometry) {
         Some("circle") => true,
         Some("nurbs") => {
             geometry.pointer("/curve/periodic").and_then(Value::as_bool) == Some(true)
-                || geometry
-                    .pointer("/curve/poles/points")
-                    .and_then(Value::as_array)
-                    .is_some_and(|poles| poles.len() > 2 && poles.first() == poles.last())
+                || (clamped_ends(geometry)
+                    && geometry
+                        .pointer("/curve/poles/points")
+                        .and_then(Value::as_array)
+                        .is_some_and(|poles| poles.len() > 2 && poles.first() == poles.last()))
         }
         _ => false,
     }
@@ -1778,7 +1861,19 @@ impl Sketches<'_> {
                 }
             }
         }
+        if let Some(Ok(profile)) = self.text_profile(sketch) {
+            for (ring, hole) in &profile.rings {
+                if boundaries.iter().any(|stated| same_curves(stated, ring)) {
+                    continue;
+                }
+                boundaries.extend(self.whole_boundary(sketch, ring, *hole));
+            }
+            return boundaries;
+        }
         if boundaries.is_empty() {
+            if let Some(loops) = self.letter_loops(sketch) {
+                return loops;
+            }
             let boundary = self.solid_boundary(sketch);
             let helpers_removed = self.without_helpers(sketch, &boundary);
             let Ok(filtered) = self.curve_boundary(sketch, &helpers_removed) else {
@@ -1925,7 +2020,7 @@ impl Sketches<'_> {
                         && boundary.as_array().is_some_and(|edges| edges.len() == 1)
                         && boundary.pointer("/0/entity") == Some(*entity)
                     {
-                        return Ok(());
+                        return self.require_no_other_curve(sketch, &boundaries);
                     }
                 }
                 return Err(failure.into());
@@ -1938,7 +2033,64 @@ impl Sketches<'_> {
         {
             return Err(failure.into());
         }
-        Ok(())
+        self.require_no_other_curve(sketch, &boundaries)
+    }
+
+    /// The loop table can list only what a feature picked, so a coil also proves that the
+    /// sketch has no curve outside it. A second copy of a picked line or circle adds nothing.
+    fn require_no_other_curve(&self, sketch: &str, boundaries: &[Value]) -> Result<(), String> {
+        let used: std::collections::BTreeSet<&str> = boundaries
+            .iter()
+            .flat_map(|ring| ring.as_array().into_iter().flatten())
+            .filter_map(|edge| text(edge, "entity"))
+            .collect();
+        let entities = self.entities.get(sketch).map_or(&[][..], Vec::as_slice);
+        if entities.len() > 2048 {
+            return Err("its sketch exceeds the supported size".into());
+        }
+        let geometry = |entity: &Value| {
+            entity_row(entity, sketch)
+                .ok()
+                .flatten()
+                .and_then(|row| row.get("geometry").cloned())
+        };
+        let picked: Vec<Value> = entities
+            .iter()
+            .filter(|entity| text(entity, "id").is_some_and(|id| used.contains(id)))
+            .filter_map(|entity| geometry(entity))
+            .collect();
+        let bounding = self.without_helpers(sketch, &self.solid_boundary(sketch));
+        let bounding: std::collections::BTreeSet<&str> = bounding
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|edge| text(edge, "entity"))
+            .collect();
+        let outside: Vec<String> = entities
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entity)| {
+                let id = text(entity, "id")?;
+                if used.contains(id) || !bounding.contains(id) {
+                    return None;
+                }
+                let curve = geometry(entity);
+                let name = curve.as_ref().and_then(kind).unwrap_or("curve");
+                let spare = name == "point"
+                    || curve
+                        .as_ref()
+                        .is_some_and(|curve| picked.iter().any(|other| same_curve(curve, other)));
+                (!spare).then(|| format!("{name} {}", index.saturating_add(1)))
+            })
+            .take(8)
+            .collect();
+        if outside.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "a coil takes the whole sketch, and this one also has {} outside the picked profile",
+            outside.join(", ")
+        ))
     }
 
     /// The sketch operands a selection names, for a feature that takes one region for each
@@ -1980,6 +2132,10 @@ impl Sketches<'_> {
             .filter_map(super::json::native_pick_text)
             .collect();
         if !native.is_empty() {
+            if let Some(reason) = self.unwritten_letters(sketch) {
+                return json!({"kind":"sketch_regions","value":{"sketch":sketch,
+                    "regions":[{"kind":"unresolved","reason":reason}]}});
+            }
             return json!({"kind":"sketch_selection","value":{"sketch":sketch,"selections":native}});
         }
         let entities: Vec<&str> = selection
@@ -2036,6 +2192,12 @@ impl Sketches<'_> {
         } else {
             json!({"kind": "sketch_regions", "value": {"sketch": sketch, "regions": regions}})
         }
+    }
+
+    /// How many loops the sketch's profile list holds.
+    #[cfg(test)]
+    pub(super) fn listed_loops(&self, sketch: &str) -> usize {
+        self.boundaries(sketch).len()
     }
 
     fn loop_table(&self, sketch: &str) -> LoopTable {
@@ -2138,6 +2300,68 @@ impl Sketches<'_> {
     }
 }
 
+/// The sketches that a feature names whole, directly or by the sketch's own feature.
+fn taken_whole<'a>(design: &'a Value, sketch_ids: &Ids<'a>) -> std::collections::BTreeSet<&'a str> {
+    let owners: BTreeMap<&str, &str> = rows(design, "sketches")
+        .filter_map(|sketch| Some((text(sketch, "owner")?, text(sketch, "id")?)))
+        .collect();
+    let mut whole = std::collections::BTreeSet::new();
+    let mut pending: Vec<&Value> = rows(design, "features")
+        .filter_map(|feature| feature.get("definition"))
+        .collect();
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(values) => pending.extend(values),
+            Value::Object(fields) => {
+                // A pick's anchor names a history state, not geometry it takes.
+                pending.extend(
+                    fields
+                        .iter()
+                        .filter(|(key, _)| key.as_str() != "at")
+                        .map(|(_, value)| value),
+                );
+                let Some(id) = text(value, "value") else {
+                    continue;
+                };
+                let sketch = match kind(value) {
+                    Some("sketch") => Some(id),
+                    Some("feature" | "feature_result") => owners.get(id).copied(),
+                    _ => None,
+                };
+                if let Some(sketch) = sketch {
+                    whole.insert(sketch_ids.find(sketch, true).unwrap_or(sketch));
+                }
+            }
+            _ => {}
+        }
+    }
+    whole
+}
+
+/// Whether two lines or two circles are the same curve. Other curve families must match as
+/// stated.
+fn same_curve(a: &Value, b: &Value) -> bool {
+    let number = |v: &Value, path: &str| v.pointer(path).and_then(Value::as_f64);
+    let near = |x: &str, y: &str| {
+        number(a, x)
+            .zip(number(b, y))
+            .is_some_and(|(p, q)| (p - q).abs() <= 1e-9)
+    };
+    let at = |x: &str, y: &str| {
+        near(&format!("/{x}/u"), &format!("/{y}/u")) && near(&format!("/{x}/v"), &format!("/{y}/v"))
+    };
+    if kind(a) != kind(b) {
+        return false;
+    }
+    match kind(a) {
+        Some("line") => {
+            (at("start", "start") && at("end", "end")) || (at("start", "end") && at("end", "start"))
+        }
+        Some("circle") => at("center", "center") && near("/radius", "/radius"),
+        _ => a == b,
+    }
+}
+
 /// Profile consumers keep the mapper's profile indices for whole, hole-free loops.
 /// Shared selection projection retains regions, including holes and trimmed boundaries.
 pub(super) fn whole_loops_as_profiles(selected: Value) -> Value {
@@ -2195,6 +2419,24 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
     result
 }
 
+/// The parameter `quantity` binds, when it is stated once and its cached value is usable.
+fn bound<'a>(design: &Value, quantity: &'a Value) -> Option<&'a str> {
+    let id = payload(quantity).as_str()?;
+    let mut matches = rows(design, "parameters").filter(|p| text(p, "id") == Some(id));
+    let parameter = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    // A binding does not require a cached number. The writer can use the solved geometry
+    // while retaining the source expression's identity.
+    parameter
+        .get("value")
+        .is_none_or(|value| {
+            kind(value) == Some("number") && payload(value).as_f64().is_some_and(f64::is_finite)
+        })
+        .then_some(id)
+}
+
 fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
     let roles = loci::Roles::new(design);
     let mut projected_rows: Vec<Value> = rows(design, "sketch_constraints").filter_map(|row| {
@@ -2204,17 +2446,7 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
         let v = payload(relation);
         let entity = |key: &str| v.get(key).and_then(|o| payload(o).as_str());
         let parameter = || {
-            let quantity = v.get("value")?;
-            if kind(quantity) != Some("parameter") { return None; }
-            let id = payload(quantity).as_str()?;
-            let mut matches = rows(design, "parameters").filter(|p| text(p,"id") == Some(id));
-            let parameter = matches.next()?;
-            if matches.next().is_some() { return None; }
-            // A binding does not require a cached number. The writer can use the
-            // solved geometry while retaining the source expression's identity.
-            parameter.get("value").is_none_or(|value| {
-                kind(value) == Some("number") && payload(value).as_f64().is_some_and(f64::is_finite)
-            }).then_some(id)
+            bound(design, v.get("value").filter(|quantity| kind(quantity) == Some("parameter"))?)
         };
         // Solid Edge states a driving dimension as a number on the relation itself. Its
         // dimensions are marked, so that the writer can leave out one that would
@@ -2249,7 +2481,21 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
             });
             curve.and_then(kind) == Some("line")
         };
-        let definition = match kind(relation)? {
+        let formed = || -> Option<Value> { Some(match kind(relation)? {
+            // A mirror about a default plane names model geometry the writer can still state.
+            "symmetric" if mirror_axis(v).is_some()
+                && ["a", "b"].iter().all(|key| v.get(*key).and_then(kind) == Some("entity")) =>
+                json!({"kind":"symmetric", "first":locus("a")?, "second":locus("b")?,
+                    "axis":mirror_axis(v)?}),
+            _ if outside_operand(v).is_some() => {
+                let relation = match text(v, "kind").filter(|_| kind(relation) == Some("native")) {
+                    Some(native) => native,
+                    None => kind(relation)?,
+                };
+                json!({"kind":"native",
+                    "native_kind": format!("{relation} to {}", outside_operand(v)?),
+                    "entities":[], "operands":[], "native_properties":{}, "outside":true})
+            }
             "length" | "distance" | "radial" | "angle" if binding().is_none() =>
                 json!({"kind":"native", "native_kind":"dimension with unresolved parameter",
                     "entities":[], "operands":[], "native_properties":{}}),
@@ -2271,6 +2517,7 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 let point = |key: &str| -> Option<Value> {
                     let operand = v.get(key)?;
                     match kind(operand)? {
+                        "frame" if is_origin(operand) => Some(json!({"kind":"origin"})),
                         "entity" => locus(key),
                         role @ ("start" | "end" | "center") => {
                             Some(json!({"kind": role, "value": payload(operand)}))
@@ -2290,6 +2537,35 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                         "entities":[],"operands":[],"native_properties":{}}),
                 }
             }
+            // A circle concentric with the origin has its center on SolidCraft's origin point.
+            "concentric" if v.get("a").is_some_and(is_origin) || v.get("b").is_some_and(is_origin) => {
+                let curve = entity(if v.get("a").is_some_and(is_origin) { "b" } else { "a" })?;
+                json!({"kind":"point_coordinate_values",
+                    "point":{"kind":"center","value":curve}, "values":[0.0,0.0]})
+            }
+            "offset" => {
+                let distance = v.get("distance")?;
+                let parameter = match kind(distance)? {
+                    "parameter" | "negated" => match bound(design, distance) {
+                        Some(id) => Value::from(id),
+                        None => return Some(json!({"kind":"native",
+                            "native_kind":"dimension with unresolved parameter",
+                            "entities":[], "operands":[], "native_properties":{}})),
+                    },
+                    // A plain number stays stated, so the writer can hold the pairs to it.
+                    _ => {
+                        let stated = super::json::number(distance).ok()?;
+                        return Some(json!({"kind":"offset", "pairs":v.get("pairs")?,
+                            "parameter":null, "distance":stated}));
+                    }
+                };
+                json!({"kind":"offset", "pairs":v.get("pairs")?, "parameter":parameter})
+            }
+            "pattern" => pattern(v).unwrap_or_else(|| {
+                let layout = v.get("layout").and_then(kind).unwrap_or("unstated");
+                json!({"kind":"native", "native_kind":format!("{layout} sketch pattern"),
+                    "entities":[], "operands":[], "native_properties":{}})
+            }),
             k @ ("parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature") =>
                 json!({"kind": k, "first": entity("a")?, "second": entity("b")?}),
             "midpoint" if entity("of").is_some() => {
@@ -2411,10 +2687,14 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 json!({"kind":"native", "native_kind":text(v,"kind").unwrap_or("design relation"),
                     "entities":entities, "operands":[], "native_properties":{}})
             }
-            _ => json!({"kind": "native", "native_kind": text(v, "kind").unwrap_or("design relation"),
+            other => json!({"kind": "native", "native_kind": text(v, "kind").unwrap_or(other),
                 "entities": [], "operands": [], "native_properties": {}}),
-        };
-        let mut definition = definition;
+        }) };
+        // A relation with no projected form is still named, so the writer reports it.
+        let mut definition = formed().unwrap_or_else(|| {
+            json!({"kind":"native", "native_kind":kind(relation).unwrap_or("design relation"),
+                "entities":[], "operands":[], "native_properties":{}})
+        });
         if solid_edge && matches!(kind(relation), Some("length" | "distance" | "radial" | "angle")) {
             if let Some(fields) = definition.as_object_mut().filter(|fields| fields.get("kind")
                 .and_then(Value::as_str) != Some("native"))
@@ -2427,7 +2707,8 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
         // the value the sketch has and drives nothing.
         let reference = v
             .get("value")
-            .filter(|quantity| kind(quantity) == Some("parameter"))
+            .or_else(|| v.get("distance"))
+            .filter(|quantity| matches!(kind(quantity), Some("parameter" | "negated")))
             .and_then(|quantity| payload(quantity).as_str())
             .and_then(|id| rows(design, "parameters").find(|p| text(p, "id") == Some(id)))
             .is_some_and(|parameter| {
@@ -2532,6 +2813,151 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
             "sketch":sketch,"definition":{"kind":"projected_copy","source":source.get("id"),"result":id}}));
     }
     projected_rows
+}
+
+fn is_origin(operand: &Value) -> bool {
+    kind(operand) == Some("frame") && payload(operand).as_str() == Some("origin")
+}
+
+/// What the first operand of a relation that lies outside the sketch names. SolidCraft holds no
+/// link to it from here, so the relation is reported under that name.
+fn outside_operand(relation: &Value) -> Option<&'static str> {
+    let list = |pointer: &str| {
+        relation
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    let operand = [
+        "/a",
+        "/b",
+        "/about",
+        "/layout/value/center",
+        "/layout/value/directions/0/direction/value/line",
+    ]
+    .iter()
+    .filter_map(|pointer| relation.pointer(pointer))
+    .chain(list("/members"))
+    .chain(list("/between/value"))
+    .chain(list("/operands"))
+    .find(|operand| kind(operand) == Some("model"))?;
+    Some(
+        match operand
+            .pointer("/value/picks/value/0/target")
+            .and_then(kind)
+        {
+            Some("sketch_entity") => "an entity of another sketch",
+            Some("feature") => "a construction plane",
+            Some("principal") => "a default plane, axis, or the model origin",
+            Some("native") => "a face, edge, or vertex of the model",
+            _ => "geometry outside the sketch",
+        },
+    )
+}
+
+/// The line a symmetric relation mirrors about, where the writer can state it: a line of the
+/// sketch, one of the sketch's own axes, or a default plane.
+fn mirror_axis(relation: &Value) -> Option<Value> {
+    let about = relation.get("about")?;
+    let (form, name) = match kind(about)? {
+        // A line of the sketch is named by its id alone.
+        "entity" => return payload(about).as_str().map(|line| json!(line)),
+        "frame" => ("sketch_axis", payload(about).as_str()?),
+        "model" => {
+            let target = about.pointer("/value/picks/value/0/target")?;
+            if kind(target) != Some("principal") || payload(target).get("container").is_some() {
+                return None;
+            }
+            ("principal", text(payload(target), "entity")?)
+        }
+        _ => return None,
+    };
+    let stated = match form {
+        "sketch_axis" => matches!(name, "x_axis" | "y_axis"),
+        _ => matches!(name, "xy_plane" | "xz_plane" | "yz_plane"),
+    };
+    stated.then(|| json!({"kind":form, "value":name}))
+}
+
+/// A sketch pattern the writer can state: a full turn, or equal steps along one line, with a
+/// literal count and every instance present.
+fn pattern(relation: &Value) -> Option<Value> {
+    let seeds = relation.get("seeds")?.as_array()?;
+    let (layout, shape) = (
+        relation.get("layout").and_then(kind)?,
+        relation.pointer("/layout/value")?,
+    );
+    let literal =
+        |quantity: &Value| (kind(quantity) == Some("literal")).then(|| payload(quantity).clone());
+    let (spacing, axis) = match layout {
+        "circular" if shape.get("sides").is_none() => (shape.get("spacing")?, None),
+        "linear" => {
+            let [axis] = shape.get("directions")?.as_array()?.as_slice() else {
+                return None;
+            };
+            if axis.get("sides").is_some() {
+                return None;
+            }
+            (axis.get("spacing")?, Some(axis))
+        }
+        _ => return None,
+    };
+    if kind(spacing) != Some(if axis.is_some() { "pitch" } else { "fit" }) {
+        return None;
+    }
+    let count = literal(spacing.pointer("/value/count")?)?.as_u64()?;
+    let instances = relation.get("instances")?.as_array()?;
+    if !(2..=500).contains(&count) || u64::try_from(instances.len()).ok()? != count - 1 {
+        return None;
+    }
+    let mut indices = BTreeSet::new();
+    let mut placed = Vec::new();
+    for instance in instances {
+        let [index] = instance.get("index")?.as_array()?.as_slice() else {
+            return None;
+        };
+        let index = index.as_u64().filter(|i| (1..count).contains(i))?;
+        let entities = instance.get("entities")?;
+        if !indices.insert(index)
+            || instance.get("suppressed").and_then(Value::as_bool) == Some(true)
+            || entities.as_array()?.len() != seeds.len()
+        {
+            return None;
+        }
+        placed.push((index, entities));
+    }
+    let Some(axis) = axis else {
+        let center = shape.get("center")?;
+        let center = match kind(center)? {
+            "entity" => payload(center).clone(),
+            "frame" if is_origin(center) => json!({"kind":"origin"}),
+            _ => return None,
+        };
+        let step = std::f64::consts::TAU / f64::from(u32::try_from(count).ok()?);
+        let instances = placed
+            .iter()
+            .map(|(index, entities)| {
+                let turns = f64::from(u32::try_from(*index).ok()?);
+                Some(json!({"angle": step * turns, "entities": entities}))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some(json!({"kind":"circular_pattern",
+            "pattern":{"center":center, "seed":seeds, "instances":instances}}));
+    };
+    let direction = axis.get("direction")?;
+    let line = direction.pointer("/value/line")?;
+    if kind(direction) != Some("along") || kind(line) != Some("entity") {
+        return None;
+    }
+    let pitch = literal(spacing.pointer("/value/pitch")?)?.as_f64()?;
+    let instances: Vec<Value> = placed
+        .iter()
+        .map(|(index, entities)| json!({"index":index, "entities":entities}))
+        .collect();
+    Some(json!({"kind":"linear_pattern", "line":payload(line),
+        "reversed": direction.pointer("/value/reversed").and_then(Value::as_bool) == Some(true),
+        "pitch":pitch, "seed":seeds, "instances":instances}))
 }
 
 #[cfg(test)]
@@ -2818,6 +3244,183 @@ mod curve_tests {
         assert_eq!(to_an_end[0]["definition"]["native_kind"], "design relation");
     }
 
+    fn relate(relation: Value) -> Value {
+        let projected = constraints(
+            &json!({"parameters":[{"id":"d","value":{"kind":"number","value":2.0}}],
+                "sketch_constraints":[{"id":"c","sketch":"s","relation":relation}]}),
+            &[json!({"id":"s"})],
+        );
+        assert_eq!(projected.len(), 1, "{projected:?}");
+        projected[0]["definition"].clone()
+    }
+
+    fn entity_operand(id: &str) -> Value {
+        json!({"kind":"entity","value":id})
+    }
+
+    #[test]
+    fn a_relation_to_outside_geometry_is_named_and_never_lost() {
+        for (target, named) in [
+            ("sketch_entity", "an entity of another sketch"),
+            ("feature", "a construction plane"),
+            ("native", "a face, edge, or vertex of the model"),
+            ("principal", "a default plane, axis, or the model origin"),
+        ] {
+            let outside = json!({"kind":"model","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{"kind":target,"value":"x"}}]}}});
+            let here = entity_operand("line");
+            for (kind, value) in [
+                ("coincident", json!({"a":here, "b":outside})),
+                ("tangent", json!({"a":here, "b":outside})),
+                ("concentric", json!({"a":here, "b":outside})),
+                ("collinear", json!({"a":here, "b":outside})),
+                ("horizontal", json!({"a":here, "b":outside})),
+                ("equal", json!({"members":[here, outside]})),
+                (
+                    "distance",
+                    json!({"a":here, "b":outside, "value":{"kind":"parameter","value":"d"}}),
+                ),
+                (
+                    "angle",
+                    json!({"between":{"kind":"between","value":[here, outside]},
+                    "value":{"kind":"parameter","value":"d"}}),
+                ),
+            ] {
+                let definition = relate(json!({"kind":kind,"value":value}));
+                assert_eq!(definition["kind"], "native", "{kind} {target}");
+                assert_eq!(definition["native_kind"], format!("{kind} to {named}"));
+                assert_eq!(definition["outside"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn origin_operands_reach_the_origin_point() {
+        let origin = json!({"kind":"frame","value":"origin"});
+        assert_eq!(
+            relate(json!({"kind":"concentric","value":{"a":entity_operand("ring"),"b":origin}})),
+            json!({"kind":"point_coordinate_values",
+                "point":{"kind":"center","value":"ring"},"values":[0.0,0.0]})
+        );
+        assert_eq!(
+            relate(json!({"kind":"horizontal","value":{"a":entity_operand("p"),"b":origin}})),
+            json!({"kind":"same_coordinate","relation":{"axis":"v",
+                "first":{"kind":"entity","value":"p"},"second":{"kind":"origin"}}})
+        );
+    }
+
+    #[test]
+    fn offsets_keep_their_pairs_and_the_parameter_of_either_sign() {
+        for sign in ["parameter", "negated"] {
+            assert_eq!(
+                relate(json!({"kind":"offset","value":{"pairs":[["a","b"]],
+                    "distance":{"kind":sign,"value":"d"}}})),
+                json!({"kind":"offset","pairs":[["a","b"]],"parameter":"d"})
+            );
+        }
+        assert_eq!(
+            relate(json!({"kind":"offset","value":{"pairs":[["a","b"]],
+                "distance":{"kind":"literal","value":-2.5}}})),
+            json!({"kind":"offset","pairs":[["a","b"]],"parameter":null,"distance":-2.5})
+        );
+        assert_eq!(
+            relate(json!({"kind":"offset","value":{"pairs":[["a","b"]],
+                "distance":{"kind":"parameter","value":"missing"}}}))["native_kind"],
+            "dimension with unresolved parameter"
+        );
+    }
+
+    #[test]
+    fn mirrors_about_a_line_a_sketch_axis_or_a_default_plane_are_stated() {
+        let principal = |name: &str| {
+            json!({"kind":"model","value":{"at":{"kind":"input"},"picks":{"kind":"named",
+                "value":[{"target":{"kind":"principal","value":{"entity":name}}}]}}})
+        };
+        let mirrored = |about: Value| {
+            relate(json!({"kind":"symmetric","value":{"a":entity_operand("p"),
+                "b":entity_operand("q"),"about":about}}))
+        };
+        for (about, axis) in [
+            (entity_operand("rail"), json!("rail")),
+            (
+                json!({"kind":"frame","value":"y_axis"}),
+                json!({"kind":"sketch_axis","value":"y_axis"}),
+            ),
+            (
+                principal("yz_plane"),
+                json!({"kind":"principal","value":"yz_plane"}),
+            ),
+        ] {
+            assert_eq!(
+                mirrored(about),
+                json!({"kind":"symmetric","first":{"kind":"entity","value":"p"},
+                    "second":{"kind":"entity","value":"q"},"axis":axis})
+            );
+        }
+        let elsewhere = json!({"kind":"model","value":{"at":{"kind":"input"},"picks":{
+            "kind":"named","value":[{"target":{"kind":"sketch_entity","value":"x"}}]}}});
+        assert_eq!(
+            mirrored(elsewhere)["native_kind"],
+            "symmetric to an entity of another sketch"
+        );
+        assert_eq!(
+            mirrored(json!({"kind":"frame","value":"origin"}))["native_kind"],
+            "symmetric"
+        );
+    }
+
+    #[test]
+    fn full_turns_and_equal_steps_become_patterns_and_the_rest_are_named() {
+        let count = |n: u32| json!({"kind":"literal","value":n});
+        let instances = |n: u32| -> Value {
+            (1..n)
+                .map(|i| json!({"index":[i],"entities":[format!("copy{i}")]}))
+                .collect()
+        };
+        let circular = |center: Value, spacing: Value, copies: Value| {
+            relate(json!({"kind":"pattern","value":{"seeds":["seed"],
+                "layout":{"kind":"circular","value":{"center":center,"spacing":spacing}},
+                "instances":copies}}))
+        };
+        let fit = json!({"kind":"fit","value":{"count":count(4)}});
+        let projected = circular(entity_operand("hub"), fit.clone(), instances(4));
+        assert_eq!(projected["kind"], "circular_pattern");
+        assert_eq!(projected["pattern"]["center"], "hub");
+        assert_eq!(
+            projected["pattern"]["instances"][1],
+            json!({"angle":std::f64::consts::PI,"entities":["copy2"]})
+        );
+        let origin = json!({"kind":"frame","value":"origin"});
+        assert_eq!(
+            circular(origin, fit.clone(), instances(4))["pattern"]["center"],
+            json!({"kind":"origin"})
+        );
+        let driven = json!({"kind":"fit","value":{"count":{"kind":"parameter","value":"d"}}});
+        for refused in [
+            circular(entity_operand("hub"), driven, instances(4)),
+            circular(entity_operand("hub"), fit.clone(), instances(3)),
+        ] {
+            assert_eq!(refused["native_kind"], "circular sketch pattern");
+        }
+
+        let linear = |spacing: Value, directions: usize| {
+            let axis = json!({"direction":{"kind":"along",
+                "value":{"line":entity_operand("rail"),"reversed":true}},"spacing":spacing});
+            relate(json!({"kind":"pattern","value":{"seeds":["seed"],
+                "layout":{"kind":"linear","value":{"directions":vec![axis; directions]}},
+                "instances":instances(3)}}))
+        };
+        let pitch = json!({"kind":"pitch","value":{"count":count(3),
+            "pitch":{"kind":"literal","value":20.0}}});
+        assert_eq!(
+            linear(pitch.clone(), 1),
+            json!({"kind":"linear_pattern","line":"rail","reversed":true,"pitch":20.0,
+                "seed":["seed"],"instances":[
+                    {"index":1,"entities":["copy1"]},{"index":2,"entities":["copy2"]}]})
+        );
+        assert_eq!(linear(pitch, 2)["native_kind"], "linear sketch pattern");
+    }
+
     #[test]
     fn native_relations_keep_complete_entity_pairs_only() {
         let relation = json!({"kind":"native","value":{"kind":"circle_center_alignment",
@@ -2884,6 +3487,27 @@ mod curve_tests {
             sketches.whole_boundary("s", &boundary, false),
             Some(json!([{"entity":"a","reversed":false},{"entity":"b","reversed":false}]))
         );
+    }
+
+    #[test]
+    fn a_spline_closes_at_its_end_poles_only_when_it_reaches_them() {
+        let spline = |knots: Value, periodic: bool| {
+            json!({"kind":"nurbs","curve":{"degree":2,"knots":knots,"periodic":periodic,
+            "poles":{"kind":"polynomial","points":[
+                {"u":0.,"v":0.},{"u":4.,"v":0.},{"u":4.,"v":4.},{"u":0.,"v":0.}]}}})
+        };
+        assert!(closed_carrier(&spline(
+            json!([0., 0., 0., 1., 2., 2., 2.]),
+            false
+        )));
+        assert!(closed_carrier(&spline(
+            json!([0., 0., 1e-13, 1., 2., 2., 2.]),
+            false
+        )));
+        // An unclamped spline stops short of its end poles, so equal ones close nothing.
+        let uniform = json!([0., 1., 2., 3., 4., 5., 6.]);
+        assert!(!closed_carrier(&spline(uniform.clone(), false)));
+        assert!(closed_carrier(&spline(uniform, true)));
     }
 
     #[test]
@@ -3695,10 +4319,9 @@ mod native_helper_tests {
         assert!(selected(with_point.clone(), "creo:unknown")
             .unwrap_err()
             .contains("no solved geometry"));
-        assert_eq!(
-            selected(with_point, "sldprt:text").unwrap_err(),
-            "the sketch contains text, which is not projected yet"
-        );
+        assert!(selected(with_point, "sldprt:text")
+            .unwrap_err()
+            .ends_with("which states no content"));
     }
     #[test]
     fn dividing_lines_and_separate_rings_keep_whole_sketch_selection() {

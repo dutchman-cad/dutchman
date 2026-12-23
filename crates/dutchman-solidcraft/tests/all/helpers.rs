@@ -163,6 +163,53 @@ fn used_point_is_carried_by_the_primitive_it_places() {
 }
 
 #[test]
+fn a_datum_point_ordered_after_the_features_around_it_builds_nothing() {
+    let _integration_test = crate::parallel_test();
+    let model = helper_pad(false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(common::feature(
+            4,
+            "Unused point",
+            json!({"kind":"datum","value":{
+            "element":{"kind":"points","value":[{"inputs":[],"after":[],"resolved_in":{},
+                "resolved":common::xyz([0.0;3])}]},"native_options":{},"source_settings":{}}}),
+        ));
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":common::feature_id(4)}));
+    let model = dutchman_core::Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    };
+    let mut report = Report::default();
+    SolidCraftWriter::new()
+        .verification(dutchman_solidcraft::Verification::Off)
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
+    let helper = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.kind == "datum_point")
+        .unwrap();
+    assert_eq!(helper.status, FeatureStatus::NotNeeded);
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("helper not converted: nothing uses it")));
+}
+
+#[test]
 fn used_subshape_binder_reports_missing_source_geometry() {
     let _integration_test = crate::parallel_test();
     let mut model = helper_pad(false);
@@ -249,106 +296,64 @@ fn two_body_shape_binder() -> dutchman_core::Model {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1907: a design with a second modeling root loses its editable history"]
 fn a_two_body_shape_binder_design_keeps_its_editable_history() {
     let _integration_test = crate::parallel_test();
     if !Format::FreeCadDocument.can_convert() {
         eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
         return;
     }
-    let mapping =
-        dutchman_solidcraft::mapped_history(&two_body_shape_binder(), &mut Report::default());
-    assert!(
-        mapping.features.is_ok(),
-        "{:?}",
-        mapping.features.as_ref().err()
+    let mapping = dutchman_solidcraft::mapped_history_prefix(
+        &two_body_shape_binder(),
+        &mut Report::default(),
+    );
+    let Ok(dutchman_solidcraft::HistoryPrefix::Whole(rows)) = mapping.history else {
+        panic!("{:?}", mapping.history);
+    };
+    assert_eq!(
+        rows.iter().filter(|row| row["type"] == "extrude").count(),
+        2
     );
 }
 
 #[test]
-fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
+fn binder_source_plane_is_carried_in_the_attached_sketch() {
     let _integration_test = crate::parallel_test();
     if !Format::FreeCadDocument.can_convert() {
         eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
         return;
     }
-    let model = two_body_shape_binder();
-    // Keep the original two-body case: it must retain the binder proof while
-    // declining the independent solid recipe, rather than joining the timelines.
-    let mut report = Report::default();
-    let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
-    assert!(mapping
-        .features
-        .as_ref()
-        .unwrap_err()
-        .contains("multiple modeling timelines"));
-    let helper = mapping
-        .outcomes
-        .iter()
-        .find(|f| f.name.as_deref() == Some("DatumReference"))
-        .unwrap();
-    assert_eq!(helper.status, FeatureStatus::NotNeeded);
-
-    // Restore this plane-mapping test's premise: omit only the secondary solid
-    // recipes. Keep the two roots, their binder and the attached sketch intact.
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let secondary = wire["design"]["scopes"][0]["roots"][1].clone();
-    let solid_ids: Vec<_> = wire["design"]["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| {
-            row.pointer("/definition/operation/kind")
-                .and_then(serde_json::Value::as_str)
-                == Some("extrude")
-        })
-        .map(|row| row["id"].clone())
-        .collect();
-    let members = wire["design"]["containers"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|row| row["value"]["id"] == secondary)
-        .unwrap()["value"]["members"]
-        .as_array_mut()
-        .unwrap();
-    let before = members.len();
-    members.retain(|row| !solid_ids.contains(&row["value"]));
-    assert!(
-        members.len() < before,
-        "the secondary solid recipe must be removed"
-    );
-    let mut model = model;
-    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
-    let mut report = Report::default();
-    let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
-    assert!(
-        mapping.features.is_ok(),
-        "{:?}",
-        mapping.features.as_ref().err()
-    );
-    let attached = mapping
-        .features
-        .as_ref()
-        .unwrap()
-        .iter()
-        .find(|feature| {
-            feature.get("name").and_then(serde_json::Value::as_str) == Some("Sketch001")
-        })
-        .unwrap();
-    assert_eq!(
-        attached.pointer("/plane/plane/origin"),
-        Some(&serde_json::json!([0.0, 0.0, 20.0]))
-    );
-    let helper = mapping
-        .outcomes
-        .iter()
-        .find(|f| f.name.as_deref() == Some("DatumReference"))
-        .unwrap();
-    assert_eq!(helper.status, FeatureStatus::NotNeeded);
-    assert!(report.losses().iter().any(|loss| loss
-        .detail
-        .contains("its source plane is carried by the sketches")));
+    let sub_shape = dutchman_core::read(
+        Format::FreeCadDocument,
+        &fixture("freecad_0_21_2_F16b.FCStd"),
+        &mut Report::default(),
+    )
+    .unwrap();
+    for model in [two_body_shape_binder(), sub_shape] {
+        let mut report = Report::default();
+        let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
+        let attached = mapping
+            .features
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|feature| {
+                feature.get("name").and_then(serde_json::Value::as_str) == Some("Sketch001")
+            })
+            .unwrap();
+        assert_eq!(
+            attached.pointer("/plane/plane/origin"),
+            Some(&serde_json::json!([0.0, 0.0, 20.0]))
+        );
+        let helper = mapping
+            .outcomes
+            .iter()
+            .find(|f| f.name.as_deref() == Some("DatumReference"))
+            .unwrap();
+        assert_eq!(helper.status, FeatureStatus::NotNeeded);
+        assert!(report.losses().iter().any(|loss| loss
+            .detail
+            .contains("its source plane is carried by the sketches")));
+    }
 }
 
 #[test]

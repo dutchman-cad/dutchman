@@ -27,7 +27,7 @@ pub(crate) fn map(
         .map(|selection| {
             if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
                 return Err(
-                    "scoped hole targets are not supported yet by this SolidCraft version"
+                    "a hole that cuts only some of the bodies needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable"
                         .to_owned(),
                 );
             }
@@ -334,7 +334,9 @@ pub(crate) fn map(
         }
     }
     if let (Some(targets), Some(fields)) = (targets, out.as_object_mut()) {
-        fields.insert("targets".to_owned(), json!(targets));
+        // SolidCraft's hole has no `targets` of its own: it cuts the feature's participants, and
+        // without them every body of its component.
+        fields.insert("participants".to_owned(), json!(targets));
     }
     if let (true, Some(fields)) = (side_unproven, out.as_object_mut()) {
         fields.insert(super::placed_start::PENDING.to_owned(), json!(true));
@@ -1289,14 +1291,15 @@ fn sketch_placements(
     Ok((position, direction, points))
 }
 
-/// Sketch locations that keep following their sketch, the first one's position, the drill
-/// direction (`direction`, else against the sketch normal) and every location's position.
-fn sketch_locations(
-    feature: &Value,
+/// A mapped sketch and points of it: their ids and positions in the sketch.
+pub(super) type PickedLocations<'c> = (&'c Mapped, Vec<(String, [f64; 2])>);
+
+/// The earlier mapped sketch `definition`'s `profile` picks points of, and those points: their
+/// ids and positions in the sketch, in its order. Holes and point patterns both read picks here.
+pub(super) fn picked_locations<'c>(
     definition: &Value,
-    ctx: &Context,
-    direction: Option<V3>,
-) -> Result<(V3, V3, Option<Value>, Vec<V3>), String> {
+    ctx: &'c Context,
+) -> Result<PickedLocations<'c>, String> {
     let profile = definition.get("profile").unwrap_or(&Value::Null);
     let kind = profile.get("kind").and_then(Value::as_str);
     let value = profile.get("value").unwrap_or(&Value::Null);
@@ -1356,6 +1359,18 @@ fn sketch_locations(
         )
     };
     let locations = locations(sketch, definition.get("profile_filter"), selected.as_ref())?;
+    Ok((sketch, locations))
+}
+
+/// Sketch locations that keep following their sketch, the first one's position, the drill
+/// direction (`direction`, else against the sketch normal) and every location's position.
+fn sketch_locations(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    direction: Option<V3>,
+) -> Result<(V3, V3, Option<Value>, Vec<V3>), String> {
+    let (sketch, locations) = picked_locations(definition, ctx)?;
     let first = locations
         .first()
         .ok_or("its sketch has no points to drill at")?;
@@ -3287,7 +3302,8 @@ mod tests {
     fn an_explicit_hole_target_list_names_only_its_bodies() {
         let definition = hole(json!({"targets": {"kind": "bodies", "value": ["second"]}}));
         let row = mapped_for("0.69.0", &definition).unwrap();
-        assert_eq!(row["targets"], json!(["Second"]));
+        assert_eq!(row["participants"], json!(["Second"]));
+        assert!(row.get("targets").is_none());
     }
 
     #[test]
@@ -3645,7 +3661,18 @@ mod tests {
 
     #[test]
     fn an_outward_inferred_hole_takes_the_side_control_from_0_69() {
-        for (version, outward) in [("0.68.0", false), ("0.69.0", true)] {
+        // Only the inferred entry gives a blind hole the control. A directed through-all hole
+        // has it from the older gate of its own, inferred or not.
+        let (blind, through) = (
+            json!({"kind": "blind", "length": 6.0}),
+            json!({"kind": "through_all"}),
+        );
+        for (version, extent, outward) in [
+            ("0.68.0", &blind, false),
+            ("0.69.0", &blind, true),
+            ("0.59.0", &through, false),
+            ("0.68.0", &through, true),
+        ] {
             let model = json!({"features": [
                 {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
                     "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
@@ -3656,9 +3683,11 @@ mod tests {
             ctx.target_version = version.parse().unwrap();
             ctx.feature_names
                 .insert("box".to_owned(), "Box1".to_owned());
-            let definition = hole(json!({"profile":null,"infer_target_face":true,
+            let definition = hole(
+                json!({"profile":null,"infer_target_face":true,"extent":extent,
                 "placements":[{"kind":"directed","position":{"x":3.0,"y":4.0,"z":10.0},
-                    "direction":{"x":0.0,"y":0.0,"z":1.0}}]}));
+                    "direction":{"x":0.0,"y":0.0,"z":1.0}}]}),
+            );
             let out = map(
                 &json!({"name":"Hole","ordinal":1}),
                 &definition,
@@ -4291,7 +4320,7 @@ impl<'a> StoredBody<'a> {
         let mut beyond = self
             .faces
             .iter()
-            .filter(|other| other.get("id") != face.get("id") && uses(*other))
+            .filter(|other| other.get("id") != face.get("id") && uses(other))
             .peekable();
         beyond.peek().is_some() && beyond.all(flat)
     }
@@ -4463,8 +4492,9 @@ mod stored_first_tests {
         });
         let mut model = slanted();
         let mut ctx = Context::testing(&model);
+        // Its place in the history is known, and nothing comes after it.
         let out = map(
-            &json!({"name":"Bore"}),
+            &json!({"name":"Bore","ordinal":1}),
             &definition,
             &mut ctx,
             &mut Report::default(),

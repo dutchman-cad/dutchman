@@ -221,7 +221,8 @@ fn a_tapered_helix_is_left_out_and_named() {
         .unwrap()
         .features
         .iter()
-        .find(|feature| feature.kind == "helical_sweep")
+        // Named by the source: a refused step may be listed as `native`, not by its operation.
+        .find(|feature| feature.name.as_deref() == Some("Solid"))
         .unwrap();
     assert_ne!(helix.status, FeatureStatus::Mapped);
     assert!(helix.reason.is_some());
@@ -869,6 +870,19 @@ fn options_the_script_would_ignore_are_refused_with_a_reason() {
         let reason = generate::history(&[row]).unwrap_err();
         assert!(reason.contains(named), "{reason}");
     }
+}
+
+#[test]
+fn a_sketch_is_drawn_without_the_constraints_the_script_leaves_out() {
+    let rows = [
+        json!({"type": "sketch", "name": "Ring", "sketch": {"constraints": [
+        {"type": "point_circle_distance"}, {"type": "pattern_point"}]}}),
+    ];
+    let left = generate::left_behind(&rows);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].1.contains("left out"), "{left:?}");
+    let script = generate::history(&rows).unwrap();
+    assert!(!script.contains("point_circle_distance"), "{script}");
 }
 
 #[test]
@@ -1775,4 +1789,29 @@ fn an_unreadable_quantity_stops_the_partial_history_there() {
         reason.contains("the quantity \"abs(Missing)\" is not supported yet"),
         "{reason}"
     );
+}
+
+#[test]
+fn a_second_modeling_timeline_is_never_a_full_history() {
+    for consumer in [false, true] {
+        let model = common::with_second_timeline(model("pad"), consumer);
+        let (_, report) = written(&model, FreeCadWriter::new());
+        let outcome = report.outcome().unwrap();
+        let why = if consumer {
+            "cross-root modeling order"
+        } else {
+            "multiple modeling timelines"
+        };
+        assert_ne!(outcome.mode, Mode::History, "{consumer}");
+        assert!(
+            matches!(&outcome.check, Check::Partial(stop) | Check::Flattened(stop)
+                if stop.contains("Other pad") && stop.contains(why)),
+            "{consumer}: {:?}",
+            outcome.check
+        );
+        assert!(outcome
+            .features
+            .iter()
+            .any(|f| f.status == FeatureStatus::Blocked));
+    }
 }

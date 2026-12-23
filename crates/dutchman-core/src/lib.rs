@@ -43,7 +43,7 @@ mod hidden;
 mod input_edges;
 
 #[doc(hidden)]
-pub use input_edges::{resolved_blend_input, FeatureOrder};
+pub use input_edges::{resolved_blend_input, BlendStates, FeatureOrder};
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
@@ -109,6 +109,11 @@ pub use progress::{
     elapsed, FeatureGuard, FeatureStep, MeasureGuard, MemberEvent, MemberObserver, Progress,
     ProgressEvent, RunningStep, StepGuard, StepKind,
 };
+
+/// The key of [`Model::configuration_geometry`] that holds a part's design with the steps other
+/// components hold that change only its bodies. A writer uses it only when its replay matches
+/// the stored bodies; the model's own design does not hold them.
+pub const WITH_VISITING_STEPS: &str = "dutchman:with-visiting-steps";
 
 /// The neutral model every conversion passes through.
 #[derive(Clone, Debug)]
@@ -588,13 +593,18 @@ pub fn read_with_progress(
     report.note_part_positions(search.part_positions);
     if matches!(format, Format::FusionArchive | Format::FusionMultiDocument) {
         record_up_axis(&model, input, search, report);
-    } else if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
-        report.record_up_axis(
-            up_axis::for_format(format, up_axis::from_file(&model)),
-            None,
-        );
+    } else {
+        record_format_up_axis(format, &model, report);
     }
     Ok(model)
+}
+
+/// Records the up axis of a SolidWorks file, which its own model settles. Every way to read a
+/// file calls this, so an automatic orientation is the same for all of them.
+fn record_format_up_axis(format: Format, model: &Model, report: &mut Report) {
+    if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
+        report.record_up_axis(up_axis::for_format(format, up_axis::from_file(model)), None);
+    }
 }
 
 /// Records the up axis the export folder states for the Fusion design at `input`. An assembly
@@ -819,12 +829,7 @@ pub fn read_bytes(
     let mut model = decode_bytes(format, name, bytes, report, None)?;
     local_components(&mut model, 1, PartPositions::Smart, report);
     report.note_part_positions(PartPositions::Smart);
-    if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
-        report.record_up_axis(
-            up_axis::for_format(format, up_axis::from_file(&model)),
-            None,
-        );
-    }
+    record_format_up_axis(format, &model, report);
     Ok(model)
 }
 

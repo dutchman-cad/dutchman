@@ -171,7 +171,7 @@ pub(crate) fn map(
     let stray_count = stray.difference(&crossing).count();
     let crossing_count = crossing.len();
     crossing.extend(stray);
-    let mut builder = Builder::default();
+    let mut builder = Builder::on_plane([origin, x, y]);
     for source in &entities {
         let moved = turn.and_then(|turn| turned(source, turn));
         let entity: &Value = moved.as_ref().unwrap_or(source);
@@ -837,6 +837,10 @@ pub(crate) struct Builder {
     pub(crate) point_displacement: f64,
     /// What each source entity became, by its id.
     pub(crate) shapes: BTreeMap<String, Shape>,
+    /// The model origin and the x and y directions of the sketch's plane, where it has one.
+    pub(crate) frame: Option<[V3; 3]>,
+    /// The fixed lines drawn to mirror about. They hold no profile to the sketch origin.
+    pub(crate) axes: Vec<usize>,
 }
 
 impl Default for Builder {
@@ -851,11 +855,21 @@ impl Default for Builder {
             counters: BTreeMap::new(),
             point_displacement: 0.0,
             shapes: BTreeMap::new(),
+            frame: None,
+            axes: Vec::new(),
         }
     }
 }
 
 impl Builder {
+    /// An empty sketch on the plane with this model origin and these x and y directions.
+    pub(crate) fn on_plane(frame: [V3; 3]) -> Self {
+        Builder {
+            frame: Some(frame),
+            ..Builder::default()
+        }
+    }
+
     /// The curve at `index`, as written.
     pub(crate) fn curve_json(&self, index: usize) -> Option<&Value> {
         self.curves.get(index)
@@ -986,9 +1000,10 @@ impl Builder {
             .iter()
             .skip(1)
             .any(|p| p.get("fixed").and_then(Value::as_bool) == Some(true))
-            || self.curves.iter().any(|c| {
-                c.get("fixed").and_then(Value::as_bool) == Some(true)
-                    || c.get("infinite").and_then(Value::as_bool) == Some(true)
+            || self.curves.iter().enumerate().any(|(index, c)| {
+                !self.axes.contains(&index)
+                    && (c.get("fixed").and_then(Value::as_bool) == Some(true)
+                        || c.get("infinite").and_then(Value::as_bool) == Some(true))
             });
         let on_origin = constraints.iter().any(|c| {
             ["p", "q"]
@@ -1527,6 +1542,9 @@ fn text_link(geometry: &Value, report: &mut Report) -> Result<Option<Value>, Str
         }
         _ => {}
     }
+    if geometry.get("italic").and_then(Value::as_bool) == Some(true) {
+        style.insert("italic".to_owned(), json!(true));
+    }
     let kind_of = |key: &str| {
         geometry
             .get(key)
@@ -1803,12 +1821,15 @@ pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline
         .map(Value::as_f64)
         .collect::<Option<_>>()
         .ok_or("its spline is malformed")?;
-    let unclamped = !knots.iter().take(order).all(|k| Some(k) == knots.first())
-        || !knots
+    let exact = knots.iter().take(order).all(|k| Some(k) == knots.first())
+        && knots
             .iter()
             .rev()
             .take(order)
             .all(|k| Some(k) == knots.last());
+    // End knots that differ only by rounding already read as clamped: an evenly spaced spline
+    // of that kind stays as it has always been written. Exact pieces need exact end knots.
+    let unclamped = !exact && (bezier || !uniform(&knots, order, EVEN));
     if periodic || unclamped {
         (knots, points) = clamp_spline_domain(order - 1, knots, points)
             .ok_or("its spline cannot be clamped on its active knot domain")?;
@@ -1825,35 +1846,20 @@ pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline
     if !span.is_finite() {
         return Err("its spline knot span is not finite".to_owned());
     }
-    let clamped = span > 0.0
-        && knots
-            .iter()
-            .take(order)
-            .all(|k| (k - first).abs() <= EVEN * span)
-        && knots
-            .iter()
-            .rev()
-            .take(order)
-            .all(|k| (k - last).abs() <= EVEN * span);
     let inner: Vec<f64> = knots
         .get(order..knots.len() - order)
         .unwrap_or_default()
         .to_vec();
-    let pieces = inner.len() + 1;
     // Exact clamping must not round nearly uniform source knots into shape.
     let tolerance = if periodic || unclamped {
         8.0 * f64::EPSILON
     } else {
         EVEN
     };
-    let even = inner.iter().enumerate().all(|(i, k)| {
-        let want = first + span * (i + 1) as f64 / pieces as f64;
-        (k - want).abs() <= tolerance * span
-    });
     if knots.iter().any(|k| !k.is_finite()) || knots.windows(2).any(|w| w.first() > w.get(1)) {
         return Err("its spline knots are not finite and nondecreasing".to_owned());
     }
-    if clamped && even && !bezier {
+    if !bezier && uniform(&knots, order, tolerance) {
         return Ok(Spline {
             degree,
             pieces: vec![points],
@@ -1908,6 +1914,35 @@ pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline
         pieces,
         smooth,
     })
+}
+
+/// Whether `knots` are clamped (within `EVEN` of their span) and evenly spaced (within
+/// `tolerance` of it), for a spline of `order` poles a span.
+fn uniform(knots: &[f64], order: usize, tolerance: f64) -> bool {
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return false;
+    };
+    let span = last - first;
+    let inner = knots
+        .len()
+        .checked_sub(order)
+        .and_then(|end| knots.get(order..end))
+        .unwrap_or_default();
+    let pieces = inner.len() + 1;
+    span > 0.0
+        && knots
+            .iter()
+            .take(order)
+            .all(|k| (k - first).abs() <= EVEN * span)
+        && knots
+            .iter()
+            .rev()
+            .take(order)
+            .all(|k| (k - last).abs() <= EVEN * span)
+        && inner.iter().enumerate().all(|(i, k)| {
+            let want = first + span * (i + 1) as f64 / pieces as f64;
+            (k - want).abs() <= tolerance * span
+        })
 }
 
 /// Nesting-only polyline. Each Bézier span lies in its control hull; the
@@ -2716,6 +2751,81 @@ mod tests {
     }
 
     #[test]
+    fn unclamped_open_splines_keep_their_shape_and_ends() {
+        for degree in [2, 3, 5] {
+            let (knots, mut points) = periodic_curve(degree);
+            points.last_mut().unwrap()[1] += 3.0;
+            let (low, high) = (knots[degree], knots[points.len()]);
+            // Evenly spaced knots stay one spline.
+            let whole = spline(Some(&nurbs(degree as u64, &knots, &points))).unwrap();
+            assert_eq!(whole.pieces.len(), 1);
+            let poles = &whole.pieces[0];
+            let mut clamped = vec![low; degree];
+            clamped.extend((0..=points.len() - degree).map(|i| low + i as f64));
+            clamped.extend(vec![high; degree]);
+            for i in 0..=1000 {
+                let t = low + (high - low) * i as f64 / 1000.0;
+                assert!(
+                    distance(
+                        evaluate(degree, &knots, &points, t),
+                        evaluate(degree, &clamped, poles, t)
+                    ) < 1e-9
+                );
+            }
+            // Uneven knots become exact pieces that start and end where the curve does.
+            let mut uneven = knots.clone();
+            uneven[degree + 1] += 0.25;
+            let pieces = spline(Some(&nurbs(degree as u64, &uneven, &points)))
+                .unwrap()
+                .pieces;
+            assert!(pieces.len() > 1);
+            for (end, t) in [
+                (pieces.first().unwrap().first().unwrap(), low),
+                (pieces.last().unwrap().last().unwrap(), high),
+            ] {
+                assert!(distance(*end, evaluate(degree, &uneven, &points, t)) < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_missing_end_clamp_is_added() {
+        let five = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [3.0, 1.0], [4.0, 0.0]];
+        // One clamped end: that end keeps its pole, the other moves onto the curve.
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let half = spline(Some(&nurbs(3, &knots, &five))).unwrap();
+        assert_eq!(half.pieces[0][0], five[0]);
+        let end = *half.pieces.last().unwrap().last().unwrap();
+        assert!(distance(end, evaluate(3, &knots, &five, 2.0)) < 1e-12);
+        assert!(distance(end, five[4]) > 0.1);
+        // End knots apart by rounding only: the poles stay as stated.
+        let rounded = nurbs(3, &[0.0, 0.0, 0.0, 1e-13, 0.5, 1.0, 1.0, 1.0, 1.0], &five);
+        assert_eq!(spline(Some(&rounded)).unwrap().pieces, vec![five.to_vec()]);
+    }
+
+    #[test]
+    fn an_unclamped_spline_that_cannot_be_kept_names_why() {
+        let (knots, points) = periodic_curve(3);
+        let mut weighted = nurbs(3, &knots, &points);
+        weighted["poles"] = json!({"kind": "rational", "points": points.iter().enumerate()
+            .map(|(i, p)| json!({"point": {"u": p[0], "v": p[1]}, "weight": i + 1})).collect::<Vec<_>>()});
+        assert!(spline(Some(&weighted))
+            .unwrap_err()
+            .contains("weighted splines"));
+        let mut empty = knots.clone();
+        for knot in &mut empty[3..=points.len()] {
+            *knot = 0.0;
+        }
+        assert!(spline(Some(&nurbs(3, &empty, &points)))
+            .unwrap_err()
+            .contains("cannot be clamped"));
+        let missing = nurbs(3, &knots[1..], &points);
+        assert!(spline(Some(&missing))
+            .unwrap_err()
+            .contains("do not fit its control points"));
+    }
+
+    #[test]
     fn periodic_clamping_preserves_sampled_positions() {
         for degree in 1..=9 {
             let (knots, points) = periodic_curve(degree);
@@ -2959,6 +3069,15 @@ mod tests {
         );
         assert!(builder.curves.is_empty());
         assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn sketch_text_in_an_italic_face_is_set_italic() {
+        let mut builder = Builder::default();
+        builder
+            .entity(&text(json!({"italic": true})), &mut Report::default())
+            .unwrap();
+        assert_eq!(builder.links[0]["source"]["style"], json!({"italic": true}));
     }
 
     #[test]

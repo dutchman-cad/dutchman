@@ -474,9 +474,9 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
     assert!(report.losses().iter().any(|loss| {
         loss.subject == "part 2"
             && loss.severity == dutchman_core::Severity::Degraded
-            && loss
-                .detail
-                .starts_with("placed as an empty component: it has no bodies")
+            && loss.detail.starts_with(
+                "placed as an empty component: \"Spacer\": no bodies were found for it",
+            )
     }));
     let completeness = report.completeness().unwrap();
     assert_eq!(completeness.placed, 1);
@@ -1703,6 +1703,11 @@ fn a_slider_is_written_with_its_limits() {
     let _integration_test = crate::parallel_test();
     // B stands 4 mm up its axis and may travel from -5 to 20 mm.
     let mut model = hinged(json!({"kind": "slider", "distance": 4.0}));
+    // It is placed there too: a joint's value is measured where its parts hold it.
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["occurrences"][1]["transform"][2][3] = json!(4.0);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.assembly = dutchman_core::local_assembly(&model).unwrap();
     let joints = &mut model.assembly.as_mut().unwrap().joints;
     let dutchman_core::Motion::Slider { distance, limits } = &mut joints[1].motion else {
         panic!("the second joint is not a slider");

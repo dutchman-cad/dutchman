@@ -551,9 +551,16 @@ fn controls_that_ask_for_nothing_are_accepted() {
     op["sections"][0]["condition"] = json!({"kind":"free"});
     op["sections"][0]["flip"] = off.clone();
     op["sections"][0]["trim_support"] = off;
-    op["sections"][1]["condition"] = json!({"kind":"free","value":{"support":{"kind":"computed"}}});
+    op["sections"][1]["condition"] = json!({"kind":"free"});
     let row = operand(&doc).unwrap();
     assert_eq!(row["sections"], operand(&document()).unwrap()["sections"]);
+    // A free end that names a support asks for something after all.
+    let mut supported = document();
+    supported["design"]["features"][2]["definition"]["operation"]["value"]["sections"][1]
+        ["condition"] = json!({"kind":"free","value":{"support":{"kind":"computed"}}});
+    assert!(operand(&supported)
+        .unwrap_err()
+        .contains("section condition control (free)"));
     assert!(absent(
         &json!({"condition":{"kind":"sharp"}}),
         "point",

@@ -14,8 +14,8 @@ pub(super) struct Producer<'p> {
     pub(super) trim: Option<(f64, bool)>,
 }
 
-/// Refuses an offset that is not the plain one-wall offset solid. Trimming neighbouring
-/// offset faces only (`neighbours`) is that solid wherever the source could build it, since
+/// Refuses an offset that is not the plain one-wall offset solid. Trimming neighboring
+/// offset faces only is that solid wherever the source could build it, since
 /// it has no valid result where faces that are not adjacent meet.
 fn shell_offset(op: &Value) -> Result<(), String> {
     match op.get("face_meeting").map(Value::as_str) {
@@ -504,7 +504,7 @@ fn recorded_face(
 }
 
 /// Preserve selection order; reject instances, partial rules and picks at another state.
-fn selection_ids(
+pub(super) fn selection_ids(
     selection: &Value,
     target_kind: &str,
     topology: &Value,

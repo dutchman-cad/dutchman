@@ -5,6 +5,11 @@ body transforms, splits, lofts, and helical sweeps through the current projectio
 modules. Evaluated input states supply topology rather than final-body guesses.
 Unsupported operands retain their existing refusal and final-geometry fallback.
 
+The geometry in stored states is resolved only when a feature reads it; the
+design's JSON rows carry only what each state evaluates. An input
+inventory past 10,000 states is refused by the features that search it, with
+their own reasons. Features that do not search it still convert.
+
 The core's `design_history::hidden::snapshot` and
 `design_history::retention::snapshot` helpers read visibility and dependency
 closure for one scope from an already decoded document. These helpers are not
@@ -184,6 +189,14 @@ circle or ellipse used as a hole runs opposite to its outer-boundary direction.
 These remain whole sketch loops; recovering direction does not trim their curves
 or include unselected sketch geometry.
 
+A text whose outline the reader states as sketch curves is kept as those curves, and the
+text itself gets no second row. A step that takes the whole sketch takes the letters'
+loops with the sketch's other closed curves: a loop inside an odd number of others is a
+hole, so the inside of an "o" is not part of the profile. The loops must close, and they
+must not touch or cross; this is proved from the exact lines, arcs, and splines. When a
+loop does not close, a segment is missing, or two loops cross, the step is refused and the
+reason names the text. A step that picks regions takes only those.
+
 Assembly completeness counts a component refused for missing placement once.
 Bodies covered by that refusal do not add duplicate missing-occurrence entries;
 independent decoded bodies with no written occurrence still count as omissions.
@@ -355,7 +368,12 @@ report names the shape as not read. A relief width or depth stops the step. An O
 that names no input edge is matched by its ends, midpoint, and direction, and must match exactly
 one. A flange whose source states no height datum, or that turns away from the side of its picked
 edge, stays a named unsupported step. An Onshape flange that states no width spans its whole edge:
-its reader types no partial one.
+its reader states a width for a partial one. A width set back from the two ends of one edge of the
+base sheet is written as `start_setback` and `end_setback` of SolidCraft's edge flange (0.69.0 or
+newer). SolidCraft's start is the end met first walking along the edge with the sheet on the left,
+seen from the side the sheet grows to from its sketch face; the first setback goes to the start or
+the end by the point it is measured from. The reliefs beside those ends are SolidCraft's, which the
+report names as assumed.
 
 A corner break is projected as a fillet, or as a chamfer with equal legs, of the edge across the
 sheet's thickness. Each corner must name one input edge, by its stored name or its geometry, and
@@ -405,10 +423,11 @@ amounts and totals that overflow still decline; projection never guesses a measu
 
 An extrude that ends at a point is written as a fixed distance when the source states where
 the point is: on a single picked vertex, or as the position it resolved to, with or without
-that pick. The distance runs along the sketch normal from the sketch plane to the point,
-and a symmetric extrude gets that distance on each side. The report says that the end no
-longer follows the point (`history/point-end-fixed`). A point with no stated position, a point
-on or behind the sketch plane, a taper, and a start away from the sketch plane remain
+that pick. The distance runs along the sketch normal from the start (the sketch plane or a
+stated offset from it) to the point, and a symmetric extrude from the sketch plane gets that
+distance on each side. The report says that the end no longer follows the point
+(`history/point-end-fixed`). A point with no stated position, a point on or behind the start,
+a taper, a start from a face or plane, and a symmetric extrude from an offset start remain
 unsupported.
 
 Stored input edges can be sampled from trimmed ellipses and polynomial or rational

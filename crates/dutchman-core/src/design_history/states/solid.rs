@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn an_incomplete_body_is_refused_with_what_is_missing() {
-        // A cube without one face leaves that face's four edges with one neighbour.
+        // A cube without one face leaves that face's four edges with one neighbor.
         let open = stored(|wire| {
             let face = wire["faces"].as_array_mut().unwrap().remove(0);
             let gone: Vec<Value> = wire["loops"]

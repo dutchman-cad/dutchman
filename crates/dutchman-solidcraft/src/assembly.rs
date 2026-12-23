@@ -143,14 +143,16 @@ pub(crate) fn write(
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<Vec<u8>, Error> {
     // Use the source catalog before mirrored definitions are added or repeats shared.
-    for part in dutchman_core::parts::catalog(model) {
-        if !part.assembly && part.bodies == 0 {
-            report.push(
-                Severity::Degraded,
-                format!("part {}", part.number),
-                "placed as an empty component: it has no bodies; check the source part and convert again",
-            );
-        }
+    for part in dutchman_core::parts::empty_parts(model) {
+        report.push(
+            Severity::Degraded,
+            format!("part {}", part.number),
+            format!(
+                "placed as an empty component: \"{}\": {}",
+                part.name,
+                part.cause.words()
+            ),
+        );
     }
     let admitted = crate::placements::prepare(assembly, writer.joints, report)?;
     let assembly = &admitted;
@@ -1009,6 +1011,9 @@ pub(crate) struct PreparedHistory {
     pub(crate) report: Report,
     pub(crate) checked: Option<verify::Outcome>,
     partial_check: Option<Check>,
+    /// The part the history is of, when it is not the part as sliced: the one with the steps
+    /// other components hold that change only its bodies.
+    visited: Option<Box<Model>>,
 }
 
 /// The decode losses the source reported for `part`'s own design. cadmpeg prefixes a loss from
@@ -1022,7 +1027,115 @@ fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::
         .collect()
 }
 
+/// `part`'s history: with the steps other components hold that change only its bodies when the
+/// replay with them matches the stored bodies, and without them otherwise.
 pub(crate) fn prepare_history(
+    writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
+    part: &Model,
+    step: &str,
+    source_losses: &[dutchman_core::Loss],
+    progress: Option<&dutchman_core::Progress<'_>>,
+) -> Result<PreparedHistory, Error> {
+    let prepare =
+        |part: &Model| prepare_sliced_history(writer, design, part, step, source_losses, progress);
+    let Some(ir) = part
+        .configuration_geometry
+        .get(dutchman_core::WITH_VISITING_STEPS)
+    else {
+        return prepare(part);
+    };
+    let mut visited = part.clone();
+    visited.ir = ir.as_ref().clone().into();
+    visited
+        .configuration_geometry
+        .remove(dutchman_core::WITH_VISITING_STEPS);
+    // The part's own history may hold such a step as a refused one, which is not the step.
+    let stated = |feature: &cadmpeg_ir::design::feature::Feature| {
+        serde_json::to_value(&feature.definition).ok()
+    };
+    let held: BTreeMap<&str, Option<Value>> = part
+        .ir
+        .design
+        .features
+        .iter()
+        .map(|feature| (feature.id.as_str(), stated(feature)))
+        .collect();
+    let added: Vec<String> = visited
+        .ir
+        .design
+        .features
+        .iter()
+        .filter(|feature| held.get(feature.id.as_str()) != Some(&stated(feature)))
+        .map(|feature| feature.id.as_str().to_owned())
+        .collect();
+    let mut with = prepare(&visited)?;
+    let rebuilt = rebuilds(&with.mapping.features, &added);
+    if rebuilt && verified_whole(&with) {
+        with.visited = Some(Box::new(visited));
+        return Ok(with);
+    }
+    let mut without = prepare(part)?;
+    if rebuilt && !verified_whole(&without) && keeps_more(&with, &without) {
+        with.visited = Some(Box::new(visited));
+        return Ok(with);
+    }
+    without.report.push_coded(
+        Severity::Degraded,
+        HISTORY,
+        "history/visiting-step-unmatched",
+        "steps of other components that change this part are left out: its history with them \
+         could not be shown to match the original bodies",
+    );
+    Ok(without)
+}
+
+/// Whether the history is complete and its replay matches the original.
+fn verified_whole(prepared: &PreparedHistory) -> bool {
+    matches!(prepared.checked, Some(verify::Outcome::Matches))
+        && prepared
+            .mapping
+            .result
+            .as_ref()
+            .is_ok_and(|history| history.stop.is_none())
+}
+
+/// Whether each of the `added` rows was rebuilt and, but for a sketch, compared.
+fn rebuilds(rows: &[FeatureOutcome], added: &[String]) -> bool {
+    !added.is_empty()
+        && added.iter().all(|id| {
+            rows.iter()
+                .find(|row| row.source_id.as_ref() == Some(id))
+                .is_some_and(|row| {
+                    row.status == FeatureStatus::Mapped && !row.body_unchecked
+                        || row.kind == "sketch" && row.status != FeatureStatus::Blocked
+                })
+        })
+}
+
+/// Whether the partial history `with` was compared and keeps every step `without` keeps.
+fn keeps_more(with: &PreparedHistory, without: &PreparedHistory) -> bool {
+    if !matches!(with.partial_check, Some(Check::Partial(_))) || with.mapping.result.is_err() {
+        return false;
+    }
+    if without.mapping.result.is_err() {
+        return true;
+    }
+    without
+        .mapping
+        .features
+        .iter()
+        .filter(|row| matches!(row.status, FeatureStatus::Mapped | FeatureStatus::Frozen))
+        .all(|row| {
+            with.mapping.features.iter().any(|other| {
+                other.source_id == row.source_id
+                    && (other.status == row.status || other.status == FeatureStatus::Mapped)
+                    && (!other.body_unchecked || row.body_unchecked)
+            })
+        })
+}
+
+fn prepare_sliced_history(
     writer: &SolidCraftWriter,
     design: &DesignStates<'_>,
     part: &Model,
@@ -1039,88 +1152,24 @@ pub(crate) fn prepare_history(
         own = DesignStates::new(part, source_losses, false);
         &own
     };
-    let losses = own_losses(&part.name, source_losses);
-    let linked = writer.try_linked_copies(part, step, progress, stored, &losses)?;
-    let mut confirmed = false;
-    let (mut mapping, mut part_report) = if let crate::linked_copy::Trial::Confirmed(trial) = linked
-    {
-        confirmed = true;
-        *trial
-    } else {
-        let mut part_report = Report::default();
-        let mut mapping = history::map_with_source_profile_check(
-            part,
-            &mut part_report,
-            writer.resolved_version(),
-            writer.sketches,
-            &mut crate::Measuring {
-                writer,
-                model: part,
-                step,
-                progress,
-                stored,
-                search: None,
-            },
-            progress,
-            &losses,
-            linked.refusal(),
-        );
-        if let Ok(history) = &mut mapping.result {
-            if let Err(why) = history::base::restate(history, part) {
-                mapping.result = Err(why);
-            }
-        }
-        writer.prove_blends(part, &mut mapping, step, progress)?;
-        (mapping, part_report)
-    };
-    let mut checked = if confirmed {
-        Some(verify::Outcome::Matches)
-    } else if mapping.result.as_ref().is_ok_and(|h| h.stop.is_none()) {
-        writer.check_whole(part, &mut mapping, step, progress, &mut part_report)?
-    } else {
-        None
-    };
-    if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
-        if let Some((confirmed, notes)) = writer.confirm_historical_profile(
-            part,
-            step,
-            progress,
-            &own_losses(&part.name, source_losses),
-        ) {
-            mapping = confirmed;
-            part_report = notes;
-            checked = Some(verify::Outcome::Matches);
-        }
-    }
-    if writer.stop_unverified_holes(part, &mut mapping, checked.as_ref(), stored, step) {
-        checked = None;
-    }
-    writer.measure_states(&mut mapping, checked.as_ref(), stored, part);
     // The check of the kept steps and the import check share an evaluation of the same bytes.
     let evaluator = writer.final_evaluator();
-    let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
-        Some(writer.partial(
-            part,
-            &mut mapping,
-            step,
-            Some(format!("replay differs ({why})")),
-            &mut part_report,
-            progress,
-            evaluator.as_ref(),
-        )?)
-    } else if mapping.result.as_ref().is_ok_and(|h| h.stop.is_some()) {
-        Some(writer.partial(
-            part,
-            &mut mapping,
-            step,
-            None,
-            &mut part_report,
-            progress,
-            evaluator.as_ref(),
-        )?)
-    } else {
-        None
-    };
+    let crate::BuiltHistory {
+        mut mapping,
+        notes: mut part_report,
+        checks,
+        checked,
+        partial: partial_check,
+    } = writer.build_history(
+        part,
+        step,
+        stored,
+        &own_losses(&part.name, source_losses),
+        true,
+        progress,
+        evaluator.as_ref(),
+    )?;
+    part_report.append(checks);
 
     part_report.append(std::mem::take(&mut mapping.notes));
     crate::note_circle_lofts(part, &mapping, checked.as_ref(), &mut part_report);
@@ -1146,6 +1195,7 @@ pub(crate) fn prepare_history(
         report: part_report,
         checked,
         partial_check,
+        visited: None,
     })
 }
 
@@ -2159,6 +2209,7 @@ impl Builder<'_> {
             report: mut part_report,
             checked,
             partial_check,
+            visited,
         } = match prepared {
             Some(prepared) => prepared,
             None => prepare_history(
@@ -2170,6 +2221,14 @@ impl Builder<'_> {
                 self.progress,
             )?,
         };
+        let part = visited.as_deref().unwrap_or(part);
+        if visited.is_some() && self.writer.sketches {
+            for sketch in &part.ir.design.sketches {
+                self.slice_sketches
+                    .entry(sketch.id.to_string())
+                    .or_insert(component);
+            }
+        }
         let outcome_start = self.outcomes.len();
         self.outcomes
             .extend(mapping.features.iter().cloned().map(|mut feature| {

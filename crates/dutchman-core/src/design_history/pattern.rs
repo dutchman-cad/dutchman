@@ -41,16 +41,24 @@ pub(super) fn project(
     binder: &Binder<'_>,
 ) -> Projection {
     refuse_stated(operation, KEYS, &[])?;
-    let (seeds, dependencies) = seeds(operation.get("seeds"), feature, plan)?;
+    let (seeds, mut dependencies) = seeds(operation.get("seeds"), feature, plan)?;
     let omitted = instances(operation.get("instances"))?;
-    let pattern = layout(
-        operation.get("layout").ok_or("it states no layout")?,
-        omitted,
-        feature,
-        plan,
-        sketches,
-        binder,
-    )?;
+    let stated = operation.get("layout").ok_or("it states no layout")?;
+    let pattern = if kind(stated) == Some("points") {
+        if !omitted.is_empty() {
+            return Err(
+                "it skips some of its picked points, which is not projected yet".to_owned(),
+            );
+        }
+        unread_skips(operation)?;
+        let (pattern, carrier) = points(payload(stated), feature, plan, sketches)?;
+        if !dependencies.contains(&carrier) {
+            dependencies.push(carrier);
+        }
+        pattern
+    } else {
+        layout(stated, omitted, feature, plan, sketches, binder)?
+    };
     let seed_operand = operation.get("seeds");
     let producers = seed_operand.and_then(|seeds| result_picks(seeds.get("bodies")?));
     if let Some(producers) = producers {
@@ -72,8 +80,16 @@ pub(super) fn project(
 }
 
 /// Whether an Onshape diagnostic only says that the reader's replay of stored geometry has no
-/// pattern, mirror or split, about a feature whose design operation reads it completely.
+/// pattern, mirror, split or variable fillet, about a feature whose design operation reads it
+/// completely.
 pub(crate) fn restates_note(detail: &str, feature: &Value) -> bool {
+    if detail.starts_with("isVariable is not supported yet; kept ") {
+        // A setting the reader did not read, such as a partial fillet's, leaves the row unstated.
+        return feature.get("unstated").is_none()
+            && feature
+                .pointer("/definition/operation")
+                .is_some_and(super::ops::states_variable_fillet);
+    }
     let unread_replay = |names: &[&str]| {
         names.iter().any(|name| {
             detail
@@ -543,9 +559,7 @@ fn layout(
         }
         // The mapper refuses each by name.
         Some("scale") => Ok(json!({"kind": "scale"})),
-        Some(other @ ("points" | "dimensions" | "table" | "follow" | "chain")) => {
-            Ok(json!({"kind": other}))
-        }
+        Some(other @ ("dimensions" | "table" | "follow" | "chain")) => Ok(json!({"kind": other})),
         Some("native") => Ok(json!({"kind": "unresolved", "form": payload(layout)})),
         _ => Err("its layout is malformed".to_owned()),
     }
@@ -862,8 +876,43 @@ fn turned(
     }
 }
 
-/// The direction the picked straight edge, cylindrical face or flat face has in the shape
-/// before the step.
+/// The normal of the Onshape default plane `pick` names: by its principal entity, or by
+/// the id every Part Studio gives that plane, which the reader keeps for the stored query.
+/// Right looks along +x, Front along -y and Top along +z.
+fn default_plane(pick: &Value) -> Option<[f64; 3]> {
+    let target = pick.get("target")?;
+    let entity = match kind(target)? {
+        "principal" => {
+            let target = payload(target);
+            if target.get("container").is_some_and(super::ops::stated) {
+                return None;
+            }
+            target.get("entity")?.as_str()?
+        }
+        "native" => {
+            let native = pick.get("native")?;
+            if native.get("codec")?.as_str()? != "onshape" {
+                return None;
+            }
+            match native.pointer("/value/value")?.as_str()? {
+                "JEC" => "yz_plane",
+                "JCC" => "xz_plane",
+                "JDC" => "xy_plane",
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    match entity {
+        "yz_plane" => Some([1.0, 0.0, 0.0]),
+        "xz_plane" => Some([0.0, -1.0, 0.0]),
+        "xy_plane" => Some([0.0, 0.0, 1.0]),
+        _ => None,
+    }
+}
+
+/// The direction of the picked default plane, or the one the picked straight edge,
+/// cylindrical face or flat face has in the shape before the step.
 fn picked_direction(input: &Value, feature: &str, plan: &Plan) -> Option<[f64; 3]> {
     let reference = input.get("reference")?;
     let selection = payload(reference);
@@ -876,6 +925,10 @@ fn picked_direction(input: &Value, feature: &str, plan: &Plan) -> Option<[f64; 3
     let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
         return None;
     };
+    // A default plane is in no shape: its direction is fixed.
+    if let Some(normal) = default_plane(pick) {
+        return Some(normal);
+    }
     let mut states = plan
         .input_topologies
         .iter()
@@ -1281,6 +1334,67 @@ fn picked_plane(plane: &Value, feature: &str, plan: &Plan) -> Result<([f64; 3], 
     native_picks::plane(surface).ok_or_else(|| "its mirror face is not placed".to_owned())
 }
 
+/// Refuses a pattern whose reader kept its skipped instances as a source option, which says
+/// that some are left out without saying which.
+fn unread_skips(operation: &Value) -> Result<(), String> {
+    let unread = operation
+        .get("native_options")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .any(|(key, _)| {
+            key.rsplit(':')
+                .next()
+                .is_some_and(|name| name.split('_').any(|word| word.starts_with("skip")))
+        });
+    if unread {
+        return Err("it skips instances that were not read, so which picked points get one is not known; not supported yet".to_owned());
+    }
+    Ok(())
+}
+
+/// One instance at each picked sketch point: the picks as a hole states its locations, and the
+/// position of the seed's point that lands on each. Also the feature row carrying the sketch.
+fn points(
+    layout: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Result<(Value, String), String> {
+    refuse_stated(layout, &["points", "reference"], &[])?;
+    let reference = layout
+        .get("reference")
+        .filter(|value| !value.is_null())
+        .ok_or(
+        "it does not state which point of the seed lands on each picked point; not supported yet",
+    )?;
+    let reference = match kind(reference) {
+        Some("point") => reference
+            .get("resolved")
+            .and_then(vector)
+            .ok_or("its reference point on the seed has no stated position; not supported yet")?,
+        Some("centroid") => return Err(
+            "its reference is the seed's centroid, whose position is not stated; not supported yet"
+                .to_owned(),
+        ),
+        _ => return Err("its reference point is malformed".to_owned()),
+    };
+    // A whole sketch stands for its points; its circles and arcs are not picked points.
+    let positions = json!({"points": layout.get("points"), "centers": ["points"]});
+    let mut row = Map::new();
+    let carrier = super::hole::points(
+        &positions,
+        feature,
+        plan,
+        sketches,
+        &mut row,
+        "one of its picked points is not a resolved sketch point; not supported yet",
+    )?;
+    row.insert("kind".to_owned(), json!("points"));
+    row.insert("reference".to_owned(), xyz(reference));
+    Ok((Value::Object(row), carrier))
+}
+
 fn mirror(layout: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     refuse_stated(layout, &["plane", "stitch_tolerance", "native"], &[])?;
     let plane = layout.get("plane");
@@ -1496,6 +1610,41 @@ mod tests {
     }
 
     #[test]
+    fn only_a_completely_read_variable_fillet_outlives_its_note() {
+        let note = "isVariable is not supported yet; kept the final STEP geometry; subject: Round";
+        let end = |fraction: f64, radius: f64| {
+            json!({"at": {"kind": "parameter", "value": {"along": {"kind": "chain"},
+                "fraction": {"kind": "literal", "value": fraction}}},
+                "value": {"kind": "literal", "value": radius}})
+        };
+        let constant = json!({"kind": "radius", "value": {"kind": "literal", "value": 2.0}});
+        let variable = json!({"kind": "variable", "value": {
+            "points": [end(0.0, 2.0), end(1.0, 4.0)], "law": {"kind": "linear"}}});
+        let row = |sizes: &[&Value]| {
+            let sets: Vec<_> = sizes
+                .iter()
+                .map(|size| json!({"kind": "edges", "section": {"size": size}}))
+                .collect();
+            json!({"definition": {"operation": {"kind": "fillet", "value": {"sets": sets}}}})
+        };
+        let whole = row(&[&variable, &constant]);
+        assert!(super::restates_note(note, &whole));
+        let other = "isPartial is not supported yet; kept the final STEP geometry; subject: Round";
+        assert!(!super::restates_note(other, &whole));
+        // One radius everywhere never stands in for the radii at the ends.
+        assert!(!super::restates_note(note, &row(&[&constant])));
+        assert!(!super::restates_note(note, &row(&[])));
+        for field in ["/value/law", "/value/points/1/value", "/value/points/1/at"] {
+            let mut part = variable.clone();
+            *part.pointer_mut(field).unwrap() = json!(null);
+            assert!(!super::restates_note(note, &row(&[&part])), "{field}");
+        }
+        let mut unread = whole.clone();
+        unread["unstated"] = json!("members");
+        assert!(!super::restates_note(note, &unread));
+    }
+
+    #[test]
     fn only_the_replay_note_of_a_read_pattern_is_set_aside() {
         let note =
             "mirror features are not supported yet; kept the final STEP geometry; subject: M";
@@ -1512,6 +1661,33 @@ mod tests {
         reversed["definition"]["operation"]["value"] =
             json!({"layout": {"value": {"axis": {"inputs": [{"reversed": true}]}}}});
         assert!(super::restates_note(note, &reversed));
+    }
+
+    #[test]
+    fn only_the_replay_note_of_a_read_variable_fillet_is_set_aside() {
+        let note = "isVariable is not supported yet; kept the final STEP geometry; subject: F";
+        let fillet = |size: Value| {
+            json!({"definition": {"operation": {"kind": "fillet", "value": {"sets": [
+                {"kind": "edges", "section": {"size": size}}]}}}})
+        };
+        let at = |fraction: f64| json!({"kind": "parameter", "value": {"fraction": lit(fraction)}});
+        let read = fillet(json!({"kind": "variable", "value": {"points": [
+            {"at": at(0.0), "value": lit(3.0)}, {"at": at(1.0), "value": lit(1.0)}],
+            "law": {"kind": "linear"}}}));
+        assert!(super::restates_note(note, &read));
+        let partial = "isPartial is not supported yet; kept the final STEP geometry; subject: F";
+        assert!(!super::restates_note(partial, &read));
+        for size in [
+            json!({"kind": "radius", "value": lit(3.0)}),
+            json!({"kind": "variable", "value": {"points": []}}),
+        ] {
+            assert!(!super::restates_note(note, &fillet(size)));
+        }
+        let mut unread = read.clone();
+        unread["unstated"] = json!("members");
+        assert!(!super::restates_note(note, &unread));
+        let unresolved = json!({"definition": {"operation": {"kind": "unresolved"}}});
+        assert!(!super::restates_note(note, &unresolved));
     }
 
     #[test]
@@ -1700,6 +1876,125 @@ mod tests {
         let follow = json!({"kind": "path", "value": {"path": path, "run": run(pitch(4.0, 12.0)),
             "orientation": {"kind": "follow"}}});
         assert!(project(follow).unwrap_err().contains("turn with the path"));
+    }
+
+    fn entity_picks(entities: &[&str]) -> Value {
+        let picks: Vec<Value> = entities
+            .iter()
+            .map(|id| json!({"target": {"kind": "sketch_entity", "value": id}}))
+            .collect();
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}})
+    }
+
+    fn at_points(points: Value, reference: Value) -> Value {
+        json!({"kind": "points", "value": {"points": points, "reference": reference}})
+    }
+
+    fn reference_at(position: [f64; 3]) -> Value {
+        let mut reference = construction(xyz(position));
+        reference["kind"] = json!("point");
+        reference
+    }
+
+    #[test]
+    fn a_point_pattern_names_its_picks_and_the_seeds_reference() {
+        let picked = [
+            "test:design:sketch-entity#20",
+            "test:design:sketch-entity#21",
+        ];
+        let layout = at_points(entity_picks(&picked), reference_at([1.0, 2.0, 3.0]));
+        assert_eq!(
+            project(layout).unwrap()["pattern"],
+            json!({"kind": "points", "profile_filter": "all", "reference": xyz([1.0, 2.0, 3.0]),
+                "profile": {"kind": "sketch_entities",
+                    "value": {"sketch": sketch_id(2), "entities": picked}}})
+        );
+        let whole = json!({"at": {"kind": "input"}, "picks": {"kind": "named",
+            "value": [{"target": {"kind": "sketch", "value": sketch_id(2)}}]}});
+        let pattern = project(at_points(whole, reference_at([0.0; 3]))).unwrap()["pattern"].clone();
+        assert_eq!(
+            pattern["profile"],
+            json!({"kind": "sketch", "value": sketch_id(2)})
+        );
+        assert_eq!(pattern["profile_filter"], "points");
+    }
+
+    #[test]
+    fn a_point_pattern_without_its_operands_is_refused_by_name() {
+        let picked = || entity_picks(&["test:design:sketch-entity#20"]);
+        let mut unplaced = reference_at([0.0; 3]);
+        unplaced.as_object_mut().unwrap().remove("resolved");
+        let mut unstated = at_points(picked(), Value::Null);
+        unstated["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("reference");
+        for (layout, reason) in [
+            (unstated, "does not state which point of the seed"),
+            (
+                at_points(picked(), json!({"kind": "centroid"})),
+                "the seed's centroid",
+            ),
+            (at_points(picked(), unplaced), "has no stated position"),
+            (
+                at_points(
+                    json!({"at": {"kind": "input"}, "picks": {"kind": "named",
+                        "value": [{"target": {"kind": "feature_result", "value": feature_id(1)}}]}}),
+                    reference_at([0.0; 3]),
+                ),
+                "is not a resolved sketch point",
+            ),
+            (
+                at_points(
+                    json!({"at": {"kind": "input"}, "picks": {"kind": "unread"}}),
+                    reference_at([0.0; 3]),
+                ),
+                "not a named pick",
+            ),
+            (
+                at_points(
+                    entity_picks(&[
+                        "test:design:sketch-entity#10",
+                        "test:design:sketch-entity#20",
+                    ]),
+                    reference_at([0.0; 3]),
+                ),
+                "several sketches",
+            ),
+        ] {
+            let refused = project(layout).unwrap_err();
+            assert!(refused.contains(reason), "{reason}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_point_pattern_that_skips_instances_is_refused_by_name() {
+        let layout = at_points(
+            entity_picks(&["test:design:sketch-entity#20"]),
+            reference_at([1.0, 2.0, 3.0]),
+        );
+        let mut skipping = pattern(of_features(&[1]), layout);
+        let mut unread = skipping.clone();
+        skipping["value"]["instances"] =
+            json!({"kind": "implicit", "value": [{"index": [1], "change": {"kind": "skipped"}}]});
+        let detail = history(skipping).1;
+        assert!(
+            detail
+                .as_str()
+                .unwrap()
+                .contains("skips some of its picked points"),
+            "{detail}"
+        );
+        unread["value"]["native_options"] = json!({"sldprt:skipped_instances":
+            {"kind": "integer", "value": {"kind": "literal", "value": 2}}});
+        let detail = history(unread).1;
+        assert!(
+            detail
+                .as_str()
+                .unwrap()
+                .contains("instances that were not read"),
+            "{detail}"
+        );
     }
 
     #[test]
@@ -1977,7 +2272,7 @@ mod native_reason_tests {
         value["bodies"]["picks"]["value"][0]["resolved"][0]["value"] = json!("test:model:body#2");
         assert!(seeds(Some(&value), "consumer", &plan)
             .unwrap_err()
-            .contains("native body reference"));
+            .contains("names a body that this step's input does not hold"));
     }
 
     /// A mirror across a flat face, stated as cadmpeg does for Fusion: a native pick, the face
@@ -2205,6 +2500,36 @@ mod reversed_tests {
             json!({"first": along("GONE", false, [1.0, 0.0, 0.0])})
         )
         .is_ok());
+    }
+
+    #[test]
+    fn a_reversed_run_from_a_default_plane_goes_against_its_normal() {
+        let principal = |entity: &str, stored: [f64; 3]| {
+            let mut run = along("GONE", true, stored);
+            run["direction"]["inputs"][0]["reference"]["value"]["picks"]["value"] =
+                json!([{"target": {"kind": "principal", "value": {"entity": entity}}}]);
+            run
+        };
+        for (name, entity, normal) in [
+            ("JEC", "yz_plane", [1.0, 0.0, 0.0]),
+            ("JCC", "xz_plane", [0.0, -1.0, 0.0]),
+            ("JDC", "xy_plane", [0.0, 0.0, 1.0]),
+        ] {
+            let back = normal.map(|c: f64| -c);
+            // Whichever way the reader stores it, the copies go against the normal.
+            for stored in [normal, back] {
+                for run in [along(name, true, stored), principal(entity, stored)] {
+                    let row = project("linear", json!({"first": run})).unwrap();
+                    assert_eq!(vector(&row["direction"]), Some(back));
+                }
+            }
+        }
+        // A stored direction off the plane's normal proves nothing.
+        let skew = project(
+            "linear",
+            json!({"first": along("JEC", true, [0.0, 1.0, 0.0])}),
+        );
+        assert!(skew.unwrap_err().contains("not along what is picked"));
     }
 
     #[test]

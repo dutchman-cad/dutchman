@@ -180,6 +180,9 @@ pub(super) struct Index<'a> {
     /// The components whose history could not be sliced out and which came across as geometry
     /// alone, each with why. Slicing runs on several threads, so the list is shared.
     pub refused: std::sync::Mutex<Vec<Refused>>,
+    /// The steps of other components that change a part's bodies but could not be put into it:
+    /// the component, the step, and why.
+    pub declined: std::sync::Mutex<BTreeSet<(String, String, &'static str)>>,
 }
 
 impl<'a> Index<'a> {
@@ -219,6 +222,7 @@ impl<'a> Index<'a> {
             lookup: std::sync::OnceLock::new(),
             notes: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             refused: std::sync::Mutex::new(Vec::new()),
+            declined: std::sync::Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -230,12 +234,23 @@ impl<'a> Index<'a> {
             .map_err(Clone::clone)
     }
 
+    /// [`Self::states`], when a slice asked for them.
+    pub fn read_states(&self) -> Option<&super::stored_states::Index> {
+        self.states.get()?.as_ref().ok()
+    }
+
     /// The references of `ir`, the document this index was made from.
     pub fn lookup(&self, ir: &cadmpeg_ir::CadIr) -> Result<&super::foreign::Lookup, String> {
         self.lookup
             .get_or_init(|| super::foreign::Lookup::new(ir))
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    pub fn decline(&self, definition: &str, step: &str, why: &'static str) {
+        if let Ok(mut declined) = self.declined.lock() {
+            declined.insert((definition.to_owned(), step.to_owned(), why));
+        }
     }
 
     fn share(&mut self, entries: Vec<Value>) {

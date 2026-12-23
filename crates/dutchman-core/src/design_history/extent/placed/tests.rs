@@ -112,7 +112,7 @@ fn a_positive_offset_lies_farther_along_the_travel_whichever_way_the_reference_l
     // The datum and the outward side of the face both look down.
     assert_eq!(end_height(away(on_plane(), 3.0), false), 23.0);
     assert_eq!(end_height(away(named("FLAT"), 3.0), false), 9.0);
-    // Travelling down, farther is lower.
+    // Traveling down, farther is lower.
     assert_eq!(end_height(away(named("FLAT"), 3.0), true), 3.0);
     // A negative offset stops short of the plane.
     assert_eq!(end_height(away(on_plane(), -3.0), false), 17.0);

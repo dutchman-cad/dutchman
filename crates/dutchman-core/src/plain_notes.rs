@@ -110,6 +110,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/flange-datum-inferred",
+        "Dutchman worked out which faces a flange's height is measured from, because the file doesn't state it, and the result matched the source; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
         "history/sheet-side-from-body",
         "Dutchman read on which side of its sketch a flat sheet lies from the faces of the saved body, because the file doesn't state it; check it if the shape looks wrong.",
         Shown::Yes,
@@ -123,6 +128,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "history/sheet-cut-flat",
         "A cut was made with the sheet unfolded and folded back; there is nothing to do.",
         Shown::No,
+    ),
+    coded(
+        "history/sketch-profiles-measured",
+        "Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.",
+        Shown::Yes,
     ),
     coded(
         "history/modeled-thread-retained",
