@@ -1423,10 +1423,11 @@ impl<'a> Plan<'a> {
                 let input = feature
                     .pointer(element)
                     .and_then(|value| value.pointer("/inputs/0/reference"));
-                let rests_on_a_plane = feature
-                    .pointer("/definition/operation/kind")
-                    .and_then(Value::as_str)
-                    == Some("datum")
+                let rests_on_a_plane = !datum::is_onshape(feature)
+                    && feature
+                        .pointer("/definition/operation/kind")
+                        .and_then(Value::as_str)
+                        == Some("datum")
                     && feature
                         .pointer(element)
                         .is_some_and(|value| value.get("resolved").is_none())

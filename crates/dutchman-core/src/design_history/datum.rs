@@ -265,11 +265,20 @@ fn apply_placement(placement: &Value, name: &str, values: &mut [Value]) -> Resul
     Ok(())
 }
 
+/// Whether the feature comes from an Onshape design.
+pub(super) fn is_onshape(feature: &Value) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("onshape:"))
+}
+
 /// SolidWorks marks native reference members as unread even when the offset
 /// plane's placement is stored. Reuse only that placement, never solve a marked
 /// construction or apply unread placement steps.
 pub(super) fn stored_member_plane(feature: &Value) -> bool {
-    if feature.get("unstated").and_then(Value::as_str) != Some("members")
+    if is_onshape(feature)
+        || feature.get("unstated").and_then(Value::as_str) != Some("members")
         || feature
             .pointer("/definition/operation/value/element/kind")
             .and_then(Value::as_str)
