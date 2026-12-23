@@ -6,6 +6,7 @@ use super::{dot, forward, number, start_offset, unit, v3, Context, ALONG_NORMAL}
 use crate::history;
 use crate::history::open_evidence::{self, Evidence};
 
+mod copies;
 mod flange;
 
 /// The sketch plane as the source states it: origin, x, y and normal, matching the stored
@@ -79,9 +80,10 @@ fn rectangle(corners: [[f64; 2]; 4]) -> Option<history::open_region::Region> {
     history::open_region::Region::read(&rows, |p| p)
 }
 
-/// The earlier straight extrudes, cuts and base contour flanges that run along the join's
-/// direction or square to it, as profiles over heights in the join sketch's frame, with their
-/// ordinals. A step it cannot read exactly is left out.
+/// The earlier straight extrudes, cuts, flat base sheets and base contour flanges, and the
+/// patterns and mirrors of them, that run along the join's direction or square to it, as profiles
+/// over heights in the join sketch's frame, with the ordinals of the steps read whole. A step it
+/// cannot read exactly is left out.
 fn layers(
     ordinal: u64,
     [origin, x, y, normal]: [[f64; 3]; 4],
@@ -96,80 +98,95 @@ fn layers(
         .collect();
     steps.sort_by_key(|(at, _)| *at);
     let (mut layers, mut used, mut curves) = (Vec::new(), Vec::new(), 0usize);
-    for (at, base) in steps {
-        let Some(swept) = sweep(base, ctx) else {
-            continue;
-        };
-        let [base_origin, u, v, up] = swept.frame;
-        let turn = dot(normal, up);
-        let along = turn.abs() >= ALONG_NORMAL;
-        let square = turn.abs() <= 1.0 - ALONG_NORMAL;
-        let Some((bottom, top)) = swept.width.heights(up).filter(|_| along || square) else {
-            continue;
-        };
-        curves = curves.saturating_add(swept.rows.len());
-        if curves > 1024 {
-            break;
-        }
-        let offset: [f64; 3] = std::array::from_fn(|i| {
-            origin.get(i).copied().unwrap_or(0.0) - base_origin.get(i).copied().unwrap_or(0.0)
-        });
-        let height = dot(offset, up);
-        // A point of the step's sketch, from the join sketch's origin.
-        let point = |[a, b]: [f64; 2]| -> [f64; 3] {
-            std::array::from_fn(|i| {
-                a * u.get(i).copied().unwrap_or(0.0) + b * v.get(i).copied().unwrap_or(0.0)
-                    - offset.get(i).copied().unwrap_or(0.0)
-            })
-        };
-        if along {
-            let span = if turn > 0.0 {
-                (bottom - height, top - height)
-            } else {
-                (height - top, height - bottom)
-            };
-            let Some(region) = history::open_region::Region::read(&swept.rows, |p| {
-                [dot(point(p), x), dot(point(p), y)]
-            }) else {
-                continue;
-            };
-            layers.push(history::open_region::Layer {
-                region,
-                span,
-                adds: swept.adds,
-            });
+    // Copies and flat sheets count from the version where new history starts.
+    let newer = ctx.target_version >= crate::SolidCraftVersion::V0_69_0;
+    'steps: for (at, base) in steps {
+        let (sweeps, whole) = if newer && history::operation_kind(base) == Some("pattern") {
+            copies::read(base, ctx)
         } else {
-            // The step's sketch holds the join's direction, so over the join's depth it is
-            // a set of rectangles: across its profile by the length of its own sweep.
-            let Some(side) = unit(history::sketch::cross(up, normal)) else {
+            (sweep(base, ctx).into_iter().collect(), true)
+        };
+        let (count, mut read) = (sweeps.len(), 0);
+        for swept in sweeps {
+            let [base_origin, u, v, up] = swept.frame;
+            let turn = dot(normal, up);
+            let along = turn.abs() >= ALONG_NORMAL;
+            let square = turn.abs() <= 1.0 - ALONG_NORMAL;
+            let Some((bottom, top)) = swept
+                .width
+                .heights(swept.stated)
+                .filter(|_| along || square)
+            else {
                 continue;
             };
-            let Some(section) = history::open_region::Region::read(&swept.rows, |p| {
-                [dot(point(p), side), dot(point(p), normal)]
-            }) else {
-                continue;
+            curves = curves.saturating_add(swept.rows.len());
+            if curves > 1024 {
+                break 'steps;
+            }
+            let offset: [f64; 3] = std::array::from_fn(|i| {
+                origin.get(i).copied().unwrap_or(0.0) - base_origin.get(i).copied().unwrap_or(0.0)
+            });
+            let height = dot(offset, up);
+            // A point of the step's sketch, from the join sketch's origin.
+            let point = |[a, b]: [f64; 2]| -> [f64; 3] {
+                std::array::from_fn(|i| {
+                    a * u.get(i).copied().unwrap_or(0.0) + b * v.get(i).copied().unwrap_or(0.0)
+                        - offset.get(i).copied().unwrap_or(0.0)
+                })
             };
-            let near = (bottom - height).clamp(-FAR, FAR);
-            let far = (top - height).clamp(-FAR, FAR);
-            for (from, to) in section.across((low, high), !swept.adds) {
-                let corners = [(from, near), (to, near), (to, far), (from, far)].map(|(s, t)| {
-                    let at: [f64; 3] = std::array::from_fn(|i| {
-                        s * side.get(i).copied().unwrap_or(0.0)
-                            + t * up.get(i).copied().unwrap_or(0.0)
-                    });
-                    [dot(at, x), dot(at, y)]
-                });
-                let Some(region) = rectangle(corners) else {
+            if along {
+                let span = if turn > 0.0 {
+                    (bottom - height, top - height)
+                } else {
+                    (height - top, height - bottom)
+                };
+                let Some(region) = history::open_region::Region::read(&swept.rows, |p| {
+                    [dot(point(p), x), dot(point(p), y)]
+                }) else {
                     continue;
                 };
                 layers.push(history::open_region::Layer {
                     region,
-                    span: (low, high),
+                    span,
                     adds: swept.adds,
                 });
+            } else {
+                // The step's sketch holds the join's direction, so over the join's depth it is
+                // a set of rectangles: across its profile by the length of its own sweep.
+                let Some(side) = unit(history::sketch::cross(up, normal)) else {
+                    continue;
+                };
+                let Some(section) = history::open_region::Region::read(&swept.rows, |p| {
+                    [dot(point(p), side), dot(point(p), normal)]
+                }) else {
+                    continue;
+                };
+                let near = (bottom - height).clamp(-FAR, FAR);
+                let far = (top - height).clamp(-FAR, FAR);
+                for (from, to) in section.across((low, high), !swept.adds) {
+                    let corners =
+                        [(from, near), (to, near), (to, far), (from, far)].map(|(s, t)| {
+                            let at: [f64; 3] = std::array::from_fn(|i| {
+                                s * side.get(i).copied().unwrap_or(0.0)
+                                    + t * up.get(i).copied().unwrap_or(0.0)
+                            });
+                            [dot(at, x), dot(at, y)]
+                        });
+                    let Some(region) = rectangle(corners) else {
+                        continue;
+                    };
+                    layers.push(history::open_region::Layer {
+                        region,
+                        span: (low, high),
+                        adds: swept.adds,
+                    });
+                }
             }
+            read += 1;
         }
-        used.push(at);
+        if whole && count > 0 && read == count {
+            used.push(at);
+        }
     }
     (layers, used)
 }
@@ -178,14 +195,21 @@ fn layers(
 struct Sweep<'a> {
     /// Of the sketch whose coordinates the rows use: origin, x, y and normal.
     frame: [[f64; 3]; 4],
+    /// The normal the step's direction is stated against: a copy's frame turns away from it.
+    stated: [f64; 3],
     rows: Vec<Value>,
     width: Width<'a>,
     adds: bool,
 }
 
 enum Width<'a> {
-    Extrude { definition: &'a Value, adds: bool },
+    Extrude {
+        definition: &'a Value,
+        adds: bool,
+    },
     Flange((f64, f64), &'a Value),
+    /// A flat sheet, from its sketch plane to its stated thickness.
+    Sheet(f64),
 }
 
 impl Width<'_> {
@@ -198,6 +222,7 @@ impl Width<'_> {
                 let (a, b) = (low * along, high * along);
                 (along.abs() >= ALONG_NORMAL).then_some((a.min(b), a.max(b)))
             }
+            Self::Sheet(thick) => Some((thick.min(0.0), thick.max(0.0))),
         }
     }
 }
@@ -209,11 +234,16 @@ fn sweep<'a>(base: &'a Value, ctx: &Context) -> Option<Sweep<'a>> {
     if flange::is_contour_flange(base) {
         let read = flange::read(base, &ctx.sketches)?;
         return Some(Sweep {
+            stated: read.frame[3],
             frame: read.frame,
             rows: read.rows,
             width: Width::Flange(read.width, read.direction),
             adds: true,
         });
+    }
+    if history::operation_kind(base) == Some("sheet_metal_base_flange") {
+        return sheet(base, ctx)
+            .filter(|_| ctx.target_version >= crate::SolidCraftVersion::V0_69_0);
     }
     let op = history::operation(base);
     let adds = match op.get("op").and_then(Value::as_str) {
@@ -235,14 +265,41 @@ fn sweep<'a>(base: &'a Value, ctx: &Context) -> Option<Sweep<'a>> {
         .filter(|profile| profile.get("kind").and_then(Value::as_str) == Some("sketch"))
         .and_then(|profile| profile.get("value"))
         .and_then(Value::as_str)?;
+    let frame = stored_frame(sketch, ctx)?;
     Some(Sweep {
-        frame: stored_frame(sketch, ctx)?,
+        stated: frame[3],
+        frame,
         rows: entities_of(sketch, ctx),
         width: Width::Extrude {
             definition: op,
             adds,
         },
         adds,
+    })
+}
+
+/// A base flange that states which side of its sketch the sheet lies on.
+fn sheet<'a>(base: &'a Value, ctx: &Context) -> Option<Sweep<'a>> {
+    let definition = history::operation(base);
+    let thickness = number(definition.get("thickness")).filter(|t| *t > 0.0)?;
+    let thick = match definition.get("side")?.as_str()? {
+        "forward" => thickness,
+        "reverse" => -thickness,
+        _ => return None,
+    };
+    let sketch = definition
+        .get("profile")
+        .map(history::profile::planar)
+        .filter(|profile| profile.get("kind").and_then(Value::as_str) == Some("sketch"))
+        .and_then(|profile| profile.get("value"))
+        .and_then(Value::as_str)?;
+    let frame = stored_frame(sketch, ctx)?;
+    Some(Sweep {
+        stated: frame[3],
+        frame,
+        rows: entities_of(sketch, ctx),
+        width: Width::Sheet(thick),
+        adds: true,
     })
 }
 
@@ -861,6 +918,68 @@ mod tests {
         assert_eq!(mapped[OUTSIDE_RESULT], true);
         assert!(mapped.get(OUTSIDE_BOUNDS).is_none());
         assert!(!removal);
+    }
+
+    /// The sketch `seed` extruded by 6, then `pattern` of it.
+    fn repeated(seed: [[f64; 2]; 4], pattern: Value) -> (Result<Value, String>, bool) {
+        let copy = json!({"id":"copies","ordinal":1,"definition":{"kind":"operation","value":{
+            "kind":"pattern","value":{"seeds":[{"kind":"feature","value":"seed"}],
+            "pattern":pattern}}}});
+        join_on(2.0, &[("seed", seed)], vec![block("seed", 0), copy])
+    }
+
+    #[test]
+    fn a_join_closes_on_a_patterned_extrude() {
+        let pattern = json!({"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},
+            "spacing":3.0,"count":2});
+        let (result, removal) = repeated(rect([-3.0, -3.0], [0.0, 0.0]), pattern);
+        assert_eq!(result.unwrap()[SHAPE_RESULT], true);
+        assert!(!removal);
+    }
+
+    #[test]
+    fn a_join_closes_on_a_mirrored_extrude() {
+        let pattern = json!({"kind":"mirror","plane_origin":{"x":0.0,"y":0.0,"z":0.0},
+            "plane_normal":{"x":1.0,"y":0.0,"z":0.0}});
+        let (result, removal) = repeated(rect([-3.0, -3.0], [0.0, 0.0]), pattern);
+        assert_eq!(result.unwrap()[SHAPE_RESULT], true);
+        assert!(!removal);
+    }
+
+    #[test]
+    fn a_join_closes_on_a_full_turn_of_an_extrude() {
+        let pattern = json!({"kind":"circular","axis_origin":{"x":0.0,"y":-1.5,"z":0.0},
+            "axis_dir":{"x":0.0,"y":0.0,"z":1.0},"angle":std::f64::consts::TAU,"count":2});
+        let (result, _) = repeated(rect([-3.0, -3.0], [0.0, 0.0]), pattern);
+        assert_eq!(result.unwrap()[SHAPE_RESULT], true);
+    }
+
+    #[test]
+    fn a_pattern_that_skips_a_copy_is_not_closed_against() {
+        let pattern = json!({"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},
+            "spacing":3.0,"count":3,"omitted_instances":[[1]]});
+        let (result, _) = repeated(rect([-3.0, -3.0], [0.0, 0.0]), pattern);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_join_closes_on_a_flat_base_sheet_that_states_its_side() {
+        let sheet = |side: Option<&str>| {
+            let mut value = json!({"profile":{"kind":"sketch","value":"base"},"thickness":6.0});
+            if let Some(side) = side {
+                value["side"] = json!(side);
+            }
+            json!({"id":"base","ordinal":0,"definition":{"kind":"operation","value":{
+                "kind":"sheet_metal_base_flange","value":value}}})
+        };
+        let sketches = [("base", rect([-3.0, -3.0], [3.0, 0.0]))];
+        let (result, removal) = join_on(2.0, &sketches, vec![sheet(Some("forward"))]);
+        assert_eq!(result.unwrap()[SHAPE_RESULT], true);
+        assert!(!removal);
+        for side in [Some("reverse"), None] {
+            let (result, _) = join_on(2.0, &sketches, vec![sheet(side)]);
+            assert!(result.is_err(), "{side:?}");
+        }
     }
 
     #[test]
