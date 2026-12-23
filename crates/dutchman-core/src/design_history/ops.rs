@@ -84,6 +84,12 @@ fn project_operation(
             .unwrap_or("this feature failed the source model's checks")
             .to_owned());
     }
+    if let Some(import) = plan.imported.get(feature) {
+        return import
+            .as_ref()
+            .map(|import| (import.operation(), Vec::new()))
+            .map_err(Clone::clone);
+    }
     match kind(operation) {
         Some("curve")
             if operation

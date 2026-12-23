@@ -485,3 +485,12 @@ A missing rotation, scale, or insertion point is never assumed. That sketch isn'
 and the report names what is missing. The same goes for a mirrored or unevenly scaled block,
 statements of one placement that disagree, a curve that isn't where the placement puts it,
 and blocks nested more than 32 levels deep or drawing more than 100,000 entities.
+
+### Imported bodies
+
+A SolidWorks Imported step has no recipe, so its body comes across as an Import at the same
+place in the history, and later steps stay editable. That needs proof of which body the step
+made: a stored copy from right after the import, or a final body that no later step changes or
+picks. When an import made both a body that a later step changes and one that stays as it was, or
+the file doesn't say which body the import made, the history stops there. The original geometry is
+kept, and the report gives the reason.

@@ -33792,3 +33792,34 @@ fn split_unread_options_refuse_a_target_without_side_removal() {
     assert!(!has_unread_split_note(&report));
     assert!(history_line(&report).contains("split native_options is not supported yet"));
 }
+
+#[test]
+fn solidworks_imported_single_body_converts_as_an_import() {
+    let _integration_test = crate::parallel_test();
+    let mut model = based_cube();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut base = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Base Feature 1")
+        .unwrap()
+        .clone();
+    base["definition"]["operation"] = json!({"kind":"native","value":{
+        "kind":"sldprt:Imported","native_options":{},"source_settings":{}}});
+    let id = base["id"].clone();
+    wire["design"]["features"] = json!([base]);
+    wire["design"]["containers"][0]["value"]["members"] = json!([{"kind":"feature","value":id}]);
+    wire["design"]["evaluations"] = json!([]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(
+        report.outcome().unwrap().features[0].status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{report:?}"
+    );
+    assert_eq!(document["features"][0]["type"], "import");
+}
