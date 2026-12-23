@@ -1361,6 +1361,8 @@ mod unresolved_pick_tests {
             resolved_faces(&selection),
             Some(vec!["test:brep:face#1".to_owned()])
         );
+        selection["picks"]["value"][0]["resolution"] = json!({"kind":"alias"});
+        assert!(resolved_faces(&selection).is_some());
         selection["picks"]["value"][0]["resolution"] =
             json!({"kind":"unresolved","reason":"different_evaluation"});
         assert!(resolved_faces(&selection).is_none());

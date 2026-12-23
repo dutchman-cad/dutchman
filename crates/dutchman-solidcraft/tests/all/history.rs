@@ -29899,6 +29899,235 @@ fn scoped_bodies_cli() -> Option<PathBuf> {
     Some(cli)
 }
 
+/// The scoped extrusion of [`scoped_extrude`], with a typed design record whose Boolean
+/// applies to the stated target picks: two bodies in its input, `targets` naming some.
+fn stored_target_extrude(operation: &str, targets: Value) -> Model {
+    let mut model = scoped_extrude(operation);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let record = design_record(&mut wire, "synthetic:scope:feature#1");
+    record["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind": "apply", "op": {"kind": operation}, "targets": {
+            "kind": "selected", "at": {"kind": "input"}, "picks": targets}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+/// The design record of the feature `id`.
+fn design_record<'a>(wire: &'a mut Value, id: &str) -> &'a mut Value {
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == id)
+        .unwrap()
+}
+
+fn scoped_feature(model: &Model, target: &str) -> (Value, Report) {
+    let (document, report) = convert(
+        model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(target.parse().unwrap())),
+    );
+    let feature = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Scoped extrusion")
+        .cloned()
+        .unwrap_or(Value::Null);
+    (feature, report)
+}
+
+#[test]
+fn a_boolean_with_stored_targets_combines_with_only_the_bodies_it_names() {
+    let _integration_test = crate::parallel_test();
+    let cube = json!({"kind": "named", "value": [
+        {"target": {"kind": "feature_result", "value": "f3d:model:feature#2"}}]});
+    for operation in ["join", "cut", "intersect"] {
+        let model = stored_target_extrude(operation, cube.clone());
+        // Without a source check the inferred scope stays off; the stored targets name it.
+        let (feature, report) = scoped_feature(&model, "0.57.0");
+        assert_eq!(
+            feature["targets"],
+            json!(["unit cube"]),
+            "{feature} {report:?}"
+        );
+        // The other cube is in the input but not a target, and is left whole.
+        assert_eq!(
+            scoped_feature(&model, "0.68.0").0["targets"],
+            json!(["unit cube"])
+        );
+
+        // Older targets cannot name bodies: the final geometry is kept, with the reason.
+        let (feature, report) = scoped_feature(&model, "0.52.0");
+        assert!(feature.is_null(), "{operation}: {feature}");
+        assert!(
+            format!("{report:?}").contains(
+                "an extrude that combines with only some bodies needs SolidCraft 0.57 or newer"
+            ),
+            "{report:?}"
+        );
+    }
+}
+
+/// SolidCraft's evaluated bodies for a design, by name, with volume and face count.
+fn named_bodies(cli: &Path, design: &[u8]) -> std::collections::BTreeMap<String, (f64, u64)> {
+    evaluated(cli, design)["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| {
+            (
+                body["name"].as_str().unwrap().to_owned(),
+                (
+                    body["volume_mm3"].as_f64().unwrap(),
+                    body["faces"].as_u64().unwrap(),
+                ),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn stored_targets_replay_on_only_the_named_body() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let cube = json!({"kind": "named", "value": [
+        {"target": {"kind": "feature_result", "value": "f3d:model:feature#2"}}]});
+    // Two 10 mm cubes in the input, the extrude naming only the first. A join 15 mm tall
+    // grows that cube by half; a cut 5 mm deep removes half of it. The other cube stays whole.
+    for (operation, length, expected) in [("join", 15.0, 1500.0), ("cut", 5.0, 500.0)] {
+        let mut model = stored_target_extrude(operation, cube.clone());
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let record = design_record(&mut wire, "synthetic:scope:feature#1");
+        record["definition"]["operation"]["value"]["span"]["end"]["value"]["value"] = json!(length);
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.68.0".parse().unwrap()));
+        let (bytes, report) = written_with(&model, &writer);
+        let document: Value = serde_json::from_reader(
+            ZipArchive::new(Cursor::new(&bytes))
+                .unwrap()
+                .by_name("document.json")
+                .unwrap(),
+        )
+        .unwrap();
+        let feature = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "Scoped extrusion")
+            .unwrap_or_else(|| panic!("{operation}: {report:?}"));
+        assert_eq!(feature["targets"], json!(["unit cube"]), "{report:?}");
+
+        let bodies = named_bodies(&cli, &bytes);
+        assert_eq!(bodies.len(), 2, "{operation}: {bodies:?}");
+        let (other, other_faces) = bodies["Other cube"];
+        assert!((other - 1000.0).abs() < 1e-6, "{operation}: {bodies:?}");
+        assert_eq!(other_faces, 6, "{operation}: {bodies:?}");
+        let (target, target_faces) = bodies["unit cube"];
+        assert!((target - expected).abs() < 1e-6, "{operation}: {bodies:?}");
+        assert_eq!(target_faces, 6, "{operation}: {bodies:?}");
+    }
+}
+
+#[test]
+fn stored_targets_that_name_no_body_are_never_applied_to_every_body() {
+    let _integration_test = crate::parallel_test();
+    // A native pick with no resolved identity is opaque, and a selection cadmpeg did not read
+    // states nothing: the extrude is refused, not written without targets.
+    for picks in [
+        json!({"kind": "named", "value": [{"target": {"kind": "native", "value": {}}}]}),
+        json!({"kind": "unread"}),
+    ] {
+        let model = stored_target_extrude("cut", picks.clone());
+        let (feature, report) = scoped_feature(&model, "0.57.0");
+        assert!(feature.is_null(), "{picks}: {feature} {report:?}");
+    }
+}
+
+/// Two extrudes in one history: the first names a body by its resolved identity, which the
+/// projection lists; the second names one only by the feature that made it, which the writer
+/// reads from the design record. Each has one target list.
+#[test]
+fn projected_and_stored_targets_share_one_history() {
+    let _integration_test = crate::parallel_test();
+    let mut model = scoped_extrude("join");
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let first = design_record(&mut wire, "synthetic:scope:feature#1");
+    first["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind": "apply",
+        "op": {"kind": "join"}, "targets": {"kind": "selected", "at": {"kind": "input"},
+        "picks": {"kind": "named", "value": [{"target": {"kind": "native", "value": {}},
+            "resolved": [{"kind": "body", "value": "synthetic:cube:body#0"}]}]}}});
+    let mut second = first.clone();
+    second["id"] = json!("synthetic:scope:feature#2");
+    second["name"] = json!("Stored extrusion");
+    second["definition"]["operation"]["value"]["output"]["boolean"]["targets"]["picks"]["value"] =
+        json!([{"target": {"kind": "feature_result", "value": "synthetic:other:feature#1"}}]);
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    let members = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find_map(|container| {
+            container
+                .pointer_mut("/value/members")?
+                .as_array_mut()
+                .filter(|members| {
+                    members
+                        .iter()
+                        .any(|m| m["value"] == "synthetic:scope:feature#1")
+                })
+        })
+        .unwrap();
+    members.push(json!({"kind": "feature", "value": "synthetic:scope:feature#2"}));
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.68.0".parse().unwrap())),
+    );
+    let targets = |name: &str| {
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("{name}: {report:?}"))["targets"]
+            .clone()
+    };
+    assert_eq!(targets("Scoped extrusion"), json!(["unit cube"]));
+    assert_eq!(targets("Stored extrusion"), json!(["Other cube"]));
+}
+
+#[test]
+fn stored_target_bodies_that_do_not_resolve_keep_the_final_geometry_with_the_reason() {
+    let _integration_test = crate::parallel_test();
+    for (picks, why) in [
+        (
+            json!([{"target": {"kind": "feature_result", "value": "synthetic:missing:feature#1"}}]),
+            "a target body's feature states no output body",
+        ),
+        (
+            json!([{"target": {"kind": "entity", "value": {"kind": "generated", "value": {
+                "kind": "body", "feature": "f3d:model:feature#1"}}}}]),
+            "a target body's feature does not make exactly one body",
+        ),
+    ] {
+        let model = stored_target_extrude("cut", json!({"kind": "named", "value": picks}));
+        let (feature, report) = scoped_feature(&model, "0.57.0");
+        assert!(feature.is_null(), "{feature}");
+        let reason = format!("its target bodies are not resolved: {why}");
+        assert!(format!("{report:?}").contains(&reason), "{report:?}");
+    }
+}
+
 #[test]
 fn scoped_extrude_cuts_can_select_several_bodies_and_leave_another_whole() {
     let _integration_test = crate::parallel_test();
@@ -37768,6 +37997,49 @@ fn native_helpers_keep_rectangle_circle_and_divided_rectangle_extrudes_mapped() 
         );
         if outline == "divided" {
             assert_eq!(document["features"][1]["profiles"]["type"], "all");
+        }
+    }
+}
+
+#[test]
+fn historical_boolean_targets_replay_only_the_named_body() {
+    let _integration_test = crate::parallel_test();
+    for operation in ["join", "cut", "intersect"] {
+        let mut model = scoped_extrude(operation);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let record = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["id"] == "synthetic:scope:feature#1")
+            .unwrap();
+        record["definition"]["operation"]["value"]["output"]["boolean"]["targets"] = json!({
+            "kind":"selected", "at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{
+                "target":{"kind":"feature_result","value":"f3d:model:feature#2"},
+                "resolved":[{"kind":"body","value":"synthetic:cube:body#0"}]
+            }]}
+        });
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.68.0".parse().unwrap()));
+        let (document, report) = convert(&model, &writer);
+        let feature = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "Scoped extrusion")
+            .unwrap();
+        assert_eq!(feature["targets"], json!(["unit cube"]), "{report:?}");
+        if let Some(cli) = solidcraft() {
+            let (bytes, _) = written_with(&model, &writer);
+            let replay = evaluated(&cli, &bytes);
+            let bodies = replay["bodies"].as_array().unwrap();
+            assert_eq!(bodies.len(), 2, "{replay}");
+            let other = bodies.iter().find(|b| b["name"] == "Other cube").unwrap();
+            assert!((other["volume_mm3"].as_f64().unwrap() - 1000.0).abs() < 1e-6);
+            assert_eq!(other["faces"], 6);
         }
     }
 }

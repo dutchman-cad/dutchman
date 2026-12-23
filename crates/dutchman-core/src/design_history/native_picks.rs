@@ -300,6 +300,21 @@ fn only_surface(witness: &Value) -> Option<&Value> {
         .filter(|surface| !surface.is_null())
 }
 
+/// Whether a face the state could not sample lies on the witnessed surface. A surface witness
+/// cannot tell that face from a sampled one beside it.
+pub(super) fn unsampled_face_on(state: &Value, surface: &Value) -> bool {
+    let witness = json!({ "surface": surface });
+    state
+        .get("unsampled_faces")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.get("surface")
+                    .is_some_and(|other| face_agrees(&witness, other) == Some(true))
+            })
+        })
+}
+
 /// One plane can state any of its points as its origin, and either side as its normal.
 /// Other surfaces compare only when both sides state the same fields.
 fn face_agrees(witness: &Value, surface: &Value) -> Option<bool> {
@@ -427,7 +442,7 @@ pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Op
         if let Some(rows) = state
             .get("face_geometry")
             .and_then(Value::as_array)
-            .filter(|rows| rows.len() <= 10_000)
+            .filter(|rows| rows.len() <= 10_000 && !unsampled_face_on(state, surface))
         {
             let candidates: Vec<_> = rows
                 .iter()
@@ -555,6 +570,27 @@ mod tests {
         assert_eq!(normalize(&operation, "f", &[state]), operation);
         let pick = json!({"target":{"kind":"native"}});
         assert!(resolve(&pick, &json!({}), None).is_none());
+    }
+
+    #[test]
+    fn a_face_witness_is_refused_beside_an_unsampled_face_on_the_same_plane() {
+        let plane = |x: f64, z: f64| {
+            json!({"kind":"plane","value":{"origin":{"x":x,"y":0.0,"z":z},
+                "normal":{"x":0.0,"y":0.0,"z":1.0}}})
+        };
+        let pick = json!({"target":{"kind":"native"},
+            "resolved":[{"kind":"face","value":"unsampled"}],
+            "witness":{"surface":plane(0.0, 0.0)}});
+        let mut state = json!({"input_of":"f","faces":["sampled"],
+            "face_geometry":[{"face":"sampled","surface":plane(0.0, 0.0)}],
+            "unsampled_faces":[{"face":"unsampled","surface":plane(5.0, 0.0)}]});
+        assert_eq!(resolve(&pick, &state, Some("face")), None);
+        // An unsampled face elsewhere leaves the witness unique.
+        state["unsampled_faces"][0]["surface"] = plane(0.0, 1.0);
+        assert_eq!(
+            resolve(&pick, &state, Some("face")),
+            Some(json!({"kind":"face","value":"sampled"}))
+        );
     }
 
     #[test]

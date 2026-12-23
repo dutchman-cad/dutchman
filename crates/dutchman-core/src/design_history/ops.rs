@@ -754,12 +754,108 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+/// Keep a strict subset tied to the feature's own input evaluation.
+fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<Value>, String> {
+    let Some(targets) = output.pointer("/boolean/targets") else {
+        return Ok(None);
+    };
+    if targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+        return Ok(None);
+    }
+    // The only body of the part is the whole input, not a subset of it. A target nobody
+    // identified is refused before anything else can read the list.
+    match only_body(output, feature, plan) {
+        Some(OnlyBody::Target) => return Ok(None),
+        _ if one_unidentified_target(output) && !has_input_state(feature, plan) => {
+            return Err(UNIDENTIFIED_TARGET.into());
+        }
+        _ => {}
+    }
+    let Err(whole) = all_input_bodies(targets, feature, plan) else {
+        return Ok(None);
+    };
+    let mut selection = targets.clone();
+    if let Some(fields) = selection.as_object_mut() {
+        fields.remove("kind");
+    }
+    // A list that is neither proven refuses with the reason the whole-input proof gave.
+    let bodies = super::body::input_bodies(&selection, feature, plan).map_err(|_| whole)?;
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| super::implicit_input_of(s, feature));
+    let state = states
+        .next()
+        .ok_or("its Boolean input topology is missing")?;
+    if states.next().is_some() {
+        return Err("its Boolean input topology is ambiguous".into());
+    }
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .ok_or("its Boolean input bodies are missing")?;
+    let unique: std::collections::BTreeSet<_> = held.iter().filter_map(Value::as_str).collect();
+    if held.len() > 10_000 || unique.len() != held.len() {
+        return Err("its input body set repeats an identity; selecting only some input bodies is not supported yet".into());
+    }
+    Ok(Some(
+        json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),
+    ))
+}
+
+/// `output` without its target list, when every pick names a body only by the feature that made
+/// it and the stored states neither prove the list nor speak against it. The writer resolves
+/// those from the design record or refuses the extrude; it never applies them to every body.
+fn without_writer_targets(output: &Value, feature: &str, plan: &Plan) -> Option<Value> {
+    let targets = output.pointer("/boolean/targets")?;
+    let picks = targets.pointer("/picks/value")?.as_array()?;
+    let by_producer = |pick: &Value| {
+        super::pick::states_only(pick, super::pick::NAME_AND_WITNESS)
+            && pick
+                .get("target")
+                .is_some_and(|target| super::body::topology_target(target, "body"))
+    };
+    if kind(targets) != Some("selected")
+        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || picks.is_empty()
+        || !picks.iter().all(by_producer)
+        || boolean_subset(output, feature, plan).is_ok()
+        || super::body::producer_picks_refuted(picks, feature, plan)
+    {
+        return None;
+    }
+    let mut output = output.clone();
+    output
+        .get_mut("boolean")?
+        .as_object_mut()?
+        .remove("targets");
+    Some(output)
+}
+
 // Keep proof collection and its sole reader on the same exact output contract.
 pub(super) fn reads_join_proof(output: &Value) -> bool {
     output
         == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
         "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
         "picks":{"kind":"unread"}}}})
+}
+
+fn named_boolean_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
+    let boolean = output.get("boolean").unwrap_or(&Value::Null);
+    if kind(boolean) == Some("apply")
+        && boolean
+            .pointer("/targets/picks/kind")
+            .and_then(Value::as_str)
+            == Some("named")
+    {
+        boolean_subset(output, feature, plan)?;
+        let mut unscoped = output.clone();
+        if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
+            fields.remove("targets");
+        }
+        return required_op(&unscoped);
+    }
+    required_op(output)
 }
 
 /// A join into the input state whose target picks the source does not state.
@@ -795,6 +891,10 @@ pub(super) fn scoped_op(
 
 /// The extrusion rule for a coil, which finds its input states through the plan's index.
 pub(super) fn coil_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
+    // A coil or helical sweep row has no target list, so a named list must be the whole input.
+    if boolean_subset(output, feature, plan)?.is_some() {
+        return Err("a Boolean targeting only some input bodies is not supported yet".into());
+    }
     target_op(output, feature, plan, || {
         plan.input_states(feature)
             .filter(move |state| super::implicit_input_of(state, feature))
@@ -1290,17 +1390,7 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
             .and_then(Value::as_str)
             == Some("named")
     {
-        if one_unidentified_target(output) && !has_input_state(feature, plan) {
-            if only_body(output, feature, plan).is_none() {
-                return Err(UNIDENTIFIED_TARGET.into());
-            }
-        } else if only_body(output, feature, plan) != Some(OnlyBody::Target) {
-            all_input_bodies(
-                boolean.get("targets").unwrap_or(&Value::Null),
-                feature,
-                plan,
-            )?;
-        }
+        boolean_subset(output, feature, plan)?;
         let mut unscoped = output.clone();
         if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
             fields.remove("targets");
@@ -2310,7 +2400,24 @@ fn extrude(
             row.insert("direction".to_owned(), json!({"kind": "unresolved"}));
         }
     }
+    let by_writer = without_writer_targets(output, feature, plan);
+    let output = by_writer.as_ref().unwrap_or(output);
     row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
+    match boolean_subset(output, feature, plan)? {
+        Some(targets) => {
+            row.insert("targets".into(), targets);
+        }
+        // Tells the writer that a named list was proven to be the whole input, so it does
+        // not read the list again from the design record.
+        None if output
+            .pointer("/boolean/targets/picks/kind")
+            .and_then(Value::as_str)
+            == Some("named") =>
+        {
+            row.insert("every_input_body".into(), json!(true));
+        }
+        None => {}
+    }
     if let Some(solid) = solid(output)? {
         row.insert("solid".to_owned(), json!(solid));
     }
@@ -2461,12 +2568,14 @@ fn revolve(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
-    let op = if one_native_target(output).is_some() {
-        extrude_op(output, feature, plan)?
-    } else {
-        required_op(&first_body_output(output, feature, plan))?
-    };
-    row.insert("op".to_owned(), json!(op));
+    let output = first_body_output(output, feature, plan);
+    row.insert(
+        "op".to_owned(),
+        json!(named_boolean_op(&output, feature, plan)?),
+    );
+    if let Some(targets) = boolean_subset(&output, feature, plan)? {
+        row.insert("targets".into(), targets);
+    }
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
 
@@ -5087,7 +5196,7 @@ mod boolean_target_tests {
     }
 
     #[test]
-    fn explicit_targets_must_equal_the_complete_input_body_set() {
+    fn explicit_targets_preserve_a_strict_input_body_subset() {
         let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
         let mut plan = Plan::new(&design).unwrap();
@@ -5114,9 +5223,24 @@ mod boolean_target_tests {
         }
         plan.input_topologies[0]["bodies"] =
             json!(["test:geometry:body#1", "test:geometry:body#2"]);
-        assert!(extrude_op(&output, "consumer", &plan)
+        assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "cut");
+        assert_eq!(
+            boolean_subset(&output, "consumer", &plan).unwrap().unwrap()["value"]["bodies"],
+            json!(["test:geometry:body#1"])
+        );
+        for op in ["join", "cut", "intersect"] {
+            let mut output = output.clone();
+            output["boolean"]["op"]["kind"] = json!(op);
+            assert_eq!(named_boolean_op(&output, "consumer", &plan).unwrap(), op);
+            assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
+        }
+        let mut duplicate = plan.input_topologies[0].clone();
+        duplicate["bodies"] = json!(["test:geometry:body#1", "test:geometry:body#1"]);
+        let original = std::mem::replace(&mut plan.input_topologies[0], duplicate);
+        assert!(boolean_subset(&output, "consumer", &plan)
             .unwrap_err()
-            .contains("only some"));
+            .contains("repeats"));
+        plan.input_topologies[0] = original;
         plan.input_topologies[0]["bodies"] = json!(["test:geometry:body#2"]);
         assert!(extrude_op(&output, "consumer", &plan).is_err());
         plan.input_topologies[0]["bodies"] = json!(["test:geometry:body#1"]);
@@ -5145,6 +5269,77 @@ mod boolean_target_tests {
         )
         .unwrap();
         assert_eq!(row["value"]["op"], "new_body");
+    }
+
+    #[test]
+    fn only_unproven_picks_by_producer_are_left_to_the_writer() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.input_topologies
+            .push(json!({"id":"input","input_of":"consumer",
+            "bodies":["test:geometry:body#1","test:geometry:body#2"]}));
+        let output = |pick: Value| {
+            json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[pick]}}}})
+        };
+        let producer = json!({"kind":"feature_result","value":"test:design:feature#producer"});
+        let left =
+            without_writer_targets(&output(json!({"target":producer})), "consumer", &plan).unwrap();
+        assert_eq!(left["boolean"].get("targets"), None);
+        assert_eq!(extrude_op(&left, "consumer", &plan).unwrap(), "cut");
+        for pick in [
+            json!({"target":{"kind":"native","value":{}}}),
+            json!({"target":producer,"context":{}}),
+            json!({"target":producer,"resolved":[{"kind":"body","value":"test:geometry:body#1"}]}),
+        ] {
+            assert_eq!(
+                without_writer_targets(&output(pick), "consumer", &plan),
+                None
+            );
+        }
+        plan.input_topologies.clear();
+        assert!(
+            without_writer_targets(&output(json!({"target":producer})), "consumer", &plan)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_producer_pick_the_stored_states_refute_is_not_left_to_the_writer() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.positions = [("maker", 0), ("consumer", 1)]
+            .map(|(id, at)| (id.to_owned(), at))
+            .into();
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"maker"}}]}}}});
+        let refused = |plan: &Plan, reason: &str| {
+            assert_eq!(without_writer_targets(&output, "consumer", plan), None);
+            let error = extrude_op(&output, "consumer", plan).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        };
+
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":"consumer","bodies":["other","third"]})];
+        plan.target_producers
+            .insert("maker".into(), vec!["body".into()]);
+        refused(&plan, "consumed");
+
+        plan.input_topologies[0]["bodies"] = json!(["body", "second", "other"]);
+        let made = vec!["body".to_owned(), "second".to_owned()];
+        plan.target_producers.insert("maker".into(), made.clone());
+        plan.target_windows.insert(
+            "maker".into(),
+            crate::design_history::states::BodyWindow {
+                bodies: made,
+                stored_after: "maker".into(),
+            },
+        );
+        refused(&plan, "only some input bodies");
     }
 }
 
@@ -6466,8 +6661,13 @@ mod only_body_tests {
         assert_eq!(extrude_op(&cut, "consumer", &plan), Ok("cut"));
         assert_eq!(only_body(&cut, "consumer", &plan), None);
         // The stored input state holds another body beside it.
-        plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["final","other"]})];
-        assert!(extrude_op(&cut, "consumer", &plan).is_err());
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":"consumer","bodies":["final","other"]})];
+        assert_eq!(extrude_op(&cut, "consumer", &plan), Ok("cut"));
+        assert_eq!(
+            boolean_subset(&cut, "consumer", &plan).unwrap(),
+            Some(json!({"kind":"historical","value":{"state":"input","bodies":["final"]}}))
+        );
         // A face, or two bodies, is not one target body.
         for entities in [
             json!([{"kind":"face","value":"final"}]),
@@ -6545,6 +6745,14 @@ mod only_body_tests {
         let mut plan = part();
         plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["one","two"]})];
         assert_ne!(refused(&plan), UNIDENTIFIED_TARGET);
+        // An unidentified target never comes out as a subset, with or without that state.
+        assert!(boolean_subset(&cut, "consumer", &plan).is_err());
+        plan.input_topologies.clear();
+        plan.final_solids = 2;
+        assert_eq!(
+            boolean_subset(&cut, "consumer", &plan).unwrap_err(),
+            UNIDENTIFIED_TARGET
+        );
         // Two targets are more than one body.
         let two = output("cut", unidentified(2));
         assert_eq!(only_body(&two, "consumer", &part()), None);
