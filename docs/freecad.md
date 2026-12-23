@@ -119,6 +119,7 @@ and the report says which version to choose. A pad or pocket that ends at a face
   by two Booleans, a Common with several Bodies, several used Bodies of which only some are
   hidden, and a pattern or mirror beside a used Body stop the history. On a target
   older than SolidCraft 0.60, the history stops at the first step that could reach both Bodies.
+  In a part of an assembly, a Boolean with another Body stops that part's history.
 
 Hidden container visibility takes precedence over a child's own shown flag, including
 nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.

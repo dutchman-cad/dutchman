@@ -40,6 +40,9 @@ const MOST: usize = 10_000;
 const MANY_USES: &str = "a Boolean with a Body that is not used by this one step alone, or that \
     is rolled back, is not supported yet";
 
+const SLICED_BOOLEAN: &str =
+    "a Boolean with another Body in a part of an assembly is not supported yet";
+
 fn is_freecad(id: &str) -> bool {
     id.starts_with(PREFIX)
 }
@@ -58,12 +61,18 @@ pub(super) struct Records {
     offsets: BTreeMap<String, [f64; 2]>,
     /// The objects in a Body whose geometry the read left out.
     left_out: BTreeSet<String>,
+    /// The design is one part cut from an assembly, which keeps no record of which Bodies
+    /// the read left out.
+    sliced: bool,
 }
 
 /// Reads [`Records`]; `bodies` says whether a Boolean takes another Body, which is when one
 /// left out matters.
 pub(super) fn records(ir: &CadIr, design: &Value, bodies: bool) -> Records {
-    let mut records = Records::default();
+    let mut records = Records {
+        sliced: ir.native.namespace("fcstd").is_none(),
+        ..Records::default()
+    };
     let Some(native) = ir.native.namespace("fcstd") else {
         return records;
     };
@@ -353,6 +362,10 @@ pub(super) fn settle(plan: &mut Plan, records: &Records) {
             Some("extrude") => limits(operation, id, plan, records),
             Some("revolve") => Ok(full_turn(operation)),
             Some("draft") => draft(operation, id, plan),
+            // Without that record a Boolean could keep a tool Body that the file consumes.
+            Some("combine") if records.sliced && !tool_bodies(operation).is_empty() => {
+                Err(SLICED_BOOLEAN.to_owned())
+            }
             _ => continue,
         };
         settled.push((id.clone(), restated));

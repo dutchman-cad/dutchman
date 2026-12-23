@@ -462,6 +462,19 @@ fn a_used_body_left_out_is_consumed() {
 }
 
 #[test]
+fn a_boolean_with_a_body_in_a_part_of_an_assembly_is_refused() {
+    let operation = boolean("cut", &["fcstd:design:body#Tool"]);
+    let records = Records {
+        sliced: true,
+        ..Records::default()
+    };
+    assert!(settled_with(operation.clone(), &records)
+        .unwrap_err()
+        .contains("part of an assembly"));
+    assert!(settled_with(operation, &Records::default()).is_ok());
+}
+
+#[test]
 fn a_third_bodys_steps_know_their_body() {
     const OTHER: &str = "fcstd:design:feature#Other";
     const OTHER_BODY: &str = "fcstd:design:container#OtherBody";
