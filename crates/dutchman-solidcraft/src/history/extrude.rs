@@ -401,6 +401,23 @@ fn map_ends(
     let mut outside_bounds = None;
     let mut kept = None;
     let open_side = definition.get("open_side");
+    // A sketch that closes no region has nothing to extrude; SolidCraft would refuse it. A cut
+    // outside such a sketch would take the whole helper rectangle, so it stops here too.
+    if open_side.is_none()
+        && !surface
+        && !face_profile
+        && !spatial_profile
+        && thin.is_none()
+        && profiles.get("type").and_then(Value::as_str) == Some("all")
+    {
+        if let Some(ends) = super::open_profile::open_ends(ctx, &sketch_id) {
+            return Err(format!(
+                "its profile sketch is open: {ends} curve ends touch no other curve, so it \
+                 closes no region; the source closes it against existing faces or leaves it \
+                 open, which is not supported yet"
+            ));
+        }
+    }
     if cuts_a_region(definition) {
         if open_side.is_none()
             && definition.get("outside") != Some(&json!(true))
@@ -474,20 +491,6 @@ fn map_ends(
         outside_bounds = bounds;
         // `all` would take the profile's own islands too; the nesting keeps them.
         profiles = selection.unwrap_or_else(|| json!({"type":"all"}));
-    } else if !surface
-        && !face_profile
-        && !spatial_profile
-        && thin.is_none()
-        && profiles.get("type").and_then(Value::as_str) == Some("all")
-    {
-        // A sketch that closes no region has nothing to extrude; SolidCraft would refuse it.
-        if let Some(ends) = super::open_profile::open_ends(ctx, &sketch_id) {
-            return Err(format!(
-                "its profile sketch is open: {ends} curve ends touch no other curve, so it \
-                 closes no region; the source closes it against existing faces or leaves it \
-                 open, which is not supported yet"
-            ));
-        }
     }
     if let Some(copy) = super::profile::without_text(
         feature,

@@ -41077,6 +41077,42 @@ fn solidworks_outside_cut_accepts_a_resolved_selected_loop() {
     }
 }
 
+/// Fails without the open-profile check: the cut took everything inside the helper rectangle.
+#[test]
+fn an_outside_cut_of_an_open_sketch_stops_before_it_is_written() {
+    let _integration_test = crate::parallel_test();
+    let mut model = solidworks_outside_datum_model(true);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    // One side of the island's rectangle is missing, so its outline bounds nothing.
+    let entities = wire["model"]["sketch_entities"].as_array_mut().unwrap();
+    let side = entities
+        .iter()
+        .rposition(|entity| entity["sketch"] == HOLES && entity["geometry"]["kind"] == "line")
+        .unwrap();
+    entities.remove(side);
+    wire["model"]["sketches"][1]["profiles"] = json!([]);
+    let ir = common::legacy::from_value(wire).unwrap();
+    let mut wire = serde_json::to_value(ir).unwrap();
+    wire["design"]["features"][3]["definition"]["operation"]["value"]["outside"] =
+        json!({"kind":"literal","value":true});
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("its profile sketch is open: 2 curve ends"),
+        "{}",
+        history_line(&report)
+    );
+    let rows = document["features"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .all(|row| row["name"] != "Outside cut region" && row["operation"] != "cut"),
+        "{rows:?}"
+    );
+}
+
 #[test]
 fn solidworks_outside_cut_after_two_sided_stock_needs_result_proof() {
     let mut model = solidworks_outside_datum_model(true);

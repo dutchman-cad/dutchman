@@ -443,6 +443,8 @@ and the report says so. The vertex must be ahead of the sketch plane; otherwise 
 refused with its reason.
 
 Outside cuts use a padded enclosing rectangle with the profile loops as holes.
+When the sketch's lines and arcs provably close no region, the cut isn't written, the original
+geometry is kept, and the report says that the profile sketch is open.
 Known selected region loops can also define the island. Complete recorded input
 bounds take precedence over a generous envelope of stored geometry, mapped sketches
 and stated sweep lengths. That fallback adds ten envelope diagonals of clearance
