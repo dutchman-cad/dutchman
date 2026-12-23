@@ -3589,7 +3589,9 @@ fn map_into(
                     Err(why) => no_body(why),
                 });
             }
-            if !freeze || (!custom && !history.frozen.is_empty()) {
+            // Holding the stored result as a frozen shape would import it after all.
+            let withheld = matches!(ctx.copies, infer::Copies::Unconfirmed | infer::Copies::Trial);
+            if !freeze || (!custom && (withheld || !history.frozen.is_empty())) {
                 return Err(reason);
             }
             ctx.builds = builds;

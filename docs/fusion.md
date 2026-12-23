@@ -1730,10 +1730,14 @@ retains its stored result as above, or the history stops with "Fusion's compute 
 this pattern isn't known, and nothing stored proves its copies". Where verification is off,
 there is no SolidCraft, or the target is older than 0.69, a stop says instead "Fusion's
 compute option for this pattern isn't known, and this conversion can't prove its copies or
-import their stored result (that takes verification and SolidCraft 0.69 or newer)". A
-pattern is judged only after earlier sketch profiles have been measured, and where an earlier
-step is the one that differs, the history is cut there and the pattern's stored result is not
-imported. The two bodies are compared as wholes; faces that would show from the geometry
+import their stored result (proving takes verification and SolidCraft; importing takes a
+stored result and SolidCraft 0.69 or newer)". A pattern is judged only after earlier sketch
+profiles have been measured, and where the checks cut the history at an earlier step, the
+pattern's stored result is not imported. Where the finished check did not match, or timed
+out, the stored result stands in for a written pattern only if the stored states confirm
+every step before it that builds a body; otherwise the history stops at the pattern. A part
+rebuilt on a body from a linked file never takes a pattern's stored result, because only its
+finished shape is checked. The two bodies are compared as wholes; faces that would show from the geometry
 alone that both options agree are not examined.
 
 Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft

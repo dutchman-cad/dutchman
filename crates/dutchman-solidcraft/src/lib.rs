@@ -1229,6 +1229,7 @@ impl SolidCraftWriter {
             search: None,
             rejected: None,
             refuted_copies: None,
+            linked_trial: false,
             choices: Default::default(),
             clock: Default::default(),
         };
@@ -1775,6 +1776,9 @@ impl SolidCraftWriter {
 
     /// The source features of the patterns written with an unknown compute option whose copies
     /// nothing bears out: neither the finished solids nor the state stored after the pattern.
+    /// With each, whether its stored result may stand in: the finished check matched, or the
+    /// stored states confirm every step before it that builds a body. Else the difference may
+    /// be an earlier step's, which an import would cover.
     fn unproven_copies(
         &self,
         model: &Model,
@@ -1782,7 +1786,7 @@ impl SolidCraftWriter {
         checked: Option<&verify::Outcome>,
         stored: &DesignStates<'_>,
         step: &str,
-    ) -> Vec<String> {
+    ) -> Vec<(String, bool)> {
         let Ok(history) = &mapping.result else {
             return Vec::new();
         };
@@ -1796,12 +1800,30 @@ impl SolidCraftWriter {
         if self.selected_evaluator(&self.verification).is_ok() {
             history::stored_states::measure(mapping, stored, model);
         }
-        match &mapping.result {
-            Ok(history) => {
-                history.unproven_copies(&self.state_walk(model, history, step).holes_proven)
-            }
-            Err(_) => Vec::new(),
-        }
+        let Ok(history) = &mapping.result else {
+            return Vec::new();
+        };
+        let walk = self.state_walk(model, history, step);
+        let matched = matches!(checked, Some(verify::Outcome::Matches));
+        let steps = history::stored_states::steps(history);
+        history
+            .unproven_copies(&walk.holes_proven)
+            .into_iter()
+            .map(|feature| {
+                let row = mapping
+                    .features
+                    .iter()
+                    .position(|outcome| outcome.source_id.as_deref() == Some(feature.as_str()));
+                let may_import = matched
+                    || row.is_some_and(|row| {
+                        steps
+                            .iter()
+                            .filter(|(_, earlier)| *earlier < row)
+                            .all(|(_, earlier)| walk.confirmed.contains(earlier))
+                    });
+                (feature, may_import)
+            })
+            .collect()
     }
 
     /// Whether the finished history gives the source's solids face for face, so no hole of a
@@ -3341,6 +3363,7 @@ impl SolidCraftWriter {
             search: None,
             rejected: None,
             refuted_copies: Some(Default::default()),
+            linked_trial: false,
             choices: Default::default(),
             clock: Default::default(),
         };
@@ -3376,18 +3399,24 @@ impl SolidCraftWriter {
             }
             // Patterns are judged only now, after every retry of an earlier step: a stored
             // result imported in their place must not cover for a step that is wrong.
-            let Some(first) = refutable.iter().map(|(row, _)| *row).min() else {
+            let Some(first) = refutable.iter().map(|(row, ..)| *row).min() else {
                 return Ok(built);
             };
             let Some(refuted) = host.refuted_copies.as_mut() else {
                 return Ok(built);
             };
             let known = refuted.len();
-            refuted.extend(refutable.into_iter().map(|(_, feature)| feature));
+            refuted.extend(
+                refutable
+                    .into_iter()
+                    .map(|(_, feature, may_import)| (feature, may_import)),
+            );
             // Each round refutes patterns that the next one no longer writes.
             if refuted.len() == known {
                 return Ok(built);
             }
+            // The next round measures again, with a time limit of its own.
+            host.clock = Default::default();
             // Profiles of later steps were measured with the refuted copies in place.
             host.choices.retain(|feature, _| {
                 built
@@ -3636,8 +3665,13 @@ impl SolidCraftWriter {
 const MAX_MEASURED_SKETCHES: usize = 16;
 
 /// What one pass of building a history gives: the history, the whole-sketch step to measure
-/// next, and the patterns to import instead, each with its source row.
-type Pass = (BuiltHistory, Option<RejectedStep>, Vec<(usize, String)>);
+/// next, and the patterns not to write again, each with its source row and whether its stored
+/// result may stand in.
+type Pass = (
+    BuiltHistory,
+    Option<RejectedStep>,
+    Vec<(usize, String, bool)>,
+);
 
 /// The rows of the steps that are written and build bodies.
 fn body_rows(mapping: &history::Mapping) -> Vec<usize> {
@@ -3661,8 +3695,8 @@ fn body_rows(mapping: &history::Mapping) -> Vec<usize> {
 fn refutable_patterns(
     mapping: &history::Mapping,
     written: &[usize],
-    unproven: Vec<String>,
-) -> Vec<(usize, String)> {
+    unproven: Vec<(String, bool)>,
+) -> Vec<(usize, String, bool)> {
     if mapping.result.is_err() {
         return Vec::new();
     }
@@ -3674,7 +3708,7 @@ fn refutable_patterns(
     });
     unproven
         .into_iter()
-        .filter_map(|feature| {
+        .filter_map(|(feature, may_import)| {
             let row = written.iter().copied().find(|row| {
                 mapping
                     .features
@@ -3686,7 +3720,7 @@ fn refutable_patterns(
                 .features
                 .get(row)
                 .is_some_and(|outcome| outcome.status == FeatureStatus::Mapped);
-            (kept || cut == Some(row)).then_some((row, feature))
+            (kept || cut == Some(row)).then_some((row, feature, may_import))
         })
         .collect()
 }
@@ -3787,8 +3821,11 @@ pub(crate) struct Measuring<'a, 'p> {
     /// The step to measure in this pass, because the check rejected its whole sketch.
     rejected: Option<RejectedStep>,
     /// The patterns whose copies the comparison with the original did not bear out, by source
-    /// feature id. `None` where this pass compares no copies.
-    refuted_copies: Option<std::collections::BTreeSet<String>>,
+    /// feature id, and whether the stored result may stand in for each. `None` where this pass
+    /// compares no copies.
+    refuted_copies: Option<std::collections::BTreeMap<String, bool>>,
+    /// Whether the pass tries a part on a linked body, which only its finished shape checks.
+    linked_trial: bool,
     /// The profiles measured so far, by source feature id.
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
@@ -3799,13 +3836,12 @@ impl history::infer::Host for Measuring<'_, '_> {
     fn copies(&self, feature: &str) -> history::infer::Copies {
         use history::infer::Copies;
         match &self.refuted_copies {
-            Some(refuted) if self.writer.compares_copies() => {
-                if refuted.contains(feature) {
-                    Copies::Refuted
-                } else {
-                    Copies::Compared
-                }
-            }
+            Some(refuted) if self.writer.compares_copies() => match refuted.get(feature) {
+                Some(true) => Copies::Refuted,
+                Some(false) => Copies::Unconfirmed,
+                None if self.linked_trial => Copies::Trial,
+                None => Copies::Compared,
+            },
             _ => Copies::Unchecked,
         }
     }

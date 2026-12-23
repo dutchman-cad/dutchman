@@ -70,8 +70,8 @@ struct Design<'a> {
     sketch: &'a [Rect],
     /// The body the source has, as the rectangle it stands on.
     body: Rect,
-    /// Whether it stores the body after each step.
-    stored: bool,
+    /// The steps after which it stores the body; the first, when any.
+    stored: &'a [usize],
 }
 
 /// A sketch on the XY plane with one closed loop for each rectangle, and its entities.
@@ -195,15 +195,18 @@ impl Design<'_> {
                     "poses": []}}})
         };
         let after = |n: usize| json!({"kind": "evaluation", "value": format!("test:design:evaluation#{n}")});
-        design["evaluations"] = if self.stored {
-            json!([
-                state(1, json!({"kind": "empty"}), &all),
-                state(2, after(1), &nothing),
-                state(3, after(2), &nothing),
-            ])
-        } else {
-            json!([])
-        };
+        let mut before = json!({"kind": "empty"});
+        let mut evaluations = Vec::new();
+        for n in self.stored.iter().copied() {
+            let records = if evaluations.is_empty() {
+                &all
+            } else {
+                &nothing
+            };
+            evaluations.push(state(n, before, records));
+            before = after(n);
+        }
+        design["evaluations"] = json!(evaluations);
         let source = model.ir.source.clone();
         *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         model.ir.source = source;
@@ -218,6 +221,10 @@ struct Boxes {
     original: Vec<Rect>,
     /// A replay that runs the feature of this name comes out wrong.
     wrong: Option<&'static str>,
+    /// Says nothing of a design that runs a pattern, as on a timeout.
+    silent: bool,
+    /// The source's own body opens as an empty shell, so the finished shape is not compared.
+    open: bool,
 }
 
 impl Boxes {
@@ -313,9 +320,25 @@ impl Boxes {
 impl SolidCraftEvaluator for Boxes {
     fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
         let document = Self::document(design);
+        let patterned = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "pattern" && feature["suppressed"] != true);
+        if self.silent && patterned {
+            return Err("nothing measured".to_owned());
+        }
         let bodies = match Self::taken(&document) {
             Some(rects) => self.bodies("Body", &rects, self.runs_the_wrong_step(&document)),
-            None => self.bodies("Body", &self.original, false),
+            None => {
+                let mut bodies = self.bodies("Body", &self.original, false);
+                if self.open {
+                    for body in &mut bodies {
+                        body["volume_mm3"] = json!(0.0);
+                    }
+                }
+                bodies
+            }
         };
         Ok(json!({"bodies": bodies, "timeline": []}))
     }
@@ -365,14 +388,26 @@ struct Converted {
     reason: String,
     /// Whether the pattern was given up for its stored result, or for a stop.
     judged: bool,
+    /// What the stop at the pattern notes.
+    note: String,
     /// How many profiles the block takes, where it is kept.
     block: Option<usize>,
 }
 
-fn convert(design: &Design<'_>, wrong: Option<&'static str>, off: bool) -> Converted {
+/// What goes wrong in the host's answers.
+#[derive(Clone, Copy, Default)]
+struct Faults {
+    wrong: Option<&'static str>,
+    silent: bool,
+    open: bool,
+}
+
+fn convert(design: &Design<'_>, faults: Faults, off: bool) -> Converted {
     let host = Arc::new(Boxes {
         original: vec![design.body],
-        wrong,
+        wrong: faults.wrong,
+        silent: faults.silent,
+        open: faults.open,
     });
     let mut writer = SolidCraftWriter::new();
     if off {
@@ -414,7 +449,14 @@ fn convert(design: &Design<'_>, wrong: Option<&'static str>, off: bool) -> Conve
             )
         )
     });
+    let note = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some("history/pattern-compute-unknown-stopped"))
+        .map(|loss| loss.detail.clone())
+        .unwrap_or_default();
     Converted {
+        note,
         written,
         status: pattern.status,
         reason: pattern.reason.unwrap_or_default(),
@@ -432,9 +474,9 @@ fn a_pattern_the_comparison_bears_out_stays_a_pattern() {
     let design = Design {
         sketch: &ONE,
         body: square(0.0),
-        stored: true,
+        stored: &[1, 2, 3],
     };
-    let converted = convert(&design, None, false);
+    let converted = convert(&design, Faults::default(), false);
     assert!(converted.written, "{converted:?}");
     assert_eq!(converted.status, FeatureStatus::Mapped, "{converted:?}");
     assert!(!converted.judged, "{converted:?}");
@@ -446,9 +488,16 @@ fn a_pattern_the_comparison_refutes_is_not_left_a_pattern() {
     let design = Design {
         sketch: &ONE,
         body: square(0.0),
-        stored: true,
+        stored: &[1, 2, 3],
     };
-    let converted = convert(&design, Some("Bolt circle"), false);
+    let converted = convert(
+        &design,
+        Faults {
+            wrong: Some("Bolt circle"),
+            ..Faults::default()
+        },
+        false,
+    );
     assert!(!converted.written && converted.judged, "{converted:?}");
 }
 
@@ -458,9 +507,16 @@ fn a_wrong_step_before_the_pattern_is_not_covered_by_its_stored_result() {
     let design = Design {
         sketch: &ONE,
         body: square(0.0),
-        stored: true,
+        stored: &[1, 2, 3],
     };
-    let converted = convert(&design, Some("Pocket"), false);
+    let converted = convert(
+        &design,
+        Faults {
+            wrong: Some("Pocket"),
+            ..Faults::default()
+        },
+        false,
+    );
     assert!(!converted.written && !converted.judged, "{converted:?}");
     assert_ne!(converted.status, FeatureStatus::Mapped, "{converted:?}");
     assert!(!converted.reason.contains(UNKNOWN), "{converted:?}");
@@ -472,9 +528,9 @@ fn several_profiles_are_measured_before_the_pattern_is_judged() {
     let design = Design {
         sketch: &[square(0.0), [30.0, 0.0, 20.0, 10.0]],
         body: square(0.0),
-        stored: true,
+        stored: &[1, 2, 3],
     };
-    let converted = convert(&design, None, false);
+    let converted = convert(&design, Faults::default(), false);
     assert_eq!(converted.block, Some(1), "{converted:?}");
     assert!(converted.written && !converted.judged, "{converted:?}");
 }
@@ -485,9 +541,59 @@ fn with_verification_off_the_stop_says_that_nothing_was_compared() {
     let design = Design {
         sketch: &ONE,
         body: square(0.0),
-        stored: false,
+        stored: &[],
     };
-    let converted = convert(&design, None, true);
+    let converted = convert(&design, Faults::default(), true);
     assert!(!converted.written, "{converted:?}");
     assert!(converted.reason.contains(UNCHECKED), "{converted:?}");
+}
+
+/// The finished check times out, and the state after the pattern with it. The pattern's stored
+/// result stands in only where every step before it is confirmed.
+#[test]
+fn a_timed_out_check_imports_nothing_past_an_unconfirmed_step() {
+    let _integration_test = crate::parallel_test();
+    let timeout = Faults {
+        silent: true,
+        ..Faults::default()
+    };
+    let design = |stored| Design {
+        sketch: &ONE,
+        body: square(0.0),
+        stored,
+    };
+    let confirmed = convert(&design(&[1, 2, 3]), timeout, false);
+    assert!(confirmed.judged, "{confirmed:?}");
+    assert!(!confirmed.note.contains("not confirmed"), "{confirmed:?}");
+    // Nothing is stored after the pocket.
+    let unconfirmed = convert(&design(&[1, 3]), timeout, false);
+    assert!(!unconfirmed.written, "{unconfirmed:?}");
+    assert_eq!(
+        unconfirmed.status,
+        FeatureStatus::Blocked,
+        "{unconfirmed:?}"
+    );
+    assert!(unconfirmed.reason.contains(UNKNOWN), "{unconfirmed:?}");
+    assert!(
+        unconfirmed.note.contains("not confirmed"),
+        "{unconfirmed:?}"
+    );
+}
+
+/// The finished shape can't be compared, and no stored state places that at a step.
+#[test]
+fn a_difference_nothing_places_imports_nothing() {
+    let _integration_test = crate::parallel_test();
+    let design = Design {
+        sketch: &ONE,
+        body: square(0.0),
+        stored: &[1],
+    };
+    let open = Faults {
+        open: true,
+        ..Faults::default()
+    };
+    let converted = convert(&design, open, false);
+    assert!(!converted.written, "{converted:?}");
+    assert!(converted.note.contains("not confirmed"), "{converted:?}");
 }

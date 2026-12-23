@@ -72,7 +72,8 @@ pub(super) const COPIES_UNKNOWN: &str =
 /// SolidCraft, or a target older than 0.69.
 pub(super) const COPIES_UNCHECKED: &str =
     "Fusion's compute option for this pattern isn't known, and this conversion can't prove its \
-     copies or import their stored result (that takes verification and SolidCraft 0.69 or newer)";
+     copies or import their stored result (proving takes verification and SolidCraft; importing takes \
+     a stored result and SolidCraft 0.69 or newer)";
 
 /// A pattern whose compute option isn't known: SolidCraft's pattern where the caller compares
 /// its copies with the original, else the stored result, else a stop. A step that can't be
@@ -86,7 +87,8 @@ pub(super) fn unstated(
 ) -> Result<Value, String> {
     let (code, unknown) = copies_unproven(definition).ok_or(COPIES_UNKNOWN)?;
     let mut unmapped = None;
-    if ctx.copies == Copies::Compared {
+    let tried = matches!(ctx.copies, Copies::Compared | Copies::Trial);
+    if tried {
         match attempt(feature, definition, ctx, preceding) {
             Ok(mapped) => {
                 ctx.copies_unknown = feature.get("id").and_then(Value::as_str).map(str::to_owned);
@@ -101,7 +103,12 @@ pub(super) fn unstated(
             Err(why) => unmapped = Some(why),
         }
     }
-    match super::base::adjusted_pattern(feature, ctx) {
+    let imported = match ctx.copies {
+        Copies::Unconfirmed => Err("an earlier step is not confirmed by a stored state, so its stored result does not stand in".to_owned()),
+        Copies::Trial => Err("a part tried on a linked body is compared only as a whole, so its stored result does not stand in".to_owned()),
+        _ => super::base::adjusted_pattern(feature, ctx),
+    };
+    match imported {
         Ok(mapped) => {
             report.push_coded(
                 Severity::Degraded,
@@ -119,7 +126,7 @@ pub(super) fn unstated(
                 format!("{unknown}; {why}"),
             );
             // Where the pattern was not tried above, find out whether it could be written.
-            if ctx.copies != Copies::Compared {
+            if !tried {
                 let (before, extra) = (preceding.len(), ctx.extra.len());
                 let flags = (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required);
                 unmapped = map(feature, definition, ctx, preceding).err();
@@ -1130,6 +1137,43 @@ mod tests {
         for copies in [Copies::Compared, Copies::Refuted, Copies::Unchecked] {
             let why = stop(copies, &unwritten);
             assert!(why.starts_with("patterns of occurrences"), "{why}");
+        }
+    }
+
+    #[test]
+    fn no_stored_result_stands_in_past_an_unconfirmed_step_or_in_a_trial() {
+        let model = json!({});
+        let grid = json!({"compute":"unstated", "seeds":[{"kind":"feature","value":"seed"}],
+            "pattern":{"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"count":2,
+                "spacing":7.0}});
+        for (copies, why) in [
+            (Copies::Unconfirmed, "an earlier step is not confirmed"),
+            (Copies::Trial, "compared only as a whole"),
+        ] {
+            let mut ctx = Context::testing(&model);
+            ctx.copies = copies;
+            ctx.feature_names.insert("seed".into(), "Seed".into());
+            // A trial still writes a pattern it can compare.
+            let mut unwritten = grid.clone();
+            unwritten["seeds"] = json!([{"kind":"occurrences"}]);
+            let definition = if copies == Copies::Trial {
+                &unwritten
+            } else {
+                &grid
+            };
+            let mut report = Report::default();
+            let stopped = unstated(
+                &json!({"id": "pattern", "name": "Grid"}),
+                definition,
+                &mut ctx,
+                &mut Vec::new(),
+                &mut report,
+            );
+            assert!(stopped.is_err());
+            assert!(
+                report.losses().iter().any(|loss| loss.detail.contains(why)),
+                "{why}"
+            );
         }
     }
 

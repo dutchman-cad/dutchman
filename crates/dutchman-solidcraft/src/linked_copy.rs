@@ -33,6 +33,31 @@ impl Trial {
 }
 
 impl SolidCraftWriter {
+    /// The measurements a trial on a linked body maps with. It compares the copies of a
+    /// pattern whose compute option isn't known, and lets no stored result stand in for one:
+    /// the trial is checked by its finished shape, which would not show an earlier wrong step.
+    pub(crate) fn trial_host<'a, 'p>(
+        &'a self,
+        model: &'a Model,
+        step: &'a str,
+        progress: Option<&'a Progress<'p>>,
+        stored: &'a DesignStates<'a>,
+    ) -> Measuring<'a, 'p> {
+        Measuring {
+            writer: self,
+            model,
+            step,
+            progress,
+            stored,
+            search: None,
+            rejected: None,
+            refuted_copies: Some(Default::default()),
+            linked_trial: true,
+            choices: Default::default(),
+            clock: Default::default(),
+        }
+    }
+
     /// Rebuilds `model` on the bodies its part copies take from linked files, and checks the
     /// result against the geometry the file stores, `step`.
     pub(crate) fn try_linked_copies(
@@ -59,18 +84,7 @@ impl SolidCraftWriter {
             &mut notes,
             self.resolved_version(),
             self.sketches,
-            &mut Measuring {
-                writer: self,
-                model,
-                step,
-                progress,
-                stored,
-                search: None,
-                rejected: None,
-                refuted_copies: Some(Default::default()),
-                choices: Default::default(),
-                clock: Default::default(),
-            },
+            &mut self.trial_host(model, step, progress, stored),
             progress,
             source_losses,
             Linked::Trial,

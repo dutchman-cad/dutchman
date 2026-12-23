@@ -178,8 +178,13 @@ pub(crate) enum Copies {
     Unchecked,
     /// They were compared, and nothing bore them out.
     Refuted,
+    /// As [`Self::Refuted`], and an earlier step is not confirmed, so the stored result does
+    /// not stand in either.
+    Unconfirmed,
     /// The pattern is written, and the caller compares it.
     Compared,
+    /// As [`Self::Compared`], in a trial that lets no stored result stand in.
+    Trial,
 }
 
 /// As [`Unmeasured`], for a plan of what converting would do: where conversion can compare the

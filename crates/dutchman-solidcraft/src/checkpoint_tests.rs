@@ -1071,6 +1071,7 @@ fn a_flange_search_evaluates_the_original_once() {
         search: None,
         rejected: None,
         refuted_copies: None,
+        linked_trial: false,
         choices: Default::default(),
         clock: Default::default(),
     };

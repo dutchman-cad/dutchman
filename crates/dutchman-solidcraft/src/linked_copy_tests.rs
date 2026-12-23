@@ -308,3 +308,13 @@ fn a_part_in_an_assembly_starts_from_its_linked_body_too() {
         .contains("may have changed since the copy"));
     assert_eq!(noted(&prepared.report), None);
 }
+
+#[test]
+fn a_trial_on_a_linked_body_lets_no_stored_result_stand_in_for_a_pattern() {
+    use crate::history::infer::{Copies, Host as _};
+    let model = part(linked(), Vec::new());
+    let stored = DesignStates::new(&model, &[], false);
+    let writer = writer(1000.0);
+    let host = writer.trial_host(&model, "", None, &stored);
+    assert_eq!(host.copies("f3d:design:feature#4"), Copies::Trial);
+}
