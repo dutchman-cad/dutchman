@@ -430,3 +430,7 @@ the solid and its part, and the result is partial (exit code 3). If no solid rem
 part is refused as before. If we can't tell which features depend on the missing solid, the
 others are written without history and the report says so. Designs that already convert
 don't change.
+
+Extrudes that start at an offset measure it along the stated direction, also when the design
+reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
+direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.

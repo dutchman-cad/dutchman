@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::source_params::{DesignParameter, ParameterValue};
+use crate::source_params::{DesignParameter, ParameterValue, UNIT_MISSING};
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
@@ -96,7 +96,12 @@ pub(crate) fn map(
     let bindings = Bindings::new(&ordered, &renamed, &owners, &cells);
     let mut expressions: Vec<Result<String, String>> = ordered
         .iter()
-        .map(|parameter| bindings.bind(parameter))
+        .map(|parameter| {
+            if parameter.properties.contains_key(UNIT_MISSING) {
+                return Err("it states neither a unit nor a value".to_owned());
+            }
+            bindings.bind(parameter)
+        })
         .collect();
     let references: Vec<BTreeSet<String>> =
         ordered.iter().map(|p| bindings.references(p)).collect();
@@ -254,8 +259,11 @@ fn inventor_model_parameter(parameter: &DesignParameter) -> bool {
 fn display_unit(parameter: &DesignParameter) -> Option<&str> {
     let unit = parameter.properties.get("display_unit")?.as_str();
     match (&parameter.value, unit) {
-        (Some(ParameterValue::Length(_)), "mm" | "cm" | "m" | "in" | "ft")
-        | (Some(ParameterValue::Angle(_)), "deg" | "rad") => Some(unit),
+        (Some(ParameterValue::Length(_)), "mm" | "cm" | "m" | "in" | "ft") => Some(unit),
+        // The floor returns angular parameter values in the display unit;
+        // newer engines return degrees. A degree display makes both comparable
+        // without guessing which numeric convention an evaluator uses.
+        (Some(ParameterValue::Angle(_)), "deg" | "rad") => Some("deg"),
         _ => None,
     }
 }
@@ -1007,7 +1015,7 @@ mod map_tests {
     use serde_json::json;
 
     use super::*;
-    use crate::testing::{cube, design_parameter, with, Amount};
+    use crate::testing::{cube, design_parameter, designed, with, Amount};
 
     fn parameter(key: u32, name: &str, expression: &str, value: Value, owned: bool) -> Value {
         let mut row = json!({"id": format!("f3d:model:parameter#{key}"), "ordinal": key, "name": name, "expression": expression, "value": value, "dependencies": [], "properties": {}});
@@ -1018,6 +1026,24 @@ mod map_tests {
             row["owner"] = json!("f3d:model:feature#1");
         }
         row
+    }
+
+    #[test]
+    fn angular_display_units_are_degrees_on_every_engine() {
+        let model = with(
+            cube(),
+            json!([]),
+            json!([parameter(
+                1,
+                "slope",
+                "90 deg",
+                json!({"kind":"angle","value":std::f64::consts::FRAC_PI_2}),
+                false,
+            )]),
+        );
+        let (params, _) = map(&model, &mut Report::default());
+        assert_eq!(params[0]["unit"], "deg");
+        assert_eq!(params[0]["expr"], "90 deg");
     }
 
     #[test]
@@ -1170,6 +1196,48 @@ mod map_tests {
             ]
         );
         assert_eq!(report.losses().len(), 2, "{:?}", report.losses());
+    }
+
+    #[test]
+    fn a_length_with_neither_unit_nor_value_is_left_out_with_its_reason() {
+        let row = |key: u32, name: &str, text: &str, value: Option<f64>| {
+            let mut row = design_parameter(
+                key,
+                Some(name),
+                text,
+                Amount::Length(value.unwrap_or(1.0)),
+                None,
+            );
+            if value.is_none() {
+                row.as_object_mut().unwrap().remove("value");
+            }
+            row
+        };
+        let model = designed(
+            cube(),
+            vec![],
+            vec![
+                row(1, "gap", "2", None),
+                row(2, "slot", "2", Some(50.8)),
+                row(3, "rim", "2 in", None),
+            ],
+            vec![],
+        );
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        let written: Vec<(&str, &str)> = params
+            .iter()
+            .map(|p| (p["name"].as_str().unwrap(), p["expr"].as_str().unwrap()))
+            .collect();
+        assert_eq!(written, [("slot", "50.8 mm"), ("rim", "2 in")]);
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| { loss.detail.contains("neither a unit nor a value") }),
+            "{:?}",
+            report.losses()
+        );
     }
 
     #[test]

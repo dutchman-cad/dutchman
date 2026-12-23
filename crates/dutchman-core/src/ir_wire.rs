@@ -143,8 +143,8 @@ pub(crate) const HISTORY_ARENAS: [&str; 7] = [
     "feature_result_topologies",
 ];
 
-/// The joint rows the assembly mappers read, from each scope the design layer states completely.
-/// A scope it cannot state completely contributes none.
+/// The joint rows the assembly mappers read, from each scope of the design layer. A joint that
+/// can't be read is a row that says why, so the report names every joint that isn't written.
 fn design_joints(document: &Value) -> Vec<Value> {
     let scopes: Vec<String> = document
         .pointer("/design/scopes")
@@ -157,16 +157,24 @@ fn design_joints(document: &Value) -> Vec<Value> {
     if scopes.is_empty() {
         return Vec::new();
     }
+    // Each definition is read once: a reading already covers all of its scopes.
+    let mut read_already = std::collections::BTreeSet::new();
+    use crate::ir_read::Fallback;
     let view = crate::ir_read::ReadView::from_document(document.clone());
     scopes
         .iter()
+        .filter(|definition| read_already.insert(definition.as_str()))
         .flat_map(|definition| {
             let read = crate::joints::read_for_export(&view, definition);
-            if read.source == crate::ir_read::Source::Design {
-                read.rows
-            } else {
-                Vec::new()
-            }
+            let reason = match read.fallback {
+                None => return read.rows,
+                Some(Fallback::MissingScope | Fallback::EmptyDesign) => return Vec::new(),
+                Some(Fallback::AmbiguousScope) => {
+                    "the design states this component's steps more than once".to_owned()
+                }
+                Some(Fallback::Incomplete(reason)) => reason,
+            };
+            crate::joints::unread(document, definition, &reason)
         })
         .collect()
 }
