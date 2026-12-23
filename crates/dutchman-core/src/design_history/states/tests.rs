@@ -3890,9 +3890,38 @@ fn a_body_a_state_only_assumes_proves_nothing_about_a_step() {
             assumed,
             "{before:?} {after:?}"
         );
+        assert_eq!(index.shapes_around(&feature_id(2)).is_err(), assumed);
         if !assumed {
             let touched = index.touched_bodies(&feature_id(2)).unwrap();
             assert_eq!(touched.changed, [BODY]);
         }
     }
+}
+
+#[test]
+fn the_shapes_around_a_step_are_only_the_whole_ones_right_beside_it() {
+    let around = |evaluations: &dyn Fn(&Value) -> Vec<Value>| {
+        let ir = history(|earlier, _| evaluations(earlier));
+        super::StateIndex::new(&ir).shapes_around(&feature_id(2))
+    };
+    let grown = |earlier: &Value| {
+        let mut records = earlier.clone();
+        add(&mut records, &named_body(earlier, "grown"));
+        records
+    };
+    let (before, after) =
+        around(&|earlier| vec![state(1, 1, earlier), state(2, 2, &grown(earlier))]).unwrap();
+    assert_eq!(before["faces"].as_array().unwrap().len(), 6);
+    assert_eq!(after["faces"].as_array().unwrap().len(), 12);
+
+    let no_result = around(&|earlier| vec![state(1, 1, earlier)]).unwrap_err();
+    assert!(no_result.contains("right after"), "{no_result}");
+    let no_input = around(&|earlier| vec![state(2, 2, &grown(earlier))]).unwrap_err();
+    assert!(no_input.contains("right before"), "{no_input}");
+
+    // A state that leaves out a body can hide another face that fits.
+    let ir = decoded(&[stopped("synthetic:stopped:body#0")]);
+    assert!(super::StateIndex::new(&ir)
+        .shapes_around(&feature_id(2))
+        .is_err());
 }

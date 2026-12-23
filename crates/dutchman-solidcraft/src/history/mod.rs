@@ -1847,7 +1847,7 @@ impl<'a> Context<'a> {
         self.source_parameters = Default::default();
         self.blend_order = Default::default();
         self.states = Some(std::rc::Rc::new(
-            dutchman_core::design_history::states::StateIndex::new(&source.ir),
+            dutchman_core::design_history::states::StateIndex::of_model(&source.ir),
         ));
     }
 
@@ -3377,7 +3377,10 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
-        let assumed = base::assumed_pick(feature, ctx.design, source_losses);
+        let assumed = base::assumed_pick(feature, ctx.design, source_losses).and_then(|reason| {
+            let why = face_profile::settled::check(feature, &ctx).err()?;
+            Some(format!("{reason}: {why}"))
+        });
         let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_chain(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);

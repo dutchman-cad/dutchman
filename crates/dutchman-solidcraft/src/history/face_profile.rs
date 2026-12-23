@@ -30,6 +30,7 @@ use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
 pub(crate) mod carried;
+pub(super) mod settled;
 
 /// Most faces one profile may select, and edges all of them may have.
 const FACES: usize = 64;

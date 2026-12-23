@@ -717,6 +717,13 @@ impl StoredState {
 }
 
 impl<'a> StateIndex<'a> {
+    /// The index of a model with what its reader reported as assumed in the stored states.
+    pub fn of_model(ir: &'a crate::ModelIr) -> Self {
+        let mut index = Self::new(ir);
+        index.doubt(ir.doubts().as_ref().clone());
+        index
+    }
+
     /// Index the timeline once, sharing resolutions within a bounded conversion cache.
     pub fn new(ir: &'a CadIr) -> Self {
         let outputs = OutputIndex::new(ir);
@@ -2390,6 +2397,36 @@ impl<'a> StateIndex<'a> {
     #[cfg(test)]
     fn result_topology(&self, feature: &str) -> Option<Value> {
         self.result_topology_of(feature, self.result_evaluation(feature)?)
+    }
+
+    /// The whole model right before and right after `feature`, each sampled like
+    /// [`Self::input_topology`]. The error says which of the two is not stored whole there: a
+    /// state from further away, one that leaves bodies out and one with a face that could not
+    /// be sampled prove nothing about what the step did.
+    pub fn shapes_around(&self, feature: &str) -> Result<(Value, Value), &'static str> {
+        let whole = |shape: &Value| {
+            let list = |key: &str| shape.get(key).and_then(Value::as_array);
+            list("bodies").is_some_and(|bodies| {
+                !bodies
+                    .iter()
+                    .any(|body| body.as_str() == Some(OMITTED_BODIES))
+            }) && list("unsampled_faces").is_some_and(Vec::is_empty)
+                && list("faces").map(Vec::len) == list("face_owners").map(Vec::len)
+        };
+        if self.rests_on_assumed(feature) {
+            return Err("a shape stored beside the step is only assumed to be the one there");
+        }
+        let before = self
+            .input_topology(feature)
+            .filter(|shape| shape.get("shell_complete").and_then(Value::as_bool) == Some(true))
+            .filter(whole)
+            .ok_or("the file does not store the whole shape right before the step")?;
+        let after = self
+            .result_evaluation(feature)
+            .and_then(|evaluation| self.result_topology_of(feature, evaluation))
+            .filter(whole)
+            .ok_or("the file does not store the whole shape right after the step")?;
+        Ok((before, after))
     }
 
     /// The current state that holds the model as it is immediately after `feature`.
