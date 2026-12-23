@@ -33,6 +33,11 @@ pub(super) struct Index {
     /// What the body an extrude or revolve changed says of where its sketch lies, for a step of
     /// another component than the one that holds the body.
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
+    /// The steps whose whole change is known: the states on both sides of them are complete, or
+    /// they state every body they add.
+    pub settled: BTreeSet<String>,
+    /// The bodies the history made that are gone at its end, and the steps that use them.
+    pub consumed: super::consumed::Consumed,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -112,6 +117,8 @@ impl Index {
             feature_bodies: BTreeMap::new(),
             framed: BTreeSet::new(),
             evidence: BTreeMap::new(),
+            settled: BTreeSet::new(),
+            consumed: super::consumed::Consumed::default(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -301,6 +308,7 @@ impl Index {
                     );
             }
         }
+        let mut lives = super::consumed::Lives::default();
         for history in &histories {
             let ranks: BTreeMap<&str, usize> = history
                 .members
@@ -331,12 +339,16 @@ impl Index {
                 let Some(content) = &evaluation.content else {
                     continue;
                 };
-                if stored.records(evaluation.id.as_str()).is_none() {
+                let Some(records) = stored.records(evaluation.id.as_str()) else {
                     continue;
-                }
+                };
                 let Evaluated::State(position) = &evaluation.of else {
                     continue;
                 };
+                let complete = stored.complete(evaluation);
+                if let Some(at) = rank(position) {
+                    lives.read(&history.definition, at, complete, &records, &finals);
+                }
                 let base = match &content.base {
                     StateBase::Empty => Some(0),
                     StateBase::Current(p) => rank(p),
@@ -363,6 +375,16 @@ impl Index {
                 if steps.next().is_some() {
                     continue;
                 }
+                let from_complete = match &content.base {
+                    StateBase::Empty => true,
+                    StateBase::Current(_) => !stored.omits_in(&history.definition),
+                    StateBase::Evaluation(id) => evaluations
+                        .get(id.as_str())
+                        .is_some_and(|base| stored.complete(base)),
+                };
+                if complete && from_complete {
+                    self.settled.insert(feature.to_owned());
+                }
                 let mut changed = BTreeSet::new();
                 ir_retain::each_identity(&content.delta.records, &mut |id| {
                     changed.extend(self.bodies(id));
@@ -376,6 +398,43 @@ impl Index {
                 }
             }
         }
+        for feature in &ir.design.features {
+            // An import adds the bodies it states and changes no other.
+            if let cadmpeg_ir::design::feature::FeatureOperation::Stored {
+                bodies: Some(added),
+                ..
+            } = &feature.definition.operation
+            {
+                let id = feature.id.as_str();
+                if !added.is_empty()
+                    && self.feature_bodies.get(id).is_some_and(|changed| {
+                        added.iter().all(|body| changed.contains(body.as_str()))
+                    })
+                {
+                    self.settled.insert(id.to_owned());
+                }
+            }
+        }
+        let names: HashMap<usize, &str> = self
+            .ids
+            .iter()
+            .filter(|(_, number)| self.reach.contains_key(number))
+            .map(|(id, number)| (*number, id.as_str()))
+            .collect();
+        let consumed = super::consumed::find(
+            ir,
+            &histories,
+            &lives,
+            &self.feature_bodies,
+            &|id| {
+                self.bodies(id)
+                    .filter_map(|number| names.get(&number))
+                    .map(|id| (*id).to_owned())
+                    .collect()
+            },
+            &|scope| stored.omits_in(scope),
+        );
+        self.consumed = consumed;
         for feature in &ir.design.features {
             let id = feature.id.as_str();
             if !matches!(

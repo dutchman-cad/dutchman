@@ -982,6 +982,21 @@ impl<'a> StateIndex<'a> {
         self.omits_at(place.scope, &place.before) || self.omits_at(place.scope, &place.after)
     }
 
+    /// Whether `evaluation` states every body of the model at its position: it and the states it
+    /// builds on are current, and it leaves no body out.
+    pub(crate) fn complete(&self, evaluation: &Evaluation) -> bool {
+        !self.evaluations.repeated.contains(evaluation.id.as_str())
+            && self.current(evaluation)
+            && self
+                .resolve(evaluation)
+                .is_some_and(|state| !self.hides(evaluation, &state))
+    }
+
+    /// Whether the source says that states of `scope` leave bodies out.
+    pub(crate) fn omits_in(&self, scope: &str) -> bool {
+        self.omitted.concerns(scope)
+    }
+
     /// Whether a stored state right before or after `feature` leaves bodies out, so that no
     /// comparison of the two says what the feature made or consumed.
     pub fn omits_bodies(&self, feature: &str) -> bool {

@@ -2495,10 +2495,14 @@ fn retain_unassigned_rows(
         } else if let Some(stated) = history::shapeless(row) {
             stated
         } else {
-            let reason = reasons.get(id).copied().unwrap_or(
-                "the step was read, but its part ownership or output could not be proven; the original geometry is retained",
-            );
-            (FeatureStatus::Blocked, reason)
+            match reasons.get(id) {
+                Some(step) if !step.needed => (FeatureStatus::NotNeeded, step.reason.as_str()),
+                Some(step) => (FeatureStatus::Blocked, step.reason.as_str()),
+                None => (
+                    FeatureStatus::Blocked,
+                    "the step was read, but its part ownership or output could not be proven; the original geometry is retained",
+                ),
+            }
         };
         unproven |= status == FeatureStatus::Blocked;
         reported.push(FeatureOutcome {
@@ -3404,6 +3408,60 @@ mod feature_history_accounting_tests {
             &mut rows
         ));
         assert_eq!(rows[1].status, FeatureStatus::Blocked);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    fn steps_of_a_removed_body_are_not_needed_and_keep_the_design_complete() {
+        let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut wire = serde_json::to_value(&cube).unwrap();
+        let root = wire["model"]["product_definitions"][0]["id"].clone();
+        let timeline = "test:design:container#root";
+        let id = |n: usize| format!("test:design:feature#{n}");
+        let native = json!({"kind":"native","value":{"kind":"test:Shape",
+            "native_options":{},"source_settings":{}}});
+        wire["design"]["scopes"] = json!([{
+            "definition":root,"roots":[timeline],"active_arrangements":[],
+            "occurrences":{},"current":[],"unproduced":[]
+        }]);
+        wire["design"]["containers"] = json!([{"kind":"ordered","value":{
+            "id":timeline,"kind":"timeline",
+            "members":[{"kind":"feature","value":id(1)},{"kind":"feature","value":id(2)}],
+            "folders":[],"rollback":{"kind":"end"}
+        }}]);
+        wire["design"]["features"] = json!([
+            {"id":id(1),"name":"Helper","definition":{"operation":native}},
+            {"id":id(2),"name":"Remove","definition":{"operation":native}}
+        ]);
+        let mut body = wire["geometry"]["bodies"][0].clone();
+        body["id"] = json!("synthetic:helper:body#0");
+        let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        records["bodies"] = json!([body]);
+        let empty = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        let state = |n: usize, records: &Value| {
+            json!({"id":format!("test:design:evaluation#{n}"),"scope":root,"status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":id(n)}}},
+                "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],
+                    "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}})
+        };
+        let mut last = state(2, &empty);
+        last["content"]["base"] = json!({"kind":"evaluation","value":"test:design:evaluation#1"});
+        last["content"]["delta"]["removed"] =
+            json!([{"kind":"body","value":"synthetic:helper:body#0"}]);
+        wire["design"]["evaluations"] = json!([state(1, &records), last]);
+        let model = model(dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap());
+        let mut rows = Vec::new();
+        assert!(!retain_unassigned_rows(
+            &model,
+            &design_rows(&model),
+            &mut rows
+        ));
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(row.status, FeatureStatus::NotNeeded);
+            assert!(row.reason.as_deref().unwrap().contains("removed later"));
+        }
+        assert!(!blocked_since(&rows, 0));
     }
 
     #[test]

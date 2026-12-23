@@ -106,6 +106,13 @@ impl OmittedBodies {
         self.0.is_empty()
     }
 
+    /// Whether the decode stated an omission for `scope`, or one without a scope.
+    pub fn concerns(&self, scope: &str) -> bool {
+        self.0
+            .iter()
+            .any(|omission| omission.scope.as_deref().is_none_or(|named| named == scope))
+    }
+
     /// Whether a state of `scope` holding `records` leaves bodies out: it holds none of the
     /// bodies of a history the scope stopped.
     pub fn hides(&self, scope: &str, records: &Topology) -> bool {
