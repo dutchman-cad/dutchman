@@ -1400,7 +1400,7 @@ fn local_components_in_document(
         path: Vec::new(),
         paths: BTreeMap::new(),
     };
-    let mut placements = tree.placements(&roots, None)?;
+    let mut placements = tree.placements(&roots, &[])?;
     let split: Vec<usize> = tree
         .variants
         .values()
@@ -3220,6 +3220,8 @@ fn joints(
     // Whether each joint is in a copy of a component placed more than once, other than the
     // first.
     let mut copied: Vec<bool> = Vec::new();
+    // The joints left out because another holds their copy, noted once for all copies.
+    let mut stood_in: Vec<(&Joint, bool)> = Vec::new();
     let mut notes = Vec::new();
     let resolved: Vec<_> = rows
         .iter()
@@ -3268,7 +3270,15 @@ fn joints(
             // A joint from a part inside a copy would hold the whole copy; when another joint
             // already joins that copy itself to the same occurrence, it holds the copy, and
             // the part is where the copy puts it.
-            Ok((joint, changed, _)) if lifted(changed) && joined_directly(joint).is_some() => {
+            Ok((joint, changed, copy)) if lifted(changed) && joined_directly(joint).is_some() => {
+                // The copies of a component state its own joint again.
+                let again = stood_in.iter().any(|(other, other_copy)| {
+                    (*copy || *other_copy) && other.a == joint.a && other.b == joint.b
+                });
+                stood_in.push((joint, *copy));
+                if again {
+                    continue;
+                }
                 let holder = joined_directly(joint).map_or(0, |other| other + 1);
                 note(format!(
                     "it is left out: the copy of the component placed more than once that its \
@@ -3468,7 +3478,7 @@ fn joint(
             return Err("it joins a component to itself".to_owned());
         }
         // Grounding one copy would ground every copy of the component that holds it.
-        if located.shared.is_some() {
+        if !located.repeated.is_empty() {
             return Err("it grounds a component inside one placed more than once".to_owned());
         }
         // Grounding fixes the occurrence where it is stored. Use the same rigid joint to
@@ -3519,13 +3529,15 @@ fn joint(
     // A joint inside one copy of a component placed more than once is that component's own,
     // written through its first copy. A joint from inside a copy to something outside it
     // cannot hold that part alone, as every copy holds it: it holds the whole copy, which
-    // its part is fixed in, where the part is.
+    // its part is fixed in, where the part is. Such components can hold each other: the
+    // outermost copy that doesn't hold both sides is the one to hold.
     let mut lifted = false;
     let whole_copy = |side: &Located, other: &Located| {
-        let depth = side.shared?;
-        if side.own.get(..depth) == other.own.get(..depth) {
-            return None;
-        }
+        let depth = side
+            .repeated
+            .iter()
+            .copied()
+            .find(|depth| side.own.get(..*depth) != other.own.get(..*depth))?;
         let own = side.own.get(..depth)?;
         paths
             .iter()
@@ -3538,12 +3550,12 @@ fn joint(
     if let Some((holder, at)) = whole_copy(&b, &a) {
         (b, b_at, lifted) = (holder, at, true);
     }
-    // A joint between a copy and a part inside it is the component's own, as its part is:
-    // the copy is written through the first copy too.
-    let holder = |copy: &Located, part: &Located| {
-        let depth = part.shared?;
-        (copy.own.len() == depth && part.own.starts_with(&copy.own))
-            .then(|| part.path.get(..depth).map(<[usize]>::to_vec))
+    // A joint between an occurrence and a part inside it is written through the copy the part
+    // is written through: when the occurrence is itself a copy, the joint is the component's
+    // own, as its part is.
+    let holder = |outer: &Located, part: &Located| {
+        (outer.own.len() < part.own.len() && part.own.starts_with(&outer.own))
+            .then(|| part.path.get(..outer.own.len()).map(<[usize]>::to_vec))
             .flatten()
     };
     if let Some(path) = holder(&a, &b) {
@@ -3551,13 +3563,14 @@ fn joint(
     } else if let Some(path) = holder(&b, &a) {
         b.path = path;
     }
-    for depth in [a.shared, b.shared].into_iter().flatten() {
-        if a.own.get(..depth) != b.own.get(..depth) {
-            return Err(
-                "it joins a component inside one placed more than once to one outside that copy"
-                    .to_owned(),
-            );
-        }
+    // What is left must be in the same copies on both sides, and written through the same ones.
+    let common = a.own.iter().zip(&b.own).take_while(|(a, b)| a == b).count();
+    let apart = |side: &Located| side.repeated.iter().any(|depth| *depth > common);
+    if apart(&a) || apart(&b) || a.path.get(..common) != b.path.get(..common) {
+        return Err(
+            "it joins a component inside one placed more than once to one outside that copy"
+                .to_owned(),
+        );
     }
     let (frame_a, frame_b) = (
         compose(&inverse(&a_at), &a_frame),
@@ -3789,10 +3802,10 @@ fn side_path(
     }
 }
 
-/// A definition's layout built into a part: the part, and the placement path of the first
-/// occurrence it was built for. Every other occurrence at that level with the same layout
-/// (see [`Layouts`]) is a copy of it.
-type Built = (usize, Vec<usize>);
+/// A definition's layout built into a part: the part, and the first occurrence it was built
+/// for. Every other occurrence at that level with the same layout (see [`Layouts`]) is a copy
+/// of it.
+type Built<'a> = (usize, &'a str);
 
 /// Two local transforms closer than this in every cell are the same placement: it absorbs the
 /// noise of composing nested poses without merging placements anyone could tell apart.
@@ -3895,9 +3908,9 @@ struct Located {
     path: Vec<usize>,
     /// Its own placement path.
     own: Vec<usize>,
-    /// The length of the path to the outermost component placed more than once that holds it,
-    /// when one does.
-    shared: Option<usize>,
+    /// The length of the path to each component placed more than once that holds it, outermost
+    /// first.
+    repeated: Vec<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -4014,7 +4027,7 @@ struct Tree<'a> {
     /// The bodies of components with several layouts, sliced once for every definition of them.
     own_bodies: BTreeMap<&'a str, Model>,
     /// The definitions built so far at the level being built, by component and layout.
-    built: BTreeMap<(&'a str, usize), Built>,
+    built: BTreeMap<(&'a str, usize), Built<'a>>,
     /// The parts of the level being built.
     parts: Vec<Model>,
     /// The definition of each of `parts`.
@@ -4058,12 +4071,12 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// The placements of `occurrences` among `self.parts`; `shared`, the length of the path to
-    /// the outermost component placed more than once that holds them, when one does.
+    /// The placements of `occurrences` among `self.parts`; `repeated`, the length of the path to
+    /// each component placed more than once that holds them, outermost first.
     fn placements(
         &mut self,
         occurrences: &[&'a Value],
-        shared: Option<usize>,
+        repeated: &[usize],
     ) -> Result<Vec<Placement>, String> {
         let definition = |row: &Value| definition_key(row).map(str::to_owned);
         let mut placements = Vec::with_capacity(occurrences.len());
@@ -4093,18 +4106,17 @@ impl<'a> Tree<'a> {
                 let located = Located {
                     path: self.path.clone(),
                     own: self.path.clone(),
-                    shared,
+                    repeated: repeated.to_vec(),
                 };
                 self.paths.insert(id, located);
             }
             // A placement is its own occurrence however many copies sit beside it; what it
             // holds is shared between those copies.
-            let inner = if copies > 1 {
-                shared.or(Some(self.path.len()))
-            } else {
-                shared
-            };
-            let part = self.part(occurrence, inner);
+            let mut inner = repeated.to_vec();
+            if copies > 1 {
+                inner.push(self.path.len());
+            }
+            let part = self.part(occurrence, &inner);
             self.path.pop();
             self.placed += 1;
             let suppressed = suppresses(occurrence);
@@ -4144,34 +4156,42 @@ impl<'a> Tree<'a> {
     }
 
     /// Counts and records the occurrences inside `id`, an occurrence of a definition already
-    /// built at this level, whose own placements are that definition's: `first` is the path of
-    /// the copy it matches, and `shared` as for [`Tree::placements`].
-    fn reuse_inside(&mut self, id: &str, first: &[usize], shared: Option<usize>) {
+    /// built at this level, whose own placements are that definition's: `first` is the
+    /// occurrence it was built for, a copy with the same layout. Each occurrence takes the path
+    /// its counterpart in that copy is written through, which can itself lead through the first
+    /// copy of a component placed more than once further in.
+    fn reuse_inside(&mut self, id: &str, first: &str) {
         let inner: Vec<&'a Value> = self.children.get(id).cloned().unwrap_or_default();
+        let counterparts: Vec<Option<&'a str>> = self
+            .children
+            .get(first)
+            .into_iter()
+            .flatten()
+            .map(|row| row.get("id").and_then(Value::as_str))
+            .collect();
         for (index, occurrence) in inner.iter().enumerate() {
             self.placed += 1;
+            let id = occurrence.get("id").and_then(Value::as_str);
+            let counterpart = counterparts.get(index).copied().flatten();
+            let (Some(id), Some(counterpart)) = (id, counterpart) else {
+                continue;
+            };
             self.path.push(index);
-            let mut path = first.to_vec();
-            path.push(index);
-            if let Some(id) = occurrence.get("id").and_then(Value::as_str) {
-                let located = Located {
-                    path: path.clone(),
-                    own: self.path.clone(),
-                    shared,
-                };
-                self.paths.insert(id, located);
-                if self.path.len() <= MAX_DEPTH {
-                    self.reuse_inside(id, &path, shared);
-                }
+            if let Some(located) = self.paths.get(counterpart).cloned() {
+                let own = self.path.clone();
+                self.paths.insert(id, Located { own, ..located });
+            }
+            if self.path.len() <= MAX_DEPTH {
+                self.reuse_inside(id, counterpart);
             }
             self.path.pop();
         }
     }
 
     /// The part an occurrence places: its definition's bodies, and, when components are
-    /// placed inside it, those as a sub-assembly beside them. `shared` is for the components
+    /// placed inside it, those as a sub-assembly beside them. `repeated` is for the components
     /// inside it, as for [`Tree::placements`].
-    fn part(&mut self, occurrence: &'a Value, shared: Option<usize>) -> Result<usize, String> {
+    fn part(&mut self, occurrence: &'a Value, repeated: &[usize]) -> Result<usize, String> {
         let id = occurrence.get("id").and_then(Value::as_str).unwrap_or("");
         if let Some(Ok((key, model))) = self.external.get(id) {
             if let Some(part) = self.external_built.get(key) {
@@ -4194,8 +4214,8 @@ impl<'a> Tree<'a> {
         }
         let layout = self.layouts.of.get(id).copied().unwrap_or(usize::MAX);
         if let Some((part, first)) = self.built.get(&(definition, layout)) {
-            let (part, first) = (*part, first.clone());
-            self.reuse_inside(id, &first, shared);
+            let (part, first) = (*part, *first);
+            self.reuse_inside(id, first);
             return Ok(part);
         }
         if self.open.contains(&id) || self.open.len() >= MAX_DEPTH {
@@ -4265,7 +4285,7 @@ impl<'a> Tree<'a> {
             let outer_built = std::mem::take(&mut self.built);
             let outer_external = std::mem::take(&mut self.external_built);
             self.open.push(id);
-            let placed = self.placements(&inner, shared);
+            let placed = self.placements(&inner, repeated);
             self.open.pop();
             let mut placements = placed?;
             let historical = if bodies.is_empty() {
@@ -4343,8 +4363,7 @@ impl<'a> Tree<'a> {
         self.part_definitions.push(Some(definition.to_owned()));
         self.part_identities.push(self.layout_identity(id));
         let index = self.parts.len() - 1;
-        self.built
-            .insert((definition, layout), (index, self.path.clone()));
+        self.built.insert((definition, layout), (index, id));
         Ok(index)
     }
 }
@@ -5070,7 +5089,7 @@ mod tests {
             Located {
                 path: vec![0],
                 own: vec![0],
-                shared: None,
+                repeated: Vec::new(),
             },
         )]);
         let pose = at([10.0, 0.0, 0.0], 0.0);
@@ -5090,7 +5109,7 @@ mod tests {
                 Located {
                     path: vec![0],
                     own: vec![0],
-                    shared: None,
+                    repeated: Vec::new(),
                 },
             ),
             (
@@ -5098,7 +5117,7 @@ mod tests {
                 Located {
                     path: vec![0, 0],
                     own: vec![0, 0],
-                    shared: None,
+                    repeated: Vec::new(),
                 },
             ),
             (
@@ -5106,7 +5125,7 @@ mod tests {
                 Located {
                     path: vec![0, 0],
                     own: vec![0, 0],
-                    shared: None,
+                    repeated: Vec::new(),
                 },
             ),
         ]);
@@ -5155,7 +5174,7 @@ mod tests {
                 Located {
                     path: vec![0],
                     own: vec![0],
-                    shared: None,
+                    repeated: Vec::new(),
                 },
             ),
             (
@@ -5163,7 +5182,7 @@ mod tests {
                 Located {
                     path: vec![0, 0],
                     own: vec![0, 0],
-                    shared: None,
+                    repeated: Vec::new(),
                 },
             ),
         ]);
@@ -5201,7 +5220,7 @@ mod tests {
             Located {
                 path: vec![0],
                 own: vec![0],
-                shared: None,
+                repeated: Vec::new(),
             },
         )]);
         let worlds = BTreeMap::from([("assembly#parent", IDENTITY)]);
@@ -5247,7 +5266,7 @@ mod tests {
         let located = |own: &[usize]| Located {
             path: own.to_vec(),
             own: own.to_vec(),
-            shared: None,
+            repeated: Vec::new(),
         };
         let connector = |holder: &str, path: Value| {
             json!({"operand": {"container": {"kind": "occurrence", "occurrence": holder,
@@ -8563,6 +8582,213 @@ mod tests {
         assert!(near(&second, &at([100.0, 0.0, 0.0], 0.0)), "{second:?}");
     }
 
+    /// Two frames (x = 0 and x = 1000), each with a block (x = 5) and two mids (x = 100 and
+    /// x = 200), and two blocks in each mid (x = 10 and x = 30). Every joint is a revolute one
+    /// between the occurrences of these keys (`None` for the design), with its frames meeting
+    /// at x = 70. Gives what each written joint joins and the notes, after checking that every
+    /// written joint meets there, at the same place in its own copy, and that nothing moved.
+    fn joined_in_nested_copies(
+        joined: &[(Option<u32>, Option<u32>)],
+    ) -> (Vec<(Vec<usize>, Vec<usize>)>, Vec<String>) {
+        let mut rows = vec![
+            placed(0, "frame", root(), 0.0),
+            placed(1, "frame", root(), 1000.0),
+        ];
+        let mut worlds = BTreeMap::from([(0, 0.0), (1, 1000.0)]);
+        for frame in 0..2 {
+            let (own, mids) = (2 + 3 * frame, [3 + 3 * frame, 4 + 3 * frame]);
+            let mut place = |key: u32, name: &str, holder: u32, x: f64| {
+                rows.push(placed(key, name, inside(holder), x));
+                let world = worlds[&holder] + x;
+                worlds.insert(key, world);
+            };
+            place(own, "block", frame, 5.0);
+            for (mid, x) in mids.into_iter().zip([100.0, 200.0]) {
+                place(mid, "mid", frame, x);
+            }
+            for (number, mid) in (0..).zip(mids) {
+                let first = 8 + 4 * frame + 2 * number;
+                place(first, "block", mid, 10.0);
+                place(first + 1, "block", mid, 30.0);
+            }
+        }
+        let side = |key: Option<u32>, turned: bool| {
+            let x = 70.0 - key.map_or(0.0, |key| worlds[&key]);
+            let frame = at([x, 0.0, 0.0], 0.0);
+            let frame = if turned { facing(frame) } else { frame };
+            match key {
+                Some(key) => connector_at(key, &[], frame),
+                None => {
+                    let mut out = connector(None);
+                    out["frame"] = json!(frame);
+                    out
+                }
+            }
+        };
+        let joints: Vec<Value> = (1..)
+            .zip(joined)
+            .map(|(number, (a, b))| {
+                let kind = json!({"kind": "revolute", "angle": 0.0});
+                joint(number, kind, side(*a, false), side(*b, true))
+            })
+            .collect();
+        let model = nested(false, Some(json!(rows)));
+        let before = local_components(&model).unwrap().unwrap().0;
+        let (assembly, notes) = local_components(&with_joints(model, json!(joints)))
+            .unwrap()
+            .unwrap();
+        for frame in 0..2 {
+            for path in [vec![frame], vec![frame, 0], vec![frame, 1], vec![frame, 2]] {
+                assert!(near(
+                    &world_at(&assembly, &path).unwrap(),
+                    &world_at(&before, &path).unwrap()
+                ));
+            }
+            for path in [[frame, 1, 0], [frame, 1, 1], [frame, 2, 0], [frame, 2, 1]] {
+                assert!(near(
+                    &world_at(&assembly, &path).unwrap(),
+                    &world_at(&before, &path).unwrap()
+                ));
+            }
+        }
+        for joint in &assembly.joints {
+            assert!(!joint.suppressed, "{joint:?}");
+            assert!(matches!(joint.motion, Motion::Revolute { .. }), "{joint:?}");
+            let [a, b] = [(&joint.a, &joint.frame_a), (&joint.b, &joint.frame_b)]
+                .map(|(path, frame)| compose(&world_at(&assembly, path).unwrap(), frame));
+            assert!(near(&compose(&a, &joint.meeting()), &b), "{joint:?}");
+        }
+        let sides = assembly
+            .joints
+            .iter()
+            .map(|joint| (joint.a.clone(), joint.b.clone()))
+            .collect();
+        (sides, notes)
+    }
+
+    #[test]
+    fn a_joint_into_a_copy_inside_a_copy_holds_the_inner_copy_it_names() {
+        // From the frame's own block to a block in a mid: the frame is what both share, so the
+        // joint holds the mid it names, whichever frame's occurrences it names it through.
+        let note = format!("joint 1: {WHOLE_COPY}");
+        for (joined, mid) in [
+            ([2, 8], 1),
+            ([2, 9], 1),
+            ([2, 10], 2),
+            ([5, 12], 1),
+            ([5, 14], 2),
+            ([5, 15], 2),
+        ] {
+            let [own, inner] = joined.map(Some);
+            let (sides, notes) = joined_in_nested_copies(&[(own, inner)]);
+            assert_eq!(sides, [(vec![0, 0], vec![0, mid])], "{joined:?}");
+            assert_eq!(notes, [note.as_str()], "{joined:?}");
+            let (sides, notes) = joined_in_nested_copies(&[(inner, own)]);
+            assert_eq!(sides, [(vec![0, mid], vec![0, 0])], "{joined:?}");
+            assert_eq!(notes, [note.as_str()], "{joined:?}");
+        }
+        // Stated in both frames, it is still one joint with one note.
+        let (sides, notes) = joined_in_nested_copies(&[(Some(2), Some(10)), (Some(5), Some(14))]);
+        assert_eq!(sides, [(vec![0, 0], vec![0, 2])]);
+        assert_eq!(notes, [note.as_str()]);
+        // Between the two mids, it holds both; from outside the frame, the whole frame.
+        for (joined, expected) in [
+            ((Some(8), Some(10)), (vec![0, 1], vec![0, 2])),
+            ((Some(12), Some(14)), (vec![0, 1], vec![0, 2])),
+            ((Some(1), Some(14)), (vec![0], vec![0, 2])),
+            ((None, Some(14)), (vec![], vec![1])),
+            ((Some(10), Some(14)), (vec![0], vec![1])),
+        ] {
+            let (sides, notes) = joined_in_nested_copies(&[joined]);
+            assert_eq!(sides, [expected], "{joined:?}");
+            assert_eq!(notes, [note.as_str()], "{joined:?}");
+        }
+    }
+
+    #[test]
+    fn a_joint_within_one_inner_copy_stays_that_components_own() {
+        // Between the two blocks of one mid, or a mid and its own block, in any of the four
+        // mids: the mid's own joint, written through the first mid of the first frame.
+        for (mid, first) in [(3, 8), (4, 10), (6, 12), (7, 14)] {
+            let (sides, notes) = joined_in_nested_copies(&[(Some(first), Some(first + 1))]);
+            assert_eq!(sides, [(vec![0, 1, 0], vec![0, 1, 1])], "mid {mid}");
+            assert!(notes.is_empty(), "{notes:?}");
+            let (sides, notes) = joined_in_nested_copies(&[(Some(mid), Some(first))]);
+            assert_eq!(sides, [(vec![0, 1], vec![0, 1, 0])], "mid {mid}");
+            assert!(notes.is_empty(), "{notes:?}");
+        }
+        let all = [8, 10, 12, 14].map(|first| (Some(first), Some(first + 1)));
+        let (sides, notes) = joined_in_nested_copies(&all);
+        assert_eq!(sides, [(vec![0, 1, 0], vec![0, 1, 1])]);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn a_joint_whose_inner_copy_is_not_known_is_left_out() {
+        // A part in the third mid of the second frame, and a part of that frame. Without the
+        // mid's own place, no copy can be told, and grounding would ground every copy.
+        let located = |path: &[usize], own: &[usize], repeated: &[usize]| Located {
+            path: path.to_vec(),
+            own: own.to_vec(),
+            repeated: repeated.to_vec(),
+        };
+        let mut paths = BTreeMap::from([
+            ("frame", located(&[1], &[1], &[])),
+            ("beside", located(&[0, 0], &[1, 0], &[1])),
+            ("part", located(&[0, 1, 0], &[1, 3, 0], &[1, 2])),
+        ]);
+        let worlds: BTreeMap<&str, Placement3x4> = ["frame", "beside", "mid", "part"]
+            .map(|id| (id, IDENTITY))
+            .into_iter()
+            .collect();
+        let none = BTreeMap::new();
+        let connector = |id: &str| {
+            json!({"operand": {"container": {"kind": "occurrence", "occurrence": id}},
+                "frame": IDENTITY})
+        };
+        let row = joint(
+            1,
+            json!({"kind": "revolute"}),
+            connector("beside"),
+            connector("part"),
+        );
+        let (kept, notes) = super::joints(&[&row], &paths, &worlds, &none);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert_eq!(
+            notes[0].text,
+            "joint 1: it joins a component inside one placed more than once to one outside that \
+             copy"
+        );
+        let grounded = json!({"operands": {"kind": "grounded",
+            "value": {"connector": connector("part")}}});
+        assert_eq!(
+            super::joint(&grounded, &paths, &worlds, &none).unwrap_err(),
+            "it grounds a component inside one placed more than once"
+        );
+        paths.insert("mid", located(&[0, 3], &[1, 3], &[1]));
+        let (kept, notes) = super::joints(&[&row], &paths, &worlds, &none);
+        assert_eq!((&kept[0].a, &kept[0].b), (&vec![0, 0], &vec![0, 3]));
+        assert_eq!(notes[0].text, format!("joint 1: {WHOLE_COPY}"));
+    }
+
+    #[test]
+    fn an_inner_copy_held_by_its_own_joint_is_noted_once_for_all_outer_copies() {
+        let (sides, notes) = joined_in_nested_copies(&[
+            (Some(2), Some(10)),
+            (Some(2), Some(4)),
+            (Some(5), Some(14)),
+            (Some(5), Some(7)),
+        ]);
+        assert_eq!(sides, [(vec![0, 0], vec![0, 2])]);
+        assert_eq!(
+            notes,
+            [
+                "joint 1: it is left out: the copy of the component placed more than once that \
+              its part is in is held by joint 2 itself"
+            ]
+        );
+    }
+
     #[test]
     fn an_open_joint_keeps_the_partner_with_a_non_identity_stored_world_pose() {
         // The second holder position reverses which local pose is identity;
@@ -10004,7 +10230,7 @@ mod tests {
         let located = |own: Vec<usize>| Located {
             path: own.clone(),
             own,
-            shared: None,
+            repeated: Vec::new(),
         };
         let paths: BTreeMap<&str, Located> = BTreeMap::from([
             ("f3d:model:occurrence#holder", located(vec![0])),

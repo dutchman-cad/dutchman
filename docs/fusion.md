@@ -954,8 +954,11 @@ transform, and each component as a product definition.
   SolidCraft solves joints between repeated parts in the first placement's frame, and every copy
   follows; so is a joint between a copy and a part inside that copy. A joint from a part inside
   one copy to something outside that copy cannot hold the part alone, so it holds the whole copy
-  where the part is, and the report says so; when another joint already holds that copy itself
-  to the same occurrence, as a rigid group holding both does, the part's joint is left out
+  where the part is, and the report says so. Such components can hold each other, as when a
+  linked design inserted twice itself holds another one twice: the joint then holds the outermost
+  copy that has only one of its two sides in it, so a joint inside the outer design holds the
+  inner copy it names, and is still written once. When another joint already holds that copy
+  itself to the same occurrence, as a rigid group holding both does, the part's joint is left out
   instead. A part inside a design inserted into a component, which Fusion names by its key
   alone, is found inside that component. A rigid group holds a part inside a linked design too,
   also where that design is inserted more than once: the joint goes to the copy the group names,

@@ -266,7 +266,11 @@ const BRACE: [f64; 3] = [0.0, 0.0, 150.0];
 
 /// Where the rig places its clamps.
 fn clamp(number: usize) -> Placement3x4 {
-    [at([10.0, 20.0, 30.0], true), at([-90.0, 25.0, 35.0], false)][number]
+    [
+        at([10.0, 20.0, 30.0], true),
+        at([-90.0, 25.0, 35.0], false),
+        at([40.0, -75.0, 15.0], true),
+    ][number]
 }
 
 /// The rig: a linked design with a beam, a brace, and `clamps` insertions of the clamp. Its
@@ -534,17 +538,18 @@ fn each_insertion_of_a_linked_design_that_holds_another_is_held_by_its_own_group
     }
 }
 
-#[test]
-#[ignore = "a joint inside a design placed twice goes to the first copy of a part it holds twice"]
-fn a_rigs_own_group_holds_the_clamp_it_names_in_a_rig_inserted_twice() {
-    let _integration_test = crate::parallel_test();
+/// A rig with `clamps` equal clamps, inserted twice, whose own group names the jaw of the clamp
+/// `reached`: the group holds that whole clamp, once, in the rig both insertions place.
+fn assert_the_rigs_group_holds_its_clamp(clamps: usize, reached: usize) {
     let mut design = Design::new();
-    define_rig(&mut design, 2, Some(1));
-    let jaw = compose(&clamp(1), &at(JAW, false));
-    bench(&mut design, RIG, "clamp1/jaw", jaw, &[0, 1]);
+    define_rig(&mut design, clamps, Some(reached));
+    let jaw = compose(&clamp(reached), &at(JAW, false));
+    let keys = format!("clamp{reached}/jaw");
+    bench(&mut design, RIG, &keys, jaw, &[0, 1]);
     let (bytes, report) = written(&design.model());
     let document = document(&bytes);
 
+    let named = format!("Clamp file:{}", reached + 1);
     assert_eq!(
         joined(&document),
         pairs(&[
@@ -553,11 +558,26 @@ fn a_rigs_own_group_holds_the_clamp_it_names_in_a_rig_inserted_twice() {
             ["cap1:1", "post1:1"],
             ["Rig file:2", "post1:1"],
             ["beam:1", "brace:1"],
-            // The jaw is in both clamps, so the group holds the whole clamp it names.
-            ["Clamp file:2", "beam:1"],
+            // The jaw is in every clamp, so the group holds the whole clamp it names.
+            [named.as_str(), "beam:1"],
             ["jaw:1", "pad:1"],
-        ])
+        ]),
+        "clamp {reached} of {clamps}"
     );
-    assert_rigs_placed(&document, 2);
+    assert_rigs_placed(&document, clamps);
     assert_nothing_lost(&report, 3);
+}
+
+#[test]
+fn a_rigs_own_group_holds_the_clamp_it_names_in_a_rig_inserted_twice() {
+    let _integration_test = crate::parallel_test();
+    for reached in 0..2 {
+        assert_the_rigs_group_holds_its_clamp(2, reached);
+    }
+}
+
+#[test]
+fn a_rigs_own_group_holds_the_third_of_three_equal_clamps_it_names() {
+    let _integration_test = crate::parallel_test();
+    assert_the_rigs_group_holds_its_clamp(3, 2);
 }
