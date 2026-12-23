@@ -14956,6 +14956,112 @@ fn solidcraft_rebuilds_drafted_extrude_volumes() {
     }
 }
 
+fn to_point(z: f64) -> Value {
+    json!({"termination": {"kind": "to_vertex", "vertex": {
+        "kind": "point", "value": {"x": 7.0, "y": -4.0, "z": z}
+    }}})
+}
+
+fn notes_a_fixed_point_end(report: &Report) -> bool {
+    report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("history/point-end-fixed")
+            && loss.subject.contains("Block")
+            && loss
+                .detail
+                .contains("fixed distance and no longer follows the point")
+    })
+}
+
+// Fails without the change: every one of these extrudes was refused.
+#[test]
+fn point_ended_extrudes_use_fixed_distances() {
+    let _integration_test = crate::parallel_test();
+    let blind = json!({"termination": {"kind": "blind", "length": 2.0}});
+    // Two blind sides are stored along the sketch normal first, whichever way the source runs.
+    for (reverse, extent, distances) in [
+        (
+            false,
+            json!({"kind": "one_sided", "side": to_point(13.0)}),
+            ("13 mm", None),
+        ),
+        (
+            true,
+            json!({"kind": "one_sided", "side": to_point(-13.0)}),
+            ("13 mm", None),
+        ),
+        (
+            false,
+            json!({"kind": "two_sided", "first": to_point(13.0), "second": blind}),
+            ("13 mm", Some("2 mm")),
+        ),
+        (
+            true,
+            json!({"kind": "two_sided", "first": to_point(-13.0), "second": blind}),
+            ("2 mm", Some("13 mm")),
+        ),
+        (
+            false,
+            json!({"kind": "two_sided", "first": to_point(13.0), "second": to_point(-5.0)}),
+            ("13 mm", Some("5 mm")),
+        ),
+    ] {
+        let model = changed_extrude(|definition| {
+            if reverse {
+                definition["direction"] = json!({"kind": "reversed_profile_normal"});
+            }
+            definition["extent"] = extent;
+        });
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let line = history_line(&report);
+        assert!(line.starts_with("2 of 2 features rebuilt"), "{line}");
+        let written = &document["features"][1]["extent"];
+        assert_eq!(written["distance"], distances.0, "{written}");
+        assert_eq!(
+            written.get("distance2").and_then(Value::as_str),
+            distances.1,
+            "{written}"
+        );
+        assert!(written.get("to").is_none(), "{written}");
+        assert!(notes_a_fixed_point_end(&report));
+    }
+}
+
+#[test]
+fn a_point_end_beside_a_through_all_end_keeps_both() {
+    let _integration_test = crate::parallel_test();
+    let model = changed_extrude(|definition| {
+        definition["extent"] = json!({"kind": "two_sided", "first": to_point(13.0),
+            "second": {"termination": {"kind": "through_all"}}});
+    });
+    let (document, report) = convert(&model, &two_sided_split_writer());
+    let line = history_line(&report);
+    assert!(line.starts_with("2 of 2 features rebuilt"), "{line}");
+    assert_eq!(document["features"][1]["extent"]["distance"], "13 mm");
+    assert_eq!(document["features"][2]["extent"]["through_all"], true);
+    assert!(notes_a_fixed_point_end(&report));
+}
+
+#[test]
+fn a_point_behind_the_start_keeps_the_extrude_refused() {
+    let _integration_test = crate::parallel_test();
+    let model = changed_extrude(|definition| {
+        definition["extent"] = json!({"kind": "one_sided", "side": to_point(-13.0)});
+    });
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let line = history_line(&report);
+    assert!(
+        line.contains("Block") && line.contains("to-vertex extrude needs a resolved input vertex"),
+        "{line}"
+    );
+    assert!(!notes_a_fixed_point_end(&report));
+}
+
 /// A resolved parallel plane end, optionally also present as a placed datum helper.
 fn plane_ended_extrude(z: f64, datum: bool, change: impl FnOnce(&mut Value)) -> Model {
     let frame = json!({
@@ -28048,6 +28154,31 @@ fn solidcraft_refuses_a_round_with_an_unread_edge_whose_part_does_not_match() {
         reason.contains("1 of its 2 selected edges could not be read"),
         "{reason}"
     );
+}
+
+#[test]
+fn design_point_ends_become_fixed_distances() {
+    let _integration_test = crate::parallel_test();
+    // SolidWorks and Solid Edge state the vertex they picked beside the point it resolved to.
+    let picked = json!([{"role": {"subject": "whole", "relation": {"kind": "coincident"}},
+        "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [{"target": {"kind": "native", "value": {}}}]}}}}]);
+    for inputs in [json!([]), picked] {
+        let end = json!({"kind": "to_point", "value": {
+            "inputs": inputs, "after": [], "resolved_in": {},
+            "resolved": {"x": 7.0, "y": -4.0, "z": 10.0}
+        }});
+        let span = design_span(json!({"kind": "at_origin"}), end);
+        let (document, report) = projected(design_block(span));
+        let line = history_line(&report);
+        assert!(line.starts_with("2 of 2 features rebuilt"), "{line}");
+        assert_eq!(document["features"][1]["extent"]["distance"], "10 mm");
+        assert!(report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("history/point-end-fixed")
+                && loss.subject.contains("Block")
+                && loss.detail.contains("ended at a vertex")
+        }));
+    }
 }
 
 #[test]

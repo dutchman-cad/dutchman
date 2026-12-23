@@ -395,6 +395,11 @@ An additional root containing body-producing or unknown operations prevents
 projection with a reason naming that root. Root names alone never establish that
 a tree is safe to project alongside the model timeline.
 
+An extrude up to a vertex becomes a fixed distance when the file stores the vertex's position,
+in either direction and on one side or both. Moving the vertex later does not move that end,
+and the report says so. The vertex must be ahead of the sketch plane; otherwise the feature is
+refused with its reason.
+
 Outside cuts use a padded enclosing rectangle with the profile loops as holes.
 Known selected region loops can also define the island. Complete recorded input
 bounds take precedence over a generous envelope of stored geometry, mapped sketches

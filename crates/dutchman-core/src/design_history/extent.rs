@@ -315,6 +315,38 @@ pub(super) fn has_vertex(span: &Value) -> bool {
             .any(|key| span.get(key).and_then(kind) == Some("to_point"))
 }
 
+/// The one vertex a limit's input picks, as the limit that coincides with it.
+fn vertex_pick(input: &Value) -> Result<&Value, String> {
+    let refused = "its limit construction is not supported yet";
+    super::ops::refuse_stated(input, &["role", "reference"], &[])?;
+    if input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
+        || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
+    {
+        return Err(refused.into());
+    }
+    let selection = input.pointer("/reference/value").ok_or(refused)?;
+    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+        return Err(refused.into());
+    }
+    let [pick] = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or(refused)?
+    else {
+        return Err(refused.into());
+    };
+    super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
+    if pick
+        .get("resolved")
+        .is_some_and(|v| !v.is_null() && v != &json!([]))
+    {
+        return Err(refused.into());
+    }
+    Ok(pick)
+}
+
 /// The signed distance of a limit's one stored vertex from the profile plane, along its normal.
 fn vertex_distance(limit: &Value, origin: [f64; 3], normal: [f64; 3]) -> Result<f64, String> {
     let refused = "its limit construction is not supported yet";
@@ -328,52 +360,51 @@ fn vertex_distance(limit: &Value, origin: [f64; 3], normal: [f64; 3]) -> Result<
         .get("inputs")
         .and_then(Value::as_array)
         .ok_or(refused)?;
-    let states_a_point = inputs
+    let witnessed = inputs
         .iter()
         .filter_map(|input| input.pointer("/reference/value/picks/value"))
         .filter_map(Value::as_array)
         .flatten()
         .any(|pick| pick.pointer("/witness/point").is_some_and(|v| !v.is_null()));
-    if !states_a_point {
+    // Without a witness, only the position the source resolved the vertex to places it.
+    let resolved = construction.get("resolved").filter(|v| !v.is_null());
+    if !witnessed && resolved.is_none() {
         return Err(NO_VERTEX_POSITION.into());
     }
-    let [input] = inputs.as_slice() else {
-        return Err(refused.into());
-    };
-    super::ops::refuse_stated(input, &["role", "reference"], &[])?;
-    if input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
-        || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
-        || construction.get("after") != Some(&json!([]))
+    if construction.get("after") != Some(&json!([]))
         || construction.get("resolved_in") != Some(&json!({}))
     {
         return Err(refused.into());
     }
-    let selection = input.pointer("/reference/value").ok_or(refused)?;
-    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
-    if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
-        return Err(refused.into());
-    }
-    let picks = selection
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .ok_or(refused)?;
-    let [pick] = picks.as_slice() else {
-        return Err(refused.into());
+    let pick = match inputs.as_slice() {
+        // The source states the point alone.
+        [] if !witnessed => None,
+        [input] => Some(vertex_pick(input)?),
+        _ => return Err(refused.into()),
     };
-    super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
-    let witness = pick.get("witness").ok_or(refused)?;
-    super::ops::refuse_stated(witness, &["point", "curves"], &[])?;
-    if witness.get("curves") != Some(&json!([]))
-        || pick
-            .get("resolved")
-            .is_some_and(|v| !v.is_null() && v != &json!([]))
-    {
-        return Err(refused.into());
-    }
-    let point = witness
-        .get("point")
-        .and_then(super::json::vector)
-        .ok_or(refused)?;
+    let point = if witnessed {
+        let witness = pick.and_then(|pick| pick.get("witness")).ok_or(refused)?;
+        super::ops::refuse_stated(witness, &["point", "curves"], &[])?;
+        if witness.get("curves") != Some(&json!([])) {
+            return Err(refused.into());
+        }
+        witness
+            .get("point")
+            .and_then(super::json::vector)
+            .ok_or(refused)?
+    } else {
+        if pick
+            .and_then(|pick| pick.get("witness"))
+            .is_some_and(|v| !v.is_null())
+        {
+            return Err(refused.into());
+        }
+        let _: cadmpeg_ir::design::construction::Construction<
+            cadmpeg_ir::design::construction::kinds::Point,
+        > = serde_json::from_value(construction.clone())
+            .map_err(|e| format!("its limit construction is not completely readable: {e}"))?;
+        resolved.and_then(super::json::vector).ok_or(refused)?
+    };
     let norm = normal.into_iter().map(|x| x * x).sum::<f64>().sqrt();
     let distance = point
         .into_iter()
@@ -2254,6 +2285,40 @@ mod vertex_tests {
                 assert_eq!(mapped[key]["value"]["value"], 6.0);
             }
         }
+    }
+
+    #[test]
+    fn picked_points_keep_their_resolved_position() {
+        let construction = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named",
+                "value":[{"target":{"kind":"native","value":{}}}]}}}}],
+            "after":[],"resolved_in":{},"resolved":{"x":7.0,"y":-4.0,"z":13.0}});
+        let run = |construction: &Value| {
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"to_point","value":construction}});
+            vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false)
+        };
+        let (mapped, changed) = run(&construction).unwrap();
+        assert!(changed);
+        assert_eq!(mapped["end"]["value"]["value"], 13.0);
+        let input = construction["inputs"][0].clone();
+        let changed = |change: &dyn Fn(&mut Value)| {
+            let mut other = construction.clone();
+            change(&mut other);
+            run(&other)
+        };
+        assert!(changed(&|c| c["inputs"] = json!([])).is_ok());
+        assert!(changed(&|c| c["resolved"] = Value::Null).is_err());
+        assert!(changed(&|c| c["inputs"] = json!([input, input])).is_err());
+        assert!(
+            changed(&|c| c["inputs"][0]["role"]["relation"]["kind"] = json!("offset")).is_err()
+        );
+        assert!(changed(&|c| c["inputs"][0]["value"] = json!(2.0)).is_err());
+        assert!(changed(&|c| c["after"] = json!([{"kind":"unknown"}])).is_err());
+        assert!(changed(
+            &|c| c["resolved_in"] = json!({"test:design:configuration#1":{"x":0,"y":0,"z":1}})
+        )
+        .is_err());
     }
 
     #[test]

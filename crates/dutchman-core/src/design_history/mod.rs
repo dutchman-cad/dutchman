@@ -2635,7 +2635,12 @@ impl Rows {
                     .and_then(Value::as_bool)
                     == Some(true)
                 {
-                    report.push(Severity::Info, &header.name, "The source extrusion ended at a vertex; it is now a fixed length measured from the profile plane.");
+                    report.push_coded(
+                        Severity::Degraded,
+                        &header.name,
+                        "history/point-end-fixed",
+                        "The source extrusion ended at a vertex; it is now a fixed length measured from the profile plane.",
+                    );
                 }
                 // A plane made from other geometry has its own note already.
                 if definition.pointer("/value/source_plane_limit") == Some(&json!(true))

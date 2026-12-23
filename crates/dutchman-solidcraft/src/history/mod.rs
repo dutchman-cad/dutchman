@@ -3171,6 +3171,17 @@ fn map_into(
                 }
                 if frozen.is_none() {
                     history.mapped += 1;
+                    if !imported_body
+                        && operation_kind(feature) == Some("extrude")
+                        && extrude::has_point_end(operation(feature))
+                    {
+                        report.push_coded(
+                        Severity::Degraded,
+                        describe(feature),
+                        "history/point-end-fixed",
+                        "it ends at a point in the source; that end is now a fixed distance and no longer follows the point",
+                    );
+                    }
                 }
                 let mut extras = Vec::new();
                 for mut extra in std::mem::take(&mut ctx.extra) {

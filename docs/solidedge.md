@@ -62,6 +62,9 @@ and to-last revolutions report that material-search termination is not supported
 from the final geometry; Dutchman keeps the original geometry when replay is refused.
 This does not add native Solid Edge decoding or establish STEP agreement for real parts.
 
+An extrusion to a key point becomes a fixed distance when the file states the point's
+position ahead of the start. The report says that the end no longer follows the point.
+
 ## Sketch history mapping
 
 The shared CADIR design-history projection accepts a named whole-sketch profile at

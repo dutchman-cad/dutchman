@@ -343,6 +343,14 @@ span, and a half amount as the distance on each side. The retained total/per_sid
 spellings keep the same interpretation. Missing or unknown measures, nonpositive
 amounts and totals that overflow still decline; projection never guesses a measure.
 
+An extrude that ends at a point is written as a fixed distance when the source states where
+the point is: on a single picked vertex, or as the position it resolved to, with or without
+that pick. The distance runs along the sketch normal from the sketch plane to the point,
+and a symmetric extrude gets that distance on each side. The report says that the end no
+longer follows the point (`history/point-end-fixed`). A point with no stated position, a point
+on or behind the sketch plane, a taper, and a start away from the sketch plane remain
+unsupported.
+
 Stored input edges can be sampled from trimmed ellipses and polynomial or rational
 B-splines, as well as lines and circles. Curved samples require a rigid body
 placement (none stated means not moved), a finite trim range, a defined unit tangent
