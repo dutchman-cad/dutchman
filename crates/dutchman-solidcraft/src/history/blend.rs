@@ -1779,13 +1779,16 @@ fn named_face(value: &Value, ctx: &Context) -> Result<NamedFace, String> {
     if super::operation_kind(feature) != Some("extrude") {
         return Err("its generated blend face producer is not an extrusion; face provenance for that feature is not supported yet".to_owned());
     }
-    let (_, sketch, _, _) = sweep(feature, ctx)?;
+    let (_, sketch, direction, _) = sweep(feature, ctx)?;
     // These are the cap and wall names assigned by SolidCraft's extrusion
-    // builder. A side role without a generator denotes the whole wall family;
+    // builder. The cap on the sketch plane is the start whichever way the
+    // extrusion runs; the far cap is the top along the sketch normal and the
+    // bottom against it. A side role without a generator denotes the whole wall family;
     // only unique adjacency can choose a member of that family.
     let (suffix, family) = match value.pointer("/role/kind").and_then(Value::as_str) {
-        Some("start") => ("bottom", false),
-        Some("end") => ("top", false),
+        Some("start") => ("start", false),
+        Some("end") if dot(direction, sketch.normal) > 0.0 => ("top", false),
+        Some("end") => ("bottom", false),
         Some("side") => ("side:", true),
         _ => {
             return Err(
@@ -2389,6 +2392,7 @@ fn sweep<'a>(
         .and_then(Value::as_str)
     {
         Some("profile_normal") => Some(mapped.normal),
+        Some("reversed_profile_normal") => Some(scale(mapped.normal, -1.0)),
         Some("explicit") => definition
             .pointer("/direction/vector")
             .and_then(|vector| v3(Some(vector))),
@@ -7831,6 +7835,7 @@ mod tests {
 
     #[test]
     fn generated_face_queries_require_an_earlier_replayed_producer() {
+        let reversed = model(json!({"kind":"reversed_profile_normal"}));
         let model = model(json!({"kind":"profile_normal"}));
         let mut ctx = Context::testing(&model);
         ctx.sketches.insert(
@@ -7859,7 +7864,16 @@ mod tests {
             .matches("F7:top"));
         assert!(super::named_face(&face("start"), &ctx)
             .unwrap()
-            .matches("F7:bottom"));
+            .matches("F7:start"));
+        // Against the sketch normal the far cap has another name, the near one keeps its own.
+        let mut against = Context::testing(&reversed);
+        against.sketches = ctx.sketches.clone();
+        against.feature_ids = ctx.feature_ids.clone();
+        for (role, name) in [("start", "F7:start"), ("end", "F7:bottom")] {
+            let query = super::named_face(&face(role), &against).unwrap();
+            assert!(query.matches(name), "{role}");
+            assert!(!query.matches("F7:top"), "{role}");
+        }
         assert!(super::named_face(&face("side"), &ctx)
             .unwrap()
             .matches("F7:side:l1"));
@@ -7886,6 +7900,20 @@ mod tests {
         assert!(super::named_face(&indexed, &ctx)
             .unwrap_err()
             .contains("source generator or index"));
+    }
+
+    #[test]
+    fn an_edge_of_an_extrusion_against_its_sketch_normal_is_found() {
+        let reversed = model(json!({"kind":"reversed_profile_normal"}));
+        let side = json!([edge("extrude", "corner", 18)]);
+        // Half of the 10 mm below the sketch, which lies 2 mm up.
+        assert_eq!(select(&reversed, side), Ok(vec![[10.0, 15.0, -3.0]]));
+        let far = json!([edge("extrude", "side", 10)]);
+        assert_eq!(select(&reversed, far), Ok(vec![[0.0, 15.0, -8.0]]));
+        let unread = model(json!({"kind":"unresolved"}));
+        assert!(select(&unread, json!([edge("extrude", "corner", 18)]))
+            .unwrap_err()
+            .contains("direction is not resolved"));
     }
 
     #[test]

@@ -539,6 +539,10 @@
     "source": "A surface between two curves couldn't be confirmed, so it was left out; check the part for missing faces or gaps.",
     "text": "Eine Fläche zwischen zwei Kurven konnte nicht bestätigt werden und wurde deshalb weggelassen; prüfe das Teil auf fehlende Flächen oder Lücken."
   },
+  "result.note_56": {
+    "source": "The file doesn't say whether a hole's depth includes its drill point, so Dutchman read it from the drill point in the saved shape; check it if the shape looks wrong.",
+    "text": "Die Datei sagt nicht, ob die Tiefe einer Bohrung die Bohrerspitze einschließt. Dutchman hat es an der Bohrerspitze in der gespeicherten Form abgelesen; prüfe es, falls die Form falsch aussieht."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

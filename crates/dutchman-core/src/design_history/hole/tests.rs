@@ -1187,6 +1187,92 @@ fn an_unread_join_takes_the_only_body_and_says_so() {
     assert!(inferred(&report));
 }
 
+#[test]
+fn a_creo_history_with_unread_targets_keeps_every_step() {
+    let active = |key: u32, name: &str, operation: Value| {
+        let mut row = feature(key, name, operation);
+        row["suppressed"] = lit(json!(false));
+        row
+    };
+    let unread =
+        || json!({"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "unread"}});
+    let built = |sketch: u32, length: f64, reversed: bool, boolean: Value| {
+        let mut row = extrude(sketch, Some(blind(length)), boolean);
+        row["value"]["direction"]["reversed"] = lit(json!(reversed));
+        // No Creo step says whether it makes a solid.
+        row["value"]["output"]
+            .as_object_mut()
+            .unwrap()
+            .remove("body");
+        row
+    };
+    let apply = |op: &str| json!({"kind": "apply", "op": {"kind": op}, "targets": unread()});
+    let drilled = |at: [f64; 3]| {
+        hole(bore(1.5), |hole| {
+            hole["positions"] = json!({"kind": "placed", "value": [{"inputs": [], "after": [],
+                "resolved_in": {}, "resolved": xyz(at)}]});
+            hole["targets"] = unread();
+        })
+    };
+    let ir = design_only(
+        vec![
+            active(1, "Plate", built(1, 7.0, true, new_body())),
+            active(2, "Boss", built(2, 3.0, false, apply("join"))),
+            active(3, "First", drilled([2.0, 3.0, 3.0])),
+            active(4, "Second", drilled([8.0, 3.0, 3.0])),
+            active(5, "Slot", built(5, 2.0, true, apply("cut"))),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(5, 5),
+        ],
+        None,
+    );
+    let steps = |source: &str| {
+        let wire = crate::ir_wire::to_value(&ir).unwrap().to_string();
+        let wire = wire.replace("test:design:feature#", source);
+        let ir = crate::ir_wire::from_str(&wire).unwrap();
+        let mut report = Report::default();
+        let (rows, _) = super::super::project(&ir, &mut report).unwrap();
+        let steps: Vec<_> = ["Plate", "Boss", "First", "Second", "Slot"]
+            .iter()
+            .map(|name| {
+                let rows = rows["features"].as_array().unwrap();
+                let row = rows.iter().find(|row| row["name"] == *name).unwrap();
+                row["definition"]["value"].clone()
+            })
+            .collect();
+        (steps, report)
+    };
+    let (creo, report) = steps("creo:model:feature#");
+    let kinds: Vec<_> = creo
+        .iter()
+        .map(|row| row["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["extrude", "extrude", "hole", "hole", "extrude"],
+        "{:?}",
+        report.losses()
+    );
+    let reversed = json!({"kind": "reversed_profile_normal"});
+    assert_eq!(creo[0]["value"]["direction"], reversed);
+    assert_eq!(creo[1]["value"]["op"], "join");
+    assert_eq!(creo[4]["value"]["op"], "cut");
+    assert_eq!(creo[4]["value"]["direction"], reversed);
+    for name in ["Boss", "First", "Second", "Slot"] {
+        assert!(
+            report.losses().iter().any(|loss| loss.subject == name
+                && loss.code.as_deref() == Some(super::super::CODE_INFERRED_TARGET)),
+            "{name}"
+        );
+    }
+    // Another source's cut can meet two bodies there.
+    let (other, _) = steps("synthetic:model:feature#");
+    assert_eq!(other[4]["kind"], "native");
+}
+
 /// A Creo entry pick: a generated face with the plane it lies on.
 fn entry_start(normal: [f64; 3]) -> Value {
     json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
@@ -1281,6 +1367,179 @@ fn a_creo_entry_face_that_restates_its_placements_is_not_bound() {
             .unwrap_err()
             .contains("native selection"));
     }
+}
+
+/// A hole 4 mm across and 6 mm deep down from (3, 4, 10) of the block's top, with an unread
+/// target and `start`, projected as step `feature` of `plan`.
+fn project_from(
+    start: Value,
+    feature: &str,
+    plan: &super::Plan,
+    design: &Value,
+    change: impl FnOnce(&mut Value),
+) -> Result<Value, String> {
+    let operation = hole(bore(4.0), |v| {
+        v["positions"] = json!({"kind": "placed", "value": [{"inputs": [], "after": [],
+            "resolved_in": {}, "resolved": xyz([3.0, 4.0, 10.0])}]});
+        v["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
+            "picks": {"kind": "unread"}});
+        v["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))});
+        v["start"] = start;
+        change(v);
+    });
+    super::project(
+        &operation["value"],
+        feature,
+        plan,
+        &super::Sketches::new(design),
+        &super::Binder::new(design),
+    )
+    .map(|(row, _)| row["value"].clone())
+}
+
+/// A start face named only by the feature that made it.
+fn made_start(producer: &str) -> Value {
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+        "target": {"kind": "entity", "value": {"kind": "generated",
+            "value": {"kind": "face", "feature": producer}}}}]}})
+}
+
+#[test]
+fn a_creo_entry_face_named_by_its_feature_is_left_to_the_rebuilt_body() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
+    let creo = "creo:model:feature#2";
+    for at in [creo, "test:other#2"] {
+        plan.positions.insert(at.to_owned(), 100);
+    }
+    plan.positions
+        .insert("creo:model:feature#3".to_owned(), 101);
+    let made = made_start(&feature_id(1));
+    let row = project_from(made.clone(), creo, &plan, &design, |_| {}).unwrap();
+    assert_eq!(row["infer_target_face"], true);
+    assert_eq!(row["entry_producer"], json!(feature_id(1)));
+    assert!(row.get("face").is_none());
+    assert!(row.get("infer_target_body").is_none());
+    assert_eq!(row["extent"]["kind"], "blind");
+    // Another source, a later feature, and a pick that says more than its feature.
+    let refused = |start: Value, feature: &str| {
+        let reason = project_from(start, feature, &plan, &design, |_| {}).unwrap_err();
+        assert!(!reason.is_empty());
+    };
+    refused(made.clone(), "test:other#2");
+    refused(made_start("creo:model:feature#3"), creo);
+    let mut capped = made.clone();
+    capped["picks"]["value"][0]["target"]["value"]["value"]["role"] = json!({"kind": "end"});
+    refused(capped, creo);
+    let mut trimmed = made.clone();
+    trimmed["picks"]["value"][0]["domain"] = json!({});
+    refused(trimmed, creo);
+    // Without a stated direction nothing says from which side the drill enters.
+    assert!(project_from(made, creo, &plan, &design, |v| {
+        v.as_object_mut().unwrap().remove("direction");
+    })
+    .is_err());
+}
+
+#[test]
+fn a_saved_drill_point_settles_where_a_creo_depth_ends() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let creo = "creo:model:feature#2";
+    let height = 2.0 / 1.0_f64.tan();
+    let cone = |depth: f64| super::SavedCone {
+        apex: [3.0, 4.0, 10.0 - depth],
+        opening: [0.0, 0.0, 1.0],
+        half_angle: 1.0,
+    };
+    let drill = |cones: Vec<super::SavedCone>| {
+        let mut plan = super::Plan::new(&design).unwrap();
+        plan.positions.insert(creo.to_owned(), 100);
+        plan.saved_cones = cones;
+        project_from(made_start(&feature_id(1)), creo, &plan, &design, |hole| {
+            hole["shape"]["bottom"] =
+                json!({"kind": "drill_point", "value": {"angle": lit(json!(2.0))}});
+        })
+    };
+    // The 6 mm end where the point begins, or at its tip. Two faces can share one cone.
+    for (saved, to_tip) in [
+        (vec![cone(6.0 + height), cone(6.0 + height)], false),
+        (vec![cone(6.0)], true),
+    ] {
+        let row = drill(saved).unwrap();
+        assert_eq!(row["bottom"]["depth_to_tip"], json!(to_tip));
+        assert_eq!(row["drill_depth_from_saved_shape"], true);
+        assert_eq!(row["extent"]["length"], 6.0);
+    }
+    let mut aside = cone(6.0);
+    aside.apex[0] += 0.5;
+    let mut blunt = cone(6.0);
+    blunt.half_angle = 1.1;
+    let mut turned = cone(6.0);
+    turned.opening = [0.0, 0.0, -1.0];
+    for saved in [
+        Vec::new(),
+        vec![aside],
+        vec![blunt],
+        vec![turned],
+        vec![cone(5.0)],
+        vec![cone(6.0), cone(6.0 + height)],
+    ] {
+        let reason = drill(saved).unwrap_err();
+        assert!(reason.contains("to its tip or its shoulder"), "{reason}");
+    }
+}
+
+#[test]
+fn saved_cones_are_read_with_their_apex_and_open_end() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    assert!(super::saved_cones(&ir).is_empty());
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let on = wire["model"]["faces"][0]["surface"].clone();
+    let surface = wire["model"]["surfaces"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|surface| surface["id"] == on)
+        .unwrap();
+    // A radius of 1.5 mm at z = 7, with 45 degree sides that open upward.
+    surface["geometry"] = json!({"kind": "solved", "value": {"kind": "cone",
+        "origin": xyz([1.0, 2.0, 7.0]), "axis": xyz([0.0, 0.0, 1.0]),
+        "ref_direction": xyz([1.0, 0.0, 0.0]), "radius": 1.5, "ratio": 1.0,
+        "half_angle": std::f64::consts::FRAC_PI_4}});
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let cones = super::saved_cones(&ir);
+    let [cone] = cones.as_slice() else {
+        panic!("one cone: {cones:?}");
+    };
+    assert_eq!(cone.opening, [0.0, 0.0, 1.0]);
+    assert!((cone.apex[2] - 5.5).abs() < 1e-9, "{cone:?}");
+    assert_eq!(cone.apex[0], 1.0);
 }
 
 fn hole_side(value: Value) -> Value {

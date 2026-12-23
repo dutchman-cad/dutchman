@@ -813,6 +813,7 @@
   "result.note_53": "Dutchman couldn't tell every edge a fillet or chamfer is on; check its edges and add any that are missing.",
   "result.note_54": "Dutchman worked out which size is the gap and which is the relief at a flange corner; check both if it looks wrong.",
   "result.note_55": "A surface between two curves couldn't be confirmed, so it was left out; check the part for missing faces or gaps.",
+  "result.note_56": "The file doesn't say whether a hole's depth includes its drill point, so Dutchman read it from the drill point in the saved shape; check it if the shape looks wrong.",
   "result.reportfile": "Report this file…",
   "result.jointitle": "Join our Discord",
   "result.joinbutton": "Open invite",

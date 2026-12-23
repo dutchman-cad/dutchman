@@ -347,6 +347,8 @@ struct Boundary {
 pub(crate) struct Proof {
     /// The id of the sketch feature written for a profile; unused for a hole entry.
     pub(crate) sketch: u64,
+    /// The name of the profile's sketch, or for an unstated hole entry how the name of its face
+    /// has to start.
     name: String,
     origin: V3,
     x: V3,
@@ -5066,6 +5068,13 @@ pub(super) fn inferred_hole_target(placements: &[Value]) -> Result<super::blend:
     .into_pending())
 }
 
+impl Proof {
+    /// Take only a face that the rebuilt feature `output` made as an unstated hole entry.
+    pub(super) fn made_by(&mut self, output: u64) {
+        self.name = format!("F{output}:");
+    }
+}
+
 /// Select exactly one bounded face on the rebuilt input, never on final geometry.
 pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String, String> {
     if proof.inferred_body {
@@ -5093,7 +5102,9 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
                 return Err("its hole target topology exceeds the resolution limit".into());
             }
             for face in faces {
-                if face.cylinder.is_some() != cylindrical_pass {
+                if face.cylinder.is_some() != cylindrical_pass
+                    || !face.name.starts_with(&proof.name)
+                {
                     continue;
                 }
                 if let Some(normal) = face
@@ -5355,6 +5366,28 @@ mod inferred_hole_tests {
         assert!(infer_hole_target(&p, &r)
             .unwrap_err()
             .contains("material side"));
+    }
+
+    #[test]
+    fn an_entry_face_has_to_come_from_the_feature_the_source_names() {
+        let mut p = proof(&[[2.0, 2.0, 0.0]]);
+        p.made_by(3);
+        for (name, found) in [
+            ("F3:side:l2", true),
+            ("F3:start", true),
+            ("F31:side:l2", false),
+            ("F4:top", false),
+        ] {
+            let mut r = replay();
+            r.faces[0][0].name = name.into();
+            for edge in &mut r.bodies[0].1 {
+                edge.name = format!("{name}|side");
+            }
+            match infer_hole_target(&p, &r) {
+                Ok(body) => assert!(found && body == "block", "{name}"),
+                Err(reason) => assert!(!found && reason.contains("no rebuilt face"), "{name}"),
+            }
+        }
     }
 
     #[test]

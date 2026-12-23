@@ -59,6 +59,12 @@ An extrude of a whole Creo sketch is rebuilt when the sketch's solved lines and 
 closed outline. Helper entities, such as the ends of reference axes, don't count as part of
 the outline. An outline with unsolved curves, or a sketch with text, stops that feature.
 
+A Creo file names no target body for a join, a cut or a hole. Dutchman uses the part's one body,
+also after steps that could leave it in separate pieces, and adds a note. A hole whose start face
+is named only by the feature that made it takes the rebuilt face of that feature at the hole's
+position. Where a drill point's depth ends is read from the saved shape; without a saved drill
+point there, the hole isn't rebuilt.
+
 ## How formats are recognized
 
 - Formats with geometry readers convert through STEP; Fusion, Inventor, and FreeCAD also

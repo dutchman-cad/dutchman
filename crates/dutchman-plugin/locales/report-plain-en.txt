@@ -67,6 +67,7 @@ Some parts use a stored position that nothing else confirms; check them if one l
 The file doesn't say whether a feature makes a solid or a surface, so Dutchman made a solid, as every saved body is one; check it if the shape looks wrong.
 The file doesn't say which body a feature changes, so Dutchman used the only body there was at that point; check it if the shape looks wrong.
 Dutchman worked out which face a shell removes from the feature that made the face, because the file doesn't store the model before that step; check it if the shape looks wrong.
+The file doesn't say whether a hole's depth includes its drill point, so Dutchman read it from the drill point in the saved shape; check it if the shape looks wrong.
 Some of a feature's settings weren't read; check it if the shape looks wrong.
 Some of the file's parameters weren't carried over, because their kind of value couldn't be read or can't be written; check the formulas that used them.
 A value that a parameter drives in the source was written as a plain number, because Dutchman couldn't confirm that the parameter rebuilds the same shape; editing the parameter won't change it.

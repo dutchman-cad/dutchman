@@ -267,6 +267,8 @@ pub const CODE_INFERRED_TARGET: &str = CODE_ONLY_BODY;
 pub const CODE_STORED_REGION: &str = "design-history/profile-region-from-body";
 /// A removed face of a shell that no input state holds, found by its producer and surface.
 pub const CODE_PRODUCED_FACE: &str = "design-history/face-from-producer";
+/// Whether a hole's depth runs to its drill point's tip or shoulder, read from the saved cone.
+pub const CODE_DRILL_DEPTH: &str = "design-history/drill-depth-from-shape";
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
@@ -619,6 +621,9 @@ fn project_planned<'a>(
             .bodies
             .iter()
             .all(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid);
+    if plan.features.keys().any(|id| id.starts_with("creo:")) {
+        plan.saved_cones = hole::saved_cones(ir);
+    }
     let outputs_index = states::StateIndex::new(ir);
     // Both lists are read once, so the check below stays linear in the feature count.
     let referenced = referenced_by_others(&plan.features);
@@ -956,6 +961,8 @@ struct Plan<'a> {
     /// The flat faces of the one new solid each loft made, for lofts with a section whose
     /// source names its sketch and not the region.
     made_flats: BTreeMap<String, Vec<states::FlatFace>>,
+    /// The cones of the saved bodies, for a Creo history: they show where a drill point ends.
+    saved_cones: Vec<hole::SavedCone>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, &'a Value>,
@@ -1350,6 +1357,7 @@ impl<'a> Plan<'a> {
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
+            saved_cones: Vec::new(),
             positions,
             order,
             features,
@@ -2002,6 +2010,16 @@ impl<'a> Plan<'a> {
                 &header.name,
                 CODE_PRODUCED_FACE,
                 "the file stores no model before this step; Dutchman finds its removed face on the earlier extrude by the surface the file states for it",
+            );
+        }
+        if built.as_ref().is_ok_and(|(row, _)| {
+            row.pointer("/value/drill_depth_from_saved_shape") == Some(&Value::Bool(true))
+        }) {
+            report.push_coded(
+                Severity::Info,
+                &header.name,
+                CODE_DRILL_DEPTH,
+                "the file doesn't say whether its depth runs to the tip or the shoulder of its drill point; Dutchman read it from the drill point in the saved shape",
             );
         }
         if built.is_ok() {

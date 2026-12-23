@@ -1,5 +1,10 @@
-//! Whether the new faces of a body are the walls of a hole.
+//! Whether the new faces of a body are the walls of a hole, and where a saved drill point ends.
 
+use std::collections::BTreeMap;
+
+use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+use cadmpeg_ir::transform::Transform;
+use cadmpeg_ir::CadIr;
 use serde_json::{Map, Value};
 
 use super::super::json::{kind, payload, vector};
@@ -126,6 +131,117 @@ impl Walls {
                 .iter()
                 .any(|(_, axis)| length(cross(normal, *axis)) <= ANGLE)
     }
+}
+
+/// A round cone of the saved geometry.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::design_history) struct SavedCone {
+    pub apex: [f64; 3],
+    /// The unit direction from the apex into the open end.
+    pub opening: [f64; 3],
+    pub half_angle: f64,
+}
+
+/// The round cones under the faces of the saved bodies. None where a body is stored away from
+/// its place, since its surfaces then aren't where the history has them.
+pub(in crate::design_history) fn saved_cones(ir: &CadIr) -> Vec<SavedCone> {
+    if ir.geometry.bodies.iter().any(|body| {
+        body.transform
+            .is_some_and(|placed| placed != Transform::identity())
+    }) {
+        return Vec::new();
+    }
+    let cones: BTreeMap<&str, SavedCone> = ir
+        .geometry
+        .surfaces
+        .iter()
+        .filter_map(|surface| match &surface.geometry {
+            SurfaceGeometry::Solved(solved @ SolvedSurfaceGeometry::Cone(_)) => {
+                let row = serde_json::to_value(solved).ok()?;
+                Some((surface.id.as_str(), SavedCone::of(&row)?))
+            }
+            _ => None,
+        })
+        .collect();
+    ir.geometry
+        .faces
+        .iter()
+        .filter_map(|face| cones.get(face.surface.as_str()).cloned())
+        .collect()
+}
+
+impl SavedCone {
+    fn of(row: &Value) -> Option<Self> {
+        let number = |key: &str| row.get(key).and_then(Value::as_f64);
+        let axis = unit(vector(row.get("axis")?)?)?;
+        let angle = number("half_angle")?;
+        let slope = angle.tan();
+        if (number("ratio")? - 1.0).abs() > ANGLE || !slope.is_finite() || slope.abs() < 1e-9 {
+            return None;
+        }
+        let ([x, y, z], [dx, dy, dz]) = (vector(row.get("origin")?)?, axis);
+        let back = number("radius")? / slope;
+        Some(Self {
+            apex: [x - dx * back, y - dy * back, z - dz * back],
+            opening: if angle < 0.0 { axis.map(|v| -v) } else { axis },
+            half_angle: angle.abs(),
+        })
+    }
+}
+
+/// Whether the stated depth of the hole of `row` runs to the tip of its drill point (`true`) or
+/// to its shoulder. The saved cones on the hole's axis with its point angle say so: their apex
+/// lies either at the depth or one point height below it. `None` unless every position has such
+/// a cone and all of them agree.
+pub(super) fn depth_to_tip(
+    row: &Map<String, Value>,
+    angle: f64,
+    sketches: &Sketches<'_>,
+    cones: &[SavedCone],
+) -> Option<bool> {
+    let positive = |value: &Value| value.as_f64().filter(|v| v.is_finite() && *v > 0.0);
+    let depth = positive(row.get("extent")?.get("length")?)?;
+    let diameter = positive(row.get("shape")?.get("diameter")?)?;
+    let height = diameter / 2.0 / (angle / 2.0).tan();
+    if !height.is_finite() || height <= 100.0 * DISTANCE {
+        return None;
+    }
+    let mut to_tip = None;
+    for (point, direction) in axes(row, sketches)? {
+        let [px, py, pz] = point;
+        let [dx, dy, dz] = direction;
+        let mut found = false;
+        for cone in cones {
+            let [x, y, z] = cone.apex;
+            let from = [x - px, y - py, z - pz];
+            let [ox, oy, oz] = cone.opening;
+            if (cone.half_angle - angle / 2.0).abs() > ANGLE
+                || length(cross(from, direction)) > DISTANCE
+                || length(cross(cone.opening, direction)) > ANGLE
+                || ox * dx + oy * dy + oz * dz >= 0.0
+            {
+                continue;
+            }
+            let [fx, fy, fz] = from;
+            let reach = fx * dx + fy * dy + fz * dz;
+            let here = if (reach - depth).abs() <= DISTANCE {
+                true
+            } else if (reach - depth - height).abs() <= DISTANCE {
+                false
+            } else {
+                return None;
+            };
+            if to_tip.is_some_and(|other| other != here) {
+                return None;
+            }
+            to_tip = Some(here);
+            found = true;
+        }
+        if !found {
+            return None;
+        }
+    }
+    to_tip
 }
 
 fn cylinder(face: &Value, axis: &([f64; 3], [f64; 3]), radii: &[f64]) -> bool {
