@@ -610,6 +610,7 @@ pub(crate) fn quiet_when_stdout_closes() {
 const CLI_STACK: usize = 64 * 1024 * 1024;
 
 pub fn run(args: Vec<OsString>) -> ExitCode {
+    dutchman_core::parallel::limit_reader_threads();
     match std::thread::Builder::new()
         .name("dutchman".into())
         .stack_size(CLI_STACK)
