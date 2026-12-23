@@ -272,8 +272,12 @@ pub enum Motion {
         angle: f64,
         limits: Option<(f64, f64)>,
     },
-    /// Sliding along the first frame's z axis, now `distance` mm from where the frames meet.
-    Slider { distance: f64 },
+    /// Sliding along the first frame's z axis, now `distance` mm from where the frames meet,
+    /// within `limits` (mm), when it has them.
+    Slider {
+        distance: f64,
+        limits: Option<(f64, f64)>,
+    },
 }
 
 impl Motion {
@@ -282,7 +286,7 @@ impl Motion {
         match *self {
             Motion::Rigid => IDENTITY,
             Motion::Revolute { angle, .. } => turn(angle),
-            Motion::Slider { distance } => {
+            Motion::Slider { distance, .. } => {
                 let mut out = IDENTITY;
                 out[2][3] = distance;
                 out
@@ -300,7 +304,7 @@ pub fn frame_aligned(row: &Value) -> bool {
 }
 
 /// Half a turn about x: how the second frame of a joint meets the first.
-const FACING: Placement3x4 = [
+pub(crate) const FACING: Placement3x4 = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, -1.0, 0.0, 0.0],
     [0.0, 0.0, -1.0, 0.0],
@@ -905,30 +909,7 @@ pub(crate) fn resolve(
             "the assembly places no parts: it is empty, as Inventor's assembly templates are",
         );
     } else if placements.is_empty() {
-        let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
-        for left in &left_out {
-            // Remove the per-file prefix so repeated failures count together.
-            let reason = left
-                .file
-                .as_ref()
-                .and_then(|file| left.reason.strip_prefix(file))
-                .unwrap_or(&left.reason)
-                .trim_start_matches(": ")
-                .to_owned();
-            *reasons.entry(reason).or_default() += 1;
-        }
-        let mut reasons: Vec<_> = reasons.into_iter().collect();
-        reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let summary = reasons
-            .iter()
-            .take(5)
-            .map(|(reason, count)| format!("{count}: {reason}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(Error::Assembly(format!(
-            "none of the assembly's parts could be found or read ({summary}); if they are elsewhere, \
-             give the project folder that holds them"
-        )));
+        return Err(nothing_placed(&left_out));
     }
     Ok(Assembly {
         own_part: None,
@@ -942,6 +923,40 @@ pub(crate) fn resolve(
         identities,
         definitions: Vec::new(),
     })
+}
+
+/// The refusal of an assembly that places nothing because every part is in `left_out`: a file
+/// without any part would pass for a finished conversion.
+pub fn nothing_placed(left_out: &[LeftOut]) -> Error {
+    let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
+    for left in left_out {
+        // Remove the per-file prefix so repeated failures count together.
+        let reason = left
+            .file
+            .as_ref()
+            .and_then(|file| left.reason.strip_prefix(file))
+            .unwrap_or(&left.reason)
+            .trim_start_matches(": ")
+            .to_owned();
+        *reasons.entry(reason).or_default() += 1;
+    }
+    let mut reasons: Vec<_> = reasons.into_iter().collect();
+    reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let summary = reasons
+        .iter()
+        .take(5)
+        .map(|(reason, count)| format!("{count}: {reason}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    // Only parts in files of their own can lie in another folder.
+    let elsewhere = if left_out.iter().any(|left| left.file.is_some()) {
+        "; if they are elsewhere, give the project folder that holds them"
+    } else {
+        ""
+    };
+    Error::Assembly(format!(
+        "none of the assembly's parts could be found or read ({summary}){elsewhere}"
+    ))
 }
 
 /// Reports the placement `who` (its loss subject, its name and the file it places) left out
@@ -996,6 +1011,26 @@ pub(crate) fn local(
         Ok(Some((assembly, _))) => Components::Assembly(Box::new(assembly)),
         Ok(None) => Components::None,
         Err(reason) => Components::Unplaceable(reason),
+    }
+}
+
+/// An Onshape assembly as cadmpeg nests it, with `parts` filling each occurrence of a part
+/// (see [`crate::onshape::assembly::placed_parts`]) and its mates as joints.
+#[cfg(feature = "onshape")]
+pub(crate) fn onshape(
+    model: &Model,
+    parts: &ExternalParts,
+    report: &mut Report,
+) -> Result<Assembly, Error> {
+    let smart = crate::PartPositions::Smart;
+    match local_components_with_threads(model, parts, 1, smart, report) {
+        Ok(Some((assembly, _))) => Ok(assembly),
+        Ok(None) => Err(Error::Decode(
+            "The Onshape assembly places no parts; fetch a new assembly bundle".into(),
+        )),
+        Err(reason) => Err(Error::Decode(format!(
+            "The Onshape assembly cannot be placed: {reason}"
+        ))),
     }
 }
 
@@ -1066,6 +1101,22 @@ fn local_components_with_threads(
         return Ok(None);
     }
     restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);
+    // An Onshape instance of one part of a studio names it as a representation. Its part is
+    // built already (in `external`), so the placed tree needs only its place.
+    for row in document
+        .pointer_mut("/model/occurrences")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let built = row
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("onshape:") && external.contains_key(id));
+        if let Some(fields) = row.as_object_mut().filter(|_| built) {
+            fields.remove("representation");
+        }
+    }
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
@@ -1420,7 +1471,14 @@ fn local_components_in_document(
         })
         .collect();
     leave_out_solidworks_suppressed(&mut occurrences, report);
-    if occurrences.is_empty() {
+    // An Onshape assembly's parts each come from their own Part Studio (see [`onshape`]): its
+    // bodies and appearances here aren't what is written, and its mates are read from the
+    // design. A studio read by itself is no assembly, also when it holds only sketches.
+    let onshape = model.ir.model.product_definitions.iter().any(|definition| {
+        definition.id.as_str().starts_with("onshape:")
+            && definition.kind == Some(cadmpeg_ir::products::ProductDefinitionKind::Assembly)
+    });
+    if occurrences.is_empty() && !onshape {
         if let Some(first) = unstated.first() {
             return Err(first.reason.clone());
         }
@@ -1466,7 +1524,7 @@ fn local_components_in_document(
     }
 
     // Bodies no component owns are the design's own, placed where they are.
-    let loose: Vec<&str> = document
+    let mut loose: Vec<&str> = document
         .pointer("/geometry/bodies")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice)
@@ -1474,6 +1532,9 @@ fn local_components_in_document(
         .filter_map(|row| row.get("id")?.as_str())
         .filter(|id| !owned.contains(id))
         .collect();
+    if onshape {
+        loose.clear();
+    }
     let prepared = prepare_slices(
         model,
         &slices,
@@ -1593,6 +1654,9 @@ fn local_components_in_document(
     }
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
+    if onshape {
+        source_joints.clear();
+    }
     let mut member_joints = per_instance_member_joints(&source_joints, &occurrences);
     require_placed_key_paths(&mut member_joints, &frame_paths);
     let normalized = joint_container_frames(
@@ -1729,7 +1793,8 @@ fn local_components_in_document(
             !kept_bodies.contains(body.id.as_str()) && !refused_bodies.contains(body.id.as_str())
         })
         .count();
-    if missing != 0 {
+    // A studio part the assembly doesn't instance is no part of it.
+    if missing != 0 && !onshape {
         let reason = "A decoded body belongs to a component with no written occurrence";
         assembly.left_out.extend((0..missing).map(|_| LeftOut {
             name: None,
@@ -1763,12 +1828,43 @@ fn local_components_in_document(
     let mut kept = BTreeSet::new();
     bindings(&assembly, &mut kept);
     for binding in &model.ir.model.appearance_bindings {
-        if !kept.contains(binding.id.as_str()) {
+        if !onshape && !kept.contains(binding.id.as_str()) {
             report.push_appearance(
                 model.unplaced_appearance_cause(binding),
                 model.unplaced_appearance_binding(binding),
             );
         }
+    }
+    #[cfg(feature = "onshape")]
+    if onshape {
+        let sites: crate::onshape::assembly::mates::Sites = tree
+            .paths
+            .iter()
+            .map(|(id, located)| {
+                let site = world_at(&assembly, &located.path).map(|world| {
+                    crate::onshape::assembly::mates::Site {
+                        path: located.path.clone(),
+                        world,
+                    }
+                });
+                ((*id).to_owned(), site)
+            })
+            .collect();
+        let roots: Vec<&str> = model
+            .ir
+            .model
+            .product_definitions
+            .iter()
+            .filter(|definition| definition.is_root())
+            .filter(|definition| {
+                definition.kind == Some(cadmpeg_ir::products::ProductDefinitionKind::Assembly)
+            })
+            .map(|definition| definition.id.as_str())
+            .collect();
+        let mates = crate::onshape::assembly::mates::read(&model.ir, &roots, &sites);
+        mates.report_left_out(report);
+        assembly.joints = mates.joints;
+        left_out = mates.notes;
     }
     assembly.remember_placements();
     left_out.extend(
@@ -3176,7 +3272,7 @@ fn hold_in(fixed: &mut BTreeMap<Vec<usize>, Vec<usize>>, path: Vec<usize>, scope
 /// is taken from where A's meets it, so what else lies between the frames (a revolute's shift
 /// along its axis, a slider's turn about it) is kept as built. A revolute's limits are left
 /// out, with the reason, when the measured angle lies outside them.
-fn as_built(
+pub(crate) fn as_built(
     a: &Placement3x4,
     b: &Placement3x4,
     joint: &Joint,
@@ -3211,7 +3307,20 @@ fn as_built(
             };
             Motion::Revolute { angle, limits }
         }
-        Motion::Slider { .. } => Motion::Slider { distance: z },
+        Motion::Slider { limits, .. } => {
+            let limits = match limits {
+                Some((min, max)) if z < min - 1e-3 || z > max + 1e-3 => {
+                    note =
+                        Some("its limits are left out: its position lies outside them".to_owned());
+                    None
+                }
+                limits => limits,
+            };
+            Motion::Slider {
+                distance: z,
+                limits,
+            }
+        }
     };
     let meeting = compose(&motion.transform(), &facing(joint.flip));
     let frame_b = compose(&inverse(b), &compose(&wa, &meeting));
@@ -3851,6 +3960,7 @@ fn joint(
                 } else {
                     number("distance")
                 },
+                limits: None,
             },
             offset(0.0),
         ),
@@ -4453,7 +4563,10 @@ impl<'a> Tree<'a> {
                 return Ok(*part);
             }
             let mut copy = model.as_ref().clone();
-            self.keep_studio_step(&mut copy);
+            // An Onshape part built from its Part Studio keeps what that studio states.
+            if !id.starts_with("onshape:") {
+                self.keep_studio_step(&mut copy);
+            }
             self.parts.push(copy);
             self.part_definitions.push(None);
             self.part_identities.push(self.layout_identity(id));
@@ -12609,7 +12722,7 @@ mod tests {
     fn a_slider_whose_parts_lie_on_its_axis_holds_them_as_built() {
         let (world, joint, notes) = on_its_axis(json!({"kind": "slider", "distance": 2.0}));
         assert!(near(&world, &at([100.0, 0.0, 10.0], 0.3)), "{world:?}");
-        let Motion::Slider { distance } = joint.motion else {
+        let Motion::Slider { distance, .. } = joint.motion else {
             panic!("{:?}", joint.motion);
         };
         assert!((distance - 10.0).abs() < 1e-9, "{distance}");
@@ -13584,6 +13697,30 @@ mod tests {
         )
         .unwrap();
         assert!(local_assembly(&part).unwrap().is_none());
+    }
+
+    #[cfg(feature = "onshape")]
+    #[test]
+    fn a_lone_onshape_part_studio_without_bodies_is_not_an_assembly() {
+        let mut part = crate::read(
+            Format::InventorPart,
+            &fixture("synthetic_cube.ipt"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let mut definition: cadmpeg_ir::products::ProductDefinition =
+            serde_json::from_value(json!({
+                "id": "onshape:model:product-definition#part-studio", "bom_properties": {},
+                "storage": {"kind": "file", "document": {"document_id": "design"}},
+                "bodies": [], "occurrences": [], "instance_bodies": []
+            }))
+            .unwrap();
+        *part.ir = cadmpeg_ir::CadIr::empty();
+        part.ir.model.product_definitions = vec![definition.clone()];
+        assert!(local_assembly(&part).unwrap().is_none());
+        definition.kind = Some(cadmpeg_ir::products::ProductDefinitionKind::Assembly);
+        part.ir.model.product_definitions = vec![definition];
+        assert!(local_assembly(&part).unwrap().is_some());
     }
 
     #[test]

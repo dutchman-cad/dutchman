@@ -385,4 +385,6 @@ fn recorded_dependencies_are_no_sweep_option() {
         "onshape:dependency_operation_ids":{"kind":"list","value":[]}});
     assert!(native_options(&json!({"native_options":{},"source_settings":ids})).is_ok());
     assert!(native_options(&json!({"native_options":ids,"source_settings":{}})).is_err());
+    let other = json!({"onshape:synthetic":{"kind":"list","value":[]}});
+    assert!(native_options(&json!({"native_options":{},"source_settings":other})).is_err());
 }

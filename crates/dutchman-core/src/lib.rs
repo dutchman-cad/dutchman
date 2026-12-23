@@ -94,9 +94,9 @@ pub mod repro;
 use std::path::Path;
 
 pub use assembly::{
-    frame_aligned, local_assembly, local_assembly_with_positions, unclaimed_steps, Assembly, Joint,
-    JointNote, LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion, Parts, Placement, MAX_DEPTH,
-    MAX_PARTS, MAX_PLACEMENTS,
+    frame_aligned, local_assembly, local_assembly_with_positions, nothing_placed, unclaimed_steps,
+    Assembly, Joint, JointNote, LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion, Parts,
+    Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;

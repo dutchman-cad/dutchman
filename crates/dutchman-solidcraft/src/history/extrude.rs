@@ -696,16 +696,29 @@ fn map_ends(
                 .to_owned(),
         );
     }
-    if let Some(offset) = start_offset(definition.get("start"))? {
+    // A parameter that is zero now still moves the start when it is edited.
+    let bound_at_zero = base == 0.0
+        && definition.pointer("/start/kind").and_then(Value::as_str)
+            == Some("offset_profile_plane")
+        && start_parameter(ctx, definition, 0.0, false).is_some();
+    if let Some(offset) =
+        start_offset(definition.get("start"))?.or_else(|| bound_at_zero.then_some(0.0))
+    {
         let offset = offset + base;
         start_height = offset;
         // Both offsets are measured along the profile normal, regardless of travel.
         extent.insert("start_offset".to_owned(), json!(mm(offset)));
-        // A typed start amount bound to a parameter keeps the parameter.
-        if let Some(expression) = thin
+        // A start amount bound to a parameter keeps the parameter. With `base` added, the
+        // height is no longer the parameter's value.
+        let expression = thin
             .as_ref()
-            .and_then(|thin| thin.start_expression.as_ref())
-        {
+            .and_then(|thin| thin.start_expression.clone())
+            .or_else(|| {
+                (base == 0.0)
+                    .then(|| start_parameter(ctx, definition, offset, false))
+                    .flatten()
+            });
+        if let Some(expression) = expression {
             extent.insert("start_offset".to_owned(), json!(expression));
         }
     }
@@ -815,7 +828,9 @@ fn map_ends(
             if let Some(offset) = number(start.get("offset")) {
                 let offset = if forward { offset } else { -offset };
                 start_height += offset;
-                extent.insert("start_offset".to_owned(), json!(mm(offset)));
+                let written = start_parameter(ctx, definition, offset, !forward)
+                    .unwrap_or_else(|| mm(offset));
+                extent.insert("start_offset".to_owned(), json!(written));
             }
         }
     }
@@ -2318,6 +2333,12 @@ fn side(
         Some("to_face" | "to_shape") => {
             let shape = termination.get("kind").and_then(Value::as_str) == Some("to_shape");
             let selection = termination.get(if shape { "target" } else { "face" });
+            if termination.get("extend") == Some(&Value::Bool(true)) {
+                let offset = number(termination.get("offset")).unwrap_or(0.0);
+                if let Ok(side) = extended_side(ctx, feature, selection, normal, offset) {
+                    return Ok(side);
+                }
+            }
             if shape {
                 let faces = selection.and_then(|selection| {
                     match selection.get("kind").and_then(Value::as_str) {
@@ -2462,6 +2483,28 @@ fn side(
     }
 }
 
+/// An end that runs on to the whole surface of its target. A plane along the sketch is met at
+/// one blind distance wherever the profile is, so the face's bounds do not matter. A To Object
+/// pick is not used: it names the bounded face. A positive offset lies farther along the travel.
+fn extended_side(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+    normal: [f64; 3],
+    offset: f64,
+) -> Result<Side, String> {
+    let (point, plane_normal) = super::faces::target_plane(ctx, feature, selection)?;
+    if dot(plane_normal, normal).abs() < ALONG_NORMAL {
+        return Err(
+            "an extrude extended to a plane not parallel to its sketch is not supported yet: \
+             its end has no single distance, and SolidCraft is not proven to run a To Object \
+             end past the face's bounds"
+                .to_owned(),
+        );
+    }
+    plane_end(point, offset, ctx)
+}
+
 fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
     match side {
         Side::Blind(length) => {
@@ -2573,6 +2616,14 @@ fn settled_end(
     }
     let point = super::face_profile::offset_end_plane(feature, ctx, origin, amount, travel)?;
     plane_end(point, 0.0, ctx)
+}
+
+/// The expression of the parameter the start offset is bound to, for the written `offset`,
+/// which is the opposite of the stated one when `turned`.
+fn start_parameter(ctx: &Context, definition: &Value, offset: f64, turned: bool) -> Option<String> {
+    let name = definition.pointer("/start/parameter")?.as_str()?;
+    let negated = definition.pointer("/start/parameter_negated")?.as_bool()?;
+    ctx.signed_parameter(name, offset, negated != turned)
 }
 
 /// The start offset from the sketch plane, if any.
@@ -3255,6 +3306,63 @@ mod tests {
         let repeated = [seed, json!({"type":"pattern", "features":["Seed"]})];
         assert!(super::unnamed_seed(&repeated, true));
         assert!(!sole_unnamed_seed(&repeated));
+    }
+
+    #[test]
+    fn an_extended_plane_end_is_the_plane_whatever_the_face_bounds() {
+        // The state gives the face's plane and no trim at all.
+        let feature = json!({"id": "feature"});
+        let model = |surface: Value| {
+            json!({"feature_input_topologies": [{
+                "id": "input", "input_of": "feature", "faces": ["face"],
+                "face_geometry": [{"face": "face", "surface": surface}]
+            }]})
+        };
+        let plane = |normal: [f64; 3]| {
+            json!({"kind": "plane", "origin": {"x": 40.0, "y": -3.0, "z": 7.0},
+                "normal": {"x": normal[0], "y": normal[1], "z": normal[2]}})
+        };
+        let end = |surface: Value, forward: bool, offset: f64, kind: &str| {
+            let extent = json!({"kind": "one_sided", "side": {"termination": {
+                "kind": "to_face", "extend": true, "offset": offset, "offset_kind": kind,
+                "face": {"kind": "historical", "value": {"state": "input", "faces": ["face"]}}
+            }}});
+            let model = model(surface);
+            super::extent(
+                &feature,
+                Some(&extent),
+                forward,
+                &mut Context::testing(&model),
+                [0.0, 0.0, 1.0],
+            )
+        };
+        // The offset is stated along the travel, whichever way the face looks.
+        for (normal, forward, offset, kind) in [
+            ([0.0, 0.0, 1.0], true, 0.0, "translated"),
+            ([0.0, 0.0, -1.0], true, 2.0, "translated"),
+            ([0.0, 0.0, 1.0], false, 2.0, "translated"),
+            ([0.0, 0.0, 1.0], true, -2.0, "translated"),
+            ([0.0, 0.0, -1.0], true, 2.0, "distance"),
+            ([0.0, 0.0, 1.0], false, 2.0, "distance"),
+        ] {
+            let out = end(plane(normal), forward, offset, kind).unwrap();
+            assert_eq!(
+                out.get(PLANE_END),
+                Some(&json!({"x": 40.0, "y": -3.0, "z": 7.0, "offset": offset}))
+            );
+            assert!(!out.contains_key("to") && !out.contains_key("to_offset"));
+        }
+        let refused = |surface: Value| {
+            let model = model(surface);
+            let face =
+                json!({"kind": "historical", "value": {"state": "input", "faces": ["face"]}});
+            let up = [0.0, 0.0, 1.0];
+            super::extended_side(&Context::testing(&model), &feature, Some(&face), up, 0.0)
+                .err()
+                .unwrap()
+        };
+        assert!(refused(plane([0.0, 1.0, 1.0])).contains("not parallel to its sketch"));
+        assert!(refused(json!({"kind": "cylinder"})).contains("curved (cylinder) surface"));
     }
 
     #[test]

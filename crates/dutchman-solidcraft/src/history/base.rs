@@ -1045,6 +1045,135 @@ pub(super) fn freeze(feature: &Value, ctx: &mut Context) -> Option<Value> {
     }))
 }
 
+/// The result of a custom feature, as the source stores it right after the step.
+pub(super) struct CustomResult {
+    body: StoredBody,
+    text: String,
+    /// The step added this body beside the ones before it, which it left alone.
+    added: bool,
+}
+
+/// The body the source stores right after the custom feature `feature`, as the STEP text of one
+/// closed solid. `Err` says why that state can't stand in for the step. The finished part is
+/// never used in its place.
+pub(super) fn custom_result(feature: &Value, ctx: &Context) -> Result<CustomResult, String> {
+    let id = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("the step has no identity to look its result up by")?;
+    let states = ctx.states().ok_or("its source geometry is not available")?;
+    let (body, added) = match states.stored_result(id) {
+        Ok(body) => (body, false),
+        Err(gap) => (states.sole_addition(id).ok_or_else(|| gap.reason())?, true),
+    };
+    if !added && (ctx.unnamed_bodies || !ctx.generated_bodies.is_empty()) {
+        return Err("a body built before it has no name to replace it by".to_owned());
+    }
+    require_history_version(ctx)?;
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    let incomplete =
+        |why: String| format!("the body state stored right after it is incomplete: {why}");
+    let title = name(feature).unwrap_or(CUSTOM);
+    let part = nested_model(model, &body, title, ctx)?;
+    let mut part = dutchman_core::with_bodies(&part, &[body.id.as_str()], title.to_owned())
+        .map_err(incomplete)?;
+    dutchman_core::design_history::states::solid::prove(&mut part.ir.geometry, &body.id)
+        .map_err(incomplete)?;
+    let mut losses = Report::default();
+    let text = step::restate(&part, &mut losses).map_err(|why| incomplete(why.to_string()))?;
+    if step::opened_or_left_out(&text, &losses) || super::faces::shape_count(&text) != 1 {
+        return Err(incomplete(
+            "it does not write as one whole solid".to_owned(),
+        ));
+    }
+    Ok(CustomResult { body, text, added })
+}
+
+/// The name of a custom feature the source leaves unnamed.
+const CUSTOM: &str = "Custom feature";
+
+/// [`freeze`] for a custom feature, whose construction the source does not give: the body stored
+/// right after it as an Import in its own place. Unlike [`freeze`] it does not need the finished
+/// part to be one body, and it takes the place of every body built before it, unless the step
+/// left them all alone. The flag says whether it replaced any.
+pub(super) fn freeze_custom(feature: &Value, ctx: &mut Context) -> Result<(Value, bool), String> {
+    let CustomResult { body, text, added } = custom_result(feature, ctx)?;
+    let names: BTreeSet<String> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name.clone())
+        .collect();
+    let replaces = !added && !names.is_empty();
+    if !added && ctx.builds && names.is_empty() {
+        return Err("a body built before it has no name to replace it by".to_owned());
+    }
+    let title = name(feature).unwrap_or(CUSTOM).to_owned();
+    // The body keeps the name later steps know it by.
+    let known = ctx
+        .named_bodies
+        .iter()
+        .find(|(known, _)| *known == body.id)
+        .map(|(_, name)| name.clone());
+    let kept = if added {
+        unique_name(body.name.as_deref(), ctx)
+    } else {
+        known
+            .or_else(|| names.first().cloned())
+            .unwrap_or_else(|| unique_name(body.name.as_deref(), ctx))
+    };
+    if replaces {
+        let id = ctx.id();
+        ctx.extra.push(json!({
+            "id": id,
+            "name": format!("{title} (replaced body)"),
+            "type": "remove",
+            "suppressed": false,
+            "bodies": names,
+        }));
+    }
+    let mut ids = vec![body.id.clone()];
+    // The finished part's only body is this one, as later steps left it, unless another step
+    // makes that body anew.
+    if let Some([only]) = ctx
+        .source
+        .map(|model| model.ir.geometry.bodies.as_slice())
+        .filter(|_| !added)
+    {
+        let only = only.id.as_str();
+        let anew = ctx.arena("features").iter().any(|row| {
+            super::operation(row).get("op").and_then(Value::as_str) == Some("new_body")
+                && row
+                    .get("outputs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(only)))
+        });
+        if !anew {
+            ids.push(only.to_owned());
+        }
+    }
+    for id in ids {
+        if ctx.named_bodies.iter().any(|(known, _)| *known == id) {
+            continue;
+        }
+        if ctx.named_bodies.iter().any(|(_, known)| *known == kept) {
+            ctx.body_aliases.insert(id.clone());
+        }
+        ctx.named_bodies.push((id, kept.clone()));
+    }
+    ctx.builds = true;
+    let import = json!({
+        "id": ctx.id(),
+        "name": title,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{title}.step"),
+        "step": "",
+        STEP: text,
+        "body_names": [kept],
+    });
+    Ok((import, replaces))
+}
+
 /// Imports the body a split feature works on, when it exists only earlier in the timeline:
 /// the body the source's stored state before `feature` holds and the one after it does not, as
 /// it stood before the split. The import goes in just before the split, and `target`, the body

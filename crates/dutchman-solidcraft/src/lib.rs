@@ -542,6 +542,9 @@ impl SolidCraftWriter {
             return self.convertible(&flat);
         }
         match &model.assembly {
+            Some(assembly) if assembly.placements.is_empty() && !assembly.left_out.is_empty() => {
+                Err(dutchman_core::nothing_placed(&assembly.left_out).to_string())
+            }
             Some(assembly)
                 if any_part(assembly)
                     || assembly.placements.is_empty()
@@ -2889,6 +2892,10 @@ impl SolidCraftWriter {
     /// the body the source stores after it. Kept only when every other step maps, each later
     /// pick is proven against that body and the complete replay matches the original;
     /// otherwise the stopped history stands as it is.
+    ///
+    /// A history that stops at a custom feature is kept with that feature's stored body in every
+    /// case, because no other form of the step exists. What the whole replay says comes back with
+    /// it, or nothing when a later step stops the history again.
     fn continue_from_stored(
         &self,
         model: &Model,
@@ -2897,16 +2904,19 @@ impl SolidCraftWriter {
         stored: &DesignStates<'_>,
         progress: Option<&dutchman_core::Progress<'_>>,
         report: &Report,
-    ) -> Result<Option<(history::Mapping, Report)>, Error> {
+    ) -> Result<Option<(history::Mapping, Report, Option<verify::Outcome>)>, Error> {
         let whole = stopped
             .result
             .as_ref()
             .is_ok_and(|history| history.stop.is_none());
-        if whole
-            || model.assembly.is_some()
-            || model.source_step.is_some()
-            || model.ir.geometry.bodies.len() != 1
-            || !history::freezable(model, &stopped.features)
+        if whole || model.assembly.is_some() {
+            return Ok(None);
+        }
+        let custom = history::custom_freezable(model, &stopped.features, report.losses());
+        if !custom
+            && (model.source_step.is_some()
+                || model.ir.geometry.bodies.len() != 1
+                || !history::freezable(model, &stopped.features))
         {
             return Ok(None);
         }
@@ -2936,17 +2946,20 @@ impl SolidCraftWriter {
         let Ok(history) = &mapping.result else {
             return Ok(None);
         };
-        if history.stop.is_some() || history.frozen.is_none() {
+        if history.frozen.is_empty() || (history.stop.is_some() && !custom) {
             return Ok(None);
+        }
+        if history.stop.is_some() {
+            return Ok(Some((mapping, notes, None)));
         }
         let written = self.history_design(model, history, step, Live::History, false)?;
         let mut checks = Report::default();
         let outcome = self.check(model, history, step, &written, progress, &mut checks)?;
-        if outcome != verify::Outcome::Matches {
+        if outcome != verify::Outcome::Matches && !custom {
             return Ok(None);
         }
         notes.append(checks);
-        Ok(Some((mapping, notes)))
+        Ok(Some((mapping, notes, Some(outcome))))
     }
 
     /// Retry retained loop subsets when the decoded face cannot replay faithfully.
@@ -4265,6 +4278,9 @@ impl SolidCraftWriter {
         }
         report.set_threads(self.threads, 1);
         if empty_assembly(model) {
+            if let Some(assembly) = model.assembly.as_ref().filter(|a| !a.left_out.is_empty()) {
+                return Err(dutchman_core::nothing_placed(&assembly.left_out));
+            }
             report.push(
                 Severity::Info,
                 GEOMETRY,
@@ -4475,12 +4491,12 @@ impl SolidCraftWriter {
                     checked = Some(verify::Outcome::Matches);
                 }
             }
-            if let Some((continued, notes)) =
+            if let Some((continued, notes, outcome)) =
                 self.continue_from_stored(model, &mapping, &step, &stored, progress, report)?
             {
                 mapping = continued;
                 history_report = notes;
-                checked = Some(verify::Outcome::Matches);
+                checked = outcome;
             }
             self.measure_states(&mut mapping, checked.as_ref(), &stored, model);
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
@@ -4597,20 +4613,36 @@ impl SolidCraftWriter {
                         },
                     )
                 }
-                (Ok(history), _) if history.frozen.is_some() => {
+                (Ok(history), _) if !history.frozen.is_empty() => {
                     report.append(history_report);
-                    let written = self.history_design(
-                        model,
-                        history,
-                        &step,
-                        Live::History,
-                        self.should_stand_up(),
-                    )?;
-                    // Only a replay that matched the original gets here.
+                    // A stored body that no replay compared stays beside the original.
+                    let unverified = match &checked {
+                        Some(verify::Outcome::Matches) => None,
+                        Some(verify::Outcome::Unverified(why) | verify::Outcome::Differs(why)) => {
+                            Some(why.as_str())
+                        }
+                        None => Some("not checked"),
+                    };
+                    let live = if unverified.is_some() {
+                        Live::Unverified
+                    } else {
+                        Live::History
+                    };
+                    let written =
+                        self.history_design(model, history, &step, live, self.should_stand_up())?;
+                    let steps = format!("\"{}\"", history.frozen.join("\", \""));
+                    let steps = if history.frozen.len() == 1 {
+                        format!("{steps} is a frozen shape")
+                    } else {
+                        format!("{steps} are frozen shapes")
+                    };
+                    let proof = unverified.map_or_else(
+                        || "the final shape is verified against the original in SolidCraft".to_owned(),
+                        |why| format!("unverified: {why}; kept hidden beside the original, which stays the visible model"),
+                    );
                     let message = format!(
-                        "{}; \"{}\" is a frozen shape, not rebuilt, so parameters used before it no longer change the shape after it; the final shape is verified against the original in SolidCraft",
+                        "{}; {steps}, not rebuilt, so parameters used before it no longer change the shape after it; {proof}",
                         self.history_summary(history),
-                        history.frozen.as_deref().unwrap_or_default()
                     );
                     report.push(Severity::Degraded, HISTORY, &message);
                     // The replay matched our own import; the source's volume is another witness.

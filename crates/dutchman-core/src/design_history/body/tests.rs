@@ -741,6 +741,33 @@ fn boolean_projection_keeps_both_produced_operands() {
 }
 
 #[test]
+fn a_combine_body_of_the_input_state_without_a_stored_result_keeps_that_state() {
+    let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let pick = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "resolved":[{"kind":"body","value":"test:model:body#import"}]}]}});
+    for feature in ["test:design:feature#3", "onshape:design:feature#3"] {
+        let mut plan = Plan::new(&d).unwrap();
+        plan.positions.insert(feature.into(), 2);
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":feature,"bodies":["test:model:body#import"]})];
+        let (selection, dependencies) = combine_selection(Some(&pick), feature, &plan).unwrap();
+        assert_eq!(
+            selection,
+            json!({"kind":"historical","value":{"state":"input","bodies":["test:model:body#import"]}})
+        );
+        assert!(dependencies.is_empty());
+        // An earlier stored result doesn't change that.
+        plan.positions.insert("maker".into(), 0);
+        plan.result_topologies = vec![
+            json!({"output_of":"maker","members":[{"kind":"body","id":"test:model:body#import"}]}),
+        ];
+        let (selection, _) = combine_selection(Some(&pick), feature, &plan).unwrap();
+        assert_eq!(selection["kind"], "historical");
+    }
+}
+
+#[test]
 fn native_face_picks_keep_the_named_refusal() {
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
     assert_eq!(

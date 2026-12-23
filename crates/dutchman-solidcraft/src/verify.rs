@@ -809,6 +809,10 @@ pub enum VersionGate {
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
     MeasuredSplit,
+    /// Body splits of Onshape sources: by a plane or by swept sketch curves, with the pieces
+    /// the source discards removed. SolidCraft has had both features longer; the gate starts at
+    /// the oldest release of the support window.
+    PartSplit,
     /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has it in the oldest
     /// supported release; older targets keep the original geometry.
     SheetFold,
@@ -876,6 +880,7 @@ impl VersionGate {
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin
             | Self::MeasuredSplit
+            | Self::PartSplit
             | Self::SheetFold
             | Self::HoleBothSides
             | Self::MirroredPartCopy

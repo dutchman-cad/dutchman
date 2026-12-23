@@ -3183,7 +3183,7 @@ mod tests {
     fn whole_sketch_caps_need_no_stored_regions_but_need_every_edge() {
         for (duplicate, selected) in [(false, false), (true, false), (false, true), (true, true)] {
             let ids = ["a", "b", "c", "d"];
-            let entities: Vec<_> = ids
+            let mut entities: Vec<_> = ids
                 .iter()
                 .map(|id| {
                     json!({
@@ -3192,6 +3192,13 @@ mod tests {
                     })
                 })
                 .collect();
+            // Some sources keep a line's end points as rows of their own, with no curve.
+            for id in ["a-start", "a-end"] {
+                entities.push(json!({
+                    "id": id, "sketch": "s", "construction": false,
+                    "geometry": {"kind": "point"}
+                }));
+            }
             let mut model = json!({
                 "features": [{"id":"base", "ordinal":0, "definition":{
                     "kind":"operation", "value":{"kind":"extrude", "value":{
@@ -3218,6 +3225,8 @@ mod tests {
                 ("p3".to_owned(), [0.0, 10.0]),
             ];
             mapped.shapes.clear();
+            mapped.shapes.insert("a-start".to_owned(), Shape::Point(0));
+            mapped.shapes.insert("a-end".to_owned(), Shape::Point(1));
             for (i, id) in ids.iter().enumerate() {
                 let start = if duplicate && i == 3 { 0 } else { i };
                 mapped.shapes.insert(

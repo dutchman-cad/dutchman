@@ -500,6 +500,31 @@ fn generated_section(operation: &Value, binder: &Binder<'_>) -> Result<Value, St
     Ok(json!({"kind":"generated","value":{"kind":"circle","diameter":binder.number(diameter)?}}))
 }
 
+/// Why a sweep stops when the Onshape reader's note names a setting it did not read that shapes
+/// the solid. The typed sweep has no field for it, so it would be rebuilt without it.
+pub(crate) fn unread_control(detail: &str, feature: &Value) -> Option<&'static str> {
+    let operation = feature.pointer("/definition/operation")?;
+    if kind(operation) != Some("sweep") {
+        return None;
+    }
+    let parameter = detail.strip_prefix("parameter ")?.split(' ').next()?;
+    match parameter {
+        "hasTwist" => Some("it twists its profile along the path, which is not supported yet"),
+        "extendToFullPath" => Some("it extends along the full path, which is not supported yet"),
+        "trimEnds" => Some("it trims its ends, which is not supported yet"),
+        // A profile that keeps one orientation already states this.
+        "keepProfileOrientation"
+            if operation
+                .pointer("/value/controls/orientation/kind")
+                .and_then(Value::as_str)
+                != Some("fixed") =>
+        {
+            Some("it keeps its profile's orientation in a form that is not supported yet")
+        }
+        _ => None,
+    }
+}
+
 fn native_options(op: &Value) -> Result<(), String> {
     for arena in ["native_options", "source_settings"] {
         let options = op

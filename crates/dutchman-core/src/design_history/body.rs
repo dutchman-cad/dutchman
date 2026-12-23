@@ -20,6 +20,9 @@ pub(super) fn project(
     let value = payload(operation);
     let mut dependencies = Vec::new();
     let row = match label {
+        "split" if feature.starts_with("onshape:") => {
+            return super::split::project(operation, feature, plan, sketches);
+        }
         "combine" | "split" => {
             let normalized = normalize_unread(operation)?;
             let label = kind(&normalized).ok_or("its split kind is missing")?;
@@ -1310,15 +1313,20 @@ fn picked_bodies(
             if let (Some(created), Some(current)) =
                 (plan.positions.get(&producer), plan.positions.get(feature))
             {
-                if plan.input_topologies.iter().any(|earlier| {
-                    text(earlier, "input_of")
-                        .and_then(|id| plan.positions.get(id))
-                        .is_some_and(|position| position > created && position < current)
-                        && earlier
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .is_some_and(|held| !held.iter().any(|id| id.as_str() == Some(body)))
-                }) {
+                // Other programs' states can leave out bodies a step doesn't touch.
+                if feature.starts_with("onshape:")
+                    && plan.input_topologies.iter().any(|earlier| {
+                        text(earlier, "input_of")
+                            .and_then(|id| plan.positions.get(id))
+                            .is_some_and(|position| position > created && position < current)
+                            && earlier
+                                .get("bodies")
+                                .and_then(Value::as_array)
+                                .is_some_and(|held| {
+                                    !held.iter().any(|id| id.as_str() == Some(body))
+                                })
+                    })
+                {
                     return Err("its explicit producer contradicts stored topology: the body disappeared before this input".into());
                 }
             }
@@ -2390,7 +2398,7 @@ mod tests;
 /// a guessed single output. The downstream mapper proves the producer replayed. `resolve`
 /// reads the operand from the input state: [`input_bodies`] for the one target,
 /// [`input_body_list`] for the tools.
-fn combine_selection(
+pub(super) fn combine_selection(
     value: Option<&Value>,
     feature: &str,
     plan: &Plan,
@@ -2456,6 +2464,16 @@ fn combine_selection(
                 "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned()
             }
         })?;
+    earlier_results(bodies, feature, plan)
+}
+
+/// Each body as the result of the one earlier feature that made it, and those features.
+pub(super) fn earlier_results(
+    bodies: Vec<String>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<(Value, Vec<String>), String> {
+    let refusal = "a named combine body has no unique earlier stored result";
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();
@@ -2482,6 +2500,25 @@ fn combine_selection(
                 producers.insert(producer);
             }
         }
+        // A step's result also lists the bodies it only changed. The one that made this body
+        // is the one that did not have it before.
+        if producers.len() > 1 {
+            producers.retain(|producer| !held_before(&body, producer, plan));
+        }
+        // One split or pattern can make several bodies, and its result need not list each.
+        // The stored states around it can still prove the step where this one first appears.
+        if producers.is_empty() {
+            producers.extend(
+                plan.creation_producers
+                    .get(&body)
+                    .map(String::as_str)
+                    .filter(|producer| {
+                        plan.positions
+                            .get(*producer)
+                            .is_some_and(|position| position < consumer)
+                    }),
+            );
+        }
         if producers.len() != 1 {
             return Err(refusal.into());
         }
@@ -2493,6 +2530,16 @@ fn combine_selection(
         json!({"kind":"generated","value":{"bodies":references}}),
         dependencies,
     ))
+}
+
+/// Whether the stored shape before `feature` already holds `body`.
+fn held_before(body: &str, feature: &str, plan: &Plan) -> bool {
+    plan.input_topologies
+        .iter()
+        .filter(|state| super::implicit_input_of(state, feature))
+        .filter_map(|state| state.get("bodies").and_then(Value::as_array))
+        .flatten()
+        .any(|held| held.as_str() == Some(body))
 }
 
 /// Resolve an earlier producer to its unique stored body.

@@ -60,6 +60,7 @@ mod parameters;
 mod pattern;
 mod pick;
 pub(crate) use pattern::restates_note;
+pub(crate) use sweep::unread_control;
 mod plane;
 mod primitive;
 mod profile_reference;
@@ -73,6 +74,7 @@ mod sheet_boundary;
 mod sketch;
 mod spatial;
 mod spatial_profiles;
+mod split;
 mod state_pass;
 mod stated;
 pub mod states;
@@ -98,6 +100,9 @@ use crate::{Report, Severity};
 use json::{kind, payload, text};
 
 pub use parameters::Parameter;
+pub(crate) use split::{
+    CONSUMED as SPLIT_TOOLS_CONSUMED, CONSUMED_CODE as SPLIT_TOOLS_CONSUMED_CODE,
+};
 pub use stated::StatedFeature;
 
 /// The design parameters of every scope the design layer states completely, scope by scope.
@@ -140,6 +145,16 @@ pub(crate) fn parameters_read(
     definition: &str,
 ) -> Vec<parameters::Parameter> {
     parameters::read(view, definition).rows
+}
+
+/// Calls `read` with a reader of the numbers of `design`'s dimensions: a literal, or the value
+/// of the parameter a dimension binds, stated or worked out from its expression.
+pub(crate) fn with_numbers<T>(
+    design: &Value,
+    read: impl FnOnce(&dyn Fn(&Value) -> Result<f64, String>) -> T,
+) -> T {
+    let binder = parameters::Binder::new(design);
+    read(&|dimension: &Value| binder.any(dimension))
 }
 
 /// The ordered history of one scope, complete or none.
@@ -428,6 +443,12 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     project_design(ir, &design, report)
 }
 
+/// Whether `subject`, as a source diagnostic states it, is the identity of the step `id`:
+/// the whole id, or the source's own key at its end.
+pub(crate) fn names_step(id: &str, subject: &str) -> bool {
+    id == subject || id.rsplit_once('#').is_some_and(|(_, key)| key == subject)
+}
+
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
     let rewritten = Rewritten::default();
@@ -478,11 +499,13 @@ fn project_planned<'a>(
     // A source diagnostic can refuse a particular feature without discarding the
     // recipe before it. Unscoped diagnostics establish no feature boundary.
     for loss in report.losses() {
-        if !matches!(
+        let omitted = loss.code.as_deref() == Some("onshape/record.malformed")
+            && loss.detail.contains("omitted the feature");
+        let refused = matches!(
             loss.code.as_deref(),
             Some("onshape/history.evaluation-boundary-partial" | "onshape/history.not-supported")
-        ) || replay_only_diagnostic(&loss.detail)
-        {
+        );
+        if !(omitted || refused) || replay_only_diagnostic(&loss.detail) {
             continue;
         }
         let Some((_, subject)) = loss.detail.rsplit_once("; subject: ") else {
@@ -495,7 +518,7 @@ fn project_planned<'a>(
             .features
             .iter()
             .filter(|(id, feature)| {
-                id.as_str() == subject || text(feature, "native_ref") == Some(subject)
+                names_step(id, subject) || text(feature, "native_ref") == Some(subject)
             })
             .map(|(id, feature)| (id.clone(), restates_note(&loss.detail, feature)))
             .collect();
@@ -504,6 +527,15 @@ fn project_planned<'a>(
                 if !restated {
                     plan.order.refusals.insert(id, loss.detail.clone());
                 }
+            }
+            continue;
+        }
+        // The reader left out a step that has no id, so no step here is known to come before it.
+        if omitted {
+            if let Some(first) = plan.order.members.first() {
+                plan.order
+                    .refusals
+                    .insert(first.clone(), loss.detail.clone());
             }
             continue;
         }
@@ -1948,6 +1980,18 @@ impl<'a> Plan<'a> {
                     &header.name,
                     CODE_PLANE_LIMIT_FIXED,
                     "the plane it ends at keeps its stored position; the link to what the plane was made from isn't kept",
+                );
+            }
+            if kind(operation) == Some("extrude")
+                && operation
+                    .pointer("/value/origin")
+                    .is_some_and(extent::starts_at_a_constructed_plane)
+            {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_PLANE_LIMIT_FIXED,
+                    "the plane it starts at keeps its stored position; the link to what the plane was made from isn't kept",
                 );
             }
             for name in evaluated {

@@ -1079,8 +1079,10 @@ pub(super) fn edge_candidates(
     Ok(candidates)
 }
 
-/// A flange on a proven perimeter edge of the sole, unchanged rectangular base sheet.
+/// A flange on a proven perimeter edge of the sole rectangular base sheet, or on the free end of
+/// a right-angle flange already on it. Only earlier flanges and blends may have changed the sheet.
 /// Selection reads only this feature's input state, or is a candidate the inference measures.
+/// The final B-rep is never consulted.
 pub(super) fn edge_flange(
     feature: &Value,
     definition: &Value,
@@ -1201,6 +1203,15 @@ pub(super) fn edge_flange(
         ctx.topological_replay_required = true;
     }
     let id = ctx.id();
+    ctx.sheet_flanges.insert(
+        id,
+        FlangeSize {
+            height: outer_height,
+            angle,
+            radius,
+            outside: position == "outside",
+        },
+    );
     // A height from the inner faces is not the value of the source's parameter any more.
     let written_height = (!inner)
         .then(|| ctx.bound_parameter(feature, height))
@@ -1272,13 +1283,30 @@ struct Pick {
     face: i32,
 }
 
-/// The tip of an earlier edge flange: the far edge a next flange may attach to.
+/// The dimensions of an edge flange already written, in mm and radians. Its SolidCraft feature
+/// can hold parameter names instead.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FlangeSize {
+    height: f64,
+    angle: f64,
+    radius: f64,
+    /// Whether its bend starts at the picked edge instead of ending flush with it.
+    outside: bool,
+}
+
+/// An edge a flange can grow from: one of a face of the base sheet, or of the free end (tip) of
+/// an earlier edge flange.
+#[derive(Clone, Copy, Debug)]
 struct Tip {
-    /// The tip edge's end points.
+    /// The edge's end points.
     a: V3,
     b: V3,
-    /// The direction a flange attached here rises: the earlier flange's outward.
+    /// The direction a flange attached here rises.
     rise: V3,
+    /// The direction out of the sheet across the edge.
+    outward: V3,
+    /// Which flange wall it ends, counted from 1; 0 for the base sheet.
+    wall: usize,
 }
 
 /// The input topology row and the selected edge ids of a historical selection.
@@ -1389,6 +1417,12 @@ fn prove_picks(state: &Value, selected: &[Value], base: &Base) -> Result<Vec<Pic
                     )
                 }
             };
+        if index < 2 * base.perimeter && base.flanged.contains(&(index % base.perimeter.max(1))) {
+            return Err(
+                "its input edge is on a side of the sheet that already has a flange; this is not supported yet"
+                    .to_owned(),
+            );
+        }
         // The base's thickness edges join its two faces and cannot grow a flange.
         if ((2 * base.perimeter)..(3 * base.perimeter)).contains(&index) || taken.contains(&index) {
             return Err("its input edges repeat a pick or select a thickness edge".to_owned());
@@ -1443,10 +1477,46 @@ struct Base {
     modified: bool,
     /// The tips of earlier edge flanges, where a further flange may attach.
     tips: Vec<Tip>,
+    /// The sides of the base sheet an earlier edge flange grew from.
+    flanged: Vec<usize>,
+}
+
+impl Base {
+    /// The one edge of the base's two faces through `point`, as an edge to grow a flange from.
+    fn face_edge(&self, point: V3) -> Option<(usize, Tip)> {
+        let mut found = self
+            .edges
+            .iter()
+            .take(2 * self.perimeter)
+            .enumerate()
+            .filter(|(_, (a, b))| on_segment(point, *a, *b));
+        let (index, (a, b)) = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        let side = index % self.perimeter.max(1);
+        let rise = if index >= self.perimeter {
+            self.growth
+        } else {
+            scale(self.growth, -1.0)
+        };
+        Some((
+            side,
+            Tip {
+                a: *a,
+                b: *b,
+                rise,
+                outward: self.outward.get(side).copied()?,
+                wall: 0,
+            },
+        ))
+    }
 }
 
 /// Enumerates the pre-feature body edges from the mapped base sketch.
-/// Refuse other histories rather than assume their final edges survived earlier operations.
+/// Refuse other histories rather than assume their final edges survived earlier operations. An
+/// edge flange allows earlier edge flanges and blends (a broken corner): they only shorten the
+/// edges they leave, which the input edge's own ends show.
 fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base, String> {
     let mut solids = preceding
         .iter()
@@ -1455,8 +1525,14 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         .next()
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))
         .ok_or("an edge flange on a body that is not a base sheet is not supported yet")?;
+    let changed = solids.clone().any(|f| {
+        !matches!(
+            f.get("type").and_then(Value::as_str),
+            Some("sheet_flange" | "fillet" | "chamfer")
+        )
+    });
     let modified = solids.next().is_some();
-    if !attached && modified {
+    if !attached && changed {
         return Err(
             "an edge flange on a base sheet that earlier features changed is not supported yet"
                 .to_owned(),
@@ -1532,8 +1608,7 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
     }
     let [nx, ny, nz] = sketch.normal;
     let growth = [sign * nx, sign * ny, sign * nz];
-    let tips = tip_edges(preceding, &edges, &outward, perimeter, growth, thickness);
-    Ok(Base {
+    let mut base = Base {
         edges,
         thickness,
         k_factor: rule.k_factor.unwrap_or(DEFAULT_K_FACTOR),
@@ -1542,8 +1617,13 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         perimeter,
         outward,
         modified,
-        tips,
-    })
+        tips: Vec::new(),
+        flanged: Vec::new(),
+    };
+    let (tips, flanged) = tip_edges(ctx, preceding, &base, attached);
+    base.tips = tips;
+    base.flanged = flanged;
+    Ok(base)
 }
 
 /// Whether the source of the history under way is a Creo file.
@@ -1668,59 +1748,83 @@ fn face_over(
     (vertices >= 3).then_some((height, toward))
 }
 
-/// The far edges of the edge flanges earlier mapped features built: a next flange
-/// may attach to one of these tips when the source history stacks flanges.
+/// The free ends of the edge flanges earlier mapped features built, where a next flange may
+/// attach when the source history stacks flanges, and the sides of the base they grew from.
+/// Only a right-angle flange's end is placed; an edge on another matches nothing and is refused.
+///
+/// An attached plate is only proven on the outer edge of a flange standing on the base itself.
 fn tip_edges(
+    ctx: &Context,
     preceding: &[Value],
-    edges: &[(V3, V3)],
-    outward: &[V3],
-    perimeter: usize,
-    growth: V3,
-    thickness: f64,
-) -> Vec<Tip> {
-    let mut tips = Vec::new();
+    base: &Base,
+    attached: bool,
+) -> (Vec<Tip>, Vec<usize>) {
+    let mut tips: Vec<Tip> = Vec::new();
+    let mut flanged = Vec::new();
+    let mut wall = 0;
     for flange in preceding
         .iter()
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_flange"))
-        // The tip below is over the picked edge only where the wall's outer face is at that edge.
-        .filter(|f| f.get("position").and_then(Value::as_str) == Some("inside"))
     {
-        let Some(height) = millimetres(flange.get("height")) else {
+        let Some(size) = flange
+            .get("id")
+            .and_then(Value::as_u64)
+            .and_then(|id| ctx.sheet_flanges.get(&id))
+        else {
             continue;
         };
         let Some(picks) = flange.get("edges").and_then(Value::as_array) else {
             continue;
         };
-        for pick in picks {
-            let Some(point) = point3(pick) else {
+        for point in picks.iter().filter_map(point3) {
+            let parent = if let Some((side, edge)) = base.face_edge(point) {
+                if !attached {
+                    flanged.push(side);
+                }
+                edge
+            } else if attached {
                 continue;
-            };
-            let matches: Vec<_> = edges
-                .iter()
-                .enumerate()
-                .filter(|(i, (a, b))| on_segment(point, *a, *b) && *i < 2 * perimeter)
-                .collect();
-            let Some(&(edge, (a, b))) = matches.first() else {
-                continue;
-            };
-            let Some(&rise) = outward.get(edge % perimeter.max(1)) else {
-                continue;
-            };
-            let parent_rise = if edge >= perimeter {
-                growth
             } else {
-                scale(growth, -1.0)
+                let mut found = tips.iter().filter(|tip| on_segment(point, tip.a, tip.b));
+                let (Some(&tip), None) = (found.next(), found.next()) else {
+                    continue;
+                };
+                // The bend takes the place of both edges of that end.
+                tips.retain(|other| other.wall != tip.wall);
+                tip
             };
-            let off = scale(parent_rise, height - thickness);
-            let (a, b) = (*a, *b);
-            tips.push(Tip {
-                a: [a[0] + off[0], a[1] + off[1], a[2] + off[2]],
-                b: [b[0] + off[0], b[1] + off[1], b[2] + off[2]],
-                rise,
-            });
+            // The end of a wall whose inner face is at the edge is not placed.
+            if (size.angle - std::f64::consts::FRAC_PI_2).abs() > 1e-9
+                || flange.get("position").and_then(Value::as_str) == Some("material_outside")
+            {
+                continue;
+            }
+            wall += 1;
+            // The height runs from the face opposite the picked edge. The wall's outer face is
+            // flush with the edge, or a bend radius and a thickness beyond it.
+            let up = scale(parent.rise, size.height - base.thickness);
+            let out = if size.outside {
+                size.radius + base.thickness
+            } else {
+                0.0
+            };
+            let tip = |across: f64, rise: V3| {
+                let off = sum(up, scale(parent.outward, across));
+                Tip {
+                    a: sum(parent.a, off),
+                    b: sum(parent.b, off),
+                    rise,
+                    outward: parent.rise,
+                    wall,
+                }
+            };
+            tips.push(tip(out, parent.outward));
+            if !attached {
+                tips.push(tip(out - base.thickness, scale(parent.outward, -1.0)));
+            }
         }
     }
-    tips
+    (tips, flanged)
 }
 
 /// A stored `[x, y, z]` point.
@@ -1731,19 +1835,6 @@ fn point3(value: &Value) -> Option<V3> {
         a.get(1)?.as_f64()?,
         a.get(2)?.as_f64()?,
     ])
-}
-
-/// A length emitted as a bare number or an `"{x} mm"` string.
-fn millimetres(value: Option<&Value>) -> Option<f64> {
-    let value = value?;
-    if let Some(n) = value.as_f64() {
-        return Some(n);
-    }
-    let text = value.as_str()?;
-    text.strip_suffix(" mm")?
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite())
 }
 
 /// Preserve the existing rectangular edge-flange proof and edge ordering.
@@ -1904,6 +1995,12 @@ fn difference(a: V3, b: V3) -> V3 {
     [ax - bx, ay - by, az - bz]
 }
 
+fn sum(a: V3, b: V3) -> V3 {
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    [ax + bx, ay + by, az + bz]
+}
+
 fn near(a: V3, b: V3) -> bool {
     let d = difference(a, b);
     dot(d, d) < 1e-12
@@ -2049,6 +2146,15 @@ pub(super) fn attached_plate(
     }
     ctx.consumed_bends.insert(bend_id);
     let id = ctx.id();
+    ctx.sheet_flanges.insert(
+        id,
+        FlangeSize {
+            height: far,
+            angle: std::f64::consts::FRAC_PI_2,
+            radius,
+            outside: false,
+        },
+    );
     Ok(json!({
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Flange{id}")),
@@ -2995,5 +3101,287 @@ mod typed_tests {
             ),
             Ok(super::super::Mapped::Nothing)
         ));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod stacked_tests {
+    use super::super::sketch::{Curve, Mapped};
+    use super::*;
+
+    type Edge = (V3, V3);
+
+    /// A 40 x 30 mm sheet, 2 mm thick, growing up from a sketch on XY.
+    fn sheet(ctx: &mut Context) -> Vec<Value> {
+        let corners = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]];
+        let shapes = (0..4)
+            .map(|i| {
+                let curve = Curve {
+                    pieces: Vec::new(),
+                    index: i,
+                    id: format!("l{i}"),
+                    kind: "line",
+                    start: Some(i),
+                    end: Some((i + 1) % 4),
+                    center: None,
+                };
+                (format!("e{i}"), Shape::Curve(curve))
+            })
+            .collect();
+        ctx.sketches.insert(
+            "s".to_owned(),
+            Mapped {
+                feature: 1,
+                normal: [0.0, 0.0, 1.0],
+                origin: [0.0, 0.0, 0.0],
+                x_dir: [1.0, 0.0, 0.0],
+                y_dir: [0.0, 1.0, 0.0],
+                point_displacement: 0.0,
+                points: corners
+                    .iter()
+                    .enumerate()
+                    .map(|(i, at)| (format!("p{i}"), *at))
+                    .collect(),
+                shapes,
+            },
+        );
+        let rule = ctx.sheet_rule_of(2.0, Some(3.0), Some(0.4));
+        ctx.next_id = 3;
+        let curves: Vec<_> = (0..4).map(|i| json!({"id": format!("l{i}")})).collect();
+        vec![
+            json!({"id": 1, "type": "sketch", "sketch": {"curves": curves}}),
+            json!({"id": 2, "type": "sheet_base", "sketch": 1,
+                "profiles": {"type": "all"}, "rule": rule}),
+        ]
+    }
+
+    fn middle((a, b): Edge) -> V3 {
+        scale(sum(a, b), 0.5)
+    }
+
+    fn xyz([x, y, z]: V3) -> Value {
+        json!({"x": x, "y": y, "z": z})
+    }
+
+    /// The model before each step, holding just the edges that step picks.
+    fn inputs(steps: &[&[Edge]]) -> Value {
+        let states: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .map(|(step, edges)| {
+                let ids: Vec<_> = (0..edges.len()).map(|i| format!("{step}/{i}")).collect();
+                let geometry: Vec<_> = edges
+                    .iter()
+                    .zip(&ids)
+                    .map(|(&(a, b), id)| {
+                        let along = difference(b, a);
+                        json!({"edge": id, "curve_kind": "line", "start": xyz(a), "end": xyz(b),
+                            "interior": xyz(middle((a, b))),
+                            "tangent": xyz(scale(along, 1.0 / dot(along, along).sqrt()))})
+                    })
+                    .collect();
+                json!({"id": format!("state{step}"), "input_of": format!("step{step}"),
+                    "edges": ids, "edge_geometry": geometry})
+            })
+            .collect();
+        json!({"feature_input_topologies": states})
+    }
+
+    fn picks(step: usize, count: usize) -> Value {
+        let ids: Vec<_> = (0..count).map(|i| format!("{step}/{i}")).collect();
+        json!({"kind": "historical", "value": {"state": format!("state{step}"), "edges": ids}})
+    }
+
+    struct Flange {
+        edges: Vec<Edge>,
+        height: f64,
+        degrees: f64,
+        position: &'static str,
+    }
+
+    fn flange(edges: &[Edge], height: f64, position: &'static str) -> Flange {
+        Flange {
+            edges: edges.to_vec(),
+            height,
+            degrees: 90.0,
+            position,
+        }
+    }
+
+    /// Writes `steps` one after the other on the sheet, each with a 3 mm inside radius.
+    fn build(steps: &[Flange]) -> Result<Vec<Value>, String> {
+        let edges: Vec<&[Edge]> = steps.iter().map(|step| step.edges.as_slice()).collect();
+        let model = inputs(&edges);
+        let mut ctx = Context::testing(&model);
+        let mut features = sheet(&mut ctx);
+        for (index, step) in steps.iter().enumerate() {
+            let definition = json!({"edges": picks(index, step.edges.len()),
+                "height": {"kind": "distance", "value": step.height},
+                "height_datum": "outer_faces", "width": {"kind": "full_edge"},
+                "angle": step.degrees.to_radians(), "bend_radius": 3.0,
+                "bend_position": step.position});
+            let feature = json!({"id": format!("step{index}")});
+            features.push(edge_flange(&feature, &definition, &mut ctx, &features)?);
+        }
+        Ok(features)
+    }
+
+    /// The upper edge of the sheet's front side (y = 0).
+    const FRONT: Edge = ([0.0, 0.0, 2.0], [40.0, 0.0, 2.0]);
+
+    #[test]
+    fn one_step_flanges_two_edges_of_a_sheet() {
+        let right = ([40.0, 0.0, 2.0], [40.0, 30.0, 2.0]);
+        let built = build(&[flange(&[FRONT, right], 20.0, "inside")]).unwrap();
+        assert_eq!(built.len(), 3);
+        assert_eq!(
+            built[2]["edges"],
+            json!([[20.0, 0.0, 2.0], [40.0, 15.0, 2.0]])
+        );
+    }
+
+    #[test]
+    fn a_second_step_flanges_an_edge_the_first_one_shortened() {
+        // The first flange is flush with the front side, so its bend takes the inside radius and
+        // the thickness, 5 mm, from the front end of the right edge.
+        let right = ([40.0, 5.0, 2.0], [40.0, 30.0, 2.0]);
+        let built = build(&[
+            flange(&[FRONT], 20.0, "inside"),
+            flange(&[right], 15.0, "inside"),
+        ])
+        .unwrap();
+        assert_eq!(built.len(), 4);
+        assert_eq!(built[3]["type"], "sheet_flange");
+        assert_eq!(built[3]["edges"], json!([[40.0, 17.5, 2.0]]));
+        assert_eq!(built[3]["height"], "15 mm");
+        // The edge must still be on the sheet: one that runs past its corner is not.
+        let past = ([40.0, 5.0, 2.0], [40.0, 31.0, 2.0]);
+        let why = build(&[
+            flange(&[FRONT], 20.0, "inside"),
+            flange(&[past], 15.0, "inside"),
+        ])
+        .unwrap_err();
+        assert!(why.contains("vertices or tangent"), "{why}");
+    }
+
+    #[test]
+    fn a_side_that_has_a_flange_takes_no_second_one() {
+        let below = ([0.0, 0.0, 0.0], [40.0, 0.0, 0.0]);
+        let why = build(&[
+            flange(&[FRONT], 20.0, "outside"),
+            flange(&[below], 20.0, "outside"),
+        ])
+        .unwrap_err();
+        assert!(why.contains("already has a flange"), "{why}");
+    }
+
+    /// An edge along the whole front side at `y`, `z`.
+    fn along(y: f64, z: f64) -> Edge {
+        ([0.0, y, z], [40.0, y, z])
+    }
+
+    #[test]
+    fn a_flange_grows_from_either_edge_of_an_earlier_ones_free_end() {
+        // The wall ends 20 mm above the sheet's lower face. Flush with the front side it runs
+        // from y = 0 to 2; starting its bend there, from y = -5 to -3.
+        for (position, wall) in [("inside", [0.0, 2.0]), ("outside", [-5.0, -3.0])] {
+            for y in wall {
+                let built = build(&[
+                    flange(&[FRONT], 20.0, position),
+                    flange(&[along(y, 20.0)], 10.0, "inside"),
+                ])
+                .unwrap();
+                assert_eq!(built[3]["edges"], json!([[20.0, y, 20.0]]), "{position}");
+            }
+            let short = build(&[
+                flange(&[FRONT], 20.0, position),
+                flange(&[along(wall[0], 18.0)], 10.0, "inside"),
+            ]);
+            assert!(short.unwrap_err().contains("exactly one rebuilt edge"));
+        }
+    }
+
+    #[test]
+    fn a_third_flange_grows_from_the_second_ones_end_only() {
+        // The second flange turns outward from the first one's outer edge (y = 0, z = 20). Its
+        // height runs from the first one's inner face, y = 2, so it ends at y = -8, and it lies
+        // between z = 18 and z = 20.
+        let two = || {
+            vec![
+                flange(&[FRONT], 20.0, "inside"),
+                flange(&[along(0.0, 20.0)], 10.0, "inside"),
+            ]
+        };
+        for z in [18.0, 20.0] {
+            let mut steps = two();
+            steps.push(flange(&[along(-8.0, z)], 10.0, "inside"));
+            assert_eq!(build(&steps).unwrap()[4]["edges"], json!([[20.0, -8.0, z]]));
+        }
+        // The bend took the first one's end away.
+        let mut steps = two();
+        steps.push(flange(&[along(2.0, 20.0)], 10.0, "inside"));
+        assert!(build(&steps)
+            .unwrap_err()
+            .contains("exactly one rebuilt edge"));
+    }
+
+    #[test]
+    fn the_end_of_an_oblique_flange_is_not_guessed() {
+        let mut first = flange(&[FRONT], 20.0, "inside");
+        first.degrees = 60.0;
+        let why = build(&[first, flange(&[along(0.0, 20.0)], 10.0, "inside")]).unwrap_err();
+        assert!(why.contains("exactly one rebuilt edge"), "{why}");
+    }
+
+    #[test]
+    fn a_broken_corner_is_a_blend_a_later_flange_can_follow() {
+        let corner = ([0.0, 0.0, 0.0], [0.0, 0.0, 2.0]);
+        // A 4 mm break leaves the front edge starting at x = 4.
+        let front = ([4.0, 0.0, 2.0], [40.0, 0.0, 2.0]);
+        let model = inputs(&[&[corner], &[front]]);
+        for (kind, size, value) in [
+            (
+                "fillet",
+                "radius",
+                json!({"radius": {"kind": "constant", "radius": 4.0}}),
+            ),
+            (
+                "chamfer",
+                "distance",
+                json!({"spec": {"kind": "distance", "distance": 4.0}}),
+            ),
+        ] {
+            let mut ctx = Context::testing(&model);
+            let mut features = sheet(&mut ctx);
+            let mut group = value;
+            group["edges"] = picks(0, 1);
+            let definition = json!({"groups": [group]});
+            let feature = json!({"id": "step0", "definition": {"kind": "operation",
+                "value": {"kind": kind, "value": definition}}});
+            let blend = super::super::blend::map(
+                &feature,
+                &definition,
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            assert_eq!(blend["type"], kind);
+            assert_eq!(blend[size], "4 mm");
+            assert_eq!(blend["edges"], json!([[0.0, 0.0, 1.0]]));
+            features.push(blend);
+            let definition = json!({"edges": picks(1, 1),
+                "height": {"kind": "distance", "value": 20.0}, "height_datum": "outer_faces",
+                "width": {"kind": "full_edge"}, "angle": std::f64::consts::FRAC_PI_2,
+                "bend_radius": 3.0, "bend_position": "inside"});
+            let feature = json!({"id": "step1"});
+            let flange = edge_flange(&feature, &definition, &mut ctx, &features).unwrap();
+            assert_eq!(flange["edges"], json!([[22.0, 0.0, 2.0]]));
+            // Any other earlier change still stops the flange.
+            features.push(json!({"id": 9, "type": "extrude"}));
+            assert!(edge_flange(&feature, &definition, &mut ctx, &features)
+                .unwrap_err()
+                .contains("earlier features changed"));
+        }
     }
 }

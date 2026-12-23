@@ -39,6 +39,9 @@ no stored body between the steps. Dutchman follows those bodies through the time
   and so do open profile and outside cuts.
 - A body that a later step joined to another one is followed to the joined body. Choosing the
   joined body beside a third one is not supported yet.
+- When the stored shape before the step holds several bodies, each picked body is named by the one
+  earlier step whose stored result lists it and that did not have it before. With no such step, or
+  with more than one, the history stops.
 - Copies that a pattern or mirror made of the only body count as that body, and the Info code
   `design-history/target-with-copies` says so.
 - When the design does not state what an earlier step does to the bodies, the history stops at
@@ -658,6 +661,9 @@ remain editable; a guide rail requires the default orientation without twist or 
 A sweep whose section keeps its angle to the path tangent is written with the default
 orientation when the path is drawn in one plane sketch; on any other path it is not mapped
 yet.
+An Onshape sweep that twists its profile, trims its ends, extends along the full path, or keeps
+its profile's orientation through the older setting keeps the original geometry and names the
+setting, also when it cuts or scales.
 
 Loft settings that state the plain loft keep the loft editable: trimming at the end sections,
 a position-only or default section condition, and smoothing that is off. A surface style,
@@ -837,10 +843,12 @@ options). The final geometry is kept when that disagreement prevents editable hi
 You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file whether a part is sheet metal, and converts it the same way as any other part.
 
 Sheet-metal history includes base flanges (not of symmetric thickness) and full-edge flanges
-on an unchanged rectangular base sheet. An edge flange needs its own CADIR input topology
+on a rectangular base sheet. Several flange steps can follow each other: each can use a free side
+of the sheet, or the free end of an earlier right-angle flange. A corner break becomes a fillet or
+an equal-distance chamfer of the sheet's corner. An edge flange needs its own CADIR input topology
 with edge midpoint, tangent, and end vertices, or a straight edge whose two end points the
 source stores with the pick, as Solid Edge does. Each edge must be exactly one whole edge
-of the rebuilt base sheet, and a flange found by stored end points must also rebuild the original
+of the rebuilt sheet, and a flange found by stored end points must also rebuild the original
 shape. Fixed heights, angles between zero and 180 degrees, material-inside bend placement, material-outside
 bend placement, and positive bend radii map. Material outside means that the wall's inner face
 is at the selected edge. It needs SolidCraft 0.60 or newer; older targets keep the geometry and
@@ -848,7 +856,7 @@ report the reason, because their other placements put the wall somewhere else. S
 measures a flange height from where the outer faces meet, so a height measured from the inner
 faces is written as the equal outer height, without a link to its parameter. A stated K-factor
 must be the base sheet's. Partial widths, object-ended heights, adjacent/tangent bend placement,
-flanges flipped to the other side of the sheet, and picks on already modified sheets keep the
+flanges flipped to the other side of the sheet, and flanges after a cut or another shape change keep the
 geometry and report the reason. Final-body edges alone never select a flange.
 A flange's height, angle, and radius can be read from a file whose edge for it was not. Dutchman
 then builds the flange along each edge of the base sheet's two faces. It tries every bend
@@ -928,6 +936,19 @@ All of these must hold, and otherwise the history stops at the step as described
 
 Only one step per part is frozen. The part counts as partly converted: the frozen step is not
 counted as rebuilt.
+
+A custom Onshape feature follows wider rules, because the file never says how one is built:
+
+- Every custom feature of a part can be frozen, not only one, and the finished part may have
+  several bodies.
+- A later step that can't be rebuilt stops the history at that step; the custom feature's fixed
+  body and the steps up to there are kept.
+- When the replay could not run, or differs from the original, the original shape stays the
+  visible model and the history is not reported as verified.
+- Each earlier step whose body the fixed body replaces is named in a Degraded
+  `history/cut-off-by-custom-feature` loss.
+- Without a complete stored body right after it, the history stops there and the reason says
+  whether that state is missing or incomplete. See [Onshape](onshape.md).
 
 ## Partial history
 
@@ -1128,6 +1149,15 @@ rotation. This reuses the existing profile sampler and face-position/direction t
 The input face must be found on replay, and the resulting body must positively match the
 source feature checkpoint or final body before the reduction is kept. Missing evidence or
 an inconclusive replay keeps the original geometry.
+
+Some sources run an extrude end on past the target face's bounds, to its whole surface
+(Onshape Up to face, NX until extended). Where the target face is resolved and that surface is a plane parallel to the sketch, Dutchman writes a
+blind distance from the start to the plane, plus the source's offset along the end's travel. It
+is the distance to the plane wherever the profile lies, so the face's trim does not matter; a
+later edit that moves the face does not move the end. Any other target
+(a curved face, a plane at a slant to the sketch) is read as a `to_face` end at the bounded face,
+with the same replay checks, and keeps a named stop where that end is not supported. An Onshape target that cadmpeg states only as a native pick, without a resolved
+face or its surface, also still stops.
 
 Stepped targets whose profile rays end on multiple faces keep a named stop: SolidCraft has no extent for this yet (tangency-labs/solidcraft#24404).
 The one-sided reduction currently requires resolved historical planar target boundaries, a sampled
@@ -1379,8 +1409,12 @@ extrusion can run to the next face on one side or on both.
 An extrusion that ends at a plane made from other geometry or placement steps uses the
 plane's stored position. The report then carries the Info code
 `design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.
-A plane whose position depends on the configuration still stops the history, and so does a
-plane with no stored position.
+When the source stores no position but names one earlier plane, or one flat face of the shape
+before the step, Dutchman takes the position from there. An Onshape end can also name a vertex:
+the plane then runs through it, parallel to the sketch. A positive Onshape offset lies farther
+along the extrusion's travel, whichever way the plane or face looks. An extrusion can start at
+such a plane too, without an offset. A plane whose position depends on the configuration still
+stops the history, and so does a plane that nothing places.
 
 The two ends of an extrusion can be planes parallel to the sketch, vertices, or lengths, in
 any pair. When both are on the same side of the sketch, the extrusion becomes the slab between

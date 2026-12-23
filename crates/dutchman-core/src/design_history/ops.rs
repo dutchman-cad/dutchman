@@ -416,17 +416,44 @@ fn parameter_step(feature: &str, plan: &Plan) -> Projection {
     let parameters: Vec<_> = super::json::rows(plan.design, "parameters")
         .filter(|row| text(row, "scope") == Some(scope.definition.as_str()))
         .collect();
-    let assigned: Vec<_> = parameters
+    // A variable of the scope carries the assigning feature's id and no owner. Its position is
+    // then its row in the scope's variable table, which need not be the history position.
+    let scoped = feature.replacen(":feature#", ":parameter#", 1);
+    let unowned = |row: &Value| row.get("owner").is_none_or(Value::is_null);
+    let mut assigned: Vec<_> = parameters
         .iter()
         .copied()
         .filter(|row| {
             row.pointer("/owner/kind").and_then(Value::as_str) == Some("feature")
                 && row.pointer("/owner/value").and_then(Value::as_str) == Some(feature)
-                || row.get("owner").is_none_or(Value::is_null)
-                    && position.is_some()
-                    && row.get("position").and_then(Value::as_u64) == position
+                || scoped != feature && unowned(row) && text(row, "id") == Some(scoped.as_str())
         })
         .collect();
+    if assigned.is_empty() {
+        // The variable that another assignment of the scope names by id is not this one's.
+        let of_another = |row: &Value| {
+            text(row, "id").is_some_and(|id| {
+                let id = id.replacen(":parameter#", ":feature#", 1);
+                id != feature
+                    && plan
+                        .features
+                        .get(&id)
+                        .and_then(|row| row.pointer("/definition/operation/value/kind"))
+                        .and_then(Value::as_str)
+                        == Some("onshape:assignVariable")
+            })
+        };
+        assigned = parameters
+            .iter()
+            .copied()
+            .filter(|row| {
+                unowned(row)
+                    && !of_another(row)
+                    && position.is_some()
+                    && row.get("position").and_then(Value::as_u64) == position
+            })
+            .collect();
+    }
     if assigned.is_empty() {
         return Err("this variable assignment has no decoded design parameter at its history position; keep the original geometry".into());
     }
@@ -1247,7 +1274,7 @@ fn blend_trim(blends: &[&Value], binder: &Binder<'_>) -> Option<(f64, bool)> {
                 row.get("tangency_weight").filter(|v| !v.is_null())
             };
             if let Some(weight) = weight {
-                if binder.number(weight).ok()? != 1.0 {
+                if binder.plain(weight).ok()? != 1.0 {
                     return None;
                 }
             }
@@ -1286,7 +1313,7 @@ fn blend_trim(blends: &[&Value], binder: &Binder<'_>) -> Option<(f64, bool)> {
                     read(fields.get("first"))?.max(read(fields.get("second"))?)
                 }
                 ("distance_angle", false) => {
-                    let angle = read(fields.get("angle"))?;
+                    let angle = binder.angle(fields.get("angle")?).ok()?.abs();
                     if angle >= std::f64::consts::FRAC_PI_2 {
                         return None;
                     }
@@ -2234,7 +2261,7 @@ fn extrude_draft(
     let angle = |key: &str| {
         draft
             .get(key)
-            .map(|value| binder.number(value).map(|angle| 0.0 - angle))
+            .map(|value| binder.angle(value).map(|angle| 0.0 - angle))
             .transpose()
     };
     let (to_end, to_start) = (angle("end")?, angle("start")?);
@@ -2405,6 +2432,14 @@ pub(super) fn extrude(
             fields.remove("loops");
         }
     }
+    if feature.starts_with("onshape:") {
+        if let (Some(whole), Some(fields)) = (
+            super::split::whole_sheet_profile(&operation, sketches),
+            operation.as_object_mut(),
+        ) {
+            fields.insert("profile".into(), whole);
+        }
+    }
     let operation = &operation;
     if let Some(mode) = operation.get("mode").filter(|v| !v.is_null()) {
         let name = mode.as_str().or_else(|| kind(mode)).unwrap_or("unresolved");
@@ -2534,9 +2569,20 @@ pub(super) fn extrude(
         Some(direction) => return Err(extrusion_direction_refusal(direction)),
     };
     // Ends that a stored plane or vertex fixes become lengths before the span is read.
-    let frame = profile(operation.get("profile"), feature, plan, sketches)
+    let plane = profile(operation.get("profile"), feature, plan, sketches)
         .ok()
-        .and_then(|(sketch, _)| Some((sketches.origin(sketch)?, sketches.normal(sketch)?)));
+        .and_then(|(sketch, _)| {
+            Some(extent::Profile {
+                sketch,
+                origin: sketches.origin(sketch)?,
+                normal: sketches.normal(sketch)?,
+                reversed,
+            })
+        });
+    let frame = plane.as_ref().map(|plane| (plane.origin, plane.normal));
+    // A plane stated only by what it lies on gets its position first.
+    let placed = extent::place_planes(operation, plane, binder, feature, plan)?;
+    let operation = placed.as_ref().unwrap_or(operation);
     let fixed = extent::fix_ends(operation, frame, reversed, binder, |selection| {
         extent::faces(Some(selection), feature, plan)
     })?;
@@ -2563,18 +2609,28 @@ pub(super) fn extrude(
             let origin = payload(origin);
             refuse_stated(origin, &["faces", "offset"], &[])?;
             let face = extent::faces(origin.get("faces"), feature, plan)?;
-            let offset = origin
-                .get("offset")
+            let dimension = origin.get("offset");
+            let offset = dimension
                 .map(|v| binder.number(v))
                 .transpose()?
                 .unwrap_or(0.0);
-            let start = if kind(&face) != Some(extent::PINNED_PLANE) {
+            let mut start = if kind(&face) != Some(extent::PINNED_PLANE) {
                 json!({"kind":"from_face","face":face,"offset":offset})
             } else if offset == 0.0 {
                 json!({"kind":"from_plane","plane":face.get("plane")})
             } else {
                 return Err("its offset from a pinned face is not supported yet".into());
             };
+            if let (Some(name), Some(start)) = (
+                dimension.and_then(|v| binder.parameter(v)),
+                start.as_object_mut(),
+            ) {
+                start.insert("parameter".to_owned(), json!(name));
+                start.insert(
+                    "parameter_negated".to_owned(),
+                    json!(dimension.and_then(kind) == Some("negated")),
+                );
+            }
             row.insert("start".to_owned(), start);
         }
         Some(origin) if kind(origin) == Some("plane") => {
@@ -2594,10 +2650,19 @@ pub(super) fn extrude(
                 // Preserve the existing unresolved-direction refusal in the mapper.
                 None => offset,
             };
-            row.insert(
-                "start".to_owned(),
-                json!({"kind": "offset_profile_plane", "offset": offset}),
-            );
+            let mut start = json!({"kind": "offset_profile_plane", "offset": offset});
+            if let (Some(name), Some(start)) =
+                (binder.parameter(payload(origin)), start.as_object_mut())
+            {
+                // The writer binds the start offset to this parameter and no other.
+                start.insert("parameter".to_owned(), json!(name));
+                let negated = kind(payload(origin)) == Some("negated");
+                start.insert(
+                    "parameter_negated".to_owned(),
+                    json!(negated != (reversed == Some(true))),
+                );
+            }
+            row.insert("start".to_owned(), start);
         }
         Some(_) => {
             return Err(
@@ -2643,6 +2708,21 @@ pub(super) fn extrude(
                 );
             };
             reversed = Some(!state);
+            // A from-face offset is read along travel. Reversing travel for the span
+            // does not move the start.
+            if let Some(start) = row
+                .get_mut("start")
+                .filter(|start| kind(start) == Some("from_face"))
+            {
+                if let Some(offset) = start.get("offset").and_then(Value::as_f64) {
+                    if offset != 0.0 {
+                        start["offset"] = json!(-offset);
+                    }
+                }
+                if let Some(negated) = start.get("parameter_negated").and_then(Value::as_bool) {
+                    start["parameter_negated"] = json!(!negated);
+                }
+            }
         }
     }
     if let Some(draft) = operation.get("draft") {
@@ -3468,7 +3548,11 @@ fn blend(
             let value = dimension
                 .get(*field)
                 .ok_or("its blend dimension is missing")?;
-            converted.insert((*field).to_owned(), json!(binder.number(value)?));
+            let value = match *field {
+                "angle" => binder.angle(value),
+                _ => binder.number(value),
+            }?;
+            converted.insert((*field).to_owned(), json!(value));
         }
         if super::json::kind(dimension) == Some("variable") {
             let stations = dimension
@@ -3482,7 +3566,7 @@ fn blend(
         }
         row.insert(key.to_owned(), Value::Object(converted));
         if let Some(weight) = group.get("tangency_weight").filter(|v| !v.is_null()) {
-            row.insert("tangency_weight".to_owned(), json!(binder.number(weight)?));
+            row.insert("tangency_weight".to_owned(), json!(binder.plain(weight)?));
         }
         rows.push(row);
     }
@@ -3518,7 +3602,12 @@ fn direction_matters(dimension: &Value, binder: &Binder<'_>) -> Result<bool, Str
     };
     Ok(match kind(dimension) {
         Some("two_distances") => number("first")? != number("second")?,
-        Some("distance_angle") => (number("angle")? - std::f64::consts::FRAC_PI_4).abs() > 1e-12,
+        Some("distance_angle") => {
+            let angle = dimension
+                .get("angle")
+                .ok_or("its blend dimension is missing")?;
+            (binder.angle(angle)? - std::f64::consts::FRAC_PI_4).abs() > 1e-12
+        }
         _ => false,
     })
 }
@@ -3606,7 +3695,7 @@ fn between_flat_faces(sample: &Value, topology: &Value) -> bool {
 
 fn section_weight(set: &Value, binder: &Binder<'_>) -> Result<Option<f64>, String> {
     set.pointer("/section/weight")
-        .map(|weight| binder.number(weight))
+        .map(|weight| binder.plain(weight))
         .transpose()
 }
 
@@ -3630,7 +3719,7 @@ fn variable_stations(
                 .pointer_mut("/at/value/fraction")
                 .filter(|v| !v.is_null())
             {
-                let number = binder.number(fraction)?;
+                let number = binder.plain(fraction)?;
                 *fraction = json!(number);
             }
             if let Some(value) = point.get_mut("value").filter(|v| !v.is_null()) {
@@ -4020,15 +4109,25 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return None;
     }
-    let picks = selection
-        .pointer(match selection.pointer("/picks/kind")?.as_str()? {
-            "named" => "/picks/value",
-            "rule" => "/picks/value/resolved",
-            _ => return None,
-        })?
-        .as_array()
-        .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
-    if picks.iter().all(unread_pick) {
+    let picks: Vec<&Value> = match selection.pointer("/picks/kind")?.as_str()? {
+        "named" => selection
+            .pointer("/picks/value")?
+            .as_array()?
+            .iter()
+            .collect(),
+        "rule" => match selection
+            .pointer("/picks/value/resolved")
+            .and_then(Value::as_array)
+            .filter(|picks| !picks.is_empty())
+        {
+            Some(stated) => stated.iter().collect(),
+            // A list of edges states no result of its own. A rule that does not state which
+            // edges it takes is refused by name in `blend_edges`.
+            None => rule_seeds(selection.pointer("/picks/value")).ok()?,
+        },
+        _ => return None,
+    };
+    if picks.is_empty() || picks.len() > 256 || picks.iter().all(|pick| unread_pick(pick)) {
         return None;
     }
     let mut edges = Vec::new();
@@ -4113,7 +4212,8 @@ fn arc_ends(pick: &Value) -> Option<Value> {
 }
 
 // An empty curve list can still state a bounded straight edge, but only when
-// the direction independently agrees with its two finite, distinct endpoints.
+// the direction independently agrees with its two finite, distinct endpoints, and
+// the witness point, where one is stated, lies between them.
 fn segment_witness(pick: &Value) -> Option<Value> {
     let ends = pick.pointer("/witness/endpoints")?.as_array()?;
     let [start, end] = ends.as_slice() else {
@@ -4142,6 +4242,27 @@ fn segment_witness(pick: &Value) -> Option<Value> {
         .sum();
     if (dot.abs() - 1.0).abs() > 1e-12 {
         return None;
+    }
+    if let Some(point) = pick
+        .pointer("/witness/point")
+        .filter(|point| !point.is_null())
+    {
+        let [px, py, pz] = vector(point)?;
+        let offset = [px - ax, py - ay, pz - az];
+        let run: f64 = offset
+            .iter()
+            .zip(delta)
+            .map(|(o, d)| o * (d / length))
+            .sum();
+        let [rx, ry, rz] = [
+            offset[0] - run * (dx / length),
+            offset[1] - run * (dy / length),
+            offset[2] - run * (dz / length),
+        ];
+        let between = run > 1e-6 && run < length - 1e-6 && rx.hypot(ry).hypot(rz) <= 1e-6;
+        if !between {
+            return None;
+        }
     }
     Some(json!({"start":start,"end":end}))
 }
@@ -4532,6 +4653,56 @@ mod blend_tests {
         assert!(carrier_edges(&selection(&pick)).is_none());
         pick["witness"]["endpoints"] = json!([]);
         assert!(carrier_edges(&selection(&pick)).is_none());
+    }
+
+    #[test]
+    fn a_stated_witness_point_must_lie_between_the_ends() {
+        let pick = |point: Value| {
+            json!({"witness":{"point":point,"direction":{"x":1.0,"y":0.0,"z":0.0},
+                "endpoints":[{"x":0.0,"y":0.0,"z":0.0},{"x":6.0,"y":0.0,"z":0.0}]}})
+        };
+        assert!(segment_witness(&pick(json!({"x":2.0,"y":0.0,"z":0.0}))).is_some());
+        for (x, y) in [(2.0, 0.5), (0.0, 0.0), (6.0, 0.0), (8.0, 0.0)] {
+            assert!(
+                segment_witness(&pick(json!({"x":x,"y":y,"z":0.0}))).is_none(),
+                "{x} {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_explicit_rule_without_propagation_selects_its_sampled_edges() {
+        let seed = |y: f64| {
+            json!({"target":{"kind":"native","value":{}},
+                "witness":{"point":{"x":1.0,"y":y,"z":2.0},"direction":{"x":0.0,"y":0.0,"z":-1.0},
+                    "endpoints":[{"x":1.0,"y":y,"z":4.0},{"x":1.0,"y":y,"z":0.0}],"curves":[]}})
+        };
+        let term = |y: f64| json!({"rule":{"kind":"explicit"},"seeds":[seed(y)],"propagation":{"kind":"off"}});
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{
+            "terms":[term(3.0), term(5.0)],"excluded":[]}}});
+        let segment = |y: f64| json!({"segment":{"start":{"x":1.0,"y":y,"z":4.0},"end":{"x":1.0,"y":y,"z":0.0}}});
+        assert_eq!(
+            carrier_edges(&selection).unwrap().unwrap(),
+            json!({"kind":"carrier_edge","value":{"edges":[segment(3.0), segment(5.0)]}})
+        );
+        for (path, value) in [
+            (
+                "/picks/value/terms/0/propagation",
+                json!({"kind":"minimal"}),
+            ),
+            ("/picks/value/terms/0/rule", json!({"kind":"synthetic"})),
+            ("/picks/value/excluded", json!([seed(3.0)])),
+        ] {
+            let mut open = selection.clone();
+            *open.pointer_mut(path).unwrap() = value;
+            assert!(carrier_edges(&open).is_none(), "{path}");
+            assert!(
+                blend_edges(&open, "f", &[])
+                    .unwrap_err()
+                    .contains("not supported yet"),
+                "{path}"
+            );
+        }
     }
 
     #[test]
@@ -5778,6 +5949,38 @@ mod face_extent_tests {
         assert_eq!(row["value"]["extent"]["side"]["termination"]["offset"], 3.0);
         assert_eq!(row["value"]["start"]["face"]["value"]["state"], "input");
         assert_eq!(dependencies, vec![feature_id(1)]);
+        // A span against the direction reverses travel but leaves the start where it is.
+        let mut against = operation.clone();
+        against["span"] = json!({"kind":"between","start":operation["span"]["end"],
+            "end":{"kind":"at_origin"}});
+        let (row, _) = run(&against, &plan).unwrap();
+        assert_eq!(row["value"]["direction"]["kind"], "reversed_profile_normal");
+        assert_eq!(row["value"]["start"]["offset"], -2.0);
+        // A parameter keeps its sign relation to the start, also where its value is zero.
+        for value in [2.0, 0.0] {
+            let mut bound = d.clone();
+            bound["parameters"] = json!([{"id":"lift","name":"lift",
+                "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+                "unit":[{"symbol":"mm","power":1}],"definition":{"kind":"driven"},
+                "value":{"kind":"number","value":value}}]);
+            for (binding, stated) in [("parameter", false), ("negated", true)] {
+                for (operation, turned) in [(&operation, false), (&against, true)] {
+                    let mut operation = operation.clone();
+                    operation["origin"]["value"]["offset"] = json!({"kind":binding,"value":"lift"});
+                    let (row, _) = extrude(
+                        &operation,
+                        &feature_id(2),
+                        &plan,
+                        &Sketches::new(&bound),
+                        &Binder::new(&bound),
+                    )
+                    .unwrap();
+                    let start = &row["value"]["start"];
+                    assert_eq!(start["parameter"], "lift");
+                    assert_eq!(start["parameter_negated"], stated != turned);
+                }
+            }
+        }
         // Native from-face origins use the same historical witness proof as limits.
         let surface =
             json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});

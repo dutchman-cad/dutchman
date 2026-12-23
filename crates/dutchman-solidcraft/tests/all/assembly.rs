@@ -567,6 +567,33 @@ fn an_assembly_that_places_no_parts_is_written_as_an_empty_design() {
 }
 
 #[test]
+fn an_assembly_with_every_part_left_out_is_refused_instead_of_written_empty() {
+    let mut model = placed_twice();
+    if let Some(assembly) = &mut model.assembly {
+        assembly.parts.clear();
+        assembly.placements.clear();
+        assembly.left_out = ["lid", "base"]
+            .map(|name| dutchman_core::LeftOut {
+                name: Some(name.to_owned()),
+                file: None,
+                reason: "no body matches the part".to_owned(),
+                stage: dutchman_core::Stage::Map,
+            })
+            .to_vec();
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let refused =
+        "none of the assembly's parts could be found or read (2: no body matches the part)";
+    assert!(writer.convertible(&model).unwrap_err().ends_with(refused));
+    let mut bytes = Vec::new();
+    let error = writer
+        .write(&model, &mut bytes, &mut Report::default())
+        .unwrap_err();
+    assert!(error.to_string().ends_with(refused), "{error}");
+    assert!(bytes.is_empty());
+}
+
+#[test]
 fn an_assembly_whose_placed_parts_are_empty_writes_its_own_bodies_as_one_part() {
     let _integration_test = crate::parallel_test();
     let mut model = placed_twice();
@@ -1669,6 +1696,32 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
         .map(|(kind, n)| (kind.as_str(), *n))
         .collect();
     assert_eq!(kinds, [("revolute", 1), ("rigid", 1)]);
+}
+
+#[test]
+fn a_slider_is_written_with_its_limits() {
+    let _integration_test = crate::parallel_test();
+    // B stands 4 mm up its axis and may travel from -5 to 20 mm.
+    let mut model = hinged(json!({"kind": "slider", "distance": 4.0}));
+    let joints = &mut model.assembly.as_mut().unwrap().joints;
+    let dutchman_core::Motion::Slider { distance, limits } = &mut joints[1].motion else {
+        panic!("the second joint is not a slider");
+    };
+    assert_eq!(*distance, 4.0);
+    *limits = Some((-5.0, 20.0));
+    let (bytes, _) = written(&model);
+    let joint = &document(&bytes)["assembly"]["joints"][1];
+    assert_eq!(joint["kind"], "slider");
+    assert_eq!(joint["values"], json!([4.0]));
+    assert_eq!(joint["limits"], json!([[-5.0, 20.0]]));
+    let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+        return;
+    };
+    // SolidCraft opens it and drives it inside its limits: B's floor goes to 10 mm.
+    assert_eq!(
+        driven(&cli, &bytes, "Slider 1", 10.0),
+        [[0.0, 0.0, 0.0, 10.0, 10.0], [30.0, 0.0, 10.0, 40.0, 10.0]]
+    );
 }
 
 #[test]

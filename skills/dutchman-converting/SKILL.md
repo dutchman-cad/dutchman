@@ -67,11 +67,12 @@ kept. Compressed REST queries can resolve built-in plane frames and explicit ske
 region boundaries. Do not treat a deterministic region ID as a whole-sketch pick;
 explain a refused boundary using its specific loss. The ordinary history/verification
 report still applies. See [docs/onshape.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape.md).
-An active custom FeatureScript feature names why a frozen step cannot be proved:
-bundle format 1 has no complete per-feature body geometry. Explain that rollback
-bodydetails supply selections and STEP supplies only the final shape. Use the retained
-final shape; do not promise that fetching v1 again will make custom features editable
-or let later body-building features continue. Suppressed custom features are left out.
+An active custom FeatureScript feature is never editable itself. When the bundle stores the
+complete body right after it, its row is `frozen`: explain that it is one fixed body, that later
+steps are editable on it, and that each step named by `history/cut-off-by-custom-feature` can
+still be edited but no longer changes the shape after it. When the row is `blocked`, give its
+reason (state missing or incomplete) and use the retained final shape; do not promise that
+fetching again will change that. Suppressed custom features are left out.
 Ellipses and elliptical arcs retain editable curves. Variables keep units and
 expressions, and remain design parameters alongside the STEP fallback even when no
 sketch maps. Thin extrudes map stored thicknesses, sides and directions after proving

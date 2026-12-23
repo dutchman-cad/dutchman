@@ -61,8 +61,10 @@ Onshape assembly conversion uses the existing `completeness` and per-part `histo
 reports. Decoder losses retain cadmpeg's `onshape/assembly.*` and `onshape/external.*`
 codes. Adapter losses use `onshape/assembly.part-not-supported` at stage `map` when a
 studio, part binding, or stored placement cannot be used; other instances continue.
-Decoded mates use `onshape/assembly.mates-not-supported` when the adapter retains
-their saved positions without transferring the joints. No report fields or schema
+`onshape/assembly.mates-not-supported` counts the mates that become no joint; their parts
+keep their saved positions. The `joints` losses name each one, and each limit left out.
+In an assembly, `onshape/history.option-not-supported` names a Part Studio step whose option the
+codec's history leaves out; that studio's history stops at the step. No report fields or schema
 versions change.
 
 Onshape bundles add the format identifier `onshape_bundle` and extension
@@ -95,12 +97,14 @@ contradictory choices retain `onshape/history.not-supported`; later records stil
 Captured studio responses are checked against their own manifest microversion, independently
 of the root studio. Fetch a new bundle when the reported reference evidence is missing.
 
-An active custom FeatureScript feature uses that same Degraded loss code, with the
-feature name as `subject` and a message naming the lack of complete per-feature body
-geometry in bundle format 1 to prove a frozen step. Its `history` row remains blocked,
-as do later body-building rows; the final STEP shape is preserved. No frozen-step loss
-is emitted, because v1 cannot prove a frozen shape. Suppressed custom features are left
-out without this loss. No report schema or field changes.
+An active custom FeatureScript feature uses that same Degraded loss code, with a message
+naming the feature. When the bundle stores the complete body right after it, its `history` row
+has status `frozen`, a Degraded `history/frozen-step` loss names it as well, and later features
+can be `mapped`. A Degraded `history/cut-off-by-custom-feature` loss then names, in `subject`,
+each earlier feature whose body the fixed body replaces. Otherwise the row is `blocked`, its
+`reason` says whether the stored state is missing or incomplete, later body-building rows are
+blocked too, and the final STEP shape is preserved. Suppressed custom features are left out
+without this loss. No report schema or field changes.
 `onshape/extrude.thin-not-supported` is a Degraded loss at stage `map` for
 thin construction with missing or contradictory domain, input-body scope, thickness,
 side or direction values. Proven controls emit a typed design feature.
@@ -124,7 +128,10 @@ reason. `onshape/history.hole-default-assumed` means the hole's record leaves ou
 as its drill point angle or threaded depth, and Onshape's default was read instead; the hole stays
 native in the projected history unless it goes through the whole part. `onshape/record.malformed`
 means a stored record is unreadable, contradicts another record, or repeats an earlier feature; the
-loss names the record. A repeated feature stays native in the projected history. A dropped sketch dimension instead uses
+loss names the record. When two records give one feature id different content, that feature stays
+native in the projected history. A repeat with the same content changes nothing. When the reader
+leaves out a feature that has no id, its place is unknown, so the history stops at its first
+feature. A dropped sketch dimension instead uses
 `onshape/sketch.constraint-not-supported`, preserving the solved geometry.
 Codec admission findings survive later reconstruction of history views as a typed
 `dutchman:projection_refusal` text entry in the operation's `source_settings`.
@@ -619,7 +626,8 @@ history stays unverified there.
 A feature whose source profile is the whole of a sketch with more than one profile is kept only
 when SolidCraft confirms it: the full history matches the original, or, in a partial history, the
 replay holds the bodies the source stores at that point. Otherwise the history stops before it,
-saying its profile is the whole of a sketch with several profiles.
+saying its profile is the whole of a sketch with several profiles. Onshape's whole sketch takes every
+region, so a sketch whose outlines all lie apart needs no confirmation there.
 
 A helical sweep whose profile sketch is on a plane across the coil's axis is rewritten on a plane
 through the axis, because SolidCraft 0.51 needs that. The loss `history/coil-profile-moved` has level
@@ -3188,7 +3196,8 @@ the detail lists the option keys.
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.
-It is also reported for an assembly bundle, whose Part Studios that reader places.
+When cadmpeg reads an assembly but its rollback evidence is incomplete, that reader takes over
+too, and an Info note without a code says so.
 
 The loss code `body.check-failed` has stage `project` and severity `dropped`.
 Its subject names the omitted body (its CADIR identity if unnamed); its detail says
@@ -3306,7 +3315,7 @@ or intersection could have split the body. Where only holes could have split it,
 assumes that no later hole removes one of the pieces completely.
 
 The Info code `design-history/plane-limit-fixed`, with the feature name as subject, says
-that an extrude ends at a plane made from other geometry or placement steps. The plane
+that an extrude starts or ends at a plane made from other geometry or placement steps. The plane
 keeps its stored position; the link to what it was made from is not kept.
 
 The Info code `history/next-end-as-all`, with the feature name as subject, says that a cut
@@ -3596,6 +3605,8 @@ A loss may have a null code when only a human-readable explanation is available.
 | `camtools/tool.not-represented` | The tool cannot be represented and is omitted from the library. |
 | `camtools/tool.note` | Additional information about a converted tool. |
 | `camtools/tool.renamed` | A duplicate tool name receives a unique name. |
+| `history/cut-off-by-custom-feature` | An earlier feature stays editable, but a custom feature's fixed body replaces what it built, so editing it no longer changes the shape after that. |
+| `history/frozen-step` | A feature that can't be rebuilt is kept as the body the file stores right after it; later features build on that body. |
 | `history/omitted-solid` | A feature that makes a solid left out of the design (for example, one whose void can't be written as a closed shell) is left out of editable history. |
 | `history/point-end-fixed` | An extrude that ends at a point in the source ends at a fixed distance in the design, and no longer follows the point. |
 | `history/split-face-left-out` | The split-face feature is left out of editable history. |
@@ -3681,7 +3692,9 @@ and archive paths are omitted. No report fields are added.
 
 `design-history/expression-evaluated` is an informational diagnostic naming a bound parameter
 whose missing number the consumer evaluated from a neutral expression. It does not indicate a
-stored source value; `bound_parameter` continues to name the editable binding.
+stored source value; `bound_parameter` continues to name the editable binding. An evaluated value
+must have the unit its field takes (a length, an angle, or a plain number for a count, a weight, or
+a fraction); otherwise the feature is declined with a reason that names the parameter.
 
 A datum plane rebuilt from its complete stored frame despite unread definition members
 reports `design-history/datum-members-unread` at `Degraded` level. The warning says

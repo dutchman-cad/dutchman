@@ -917,6 +917,18 @@ fn a_native_face_pick_without_one_proven_face_is_refused() {
     )
     .unwrap_err()
     .contains("more than one"));
+    // A second face on the plane or axis that the state could not sample may be the one meant.
+    let mut beside = box_state();
+    for (face, point) in [(1, [0.0, 0.0, 10.0]), (2, [5.0, 5.0, 7.0])] {
+        beside["unsampled_faces"] =
+            json!([{"face":"hidden","surface":beside["face_geometry"][face]["surface"]}]);
+        assert!(
+            selection_ids(&named(point, [0.0, 0.0, 1.0]), "face", &beside, "f")
+                .unwrap_err()
+                .contains("could not be sampled")
+        );
+        assert!(selection_ids(&named([0.0; 3], [0.0, 0.0, 1.0]), "face", &beside, "f").is_ok());
+    }
     let mut bare = named([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
     bare["picks"]["value"][0]
         .as_object_mut()

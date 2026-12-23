@@ -836,9 +836,13 @@ fn evaluates_neutral_length_and_angle_units() {
         }
         let design = json!({"parameters":[row]});
         let binder = Binder::new(&design);
-        let value = binder
-            .number(&json!({"kind":"parameter","value":"p"}))
-            .unwrap();
+        let dimension = json!({"kind":"parameter","value":"p"});
+        let value = if angle {
+            binder.angle(&dimension)
+        } else {
+            binder.number(&dimension)
+        }
+        .unwrap();
         assert!((value - expected).abs() < 1e-10, "{unit}");
         assert_eq!(binder.evaluated(), vec!["p"]);
         assert!(design["parameters"][0].get("value").is_none());
@@ -857,7 +861,7 @@ fn evaluates_variable_chain_and_integer_count() {
         neutral_parameter(&full_id("c"), "$0 / 2", reference("b")), count
     ]});
     let binder = Binder::new(&design);
-    for (id, expected) in [("b", 10.0), ("c", 5.0), ("count", 5.0)] {
+    for (id, expected) in [("b", 10.0), ("c", 5.0)] {
         assert_eq!(
             binder
                 .number(&json!({"kind":"parameter","value":full_id(id)}))
@@ -865,6 +869,8 @@ fn evaluates_variable_chain_and_integer_count() {
             expected
         );
     }
+    let count = json!({"kind":"parameter","value":full_id("count")});
+    assert_eq!(binder.plain(&count).unwrap(), 5.0);
 }
 
 #[test]
@@ -1005,6 +1011,25 @@ fn an_onshape_expression_beside_a_placeholder_zero_is_worked_out() {
             assert!((value - sign * expected).abs() < 1e-12, "{expression}");
         }
         assert_eq!(binder.evaluated(), vec![id]);
+    }
+}
+
+/// A value worked out from an expression must have the unit its field takes. Without this a
+/// length would be written as an angle, or an angle as a depth.
+#[test]
+fn a_worked_out_value_fits_only_a_field_of_its_unit() {
+    let row = neutral_parameter("p", "6[mm] * 2", json!([]));
+    let design = json!({"parameters":[row]});
+    let binder = Binder::new(&design);
+    let dimension = json!({"kind":"parameter","value":"p"});
+    assert_eq!(binder.number(&dimension).unwrap(), 12.0);
+    assert_eq!(binder.any(&dimension).unwrap(), 12.0);
+    for (result, what) in [
+        (binder.angle(&dimension), "does not give an angle"),
+        (binder.plain(&dimension), "does not give a plain number"),
+    ] {
+        let reason = result.unwrap_err();
+        assert!(reason.contains(what), "{reason}");
     }
 }
 

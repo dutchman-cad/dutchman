@@ -2,7 +2,7 @@
 //! to the native-codec rule: STEP decoding remains in cadmpeg, all writer policy is shared.
 
 mod archive;
-mod assembly;
+pub(crate) mod assembly;
 mod derived;
 mod expression;
 mod extent;
@@ -10,7 +10,9 @@ mod features;
 mod intersection;
 mod query;
 mod regions;
+pub(crate) mod shared;
 mod sketch;
+mod solved;
 mod topology;
 
 use serde_json::{json, Value};
@@ -485,6 +487,7 @@ pub(super) fn read(
     bundle.validate_microversions(&mid);
     bundle.admit_topology(ctx)?;
     bundle.admit_records();
+    bundle.apply_solved_sketches();
     bundle.report_losses(report);
     let manifest = bundle.json("manifest.json")?;
     if rows(manifest, "elements")

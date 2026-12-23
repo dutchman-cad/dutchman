@@ -14,7 +14,9 @@ const PLANE_POSITION_MM: f64 = 1e-5;
 const PLANE_DIRECTION: f64 = 1e-5;
 
 mod fixed;
+mod placed;
 pub(super) use fixed::fix_ends;
+pub(super) use placed::{place_planes, starts_at_a_constructed_plane, Profile};
 
 /// One end of a span.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,10 +68,15 @@ fn no_symmetric_amount(limit: Option<&Value>) -> String {
 
 /// How much a symmetric amount spans in all, from what the source says it measures.
 fn total(span: &Value, binder: &Binder<'_>) -> Result<f64, String> {
+    total_of(span, |amount| binder.number(amount))
+}
+
+/// [`total`] with the reader of the amount, which is an angle for a revolve.
+fn total_of(span: &Value, read: impl Fn(&Value) -> Result<f64, String>) -> Result<f64, String> {
     let amount = span
         .get("amount")
         .ok_or_else(|| no_symmetric_amount(span.get("limit")))?;
-    let amount = binder.number(amount)?;
+    let amount = read(amount)?;
     if amount <= 0.0 {
         return Err("a symmetric amount is not positive".to_owned());
     }
@@ -1274,6 +1281,11 @@ pub(super) fn extrude_selected(
                     fields.insert("offset_kind".into(), json!("distance"));
                 }
             }
+            if extend {
+                if let Some(fields) = termination.as_object_mut() {
+                    fields.insert("extend".into(), json!(true));
+                }
+            }
             Ok(json!({"termination":termination}))
         }
     };
@@ -1300,7 +1312,9 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
         }
     };
     if kind(span) == Some("symmetric") {
-        return Ok(json!({"kind": "symmetric", "termination": angle(total(span, binder)?)?}));
+        return Ok(
+            json!({"kind": "symmetric", "termination": angle(total_of(span, |amount| binder.angle(amount))?)?}),
+        );
     }
     if kind(span) != Some("between") {
         return Err("its span is malformed".to_owned());
@@ -1309,7 +1323,7 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
         match kind(limit) {
             Some("amount") => {
                 let value = payload(limit);
-                let amount = binder.number(value)?;
+                let amount = binder.angle(value)?;
                 if amount < 0.0 && kind(value) != Some("literal") {
                     return Err("a parameter-bound negative revolve angle is not supported yet; kept the final geometry".to_owned());
                 }
@@ -1349,6 +1363,46 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
         Ok(json!({"kind":"one_sided","termination":termination(stop)?}))
     } else {
         Ok(json!({"kind":"two_sided","first":termination(stop)?,"second":termination(start)?}))
+    }
+}
+
+#[cfg(test)]
+mod extended_limit_tests {
+    use super::*;
+
+    fn row(extra: &[(&str, Value)]) -> Result<Value, String> {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let mut body = json!({"target":{"face":"synthetic"}});
+        for (key, value) in extra {
+            body[*key] = value.clone();
+        }
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_geometry","value":body}});
+        extrude_selected(&span, &binder, |v| Ok(v.clone()))
+            .map(|(row, _)| row["side"]["termination"].clone())
+    }
+
+    #[test]
+    fn only_a_literal_extend_reaches_the_mapper() {
+        let extend = |value: bool| json!({"kind":"literal","value":value});
+        assert_eq!(
+            row(&[("extend", extend(true))]).unwrap(),
+            json!({"kind":"to_face","face":{"face":"synthetic"},"offset":0.0,"extend":true})
+        );
+        let offset = json!({"kind":"translated","value":{"kind":"literal","value":2.0}});
+        let with_offset = row(&[("extend", extend(true)), ("offset", offset)]).unwrap();
+        assert_eq!(with_offset["offset"], 2.0);
+        assert_eq!(with_offset["extend"], true);
+        assert_eq!(row(&[]).unwrap()["kind"], "to_shape");
+        assert_eq!(
+            row(&[("extend", extend(false))]).unwrap()["kind"],
+            "to_shape"
+        );
+        let unresolved = json!({"kind":"parameter","value":"test:design:parameter#1"});
+        assert!(row(&[("extend", unresolved)])
+            .unwrap_err()
+            .contains("extension"));
     }
 }
 

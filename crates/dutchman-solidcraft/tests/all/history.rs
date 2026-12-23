@@ -4536,6 +4536,23 @@ fn every_non_angle_revolve_end_has_a_specific_refusal() {
     }
 }
 
+/// CADIR states a full turn as through all from the profile plane.
+#[test]
+fn a_revolve_through_all_from_its_profile_is_a_full_turn() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &ring_history(json!({"kind": "one_sided", "termination": {"kind": "through_all"}})),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][1]["type"], "revolve");
+    assert_eq!(document["features"][1]["angle"], "360 deg");
+}
+
 #[test]
 fn revolve_axis_sources_use_the_resolved_line_placement() {
     let _integration_test = crate::parallel_test();
@@ -14517,6 +14534,76 @@ fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
     }
 }
 
+/// [`input_edge_flange`] on the front edge, then a second step on the back edge.
+fn two_flange_steps() -> Model {
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    let input = input_topology_index(&json!({"model": m.clone()}), "f3d:model:feature#3");
+    let mut state = m["feature_input_topologies"][input].clone();
+    state["id"] = json!("test:sheet:feature-input#second");
+    state["input_of"] = json!("f3d:model:feature#4");
+    m["feature_input_topologies"]
+        .as_array_mut()
+        .unwrap()
+        .push(state);
+    let mut second = m["features"][2].clone();
+    second["id"] = json!("f3d:model:feature#4");
+    second["ordinal"] = json!(3);
+    second["name"] = json!("Second wall");
+    second["definition"]["value"]["value"]["edges"]["value"]["state"] =
+        json!("test:sheet:feature-input#second");
+    second["definition"]["value"]["value"]["edges"]["value"]["edges"] =
+        json!(["test:sheet:historical-edge#back"]);
+    m["features"].as_array_mut().unwrap().push(second);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn two_flange_steps_in_a_row_are_two_sheet_flanges() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &two_flange_steps(),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["type"], "sheet_flange");
+    assert_eq!(document["features"][2]["edges"], json!([[5.0, 0.0, 1.0]]));
+    assert_eq!(document["features"][3]["type"], "sheet_flange");
+    assert_eq!(document["features"][3]["edges"], json!([[5.0, 10.0, 1.0]]));
+}
+
+#[test]
+fn solidcraft_replays_two_flange_steps_in_a_row() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let design = dir.path().join("mapped.solidcraft");
+    std::fs::write(&design, written(&two_flange_steps()).0).unwrap();
+    let actual = sheet_measurements(&cli, &design, &dir.path().join("actual.json"));
+    // A 10 x 10 x 1 plate; on each of two sides a quarter bend between radii 2 and 3, and a
+    // wall that ends 30 mm above the lower face, 3 of them taken by the bend.
+    let bend = std::f64::consts::PI * (9.0 - 4.0) / 4.0 * 10.0;
+    let volume = 100.0 + 2.0 * (bend + 27.0 * 10.0);
+    assert!(
+        (actual["volume_mm3"].as_f64().unwrap() - volume).abs() / volume < 1e-4,
+        "{actual}"
+    );
+    for (corner, expected) in [("min", [0.0, -3.0, 0.0]), ("max", [10.0, 13.0, 30.0])] {
+        for (axis, at) in expected.into_iter().enumerate() {
+            assert!(
+                (actual["bbox"][corner][axis].as_f64().unwrap() - at).abs() < 1e-6,
+                "{actual}"
+            );
+        }
+    }
+}
+
 #[test]
 fn hems_explain_the_form_or_dimension_that_cannot_be_expressed() {
     let _integration_test = crate::parallel_test();
@@ -16115,6 +16202,15 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
 
 /// An earlier cube followed by another extrusion using its top face as an end or start.
 fn face_ended_extrude(from_face: bool, offset: f64, resolved: bool) -> Model {
+    face_ended_extrude_with(from_face, offset, resolved, |_| {})
+}
+
+fn face_ended_extrude_with(
+    from_face: bool,
+    offset: f64,
+    resolved: bool,
+    change: impl FnOnce(&mut Value),
+) -> Model {
     let mut model = cube_with_history(10.0, whole_sketch(), None);
     let mut wire = unshared_value(&model.ir).unwrap();
     let selection = if resolved {
@@ -16145,6 +16241,7 @@ fn face_ended_extrude(from_face: bool, offset: f64, resolved: bool) -> Model {
             "kind": "to_face", "face": selection, "offset": offset
         });
     }
+    change(&mut next["definition"]["value"]["value"]);
     wire["model"]["features"].as_array_mut().unwrap().push(next);
     *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
@@ -18160,6 +18257,29 @@ fn solidcraft_rebuilds_face_ended_and_face_started_extrudes() {
         assert_eq!(actual.len(), 2);
         assert!((actual[0] - expected).abs() < 1e-4, "{actual:?}");
         assert!((actual[1] - 1000.0).abs() < 1e-4, "{actual:?}");
+    }
+}
+
+#[test]
+fn an_extrude_extended_to_a_face_ends_at_that_faces_plane() {
+    let _integration_test = crate::parallel_test();
+    let model = face_ended_extrude_with(false, -0.5, false, |definition| {
+        definition["extent"]["side"]["termination"]["extend"] = json!(true);
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(history_line(&report).starts_with("3 of 3 features rebuilt"));
+    // From 12 mm down to the top face at 10 mm, stopping 0.5 mm short of it.
+    let extent = &document["features"][2]["extent"];
+    assert_eq!(extent["distance"], "1.5 mm");
+    assert!(extent.get("to").is_none() && extent.get("to_offset").is_none());
+    if let Some(cli) = solidcraft() {
+        let mut actual = volumes(&cli, &written(&model).0);
+        actual.sort_by(f64::total_cmp);
+        assert_eq!(actual.len(), 2);
+        assert!((actual[0] - 150.0).abs() < 1e-4, "{actual:?}");
     }
 }
 
@@ -44147,6 +44267,222 @@ fn a_step_with_a_stored_result_stands_as_a_frozen_shape_and_history_continues() 
         "{}",
         history_line(&report)
     );
+}
+
+/// `model` as a source without body kinds states it: a stored body lists its faces, and nothing
+/// says that it is a solid.
+fn without_body_kinds(mut model: Model, edit: impl FnOnce(&mut Value)) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    if let Some(records) = wire.pointer_mut("/design/evaluations/0/content/delta/records") {
+        records["bodies"][0]["kind"] = json!("general");
+        records["shells"][0]["unstated"] = json!("members");
+        edit(records);
+    }
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+/// `convert` for a source whose reader reported "Unsupported step" as a custom feature.
+fn convert_custom(model: &Model) -> (Value, Report) {
+    let mut report = Report::default();
+    report.push_coded(
+        Severity::Degraded,
+        "onshape/history.not-supported",
+        "onshape/history.not-supported",
+        "custom FeatureScript feature Unsupported step is not supported yet: a namespaced \
+         feature's stored parameters do not say which operation it performs; kept the final STEP \
+         geometry; subject: Unsupported step",
+    );
+    convert_reporting(
+        model,
+        &SolidCraftWriter::new().evaluator(std::sync::Arc::new(MeasuringEvaluator::default())),
+        report,
+    )
+}
+
+/// A custom feature that makes the cube, a sketch on the cube's bottom face, and an extrude that
+/// joins the same square through the cube, which leaves its shape as it is. `stored` says whether
+/// the source stores the cube right after the custom feature.
+fn custom_feature_first(stored: bool) -> Model {
+    let square = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0]}});
+    let base = blocked_between_two_extrudes(stored.then_some(2), square);
+    let records = dutchman_core::ir_wire::to_value(&base.ir).unwrap()["design"]["evaluations"]
+        .get(0)
+        .cloned();
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features[0]["ordinal"] = json!(1);
+    features[1]["ordinal"] = json!(2);
+    features[1]["name"] = json!("Join");
+    features[1]["definition"]["value"]["value"]["op"] = json!("join");
+    features.insert(
+        0,
+        json!({
+            "id": "synthetic:unsupported", "ordinal": 0, "name": "Unsupported step",
+            "suppressed": false, "definition": {"kind": "operation", "value": {
+                "kind": "native", "value": {"kind": "Synthetic edit", "parameters": {}}
+            }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
+        }),
+    );
+    *model.ir = common::legacy::from_value(wire).unwrap();
+    let Some(mut records) = records else {
+        return model;
+    };
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let design = &mut wire["design"];
+    records["scope"] = design["scopes"][0]["definition"].clone();
+    let custom = design["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["name"] == "Unsupported step")
+        .unwrap();
+    records["of"]["value"]["value"]["value"] = custom["id"].clone();
+    design["evaluations"] = json!([records]);
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    without_body_kinds(model, |_| {})
+}
+
+/// The type and name of each step of a document.
+fn steps_of(document: &Value) -> Vec<(&str, &str)> {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|feature| {
+            (
+                feature["type"].as_str().unwrap(),
+                feature["name"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn losses_coded<'a>(report: &'a Report, code: &str) -> Vec<&'a dutchman_core::Loss> {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(code))
+        .collect()
+}
+
+#[test]
+fn a_custom_feature_first_stands_as_a_fixed_body_with_later_steps_editable() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{Frozen, Mapped};
+    let (document, report) = convert_custom(&custom_feature_first(true));
+    let statuses: Vec<_> = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .map(|row| row.status)
+        .collect();
+    assert_eq!(statuses, [Frozen, Mapped, Mapped], "{report:?}");
+    assert_eq!(
+        steps_of(&document),
+        [
+            ("import", "Unsupported step"),
+            ("sketch", "Base sketch"),
+            ("extrude", "Join"),
+        ]
+    );
+    let frozen = losses_coded(&report, "history/frozen-step");
+    assert_eq!(frozen.len(), 1, "{report:?}");
+    assert_eq!(frozen[0].subject, "feature \"Unsupported step\"");
+    assert!(frozen[0]
+        .detail
+        .contains("Custom feature kept as a fixed body"));
+    // Nothing stands before it to cut off, and the reader's own loss stays.
+    assert!(losses_coded(&report, "history/cut-off-by-custom-feature").is_empty());
+    assert_eq!(
+        losses_coded(&report, "onshape/history.not-supported").len(),
+        1
+    );
+}
+
+#[test]
+fn a_custom_feature_in_the_middle_names_the_steps_it_cuts_off() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{Blocked, Frozen, Mapped};
+    let square = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0]}});
+    let absent = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [99]}});
+    for (later, last) in [(square, Mapped), (absent, Blocked)] {
+        let model = without_body_kinds(blocked_between_two_extrudes(Some(2), later), |_| {});
+        let (document, report) = convert_custom(&model);
+        let statuses: Vec<_> = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .map(|row| row.status)
+            .collect();
+        // A later step that can't be rebuilt stops the history there, not at the custom feature.
+        assert_eq!(statuses, [Mapped, Mapped, Frozen, last], "{report:?}");
+        let steps = steps_of(&document);
+        assert_eq!(
+            steps[..4],
+            [
+                ("sketch", "Base sketch"),
+                ("extrude", "Block"),
+                ("remove", "Unsupported step (replaced body)"),
+                ("import", "Unsupported step"),
+            ]
+        );
+        assert_eq!(steps.contains(&("extrude", "Join")), last == Mapped);
+        let cut = losses_coded(&report, "history/cut-off-by-custom-feature");
+        // The sketch builds no body, so only the extrude is cut off.
+        let subjects: Vec<_> = cut.iter().map(|loss| loss.subject.as_str()).collect();
+        assert_eq!(subjects, ["feature \"Block\""], "{report:?}");
+        assert!(cut[0].detail.contains("feature \"Unsupported step\""));
+    }
+}
+
+#[test]
+fn a_custom_feature_without_a_whole_stored_body_stops_the_history_with_the_reason() {
+    let _integration_test = crate::parallel_test();
+    let square = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0]}});
+    let middle = |stored| blocked_between_two_extrudes(stored, square.clone());
+    let missing = "the file stores no body state right after it";
+    for (case, model, at, why) in [
+        ("missing, first", custom_feature_first(false), 0, missing),
+        ("missing, middle", middle(None), 2, missing),
+        // The state after the last step is not the state after the custom feature.
+        ("the finished part's state", middle(Some(3)), 2, missing),
+        (
+            "a face without its boundary",
+            without_body_kinds(middle(Some(2)), |records| {
+                records["faces"][0]["loops"] = json!({"kind": "partial_unspecified", "loops": []});
+            }),
+            2,
+            "is incomplete: the boundaries of 1 face are not stored whole",
+        ),
+    ] {
+        let (document, report) = convert_custom(&model);
+        let row = &report.outcome().unwrap().features[at];
+        assert_eq!(
+            row.status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{case}: {report:?}"
+        );
+        assert!(
+            row.reason.as_deref().unwrap().contains(why),
+            "{case}: {:?}",
+            row.reason
+        );
+        assert!(
+            losses_coded(&report, "history/frozen-step").is_empty()
+                && losses_coded(&report, "history/cut-off-by-custom-feature").is_empty(),
+            "{case}: {report:?}"
+        );
+        assert!(
+            steps_of(&document)
+                .iter()
+                .all(|(_, name)| !matches!(*name, "Unsupported step" | "Join")),
+            "{case}: {document}"
+        );
+    }
 }
 
 // Each of these keeps the history stopped at the step, as it is without the frozen shape.

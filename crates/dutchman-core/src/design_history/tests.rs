@@ -1340,6 +1340,79 @@ fn an_extrude_to_a_constructed_plane_ends_at_its_stored_position_with_a_note() {
     }
 }
 
+/// A plane stated only by the datum of feature `n` that it lies on.
+fn on_datum(n: u32) -> Value {
+    json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+        "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named",
+            "value":[{"target":{"kind":"datum","value":{"feature":feature_id(n)}}}]}}}}],
+        "after":[],"resolved_in":{}})
+}
+
+/// Two planes parallel to the sketch, 3 and 8 mm above it, and an extrude of the sketch.
+fn between_datums(change: impl FnOnce(&mut Value)) -> CadIr {
+    let plane = |z: f64| {
+        construction(
+            json!({"origin": xyz([4.0, 5.0, z]), "normal": xyz([0.0, 0.0, -1.0]),
+            "x_axis": xyz([1.0, 0.0, 0.0])}),
+        )
+    };
+    let mut block = extrude(1, Some(blind(5.0)), new_body());
+    change(&mut block["value"]);
+    design_only(
+        vec![
+            datum(1, "Low", "plane", plane(3.0)),
+            datum(2, "High", "plane", plane(8.0)),
+            feature(3, "Block", block),
+        ],
+        vec![square_sketch(1, 3)],
+        None,
+    )
+}
+
+fn block_row(ir: &CadIr) -> Value {
+    let rows = rows(ir);
+    let row = rows.iter().find(|row| operation(row)["kind"] == "extrude");
+    operation(row.unwrap())["value"].clone()
+}
+
+#[test]
+fn an_extrude_to_an_earlier_datum_plane_ends_where_the_plane_lies() {
+    let mut ir = between_datums(|value| {
+        value["span"]["end"] = json!({"kind":"to_plane","value":on_datum(2)});
+    });
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+    let row = block_row(&ir);
+    let termination = &row["extent"]["side"]["termination"];
+    assert_eq!(termination["kind"], "to_plane");
+    assert_eq!(termination["plane"]["origin"]["z"], 8.0);
+    assert!(codes(&report).contains(&CODE_PLANE_LIMIT_FIXED.to_owned()));
+}
+
+#[test]
+fn an_extrude_from_an_earlier_datum_plane_starts_where_the_plane_lies() {
+    let mut ir = between_datums(|value| {
+        value["origin"] = json!({"kind":"plane","value":on_datum(1)});
+        value["span"]["end"] = json!({"kind":"to_plane","value":on_datum(2)});
+    });
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+    let row = block_row(&ir);
+    assert_eq!(row["start"]["kind"], "from_plane");
+    assert_eq!(row["start"]["plane"]["origin"]["z"], 3.0);
+    assert_eq!(
+        row["extent"]["side"]["termination"]["plane"]["origin"]["z"],
+        8.0
+    );
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(CODE_PLANE_LIMIT_FIXED))
+        .collect();
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().any(|note| note.detail.contains("starts at")));
+}
+
 /// An end at a plane parallel to the sketch, at height `z`.
 fn to_plane(z: f64) -> Value {
     json!({"kind":"to_plane","value":{"inputs":[],"after":[],"resolved_in":{},
@@ -6171,6 +6244,94 @@ fn source_boundary_prefers_identity_and_declines_ambiguous_display_names() {
         ] {
             let row = features.iter().find(|row| row["id"] == id).unwrap();
             assert_eq!(row["definition"]["value"]["kind"], expected);
+        }
+    }
+}
+
+/// A scope variable carries its feature's id. Its position is its row in the variable table, so
+/// the history position alone does not find it.
+#[test]
+fn a_scope_variable_is_found_by_the_id_of_its_feature() {
+    let mut parameter = length_parameter(2, "Depth", Some(7.5));
+    parameter["position"] = json!(9);
+    parameter["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
+        "value":{"text":"7.5[mm]","refs":[],"measures":[]}}});
+    let mut ir = design_with_parameters(
+        vec![feature(2, "Assignment", native("onshape:assignVariable"))],
+        vec![],
+        None,
+        vec![parameter],
+    );
+    let projected = project(&mut ir, &mut Report::default()).unwrap();
+    assert_eq!(projected.unprojected, 0);
+    assert_eq!(operation(&rows(&ir)[0])["kind"], "tree_node");
+}
+
+/// The first assignment has no variable. The second one's stands in the variable table at the
+/// first one's place in the history.
+#[test]
+fn an_assignment_without_a_variable_does_not_take_that_of_another() {
+    let mut parameter = length_parameter(2, "Depth", Some(7.5));
+    parameter["position"] = json!(0);
+    parameter["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
+        "value":{"text":"7.5[mm]","refs":[],"measures":[]}}});
+    let mut ir = design_with_parameters(
+        vec![
+            feature(1, "Unread", native("onshape:assignVariable")),
+            feature(2, "Assignment", native("onshape:assignVariable")),
+        ],
+        vec![],
+        None,
+        vec![parameter],
+    );
+    let mut report = Report::default();
+    let projected = project(&mut ir, &mut report).unwrap();
+    assert!(projected.unprojected > 0);
+    let first = &rows(&ir)[0];
+    assert_eq!(operation(first)["kind"], "native");
+    assert!(first.to_string().contains("no decoded design parameter"));
+}
+
+#[test]
+fn a_step_the_reader_left_out_ends_the_history_where_its_place_is_in_doubt() {
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(2.0)), new_body())),
+            feature(2, "Boss", extrude(2, Some(blind(3.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let second = feature_id(2);
+    let (_, key) = second.rsplit_once('#').unwrap();
+    for (detail, kinds) in [
+        (
+            // Two records state this step differently: it alone is in doubt.
+            format!("a feature repeats an earlier feature id with different content; omitted the feature; subject: {key}"),
+            ["extrude", "native"],
+        ),
+        (
+            // A step without an id can stand before any other.
+            "featureId is missing; omitted the feature; subject: feature #1".to_owned(),
+            ["native", "extrude"],
+        ),
+        (
+            format!("a feature repeats an earlier feature with the same id and content; kept the earlier feature; subject: {key}"),
+            ["extrude", "extrude"],
+        ),
+    ] {
+        let mut report = Report::default();
+        report.push_coded(
+            crate::Severity::Degraded,
+            "history",
+            "onshape/record.malformed",
+            detail.clone(),
+        );
+        let (model, _) = super::project(&ir, &mut report).unwrap();
+        let rows = model["features"].as_array().unwrap();
+        for (id, expected) in [feature_id(1), feature_id(2)].iter().zip(kinds) {
+            let row = rows.iter().find(|row| row["id"] == *id).unwrap();
+            assert_eq!(row["definition"]["value"]["kind"], expected, "{detail}");
         }
     }
 }

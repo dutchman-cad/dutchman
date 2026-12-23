@@ -1088,7 +1088,7 @@ fn group(
         Vec::new()
     };
     let carriers = if selection.get("kind").and_then(Value::as_str) == Some("carrier_edge") {
-        if curvature || offset_chamfer || (kind == "fillet" && setbacks.is_some()) {
+        if curvature || (kind == "fillet" && setbacks.is_some()) {
             return Err(
                 "witness-carrier edge picks for this blend treatment are not supported yet"
                     .to_owned(),
@@ -2443,7 +2443,7 @@ pub(crate) fn prove(
         } else {
             prove_named(&pending.named_edges, bodies, faces)?
         };
-        if pending.angle_chamfer {
+        if pending.square_only() {
             for (b, input, edge, edges) in picked(&selections, bodies)? {
                 if !square(&input, edge, edges, square_faces(b)) {
                     return Err(unsquare(pending, &input, edge, edges));
@@ -2534,7 +2534,7 @@ pub(crate) fn prove(
                     if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
                         return Err(INPUT_MANY.to_owned());
                     }
-                    if pending.angle_chamfer && !square(input, edge, edges, square_faces(b)) {
+                    if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
                         return Err(unsquare(pending, input, edge, edges));
                     }
                     let hits = bodies
@@ -5673,6 +5673,44 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error, super::OFFSET_ANGLE);
+    }
+
+    /// Offsetting two faces by one distance leaves that distance along them only where they
+    /// meet square, on an edge picked by its witness carrier too.
+    #[test]
+    fn an_offset_face_chamfer_on_a_carried_edge_needs_square_faces() {
+        let document = blend_edges();
+        let edges = json!({"kind": "carrier_edge", "value": {"edges": [{"curve": {
+            "kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+            "direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}]}});
+        let (mapped, pending) = super::group(
+            &json!({"id": "f"}),
+            "chamfer",
+            &json!({"edges": edges, "measure": "offset_faces",
+                "spec": {"kind": "distance", "distance": 1.0}}),
+            &mut Context::testing(&document),
+            &mut dutchman_core::Report::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(mapped["distance"], "1 mm");
+        // The side faces run down from the edge, straight or leaning by `lean`.
+        let prism = |lean: f64| {
+            vec![(
+                "Prism".to_owned(),
+                vec![
+                    line([0.0, 0.0, 5.0], [10.0, 0.0, 5.0]),
+                    line([0.0, 0.0, 5.0], [0.0, 10.0, 5.0]),
+                    line([10.0, 0.0, 5.0], [10.0, 10.0, 5.0]),
+                    line([0.0, 0.0, 5.0], [0.0, lean, 0.0]),
+                    line([10.0, 0.0, 5.0], [10.0, lean, 0.0]),
+                ],
+            )]
+        };
+        let square = super::prove(&pending, &prism(0.0), &[]).unwrap();
+        assert_eq!(square[0].points, vec![[5.0, 0.0, 5.0]]);
+        let slanted = super::prove(&pending, &prism(3.0), &[]).unwrap_err();
+        assert_eq!(slanted, super::OFFSET_SQUARE);
     }
 
     fn picks(edges: &[&str]) -> Value {

@@ -465,9 +465,12 @@ fn links_a_datum(plan: &Plan<'_>, id: &str) -> bool {
 
 /// Whether the feature picks bodies of its input state, and no faces or edges.
 fn reads_bodies_only(plan: &Plan<'_>, id: &str) -> bool {
-    // Only a mirror whose plane is a picked face reads that face's surface.
+    // Only a mirror whose plane is a picked face, and a run or axis against its picked
+    // reference, read the shape of what is picked.
     operation(plan, id).is_some_and(|operation| {
-        kind(operation) == Some("pattern") && !pattern::mirrors_across_a_pick(operation)
+        kind(operation) == Some("pattern")
+            && !pattern::mirrors_across_a_pick(operation)
+            && !pattern::reverses_a_pick(operation, id)
     })
 }
 

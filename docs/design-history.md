@@ -283,12 +283,27 @@ ids belong to that final body, so a fillet or chamfer finds each edge on the bod
 rebuilds just before the blend, by the line or circle the pick's witness states. Exactly one
 rebuilt edge must lie on it, and a stated producing feature must be written earlier in the
 history. Otherwise the blend is refused with the reason: no rebuilt edge or more than one lies on
-the carrier, or the carrier is another kind of curve. A pick with no witness carrier, and a design
+the carrier, or the carrier is another kind of curve. A straight edge stated by its two ends and
+their direction is found by those ends; a witness point stated beside them must lie between them.
+A rule that lists its edges and states no result is read as that list, with the same limits on
+tangent propagation as elsewhere. A pick with no witness carrier, and a design
 scope that has evaluations but none holding the pick, still report that the historical input
 topology is missing. A distance-and-angle or two-distance chamfer works with these picks, and with
 edges named by their two generated faces: a 45-degree one needs faces that meet square, and an
 unequal one needs a straight edge and takes the face for its first distance from the source's final
-body. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
+body. A chamfer whose distances offset the faces needs them to meet square on the rebuilt body,
+on these picks and on every edge a tangent chain carries. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
+
+## Assigned variables
+
+An Onshape assigned variable is a parameter, not a shape, so its row in the tree builds nothing.
+Its parameter is found by the feature that owns it, by the feature's own id for a variable of the
+whole Part Studio, or else by its history position.
+
+## Full turns
+
+A revolve end stated as through all is a full turn, however the source states the angle
+otherwise. CADIR states a full turn from the profile plane this way.
 
 ## Steps with an unread pick
 
@@ -339,7 +354,14 @@ An Onshape sheet-metal rule that states only the shape of its bend relief keeps 
 report names the shape as not read. A relief width or depth stops the step. An Onshape edge pick
 that names no input edge is matched by its ends, midpoint, and direction, and must match exactly
 one. A flange whose source states no height datum, or that turns away from the side of its picked
-edge, stays a named unsupported step.
+edge, stays a named unsupported step. An Onshape flange that states no width spans its whole edge:
+its reader types no partial one.
+
+A corner break is projected as a fillet, or as a chamfer with equal legs, of the edge across the
+sheet's thickness. Each corner must name one input edge, by its stored name or its geometry, and
+that edge must be straight and as long as the thickness of a sheet made before it. A pick that names
+a face, a vertex, an edge along the sheet, nothing, or more than one entity stops the step with that
+reason.
 
 Flange selection first checks whether every selected edge belongs to the historical
 input body, then checks whether that input carries edge geometry. A foreign edge

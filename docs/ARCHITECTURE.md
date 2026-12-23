@@ -560,8 +560,11 @@ output has no independent source measurements.
 An assembly is checked for warnings and bodies inside out, with sheets exempt as for parts.
 
 Sheet-metal edge flanges select only from their own input topology. Midpoints, tangents, and
-end vertices must match unique perimeter edges of an unchanged rectangular base sheet,
-reconstructed from the mapped sketch and thickness; other input bodies are refused. Fixed
+end vertices must match unique perimeter edges of a rectangular base sheet, reconstructed from the
+mapped sketch and thickness, or either edge of the free end of an earlier right-angle flange. Only
+earlier edge flanges, fillets, and chamfers may have changed that sheet: the input edge can then be
+part of the rebuilt one. A side that already has a flange, the end of an oblique or material-outside
+flange, and other input bodies are refused. Fixed
 outer-face heights, full-edge widths, material-inside placement, material-outside placement, angles, and
 bend radii map. Material outside is SolidCraft's `material_outside` (the inner faces meet at the
 edge), not its `outside` (the bend starts at the edge), and needs a 0.60 or newer target.
