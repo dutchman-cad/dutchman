@@ -6819,6 +6819,9 @@ mod tests {
             "{missing}"
         );
         assert!(super::base_face_refusal(Ok(infer::Fit::Unknown)).is_some());
+        assert!(
+            super::base_face_refusal(Ok(infer::Fit::Exhausted("out of time".to_owned()))).is_some()
+        );
     }
 
     #[test]
