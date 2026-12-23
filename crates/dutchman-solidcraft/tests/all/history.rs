@@ -32788,11 +32788,18 @@ fn multi_side_tapers_require_052_and_preserve_travel() {
         let mut inner = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         feature_row(&mut inner, "f3d:model:feature#2")["definition"]["value"]["value"]
             ["inner_wire_taper"] = json!("same_as_outer");
-        let inner = Model {
-            ir: common::legacy::from_str(&inner.to_string()).unwrap(),
-            ..model
-        };
-        let (_, report) = convert(&inner, &writer);
+        // The profile is one square, so the rule for inner wires applies to nothing.
+        let (document, _) = convert(&cube_model(&inner), &writer);
+        assert_eq!(document["features"][1]["extent"], expected);
+        inner["model"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(circle(5, [5.0, 5.0], 2.0));
+        inner["model"]["sketches"][0]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([{"entity": "f3d:model:sketch-entity#5", "reversed": false}]));
+        let (_, report) = convert(&cube_model(&inner), &writer);
         assert!(history_line(&report).contains("inner wires tapering as the outer wire"));
     }
 }
