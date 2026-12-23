@@ -5156,7 +5156,7 @@ fn placements_it_cannot_map_are_refused_by_name() {
         ),
         (
             json!({"kind":"mirror_components","value":{}}),
-            "mirroring components across a plane is not supported yet",
+            "the occurrences it mirrors are not resolved",
         ),
     ] {
         // These deliberately incomplete operands test the projection's named
@@ -5184,6 +5184,33 @@ fn placements_it_cannot_map_are_refused_by_name() {
                 .any(|loss| loss.detail.contains(reason)),
             "{reason}"
         );
+    }
+}
+
+#[test]
+fn mirrored_components_stand_as_a_marker_that_stops_nothing() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Mirrored",
+            json!({"kind":"place_set","value":{
+                "occurrences":[],"native_options":{},"source_settings":{}}}),
+        )],
+        Vec::new(),
+        None,
+    );
+    // A reversed axis, the opposite hand and a native orientation project alike: the marker
+    // moves no body, and only the writer reads the orientation.
+    for orientation in [
+        json!({"kind":"seed_axes","value":{"reversed":"x"}}),
+        Value::Null,
+        json!({"kind":"native","value":"stored_placement"}),
+    ] {
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        design["features"][0]["definition"]["operation"] = json!({"kind":"mirror_components",
+            "value":{"results":[{"occurrence":"test:model:occ#2","orientation":orientation}]}});
+        let (_, written) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+        assert_eq!(written.unprojected, 0);
     }
 }
 

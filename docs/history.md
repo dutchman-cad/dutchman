@@ -138,6 +138,12 @@ subset is imported.
   is kept suppressed, so no part moves when SolidCraft opens the design. Inventor assemblies
   place their parts, without joints. Sketches in the assembly's own file are kept, hidden, for
   reference.
+- A step that mirrors components becomes SolidCraft's own mirrored occurrences (0.60 or newer),
+  which follow their sources and the plane, when each copy shows the same part as its source and
+  SolidCraft would put it where the file does: the part reversed along one of its axes, through
+  the middle of its box. Otherwise the copies stay placed components, and the report says
+  `mirrors components; they stay placed` with the reason. An opposite-hand copy stays placed.
+  The step changes no body and stops no later step.
 - FreeCAD output is experimental: `--to freecad` writes a self-contained rebuild macro,
   `--to fcstd` runs FreeCAD headlessly to save a native `.FCStd` document and checks its
   solids against the original, and `--to freecad --verify` runs the same check on a macro.

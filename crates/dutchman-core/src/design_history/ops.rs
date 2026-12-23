@@ -392,8 +392,22 @@ fn project_operation(
         Some("component_pattern") => {
             Err("repeating components along a layout is not supported yet".into())
         }
+        // The copies are occurrences, which the assembly places at their stored placements. The
+        // step changes no body, so it stands as a marker and later steps go on.
         Some("mirror_components") => {
-            Err("mirroring components across a plane is not supported yet".into())
+            let resolved = payload(operation)
+                .get("results")
+                .and_then(Value::as_array)
+                .is_some_and(|results| {
+                    !results.is_empty()
+                        && results
+                            .iter()
+                            .all(|result| text(result, "occurrence").is_some())
+                });
+            if !resolved {
+                return Err("the occurrences it mirrors are not resolved".into());
+            }
+            Ok((json!({"kind": "mirror_components", "value": {}}), Vec::new()))
         }
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
