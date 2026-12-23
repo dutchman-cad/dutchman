@@ -237,6 +237,36 @@ impl<'a> Curve<'a> {
             vec![other.at(a), other.at(b)]
         })
     }
+    /// The parameters of this line or arc that `other`, on the same carrier, runs along.
+    fn covered(self, other: Self) -> Vec<(f64, f64)> {
+        match (self, other) {
+            (Self::Line(p, q), Self::Line(r, s)) => {
+                let d = sub(q, p);
+                let along = |x| dot(sub(x, p), d) / dot(d, d);
+                let (from, to) = (along(r), along(s));
+                vec![(from.min(to), from.max(to))]
+            }
+            (Self::Round(..), Self::Round(.., true)) => vec![(f64::NEG_INFINITY, f64::INFINITY)],
+            (Self::Round(_, _, a, ..), Self::Round(_, _, x, y, false)) => {
+                // The other arc may run past a full turn and meet this one again.
+                let from = a + x.sub_angle(a);
+                let to = from + (y - x);
+                vec![(from, to), (from - TAU, to - TAU)]
+            }
+            _ => vec![],
+        }
+    }
+    /// The length of a line or arc for one unit of its parameter.
+    fn scale(self) -> f64 {
+        match self {
+            Self::Line(p, q) => {
+                let d = sub(q, p);
+                dot(d, d).sqrt()
+            }
+            Self::Round(_, r, ..) => r,
+            Self::Oval(_) | Self::Spline(..) => 0.,
+        }
+    }
     // The part of this curve between two parameters.
     fn span(self, a: f64, b: f64) -> Self {
         match self {
@@ -838,6 +868,139 @@ pub(super) fn meets_only_at_ends(geometries: &BTreeMap<String, Value>) -> Result
         }
     }
     Ok(())
+}
+
+/// The part of a line or arc between two parameters, as a curve of its own.
+fn cut_out(curve: Curve, from: f64, to: f64) -> Option<Value> {
+    let uv = |p: P| json!({"u": p.0, "v": p.1});
+    match curve {
+        Curve::Line(..) => {
+            Some(json!({"kind": "line", "start": uv(curve.at(from)), "end": uv(curve.at(to))}))
+        }
+        Curve::Round(center, radius, ..) => Some(json!({"kind": "arc", "center": uv(center),
+            "radius": radius, "start_angle": from, "end_angle": to})),
+        Curve::Oval(_) | Curve::Spline(..) => None,
+    }
+}
+
+/// A boundary of whole curves, some of which run along each other, with every shared stretch
+/// stated once, and the loops it then forms. The curves draw the same points either way, so
+/// they bound the same regions: a line or arc that others cover entirely is left out, and one
+/// that others cover in part keeps the rest, stated by its `interval`. Longer curves are kept
+/// first, and then the earlier one.
+///
+/// `None` when no two lines or arcs run along each other, or a curve is of another family.
+/// Where the drawing still has no provable outline (material may lie on both sides of the
+/// shared stretch), the refusal names the two curves by `labels`.
+pub(super) fn each_stretch_once(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    labels: &BTreeMap<String, String>,
+) -> Result<Option<(Value, Loops)>, String> {
+    const MAX_CURVES: usize = 1024;
+    let edges = boundary
+        .as_array()
+        .ok_or("the selected boundary is not stated")?;
+    if edges.len() > MAX_CURVES || geometries.len() != edges.len() {
+        return Ok(None);
+    }
+    let mut curves = Vec::with_capacity(edges.len());
+    for (position, edge) in edges.iter().enumerate() {
+        let read =
+            text(edge, "entity").and_then(|id| Some((id, Curve::read(geometries.get(id)?).ok()?)));
+        let Some((id, curve)) = read else {
+            return Ok(None);
+        };
+        curves.push((position, id, curve));
+    }
+    let length = |curve: Curve| {
+        let (a, b) = curve.bounds();
+        curve.scale() * (b - a)
+    };
+    curves.sort_by(|(_, _, a), (_, _, b)| length(*b).total_cmp(&length(*a)));
+
+    let mut kept: Vec<(usize, &str, Curve)> = Vec::new();
+    let mut parts: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    let mut shared = None;
+    let mut left = true;
+    for (position, id, curve) in curves {
+        let whole = curve.bounds();
+        let mut free = vec![whole];
+        let mut overlaps = false;
+        for (_, other, along) in kept.iter().filter(|(_, _, k)| curve.shares_stretch(*k)) {
+            overlaps = true;
+            shared.get_or_insert((*other, id));
+            for (low, high) in curve.covered(*along) {
+                free = free
+                    .into_iter()
+                    .flat_map(|(from, to)| [(from, to.min(low)), (from.max(high), to)])
+                    .filter(|(from, to)| (to - from) * curve.scale() > EPS)
+                    .collect();
+            }
+        }
+        if overlaps {
+            match free.as_slice() {
+                [] => continue,
+                [part] => {
+                    parts.insert(id, *part);
+                }
+                // One edge of a boundary is one piece of its curve.
+                _ => left = false,
+            }
+        }
+        kept.push((position, id, curve));
+    }
+    let Some((one, two)) = shared else {
+        return Ok(None);
+    };
+    let label = |id: &str| labels.get(id).map_or("a sketch curve", String::as_str);
+    let refused = |reason: &str| {
+        format!(
+            "{} and {} of its sketch run along each other, and with the shared stretch taken once the sketch still has no single outline: {reason}",
+            label(one),
+            label(two)
+        )
+    };
+    if !left {
+        return Err(refused("a curve would be left in several pieces"));
+    }
+    kept.sort_by_key(|(position, ..)| *position);
+    let mut drawn = BTreeMap::new();
+    for (_, id, curve) in &kept {
+        let geometry = match parts.get(id) {
+            Some((from, to)) => cut_out(*curve, *from, *to),
+            None => geometries.get(*id).cloned(),
+        };
+        drawn.insert(
+            (*id).to_owned(),
+            geometry.ok_or("a shared sketch curve is not stated")?,
+        );
+    }
+    let rows = json!(kept
+        .iter()
+        .map(|(_, id, _)| json!({"entity": id}))
+        .collect::<Vec<_>>());
+    let loops = meets_only_at_ends(&drawn)
+        .and_then(|()| whole_loops(&rows, &drawn, false))
+        .map_err(|reason| refused(&reason))?;
+    if parts.is_empty() {
+        return match loops {
+            Loops::Regions(_) => Err(refused("it has several outlines with holes")),
+            loops => Ok(Some((rows, loops))),
+        };
+    }
+    if !matches!(loops, Loops::One(_)) {
+        return Err(refused("it has several closed loops"));
+    }
+    // The ring runs over the pieces; its intervals are stated on the whole curves.
+    let mut outline = ring(&rows, &drawn)?;
+    for edge in outline.as_array_mut().into_iter().flatten() {
+        let part = text(edge, "entity").and_then(|id| parts.get(id)).copied();
+        if let (Some((from, to)), Some(fields)) = (part, edge.as_object_mut()) {
+            fields.insert("interval".into(), json!([from, to]));
+        }
+    }
+    Ok(Some((outline.clone(), Loops::One(outline))))
 }
 
 // Diagnose only after the existing chain proof fails. These counts never select
@@ -2486,6 +2649,112 @@ mod ellipse_tests {
         // One line there and back, and a line without length.
         assert!(check(vec![line((0., 0.), (9., 0.)), line((9., 0.), (0., 0.))]).is_err());
         assert!(check(vec![line((1., 1.), (1., 1.))]).is_err());
+    }
+    /// [`each_stretch_once`] over all of `curves`, in their given order.
+    fn once(curves: &[(&str, Value)]) -> Result<Option<(Value, Loops)>, String> {
+        let boundary: Vec<Value> = curves.iter().map(|(id, _)| json!({"entity":id})).collect();
+        let labels = curves.iter().enumerate();
+        let labels = labels.map(|(i, (id, _))| ((*id).to_owned(), format!("curve {}", i + 1)));
+        each_stretch_once(&json!(boundary), &sketch(curves), &labels.collect())
+    }
+    fn kept(outline: &Value) -> Vec<&str> {
+        let edges = outline.as_array().unwrap().iter();
+        edges.map(|edge| text(edge, "entity").unwrap()).collect()
+    }
+    /// The sides of a trapezoid without its bottom, which runs from 0 to 14.
+    fn trapezoid_sides() -> [(&'static str, Value); 3] {
+        [
+            ("right", line((14., 0.), (11., 6.))),
+            ("top", line((11., 6.), (2., 6.))),
+            ("left", line((2., 6.), (0., 0.))),
+        ]
+    }
+    #[test]
+    fn a_line_on_another_side_counts_once() {
+        // From a corner, in the middle, and the whole side backwards.
+        for (from, to) in [(14., 9.), (3., 5.), (14., 0.)] {
+            let mut curves = trapezoid_sides().to_vec();
+            curves.push(("bottom", line((0., 0.), (14., 0.))));
+            curves.push(("part", line((from, 0.), (to, 0.))));
+            let (outline, loops) = once(&curves).unwrap().unwrap();
+            assert_eq!(kept(&outline), ["right", "top", "left", "bottom"]);
+            assert!(matches!(loops, Loops::One(_)), "{loops:?}");
+            // The order of the two curves decides nothing.
+            curves.swap(3, 4);
+            let (outline, _) = once(&curves).unwrap().unwrap();
+            assert_eq!(outline.as_array().unwrap().len(), 4);
+        }
+    }
+    #[test]
+    fn two_lines_that_cover_one_side_together_share_their_stretch_once() {
+        let mut curves = trapezoid_sides().to_vec();
+        curves.push(("long", line((0., 0.), (10., 0.))));
+        curves.push(("short", line((14., 0.), (6., 0.))));
+        let (outline, _) = once(&curves).unwrap().unwrap();
+        let edges = outline.as_array().unwrap();
+        assert_eq!(edges.len(), 5);
+        let range = |id: &str| {
+            let edge = edges.iter().find(|edge| edge["entity"] == id).unwrap();
+            [0usize, 1].map(|end| edge["interval"][end].as_f64().unwrap())
+        };
+        assert_eq!(range("long"), [0., 1.]);
+        // The short line keeps the 4 of its 8 that lie past the long one.
+        let [from, to] = range("short");
+        assert!(from == 0. && (to - 0.5).abs() < 1e-12, "{from} {to}");
+    }
+    #[test]
+    fn a_shared_stretch_with_material_on_both_sides_stays_refused() {
+        let curves = [
+            ("a1", line((0., 0.), (8., 0.))),
+            ("a2", line((8., 0.), (8., 5.))),
+            ("a3", line((8., 5.), (0., 5.))),
+            ("a4", line((0., 5.), (0., 0.))),
+            ("b1", line((3., 5.), (6., 5.))),
+            ("b2", line((6., 5.), (6., 9.))),
+            ("b3", line((6., 9.), (3., 9.))),
+            ("b4", line((3., 9.), (3., 5.))),
+        ];
+        let reason = once(&curves).unwrap_err();
+        assert!(reason.contains("curve 3 and curve 5"), "{reason}");
+    }
+    #[test]
+    fn a_doubled_arc_and_an_arc_on_a_full_circle_count_once() {
+        let half = [
+            ("round", arc(0., 180.)),
+            ("chord", line((-10., 0.), (10., 0.))),
+            ("again", arc(0., 180.)),
+        ];
+        let (outline, loops) = once(&half).unwrap().unwrap();
+        assert_eq!(kept(&outline), ["round", "chord"]);
+        assert!(matches!(loops, Loops::One(_)));
+        // The second arc starts a full turn later and ends early.
+        let mut turned = half.clone();
+        turned[2].1 = arc(360., 400.);
+        assert_eq!(kept(&once(&turned).unwrap().unwrap().0), ["round", "chord"]);
+        // The rest of the circle is no part of the half disc: both sides of the chord close.
+        turned[2].1 = arc(90., 360.);
+        assert!(once(&turned).is_err());
+        let full = json!({"kind":"circle","center":{"u":0.,"v":0.},"radius":10.});
+        let (outline, _) = once(&[("open", arc(20., 300.)), ("full", full)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept(&outline), ["full"]);
+    }
+    #[test]
+    fn overlaps_do_not_close_a_gap_and_other_outlines_are_left_alone() {
+        // The bottom ends 1e-3 before the corner, with and without a line along it.
+        let mut curves = trapezoid_sides().to_vec();
+        curves.push(("bottom", line((0., 0.), (13.999, 0.))));
+        assert!(once(&curves).unwrap().is_none());
+        curves.push(("part", line((2., 0.), (7., 0.))));
+        assert!(once(&curves).unwrap_err().contains("unmatched ends=2"));
+        // Lines that only meet end to end share nothing, nor does a line beside a side.
+        let mut curves = trapezoid_sides().to_vec();
+        curves.push(("one", line((0., 0.), (5., 0.))));
+        curves.push(("two", line((5., 0.), (14., 0.))));
+        assert!(once(&curves).unwrap().is_none());
+        curves.push(("beside", line((2., 1e-5), (4., 1e-5))));
+        assert!(once(&curves).unwrap().is_none());
     }
     #[test]
     fn crossed_rings_have_one_outline_of_their_outer_pieces() {

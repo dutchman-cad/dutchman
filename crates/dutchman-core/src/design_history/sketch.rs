@@ -447,8 +447,23 @@ impl<'a> Sketches<'a> {
                     // Before point filtering, whole-sketch picks reached the writer
                     // unchanged. That stays right for a divided outline and for
                     // separate rings, whose whole area the sketch shows.
-                    match self.prove_curve_boundary(sketch, &filtered) {
-                        Ok(Loops::Several(_))
+                    let (filtered, proved) = match self.prove_curve_boundary(sketch, &filtered) {
+                        Ok(loops) => (filtered, loops),
+                        Err(reason) => {
+                            let whole = self
+                                .require_rings_or_dividers(sketch, &filtered, reason)
+                                .or_else(|reason| {
+                                    self.require_every_region(sketch, &filtered, reason)
+                                });
+                            let Err(reason) = whole else {
+                                continue;
+                            };
+                            // Every other reading has refused, so no accepted pick changes.
+                            self.each_stretch_once(sketch, &filtered)?.ok_or(reason)?
+                        }
+                    };
+                    match proved {
+                        Loops::Several(_)
                             if self
                                 .require_rings_or_dividers(sketch, &filtered, String::new())
                                 .is_ok() =>
@@ -457,7 +472,7 @@ impl<'a> Sketches<'a> {
                         }
                         // Outlines side by side may each have holes. An outline inside
                         // another one is nesting that the whole sketch does not settle.
-                        Ok(Loops::Regions(regions)) => {
+                        Loops::Regions(regions) => {
                             let outlines = json!(regions
                                 .iter()
                                 .flat_map(|(outer, _)| outer.as_array().into_iter().flatten())
@@ -470,15 +485,7 @@ impl<'a> Sketches<'a> {
                                 return Err("its sketch has loops nested inside holes; this is not supported yet".into());
                             }
                         }
-                        Ok(_) => {}
-                        Err(reason) => {
-                            if let Err(reason) =
-                                self.require_rings_or_dividers(sketch, &filtered, reason)
-                            {
-                                self.require_every_region(sketch, &filtered, reason)?;
-                            }
-                            continue;
-                        }
+                        _ => {}
                     }
                     *pick = json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,
                         "region":{"outer":filtered,"holes":[]}}}});
@@ -579,6 +586,33 @@ impl<'a> Sketches<'a> {
         let geometries = self.boundary_geometries(sketch, boundary)?;
         fragments::meets_only_at_ends(&geometries)?;
         fragments::whole_loops(boundary, &geometries, false)
+    }
+
+    /// The whole sketch's boundary with each stretch several of its curves run along stated
+    /// once. `None` when no two of them do.
+    fn each_stretch_once(
+        &self,
+        sketch: &str,
+        boundary: &Value,
+    ) -> Result<Option<(Value, Loops)>, String> {
+        let geometries = self.boundary_geometries(sketch, boundary)?;
+        fragments::each_stretch_once(boundary, &geometries, &self.labels(sketch))
+    }
+
+    /// The sketch's curves named by their position in it.
+    fn labels(&self, sketch: &str) -> BTreeMap<String, String> {
+        self.entities
+            .get(sketch)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(index, entity)| {
+                Some((
+                    text(entity, "id")?.to_owned(),
+                    format!("curve {}", index + 1),
+                ))
+            })
+            .collect()
     }
 
     /// Whether a whole-sketch pick of rings that cross each other stays the whole sketch: the
@@ -1541,16 +1575,7 @@ impl Sketches<'_> {
         if !region.is_object() {
             return Err("the region is not stated".into());
         }
-        let labels = entities
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entity)| {
-                Some((
-                    text(entity, "id")?.to_owned(),
-                    format!("curve {}", index + 1),
-                ))
-            })
-            .collect();
+        let labels = self.labels(sketch);
         let resolve = |boundary: &Value, hole| {
             let resolved = if fragmented {
                 fragments::loops_named(boundary, &curves, &labels)
@@ -1787,22 +1812,38 @@ impl Sketches<'_> {
             // Only a sketch that lost points or helpers here states its loops this way. For any
             // other sketch without a stated profile, the writer infers one and checks the body.
             if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
-                let rings = match self.prove_curve_boundary(sketch, &filtered) {
-                    Ok(Loops::One(_)) => vec![(filtered, false)],
-                    Ok(Loops::Holed { outer, holes }) => std::iter::once((outer, false))
+                let proved = match self.prove_curve_boundary(sketch, &filtered) {
+                    Ok(loops) => Some((filtered, loops)),
+                    Err(_) => self.each_stretch_once(sketch, &filtered).ok().flatten(),
+                };
+                let rings = match proved {
+                    // A trimmed outline is no loop of whole curves; its consumer states it.
+                    Some((outline, Loops::One(_))) => {
+                        let trimmed = outline
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|edge| edge.get("interval").is_some());
+                        if trimmed {
+                            vec![]
+                        } else {
+                            vec![(outline, false)]
+                        }
+                    }
+                    Some((_, Loops::Holed { outer, holes })) => std::iter::once((outer, false))
                         .chain(holes.into_iter().map(|hole| (hole, true)))
                         .collect(),
-                    Ok(Loops::Regions(regions)) => regions
+                    Some((_, Loops::Regions(regions))) => regions
                         .into_iter()
                         .flat_map(|(outer, holes)| {
                             std::iter::once((outer, false))
                                 .chain(holes.into_iter().map(|hole| (hole, true)))
                         })
                         .collect(),
-                    Ok(Loops::Several(rings)) => {
+                    Some((_, Loops::Several(rings))) => {
                         rings.into_iter().map(|ring| (ring, false)).collect()
                     }
-                    Err(_) => vec![],
+                    None => vec![],
                 };
                 boundaries.extend(
                     rings
@@ -3589,6 +3630,42 @@ mod native_helper_tests {
             pick(square_and_point(), region).unwrap_err(),
             "it selects a sketch profile that does not exist"
         );
+    }
+
+    fn side(entities: &[Value], id: &str, start: [f64; 2], end: [f64; 2]) -> Value {
+        let mut line = entities[0].clone();
+        line["id"] = json!(id);
+        line["definition"]["value"]["value"] = json!({
+            "start":{"u":start[0],"v":start[1]},"end":{"u":end[0],"v":end[1]}});
+        line
+    }
+
+    #[test]
+    fn a_line_along_one_side_leaves_the_square_as_the_sketchs_one_loop() {
+        let id = super::super::tests::sketch_id(1);
+        let whole = json!({"kind":"sketch","value":id});
+        let plain = square_and_point();
+        let mut entities = plain.clone();
+        entities.push(side(&plain, "along", [0., 0.], [4., 0.]));
+        let regions = |entities: &[Value]| {
+            let design = json!({"sketches":[{"id":id,"loops":[]}],"sketch_entities":entities});
+            let selection = pick(entities.to_vec(), whole.clone()).unwrap();
+            Sketches::new(&design).selected(&selection, &id)["value"]["regions"].clone()
+        };
+        let expected = json!([{"kind":"loops","outer":0,"holes":[]}]);
+        assert_eq!(regions(&plain), expected);
+        assert_eq!(regions(&entities), expected);
+        // The pick names the four sides and not the line along one of them.
+        let picked = pick(entities, whole.clone()).unwrap();
+        let outer = &picked["picks"]["value"][0]["target"]["value"]["region"]["outer"];
+        assert_eq!(outer.as_array().unwrap().len(), 4);
+        assert!(!outer.to_string().contains("along"));
+
+        // Past the corner it is neither side of the square nor a loop of its own.
+        let mut past = plain.clone();
+        past.push(side(&plain, "along", [4., 0.], [14., 0.]));
+        let reason = pick(past, whole).unwrap_err();
+        assert!(reason.contains("curve 1 and curve 6"), "{reason}");
     }
 
     #[test]

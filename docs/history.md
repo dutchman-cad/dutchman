@@ -725,6 +725,14 @@ Some readers state the curves of a sketch and no profile loops. Where those curv
 rings of lines, arcs and circles and one ring lies inside another, Dutchman states the rings, so
 the rules above apply.
 
+Sometimes a line or arc of such a sketch runs along another one: a short line drawn over a longer
+side, or an arc drawn twice. The curves cover the same points with the shared stretch counted once,
+so Dutchman leaves out a curve that others cover entirely, and takes only the rest of one they
+cover in part. Lines count as one line, and arcs as one circle, only within the sketch tolerance.
+When the curves then form closed outlines, the step is rebuilt. When they don't (two areas on
+either side of the shared stretch, or a real gap), the step is refused and the reason names the two
+curves by their position in the sketch.
+
 A whole-sketch selection needs a curve that can bound a profile. When a sketch holds only
 points and helper curves, the history stops and says so. An outline is not closed with a side
 the source does not state.
