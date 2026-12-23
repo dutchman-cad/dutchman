@@ -993,6 +993,41 @@ fn a_producer_that_made_no_body_is_named_in_plain_words() {
 }
 
 #[test]
+fn a_combine_says_what_is_wrong_with_the_feature_that_names_its_body() {
+    let mut plan = unknown_producers(&[&[]], &["a"]);
+    plan.target_producers.insert("p0".into(), Vec::new());
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":"p0"}}]}});
+    let error = combine_selection(Some(&selection), "consumer", &plan).unwrap_err();
+    assert_eq!(
+        error,
+        "its target body is named by a feature that made no new body"
+    );
+}
+
+#[test]
+fn an_unusable_body_selection_names_its_own_cause() {
+    let plan = input_plan();
+    let refused = |picks: Value| {
+        let selection = json!({"at":{"kind":"input"},"picks":picks});
+        input_bodies(&selection, "consumer", &plan).unwrap_err()
+    };
+    assert_eq!(
+        refused(json!({"kind":"named","value":[]})),
+        "its body selection is empty"
+    );
+    assert_eq!(
+        refused(json!({"kind":"unread"})),
+        "its body picks are not resolved"
+    );
+    assert_eq!(
+        refused(json!({"kind":"named","value":[
+            {"target":{"kind":"body","value":"test:model:body#3"}}]})),
+        "its body pick names a body that this step's input does not hold"
+    );
+}
+
+#[test]
 fn a_body_selection_may_state_the_record_that_lists_its_named_bodies() {
     let mut selection = json!({"at":{"kind":"input"},"native":["record"],
         "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body"}}]}});

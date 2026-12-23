@@ -249,7 +249,9 @@ feature still maps if every name is a different earlier feature, the names can b
 to the bodies each of those features can have made, and together they account for every body the
 feature has to work on. It is then written without a target list. Otherwise the history stops at the
 feature and the report says why. An operation that needs one particular body is not mapped from such
-a match, because which body belongs to which feature stays unknown.
+a match, because which body belongs to which feature stays unknown. A feature
+that only changed a body and made none does not name that body: the report says that it made no new
+body.
 
 Sketch entity distances carry line lengths, point pairs, point-to-line distances, and
 spacing between parallel lines (a parallel relation plus a point-to-line dimension).
