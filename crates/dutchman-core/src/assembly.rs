@@ -8005,7 +8005,7 @@ mod tests {
         let with = part
             .configuration_geometry
             .get(crate::WITH_VISITING_STEPS)
-            .expect("the step is taken into the part");
+            .unwrap();
         // The part's own history holds the step, if at all, only as a refused one.
         let id = design::feature_id(2);
         let stated = |ir: &cadmpeg_ir::CadIr| {
