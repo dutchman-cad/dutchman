@@ -225,12 +225,27 @@ fn named_operands(operation: &Value, entity: &str) -> bool {
     }
 }
 
+/// Whether `name` is the decoder's own name for a face or edge of the input state's history,
+/// `[0, slot]` for a face and `[1, slot]` for an edge. It names no record of the source. The
+/// decoder states it on the picks an operand group selects beyond its members.
+fn history_slot_name(name: &Value) -> bool {
+    name.get("codec").and_then(Value::as_str) == Some("f3d")
+        && matches!(
+            name.pointer("/value/value")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice),
+            Some([tag, slot]) if matches!(tag.as_i64(), Some(0 | 1)) && slot.is_i64()
+        )
+}
+
 /// Whether `value` holds a pick of `entity` that is bound beside the source's own name for it.
 fn named_picks(value: &Value, entity: &str) -> bool {
     match value {
         Value::Object(fields) => {
             let named = value.pointer("/target/kind").and_then(Value::as_str) == Some("native")
-                && fields.contains_key("native")
+                && fields
+                    .get("native")
+                    .is_some_and(|name| !history_slot_name(name))
                 && value.pointer("/resolved/0/kind").and_then(Value::as_str) == Some(entity);
             named || fields.values().any(|field| named_picks(field, entity))
         }
@@ -921,6 +936,36 @@ mod tests {
         );
         assert!(assumed_pick(&row(6), &design, split.losses()).is_some());
         assert!(assumed_pick(&row(2), &design, split.losses()).is_none());
+    }
+
+    #[test]
+    fn only_a_pick_named_by_a_source_record_can_be_refused_as_assumed() {
+        let mut losses = Report::default();
+        losses.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.surface-delete-face-first-operand-assumed",
+            "A face operand is assumed.",
+        );
+        let row = json!({"id": "synthetic:feature#1"});
+        let refused = |codec: &str, integers: &[i64]| {
+            let design = json!({"features": [{"id": "synthetic:feature#1", "definition": {
+                "operation": {"kind": "delete_faces", "value": {"faces": {"picks": {
+                    "kind": "named", "value": [{
+                        "target": {"kind": "native", "value": {}},
+                        "native": {"codec": codec,
+                            "value": {"kind": "integers", "value": integers}},
+                        "resolved": [{"kind": "face", "value": "synthetic:entity#1"}]}]}}}}}}]});
+            assumed_pick(&row, &design, losses.losses()).is_some()
+        };
+        assert!(refused("f3d", &[7]));
+        // A face or edge of the history, by its slot, is no name of the source.
+        assert!(!refused("f3d", &[0, 7]));
+        assert!(!refused("f3d", &[1, 7]));
+        // Other shapes, and other readers' names, are the source's own.
+        assert!(refused("f3d", &[2, 7]));
+        assert!(refused("f3d", &[0, 7, 9]));
+        assert!(refused("sldprt", &[0, 7]));
     }
 
     #[test]
