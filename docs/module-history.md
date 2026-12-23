@@ -75,6 +75,7 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | `move_faces`, `offset_faces`, `delete_faces`, `replace_faces`, `split_faces` | See [Steps on faces](#steps-on-faces). |
 | `thin_extrude`, `thin_revolve`, `variable_fillet` | An `extrude`, `revolve`, or `fillet` with a wall or a changing radius. See [Walls and changing radii](#walls-and-changing-radii). |
 | `draft` | Faces tilted about a neutral plane. See below. |
+| `sweeps_together` | One step that extrudes or revolves several sketches. See [Extrude and revolve](#extrude-and-revolve). |
 | `loft`, `sweep`, `coil`, `helical_sweep` | See [Loft, sweep, and coil](#loft-sweep-and-coil). |
 | `box`, `cylinder`, `cone`, `sphere`, `torus` | A ready-made solid with its sizes and its position. |
 | `plane`, `axis`, `point` | Reference geometry, where it ended up. |
@@ -168,6 +169,13 @@ only given as a matrix, an offset that makes a new body, and a step with setting
 - `start` is the sketch plane (`profile`), an `offset` from it along the sketch's normal, or a
   `face` or `plane`.
 - A revolve turns right-handed around `axis` for `first`, and the other way for `second`.
+- **`sweeps_together`** is one step of the source that sweeps several sketches with one extent. `sweeps`
+  lists a whole `extrude` or `revolve` for each, to apply in order. It makes one body: when the first one
+  is a `new_body`, a later `join` joins that body.
+
+An extrusion or revolve is `unread` when its open profile takes the material to one side, the way its
+taper runs or whether its holes taper isn't stated, it continues the face it ends at past its edges,
+or its end offset is measured square to that face.
 
 ### Fillet and chamfer
 
@@ -329,13 +337,15 @@ the stored shape is `unread`, and so is one that has sheet-metal options we don'
   `symmetric` (half on each side). The base's `bend_radius` and `k_factor` are the rule's values for the
   bends that follow.
 - **`sheet_edge_flange`** grows a wall from `edges` of the sheet, all of them from the stored shape just
-  before the step, along their whole length. `angle` is the angle the wall turns through from the plane of
+  before the step, along their whole length. An edge is `described` instead when the file gives a
+  straight edge by its two ends and stores no shape to find it on: find the whole edge of your body
+  that runs between them. `angle` is the angle the wall turns through from the plane of
   the face the edge bounds, so a right-angled flange is π/2. `height` counts from `height_from`:
   `outer_sharp` is the line where the outer faces of the base and the wall would meet if the bend were
   sharp, and `inner_sharp` the same for the inner faces. `bend_position` says where the bend lies:
   `material_inside` starts it inside the outer edges, measured from the reference plane through the base's
-  other edge, and `material_outside` puts the reference plane through the picked edge with the material outside
-  it. `thickness` is `null` when the flange has the sheet's own.
+  other edge, `material_outside` puts the reference plane through the picked edge with the material outside
+  it, and `at_edge` starts the bend at the picked edge. `thickness` is `null` when the flange has the sheet's own.
 - **`sheet_attached_plate`** is a flat plate: a closed `profile` with a `thickness` and a `side`, as in
   `sheet_base`. Its `edges` are the sheet edges it is to be joined to. It does not touch them until the
   bend that names it.
@@ -391,7 +401,9 @@ flange, edge flange, or contour flange that states another value than its rule i
 | `relief` | The cut beside a bend, or `null`: its `shape` (`obround` is a slot with round ends), `width`, `width_in_thicknesses` (the width as a multiple of the thickness), and `depth`. |
 | `source_options` | The names of settings of the rule that we don't read. |
 
-These stay `unread`: bends of a sheet along a line, seams, corners that change the shape, unfolds, refolds, and flat patterns. The
+A corner break that rounds or chamfers the edges across a sheet's thickness is a `fillet` or a `chamfer`.
+
+These stay `unread`: walls mitered at their corners, bends of a sheet along a line, seams, corners that change the shape, unfolds, refolds, and flat patterns. The
 design layer has no readable unfold or refold yet. So are hems whose form the file names only in its own words, and
 contour flanges that are attached to an edge, thickened to both sides, or bent with other radii at some corners.
 
@@ -554,6 +566,12 @@ start first, then the profiles, then a point section at the end.
 helix. `axis`, `pitch`, `height`, `turns`, `stated`, and `hand` read like a coil's. The helix
 starts where the profile lies, so its radius is the distance of the profile from the axis, and it
 advances from there along `axis.direction`. A helix that widens or narrows is `unread`.
+
+A sweep's `section` is a `profile`, or `{"kind": "circle", "diameter": …}`: a circle of that diameter
+centered on the path, which the source gives by its size with no sketch. A coil of a tube has the
+section `{"kind": "hollow_circle", "diameter": …, "inner_diameter": …}`, both across the wall that
+`circle` would fill. A thin-walled loft, and a loft or sweep whose file states neither a solid nor a
+surface, are `unread`.
 
 ## Picked edges and faces
 
@@ -763,7 +781,8 @@ These stay in the list as `unread`:
 - the lofts, sweeps, and coils named under [Loft, sweep, and coil](#loft-sweep-and-coil)
 - the drafts, walls, and changing radii named under [Walls and changing radii](#walls-and-changing-radii) and [Draft](#draft)
 - the sheet-metal steps named under [Sheet rules](#sheet-rules), such as unfolds and refolds
-- tapered holes
+- tapered holes, holes drilled to both sides of their sketch, and holes that start on a plane apart from it
+- splits that keep only some pieces, use up their tool, or extend a sketch
 - ellipses and other curves in a 3D sketch that the design layer doesn't read yet, and 3D sketches that
   are profiles, paths, or tools
 - scales of bodies, and the face steps named under [Steps on faces](#steps-on-faces)

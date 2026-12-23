@@ -493,7 +493,7 @@
             "height_from": {"enum": ["outer_sharp", "inner_sharp"]},
             "angle": {"$ref": "#/$defs/dimension"},
             "bend_radius": {"$ref": "#/$defs/dimension"},
-            "bend_position": {"enum": ["material_inside", "material_outside"]},
+            "bend_position": {"enum": ["material_inside", "material_outside", "at_edge"]},
             "thickness": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
             "k_factor": {"type": ["number", "null"]},
             "rule": {"$ref": "#/$defs/id"}
@@ -769,7 +769,10 @@
         {
           "properties": {
             "kind": {"const": "sweep"},
-            "section": {"type": "object", "required": ["kind", "profile"], "properties": {"kind": {"const": "profile"}, "profile": {"$ref": "#/$defs/profile"}}},
+            "section": {"type": "object", "oneOf": [
+              {"required": ["kind", "profile"], "properties": {"kind": {"const": "profile"}, "profile": {"$ref": "#/$defs/profile"}}},
+              {"required": ["kind", "diameter"], "properties": {"kind": {"const": "circle"}, "diameter": {"$ref": "#/$defs/dimension"}}}
+            ]},
             "path": {"$ref": "#/$defs/path"},
             "path_extent": {"oneOf": [{"$ref": "#/$defs/path_extent"}, {"type": "null"}]},
             "orientation": {
@@ -805,6 +808,7 @@
             "section": {
               "oneOf": [
                 {"properties": {"kind": {"const": "circle"}, "diameter": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "diameter"]},
+                {"properties": {"kind": {"const": "hollow_circle"}, "diameter": {"$ref": "#/$defs/dimension"}, "inner_diameter": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "diameter", "inner_diameter"]},
                 {"properties": {"kind": {"const": "triangle"}, "altitude": {"$ref": "#/$defs/dimension"}, "apex": {"enum": ["outward", "inward"]}}, "required": ["kind", "altitude", "apex"]}
               ]
             },
@@ -832,6 +836,7 @@
           },
           "required": ["kind", "profile", "axis", "pitch", "height", "turns", "stated", "hand", "effect"]
         },
+        {"properties": {"kind": {"const": "sweeps_together"}, "sweeps": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/operation"}}}, "required": ["sweeps"]},
         {"properties": {"kind": {"const": "stored_shape"}}},
         {"properties": {"kind": {"const": "no_shape"}, "source_kind": {"type": "string"}}, "required": ["source_kind"]},
         {"properties": {"kind": {"const": "unread"}, "source_kind": {"type": "string"}, "reason": {"type": "string"}}, "required": ["source_kind", "reason"]}
