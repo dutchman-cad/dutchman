@@ -974,6 +974,13 @@ fn picked_bodies(
         let pick = without_alias(stated, picks);
         let pick = pick.as_ref();
         super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
+        // An instance pick stays one even where it states nothing further.
+        if ["context", "domain"]
+            .iter()
+            .any(|key| pick.get(*key).is_some_and(|value| !value.is_null()))
+        {
+            return Err("body instances are not supported yet".into());
+        }
         if let Some(producer) = named_feature(pick).filter(|_| pick.get("witness").is_none()) {
             // A producer that made no new body can still state one body as its result.
             let body = match feature_body(producer, feature, held, plan) {
