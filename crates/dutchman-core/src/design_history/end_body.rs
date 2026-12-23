@@ -325,7 +325,7 @@ pub(super) fn resolve<'a>(
     plan: &mut Plan<'a>,
     rewritten: &'a OnceCell<BTreeMap<String, Value>>,
 ) -> Vec<String> {
-    let binder = Binder::new(&plan.design);
+    let binder = Binder::new(plan.design);
     let mut changes = Vec::new();
     let mut refusals = Vec::new();
     for (id, feature) in &plan.features {
