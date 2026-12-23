@@ -142,7 +142,7 @@
       "words": "reads geometry"
     },
     {
-      "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
+      "converts": "geometry; sketches and extrusions as editable history where they map",
       "extension": "AD_PRT",
       "extensions": [
         "AD_PRT",
@@ -155,7 +155,7 @@
       "words": "reads geometry"
     },
     {
-      "converts": "placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet",
+      "converts": "placed components with their grounding, constraints as joints, and configurations, read from the part files beside the assembly; the parts' sketches and extrusions as editable history where they map",
       "extension": "AD_ASM",
       "extensions": [
         "AD_ASM"
@@ -365,7 +365,7 @@
       "words": "reads geometry"
     },
     {
-      "converts": "the bodies the file holds; component placements aren't read yet, so none are written",
+      "converts": "placed parts and sub-assemblies, read from their files beside the assembly or in the project; assembly relationships aren't supported yet, so no joints are written",
       "extension": "asm",
       "extensions": [
         "asm"
