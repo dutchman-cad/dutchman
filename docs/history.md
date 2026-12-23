@@ -1655,8 +1655,16 @@ that match the same faces take one each when there are as many picks as faces; a
 keeps the original geometry.
 
 Shell face overrides equal to the default thickness use the uniform wall only
-after proving every selected face in the feature's input topology. Unequal walls
-remain unsupported. Face and full-round fillet sets receive a named refusal before
+after proving every selected face in the feature's input topology. SolidCraft's
+shell takes one thickness, so a face with another thickness is written as the
+shell at the default thickness followed by an Offset Face of that wall's inner
+face by the difference. This maps only where it is the same solid: every face of
+the input body is planar with straight edges, the face with its own thickness is
+on the outside of the body, the faces beside it are square to it, and the shell
+grows to one side. The default thickness is then written as a number, not as a
+parameter name, because editing it would also move the walls with their own
+thickness. Any other such shell stops the history with a reason, and
+`dutchman.history/1` has no description for one. Face and full-round fillet sets receive a named refusal before
 edge operands are read; their support faces cannot be inferred from final geometry.
 
 A tapered extrusion of one selected region that states no hole, or of one whole

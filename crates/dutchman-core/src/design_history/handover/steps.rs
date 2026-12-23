@@ -949,6 +949,13 @@ fn shell(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Valu
                 .to_owned(),
         );
     }
+    if row.get("face_thickness").is_some() {
+        return Err(
+            "some of its faces have their own thickness, which dutchman.history/1 has no \
+             description for yet"
+                .to_owned(),
+        );
+    }
     let thickness = number(row, "thickness")
         .ok_or("its thickness has no description in dutchman.history/1 yet")?;
     let outward = row
