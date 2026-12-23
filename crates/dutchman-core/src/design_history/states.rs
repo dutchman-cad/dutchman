@@ -1001,6 +1001,20 @@ impl<'a> StateIndex<'a> {
         found
     }
 
+    /// The state that stands right before a step. Sketches and datums store no state and change no
+    /// body, so after them it is the state stored after the step they follow. `None` when neither
+    /// is stored, or when the earlier one leaves bodies out.
+    fn bodies_before(&self, place: &Place<'_>) -> Option<StateBodies> {
+        if self.evaluations.at(place.scope, &place.before).is_some() {
+            return bodies(self, place.scope, &place.before);
+        }
+        let earlier = Position::After(Member::Feature(place.input_after.clone()?));
+        if self.omits_at(place.scope, &earlier) {
+            return None;
+        }
+        bodies(self, place.scope, &earlier)
+    }
+
     /// The bodies the model holds right before `feature`, or `None` when no stored state says.
     /// Sketches and datums before the step store no state of their own and change no body, so the
     /// state after the step before them is the input.
@@ -1033,7 +1047,7 @@ impl<'a> StateIndex<'a> {
     }
 
     /// The bodies stored states prove `feature` made. [`Self::made_by`] counts every body after a
-    /// step as new when no state stands right before it, as after a sketch; this one leaves out
+    /// step as new when no stored state says what the model held before it; this one leaves out
     /// those an earlier state already holds, and those no state decides. What a captured result of
     /// the step's own tool holds is its own either way.
     pub fn proven_made_by(&self, feature: &str) -> Vec<StateBody> {
@@ -1460,7 +1474,8 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
-        let before = bodies(self, place.scope, &place.before)
+        let before = self
+            .bodies_before(place)
             .map(|(_, bodies, _)| bodies)
             .unwrap_or_default();
         Some(
@@ -2413,7 +2428,8 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     if after.is_empty() {
         return Vec::new();
     }
-    let before = bodies(index, place.scope, &place.before)
+    let before = index
+        .bodies_before(place)
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
     let mut found = Vec::new();
@@ -2463,7 +2479,8 @@ fn final_outputs_at(index: &StateIndex<'_>, place: Option<&Place<'_>>) -> Vec<St
     if after.is_empty() {
         return Vec::new();
     }
-    let before = bodies(index, place.scope, &place.before)
+    let before = index
+        .bodies_before(place)
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
     after

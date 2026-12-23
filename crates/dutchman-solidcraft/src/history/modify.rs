@@ -237,6 +237,9 @@ fn input_state_body(
             if let Ok(named) = bodies(source, &direct, ctx) {
                 return Ok(named);
             }
+            if let Some(named) = held_bodies_by_id(selected, ctx) {
+                return Ok(named);
+            }
         }
     }
     if held_bodies.len() > 1 {
@@ -278,6 +281,38 @@ fn input_state_body(
         (Some(body), None) => Ok(vec![body]),
         _ => Err("its one input body is not the one body an earlier feature named".to_owned()),
     }
+}
+
+/// The names of bodies an input state holds under the ids their producers' results list: a body
+/// a later step consumes has no other name. An id two producers list, or a name two ids share,
+/// leaves the whole selection unresolved.
+fn held_bodies_by_id(selected: &[Value], ctx: &Context) -> Option<Vec<(Option<String>, String)>> {
+    let mut found: Vec<(Option<String>, String)> = Vec::new();
+    for body in selected {
+        let id = body.as_str()?;
+        let mut named = ctx.named_bodies.iter().filter(|(known, _)| known == id);
+        let one = if let Some((_, name)) = named.next() {
+            if named.next().is_some() || ctx.body_name_shared(id, name) {
+                return None;
+            }
+            (Some(id.to_owned()), name.clone())
+        } else {
+            let mut made = ctx
+                .generated_bodies
+                .iter()
+                .filter(|((_, local), _)| local == id);
+            let (_, name) = made.next()?;
+            if made.next().is_some() || ctx.named_bodies.iter().any(|(_, known)| known == name) {
+                return None;
+            }
+            (None, name.clone())
+        };
+        if found.iter().any(|(_, name)| *name == one.1) {
+            return None;
+        }
+        found.push(one);
+    }
+    (!found.is_empty()).then_some(found)
 }
 
 /// The earlier-named bodies that the selected bodies of a several-body input state are.

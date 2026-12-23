@@ -128,6 +128,10 @@ from the input state instead where the older rule reaches it, from SolidCraft 0.
 pick with no resolved identity names nothing: unless the picks are proven to be every input
 body, the extrude stops the history.
 
+A target body keeps the name of the step that made it. The bodies a step makes are those its
+stored end state holds and the state before it does not. After a sketch or a work plane, which
+store no state, the state before is the one of the last step that changed a body.
+
 On SolidCraft 0.44 and newer, a consumed boolean tool with no final body row
 keeps a name only when its identity is proved: the source retains exactly one
 history body with `produced_by` matching its single-output producer, or the

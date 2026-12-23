@@ -101,6 +101,51 @@ fn a_body_only_a_stored_state_holds_is_the_one_its_feature_made() {
     assert!(made_by(&ir, &feature_id(2)).is_empty());
 }
 
+/// Two bodies, the second made after a sketch and removed by a later cut.
+fn second_body_after_a_sketch() -> (CadIr, String, String) {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            sketch_feature(2),
+            feature(3, "Second", extrude(2, Some(blind(2.0)), new_body())),
+            feature(4, "Hole", extrude(2, Some(blind(1.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let first = serde_json::to_value(&ir.geometry).unwrap();
+    let second = elsewhere(&ir);
+    let mut both = first.clone();
+    for (arena, rows) in both.as_object_mut().unwrap() {
+        if let (Some(rows), Some(more)) = (rows.as_array_mut(), second[arena].as_array()) {
+            rows.extend(more.iter().cloned());
+        }
+    }
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    // No state is stored after the sketch, as in a file that stores one per solid step.
+    wire["design"]["evaluations"] =
+        json!([state(1, 1, &first), state(2, 3, &both), state(3, 4, &first)]);
+    (
+        crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+        "synthetic:cube:body#0".to_owned(),
+        "synthetic:earlier:body#0".to_owned(),
+    )
+}
+
+#[test]
+fn a_step_after_a_sketch_makes_only_the_bodies_the_step_before_the_sketch_did_not_leave() {
+    let (ir, first, second) = second_body_after_a_sketch();
+    let made: Vec<String> = made_by(&ir, &feature_id(3))
+        .into_iter()
+        .map(|body| body.id)
+        .collect();
+    assert_eq!(made, [second.clone()]);
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(index.new_bodies(&feature_id(3)), Some(vec![second]));
+    assert_eq!(index.final_outputs(&feature_id(1)), [first]);
+    assert!(index.final_outputs(&feature_id(3)).is_empty());
+}
+
 #[test]
 fn a_body_the_state_before_a_feature_holds_and_after_it_does_not_is_consumed_by_it() {
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
