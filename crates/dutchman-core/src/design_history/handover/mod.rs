@@ -12,6 +12,7 @@ mod geometry;
 mod loops;
 mod picks;
 mod repeat;
+mod sheet;
 mod steps;
 
 use std::collections::BTreeMap;

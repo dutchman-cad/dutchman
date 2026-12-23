@@ -68,6 +68,7 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | `sketch` | Names an entry in `sketches`. |
 | `extrude`, `revolve`, `fillet`, `chamfer`, `hole`, `shell` | See below. |
 | `pattern`, `mirror` | See [Pattern and mirror](#pattern-and-mirror). |
+| `sheet_base`, `sheet_edge_flange`, `sheet_attached_plate`, `sheet_bend` | See [Sheet metal](#sheet-metal). |
 | `combine`, `split_body`, `move_bodies`, `delete_bodies` | See [Steps on whole bodies](#steps-on-whole-bodies). |
 | `box`, `cylinder`, `cone`, `sphere`, `torus` | A ready-made solid with its sizes and its position. |
 | `plane`, `axis`, `point` | Reference geometry, where it ended up. |
@@ -205,6 +206,44 @@ reason: patterns with several stages, scaled, point, table, and dimension-driven
 radial run, copies that keep their orientation around a circle or turn with a path, copies that
 change a seed's sizes, runs against their direction or with a second arm, and a symmetric run of an
 even count.
+A tapered bore is `unread`. The design states its angle, and that a positive angle narrows the bore toward
+the bottom, but not at which end the stated diameter is measured, and the bore can't be rebuilt without it.
+A design that states the end will be handed over as its own kind, `tapered_hole`, and never as an extra
+field of `hole`: a reader of this draft takes an unknown kind as `unread` instead of drilling a straight hole.
+
+### Sheet metal
+
+A sheet is built from a base, flanges, and bends. Sizes are dimensions, angles are in radians, and the
+sheet's own rule values are plain: `bend_radius` is always an **inside** radius (the face of the bend
+that faces the inside of the fold), and `k_factor` is the position of the neutral axis as a fraction of
+the thickness, counted from the inside face. `null` for either says that the design states none; the
+sheet's rule, from its base, then applies. A step with a size, a profile plane, or an edge we can't find on
+the stored shape is `unread`, and so is one that has sheet-metal options we don't read.
+
+- **`sheet_base`** is a closed `profile` given a `thickness`. `normal` is the normal of the profile's
+  sketch, and `side` says where the thickness lies against it: `along_normal`, `against_normal`, or
+  `symmetric` (half on each side). The base's `bend_radius` and `k_factor` are the rule's values for the
+  bends that follow.
+- **`sheet_edge_flange`** grows a wall from `edges` of the sheet, all of them from the stored shape just
+  before the step, along their whole length. `angle` is the angle the wall turns through from the plane of
+  the face the edge bounds, so a right-angled flange is π/2. `height` counts from `height_from`:
+  `outer_sharp` is the line where the outer faces of the base and the wall would meet if the bend were
+  sharp, and `inner_sharp` the same for the inner faces. `bend_position` says where the bend lies:
+  `material_inside` starts it inside the outer edges, measured from the reference plane through the base's
+  other edge, and `material_outside` puts the reference plane through the picked edge with the material outside
+  it. `thickness` is `null` when the flange has the sheet's own.
+- **`sheet_attached_plate`** is a flat plate: a closed `profile` with a `thickness` and a `side`, as in
+  `sheet_base`. Its `edges` are the sheet edges it is to be joined to. It does not touch them until the
+  bend that names it.
+- **`sheet_bend`** joins the step `plate` to `edges` of the sheet with an `inside_radius`. `relief` and
+  `transition` are `null` when the design states none. A relief has the source's own `form` (for example
+  `style_default`, the relief the source's style gives) with its `width`, `depth`, `minimum_remnant` (the
+  least material left beside it), and `seam_gap` (the gap between adjacent sheet edges). A transition has a
+  `form` and a `radius`. We describe the sizes the design states; the shape a named `form` makes is the
+  source's own.
+
+Hems, contour flanges, corners, bends of a sheet along a line, unfolds, refolds, and flat patterns are still
+`unread`. The design layer has no readable unfold or refold yet.
 
 ## Picked edges and faces
 
@@ -309,7 +348,7 @@ These stay in the list as `unread`:
 
 - lofts and sweeps
 - drafts, thin extrusions, and fillets with a changing radius
-- sheet metal
+- hems, contour flanges, corners, unfolds, and refolds of sheet metal
 - tapered holes
 - 3D sketches
 - splits of faces, and scales of bodies

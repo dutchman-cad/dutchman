@@ -286,6 +286,68 @@
           },
           "required": ["repeats", "result", "plane"]
         },
+        {
+          "properties": {
+            "kind": {"const": "sheet_base"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "normal": {"$ref": "#/$defs/vec3"},
+            "thickness": {"$ref": "#/$defs/dimension"},
+            "side": {"enum": ["along_normal", "against_normal", "symmetric"]},
+            "bend_radius": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+            "k_factor": {"type": ["number", "null"]}
+          },
+          "required": ["profile", "normal", "thickness", "side", "bend_radius", "k_factor"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_edge_flange"},
+            "edges": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "height": {"$ref": "#/$defs/dimension"},
+            "height_from": {"enum": ["outer_sharp", "inner_sharp"]},
+            "angle": {"$ref": "#/$defs/dimension"},
+            "bend_radius": {"$ref": "#/$defs/dimension"},
+            "bend_position": {"enum": ["material_inside", "material_outside"]},
+            "thickness": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+            "k_factor": {"type": ["number", "null"]}
+          },
+          "required": ["edges", "height", "height_from", "angle", "bend_radius", "bend_position", "thickness", "k_factor"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_attached_plate"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "normal": {"$ref": "#/$defs/vec3"},
+            "thickness": {"$ref": "#/$defs/dimension"},
+            "side": {"enum": ["along_normal", "against_normal", "symmetric"]},
+            "edges": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}}
+          },
+          "required": ["profile", "normal", "thickness", "side", "edges"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_bend"},
+            "plate": {"$ref": "#/$defs/id"},
+            "edges": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "inside_radius": {"$ref": "#/$defs/dimension"},
+            "relief": {"oneOf": [{"type": "null"}, {
+              "type": "object",
+              "required": ["form", "width", "depth", "minimum_remnant", "seam_gap"],
+              "properties": {
+                "form": {"type": "string"},
+                "width": {"$ref": "#/$defs/dimension"},
+                "depth": {"$ref": "#/$defs/dimension"},
+                "minimum_remnant": {"$ref": "#/$defs/dimension"},
+                "seam_gap": {"$ref": "#/$defs/dimension"}
+              }
+            }]},
+            "transition": {"oneOf": [{"type": "null"}, {
+              "type": "object",
+              "required": ["form", "radius"],
+              "properties": {"form": {"type": "string"}, "radius": {"$ref": "#/$defs/dimension"}}
+            }]}
+          },
+          "required": ["plate", "edges", "inside_radius", "relief", "transition"]
+        },
         {"properties": {"kind": {"const": "plane"}, "plane": {"$ref": "#/$defs/frame"}}, "required": ["plane"]},
         {"properties": {"kind": {"const": "axis"}, "axis": {"$ref": "#/$defs/axis"}}, "required": ["axis"]},
         {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["at"]},

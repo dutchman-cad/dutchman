@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::geometry::{self, field3, number, P3};
-use super::{bodies, loops, picks, Source, Values};
+use super::{bodies, loops, picks, sheet, Source, Values};
 
 /// Every step of the timeline. A step the projection writes no row for is still listed.
 pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
@@ -161,6 +161,10 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         Some("hole") => hole(source, id, value, raw),
         Some("shell") => shell(source, id, value, raw),
         Some("pattern") => super::repeat::step(source, id, value, raw),
+        Some("sheet_metal_base_flange") => sheet::base_flange(source, id, value, raw),
+        Some("sheet_metal_edge_flange") => sheet::edge_flange(source, id, value, raw),
+        Some("sheet_metal_attached_plate") => sheet::attached_plate(source, id, value, raw),
+        Some("sheet_metal_bend") => sheet::bend(source, id, value, raw),
         Some("datum_plane") => value
             .get("frame")
             .and_then(geometry::frame)
@@ -232,7 +236,7 @@ pub(super) fn effect(
 }
 
 /// The sketch a projected profile lies in.
-fn profile_sketch(profile: &Value) -> Option<&str> {
+pub(super) fn profile_sketch(profile: &Value) -> Option<&str> {
     let value = payload(profile);
     match kind(profile)? {
         "planar" => profile_sketch(value),
@@ -241,7 +245,7 @@ fn profile_sketch(profile: &Value) -> Option<&str> {
     }
 }
 
-fn profile(source: &Source<'_>, id: &str, row: &Value) -> Result<Value, String> {
+pub(super) fn profile(source: &Source<'_>, id: &str, row: &Value) -> Result<Value, String> {
     let value = payload(row);
     let each = |rings: Vec<&Value>, hole: bool| -> Result<Vec<Value>, String> {
         rings
@@ -737,9 +741,17 @@ fn blend_size(source: &Source<'_>, size: Option<&Value>) -> Result<Value, String
 fn hole(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
     let raw = payload(raw);
     let bore = raw.get("shape").unwrap_or(&Value::Null);
-    if row.get("taper_angle").is_some() || bore.get("far_chamfer").is_some() {
+    // Taper: the design states the angle and that a positive one narrows toward the bottom, but
+    // not at which end the stated diameter is measured. Without it the bore can't be rebuilt.
+    if row.get("taper_angle").is_some_and(|angle| !angle.is_null()) {
         return Err(
-            "its bore is tapered or has a chamfer at the far end, which dutchman.history/1 has no description for yet"
+            "its bore is tapered, and the design does not state at which end of the bore its diameter is measured"
+                .to_owned(),
+        );
+    }
+    if bore.get("far_chamfer").is_some() {
+        return Err(
+            "its bore has a chamfer at the far end, which dutchman.history/1 has no description for yet"
                 .to_owned(),
         );
     }
@@ -1251,5 +1263,42 @@ fn acted_on(value: &Value, on: &mut Vec<Value>) {
             None => fields.values().for_each(|item| acted_on(item, on)),
         },
         _ => {}
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::super::super::Plan;
+    use super::*;
+
+    #[test]
+    fn a_tapered_bore_is_unread_until_the_end_of_its_diameter_is_stated() {
+        let plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+        .unwrap();
+        let design = Value::Null;
+        let values = BTreeMap::new();
+        let unmoved = |_: &str, _: &str| false;
+        let source = Source {
+            design: &design,
+            plan: &plan,
+            unmoved: &unmoved,
+            sketches: BTreeMap::new(),
+            curves: BTreeMap::new(),
+            values: &values,
+        };
+        let raw = json!({"kind":"hole","value":{"shape":{"taper":{"kind":"literal","value":0.1}}}});
+        let row = json!({"taper_angle":0.1,"shape":{"diameter":4.0}});
+        let why = hole(&source, "step", &row, &raw).unwrap_err();
+        assert!(why.contains("tapered") && why.contains("diameter"), "{why}");
+        // A straight hole does not reach the taper refusal.
+        let raw = json!({"kind":"hole","value":{"shape":{}}});
+        let row = json!({"shape":{"diameter":4.0}});
+        let why = hole(&source, "step", &row, &raw).unwrap_err();
+        assert!(!why.contains("tapered"), "{why}");
+        let raw = json!({"kind":"hole","value":{"shape":{"far_chamfer":{}}}});
+        let why = hole(&source, "step", &row, &raw).unwrap_err();
+        assert!(why.contains("far end"), "{why}");
     }
 }
