@@ -63,6 +63,15 @@ pub(super) fn unheld(feature: &Value, ctx: &Context) -> Option<BTreeSet<String>>
         return None;
     }
     let geometry = &ctx.source?.ir.geometry;
+    // A body that is not in the final geometry may have faces in an earlier state.
+    let known: HashSet<&str> = geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .collect();
+    if !bodies.iter().all(|body| known.contains(body)) {
+        return None;
+    }
     let regions: HashSet<&str> = geometry
         .regions
         .iter()

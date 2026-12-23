@@ -9071,19 +9071,31 @@ mod tests {
 
     #[test]
     fn only_stored_geometry_without_a_face_is_unheld() {
-        let mut source = cube();
-        *source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
-        let wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
-        let mut ctx = Context::new(&wire["model"]).with_geometry(&wire["geometry"]);
-        ctx.set_source(&source);
         let stored = |body: &str| {
             json!({"id": "f#1", "outputs": [body], "definition": {"kind": "operation",
                 "value": {"kind": "stored_geometry", "value": {}}}})
         };
-        assert_eq!(base::unheld(&stored("synthetic:cube:body#0"), &ctx), None);
-        let ids = base::unheld(&stored("synthetic:none:body#0"), &ctx).unwrap();
-        assert!(ids.contains("synthetic:none:body#0"));
-        assert!(ids.contains("f#1"));
+        let cube_body = "synthetic:cube:body#0";
+        let mut source = cube();
+        *source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        for faces in [true, false] {
+            if !faces {
+                source.ir.geometry.faces.clear();
+            }
+            let wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+            let mut ctx = Context::new(&wire["model"]).with_geometry(&wire["geometry"]);
+            ctx.set_source(&source);
+            let ids = base::unheld(&stored(cube_body), &ctx);
+            if faces {
+                assert_eq!(ids, None);
+            } else {
+                let ids = ids.unwrap();
+                assert!(ids.contains(cube_body));
+                assert!(ids.contains("f#1"));
+            }
+            // A body the final geometry does not hold may have faces in an earlier state.
+            assert_eq!(base::unheld(&stored("synthetic:none:body#0"), &ctx), None);
+        }
     }
 
     #[test]
