@@ -14,6 +14,9 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    if let Some(row) = separate_flat_pattern(sheet, feature, plan, binder)? {
+        return Ok((row, Vec::new()));
+    }
     let inherited = governing_sheet(sheet, feature, plan, binder)?;
     let sheet = &inherited;
     let source_settings = unread_source_settings(sheet, plan);
@@ -22,6 +25,8 @@ pub(super) fn project(
     }
     let mut row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
         flange(sheet, feature, plan, binder)?
+    } else if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("corner_relief") {
+        corner_relief(sheet, feature, plan, binder)?
     } else {
         operation(sheet, feature, sketches, binder, plan)?
     };
@@ -1068,6 +1073,146 @@ fn freecad_wall_options(sheet: &Value, row: &mut Value, binder: &Binder<'_>) -> 
         fields.insert("read_sheet_options".into(), json!(read));
     }
     Ok(())
+}
+
+/// A relief cut where the bends of two walls meet, with the walls left as they are: its corners,
+/// each a pair of input edges, its shape and size, and the K-factor that places its centre.
+fn corner_relief(
+    sheet: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
+    super::ops::refuse_stated(sheet, &["kind", "native_options"], &[])?;
+    let data = sheet
+        .pointer("/kind/value")
+        .ok_or("its corner relief operands are missing")?;
+    super::ops::refuse_stated(data, &["corners", "relief"], &[])?;
+    let stated = data
+        .get("corners")
+        .and_then(Value::as_array)
+        .filter(|corners| !corners.is_empty() && corners.len() <= 4)
+        .ok_or("a corner relief needs one to four corners")?;
+    let mut corners = Vec::new();
+    for corner in stated {
+        let sides = corner
+            .as_array()
+            .filter(|sides| sides.len() == 2)
+            .ok_or("its relieved corner is not a pair of edges")?;
+        let mut pair = Vec::new();
+        for side in sides {
+            // The same proof as for a wall's edges: named edges of this step's own input.
+            pair.push(
+                attachment(&json!({"attachment":side}), feature, plan, binder)
+                    .map_err(|why| format!("an edge of its relieved corner: {why}"))?,
+            );
+        }
+        corners.push(Value::Array(pair));
+    }
+    let relief = data.get("relief").ok_or("its corner relief is missing")?;
+    let (shape, measure) = match kind(relief) {
+        Some("round") => ("round", "diameter"),
+        Some("square") => ("square", "width"),
+        Some("absent") => return Err("a corner relief of no shape is not supported yet".into()),
+        Some(other) => return Err(format!("a {other} corner relief is not supported yet")),
+        None => return Err("its corner relief shape is missing".into()),
+    };
+    super::ops::refuse_stated(payload(relief), &[measure], &[])?;
+    let size = binder.number(
+        payload(relief)
+            .get(measure)
+            .filter(|size| !size.is_null())
+            .ok_or("its corner relief states no size")?,
+    )?;
+    if size <= 0.0 {
+        return Err("its corner relief has no size".into());
+    }
+    let mut row = json!({"corners":corners,"shape":shape,"size":size});
+    let mut read = Vec::new();
+    for (name, option) in sheet
+        .get("native_options")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        let field = match (name.as_str(), kind(option)) {
+            ("fcstd:kfactor", Some("real")) => "neutral_factor",
+            // The source's own size, from which cadmpeg derives the diameter or the side.
+            ("fcstd:Size", Some("length")) => "source_size",
+            _ => {
+                return Err(format!(
+                    "its corner relief states {name}; this is not supported yet"
+                ))
+            }
+        };
+        let value = binder.number(payload(option))?;
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert(field.into(), json!(value));
+        }
+        read.push(name.clone());
+    }
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("read_sheet_options".into(), json!(read));
+    }
+    Ok(json!({"kind":"sheet_metal_corner_relief","value":row}))
+}
+
+/// A FreeCAD flat pattern: a result beside the folded part, alone in a timeline of its own, so no
+/// step builds on it and leaving it out changes no body. The writer says why it is not carried.
+/// `None` for every other feature, which keeps its own checks.
+fn separate_flat_pattern(
+    sheet: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Option<Value>, String> {
+    let options = sheet.get("native_options").and_then(Value::as_object);
+    let Some(factor) = options
+        .and_then(|options| options.get("fcstd:KFactor"))
+        .filter(|option| kind(option) == Some("real"))
+    else {
+        return Ok(None);
+    };
+    let settled = sheet
+        .get("source_settings")
+        .and_then(Value::as_object)
+        .is_none_or(serde_json::Map::is_empty);
+    if sheet.pointer("/kind/kind").and_then(Value::as_str) != Some("flat_pattern")
+        || options.is_some_and(|options| options.len() != 1)
+        || !settled
+        || !alone_in_its_timeline(feature, plan)
+    {
+        return Ok(None);
+    }
+    super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
+    super::ops::refuse_stated(
+        sheet
+            .pointer("/kind/value")
+            .ok_or("its flat pattern operands are missing")?,
+        &["fixed"],
+        &[],
+    )?;
+    let factor = binder.number(payload(factor))?;
+    Ok(Some(
+        json!({"kind":"native","value":{"kind":"FlatPattern","parameters":{},
+        "separate_flat_pattern":{"neutral_factor":factor}}}),
+    ))
+}
+
+/// Whether `feature` is the only member of an ordered timeline.
+fn alone_in_its_timeline(feature: &str, plan: &Plan) -> bool {
+    super::json::rows(plan.design, "containers").any(|container| {
+        kind(container) == Some("ordered")
+            && text(payload(container), "kind") == Some("timeline")
+            && payload(container)
+                .get("members")
+                .and_then(Value::as_array)
+                .is_some_and(|members| {
+                    matches!(members.as_slice(), [only]
+                        if kind(only) == Some("feature")
+                            && payload(only).as_str() == Some(feature))
+                })
+    })
 }
 
 // This variant proves geometry and topology unchanged. The bend is provenance,

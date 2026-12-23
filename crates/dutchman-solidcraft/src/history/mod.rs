@@ -101,6 +101,9 @@ pub(crate) struct History {
     pub(crate) rest_from: Option<String>,
     /// The source row that emitted each feature, including auxiliary features.
     pub(crate) sources: BTreeMap<u64, usize>,
+    /// The later source row that completes a row's feature, where one is written as a setting of
+    /// it: the source stores the body SolidCraft builds only after that later row.
+    pub(crate) completed: BTreeMap<usize, usize>,
     /// Native sketch identities for emitted sketches, including independent references.
     pub(crate) sketch_sources: BTreeMap<u64, String>,
     /// Each mapped sketch's frame in model space (origin, x axis, y axis), by the id of its
@@ -1117,9 +1120,31 @@ enum Mapped {
     Feature(Value),
     /// Written with an earlier feature (an attached plate's bend).
     Consumed,
+    /// Written as a setting of the earlier SolidCraft feature with this id (the corner relief of
+    /// its walls).
+    Within(u64),
 }
 
 impl History {
+    /// Notes that the source row `row` is written as a setting of the feature `id`, so that
+    /// feature's body is the one the source stores after `row`, given in `stored`.
+    fn completed_by(
+        &mut self,
+        id: u64,
+        row: usize,
+        stored: Option<Vec<crate::verify::StoredBody>>,
+    ) {
+        if let Some(first) = self.sources.get(&id) {
+            self.completed.insert(*first, row);
+        }
+        match stored {
+            Some(stored) => self.stored_bodies.insert(id, stored),
+            None => self.stored_bodies.remove(&id),
+        };
+        // Taken right after the first row, where the body lacks the later one.
+        self.stored_results.remove(&id);
+    }
+
     /// Names inferred from a STEP default select looks, but must not override
     /// the import's existing naming behavior or its automatic body numbering.
     pub(crate) fn preserve_import_names(&mut self) {
@@ -3125,6 +3150,23 @@ fn map_into(
                     FeatureStatus::NotNeeded,
                     Some("mapped with its plate".to_owned()),
                 ));
+            }
+            Ok(Mapped::Within(id)) => {
+                history.mapped += 1;
+                history.not_needed += 1;
+                out.push(outcome(
+                    FeatureStatus::NotNeeded,
+                    Some("written as the corner relief of its walls".to_owned()),
+                ));
+                let centers = out
+                    .last()
+                    .and_then(|outcome| compared_state(outcome, feature))
+                    .or_else(|| captured_centers(feature, &ctx))
+                    .map(|mut centers| {
+                        stored_body_faces(feature, &ctx, &mut centers);
+                        centers
+                    });
+                history.completed_by(id, out.len().saturating_sub(1), centers);
             }
             Ok(Mapped::Feature(mut mapped)) => {
                 if let Some(fields) = mapped.as_object_mut() {
@@ -6083,6 +6125,9 @@ fn map_feature(
             sheet::edge_flange(feature, definition, ctx, preceding, report).map(Mapped::Feature)
         }
         Some("sheet_metal_hem") => Err(sheet::hem_refusal(definition)),
+        Some("sheet_metal_corner_relief") => {
+            sheet::corner_relief(feature, definition, ctx, preceding, report).map(Mapped::Within)
+        }
         Some("sheet_metal_attached_plate") => {
             sheet::attached_plate(feature, definition, ctx, preceding).map(Mapped::Feature)
         }
@@ -6129,6 +6174,7 @@ fn map_feature(
                 Some("FlatPattern" | "FlatPatternDefinition")
             ) =>
         {
+            sheet::flat_pattern(feature, definition, ctx, preceding, report);
             Ok(Mapped::Nothing)
         }
         Some("native")
@@ -6411,6 +6457,22 @@ mod tests {
             "{missing}"
         );
         assert!(super::base_face_refusal(Ok(infer::Fit::Unknown)).is_some());
+    }
+
+    #[test]
+    fn a_step_written_into_an_earlier_one_moves_the_body_it_is_compared_with() {
+        let mut history = History {
+            sources: [(3, 2)].into(),
+            stored_bodies: BTreeMap::from([(3, Vec::new())]),
+            stored_results: BTreeMap::from([(3, Vec::new())]),
+            ..History::default()
+        };
+        history.completed_by(3, 4, None);
+        assert_eq!(history.completed, BTreeMap::from([(2, 4)]));
+        assert!(history.stored_bodies.is_empty() && history.stored_results.is_empty());
+        history.completed_by(3, 5, Some(Vec::new()));
+        assert_eq!(history.completed, BTreeMap::from([(2, 5)]));
+        assert!(history.stored_bodies.contains_key(&3));
     }
 
     #[test]
@@ -8220,7 +8282,9 @@ mod tests {
         let stored = json!({"id": "f#1", "ordinal": 0, "name": "Composite1", "suppressed": false, "outputs": outputs, "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}, "dependencies": [], "source_properties": {}, "source_content": []});
         match map_feature(&stored, &mut ctx, &mut Report::default(), &mut Vec::new())? {
             Mapped::Feature(mapped) => Ok(mapped),
-            Mapped::Nothing | Mapped::Consumed => Err("mapped to nothing".to_owned()),
+            Mapped::Nothing | Mapped::Consumed | Mapped::Within(_) => {
+                Err("mapped to nothing".to_owned())
+            }
         }
     }
 

@@ -851,6 +851,7 @@ mod history_tests {
             replayed_bodies: None,
             rest_from: None,
             sources: Default::default(),
+            completed: Default::default(),
             next_ends: Default::default(),
             frozen: None,
         }

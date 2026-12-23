@@ -14098,6 +14098,67 @@ fn solidcraft_builds_walls_on_a_pad_with_the_expected_volume() {
     }
 }
 
+/// The corner relief of a wall step is the cut a source states: centred where the centre lines of
+/// the two developed bends cross, a diameter or a side across. The writer relies on this.
+#[test]
+fn solidcraft_cuts_a_corner_relief_with_the_expected_volume() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
+    // The plate and walls of `solidcraft_builds_walls_on_a_pad_with_the_expected_volume`.
+    let bend = std::f64::consts::FRAC_PI_4 * (1.5 * 1.5 - 0.5 * 0.5);
+    let panel = 20.0 - 1.5;
+    // Half a developed bend: the centre is this far past each bend line.
+    let half = std::f64::consts::FRAC_PI_4 * (0.5 + 0.4);
+    for (shape, size) in [("round", 5.0_f64), ("rectangular", 4.0)] {
+        let radius = size / 2.0;
+        // The area the outline takes from one side of a bend line, between two distances from
+        // the centre measured across the other bend line.
+        let area = |from: f64, to: f64| {
+            let steps = 20_000_i32;
+            let step = (to - from) / f64::from(steps);
+            (0..steps)
+                .map(|index| {
+                    let across = from + (f64::from(index) + 0.5) * step;
+                    let along = if shape == "round" {
+                        (radius * radius - across * across).max(0.0).sqrt()
+                    } else {
+                        radius
+                    };
+                    (along - half).max(0.0) * step
+                })
+                .sum::<f64>()
+        };
+        let flat = area(half, radius);
+        // The plate loses it once and the two walls once each; each bend its share of the ring.
+        let cut = 3.0 * flat + 2.0 * area(-half, half) * bend / (2.0 * half);
+        let expected = 8.5 * 8.5 + 2.0 * 8.5 * (bend + panel) - cut;
+        let gap = 0.5 * 2.0_f64.sqrt();
+        let script = json!([
+            {"command": "sheet.manage_rules", "params": {"name": "Sheet", "thickness": "1 mm", "k_factor": "0.4", "bend_radius": "0.5 mm", "gap": format!("{gap} mm"), "active": true}},
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Base"}},
+            {"command": "sketch.rectangle.two_point", "params": {"p0": [0, 0], "p1": [10, 10]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "sheet.flange", "params": {"sketch": "Base"}},
+            {"command": "sheet.flange", "params": {
+                "edges": [[5, 0, 1], [10, 5, 1]], "height": "20 mm", "angle": "90 deg",
+                "radius": "0.5 mm", "position": "inside",
+                "corner_relief_shape": shape, "corner_relief": format!("{size} mm"),
+            }},
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("corner.json");
+        std::fs::write(&input, serde_json::to_vec(&script).unwrap()).unwrap();
+        let built = sheet_measurements(&cli, &input, &dir.path().join("measured.json"));
+        let volume = built["volume_mm3"].as_f64().unwrap();
+        assert!(
+            (volume - expected).abs() < 1e-6 * expected,
+            "{shape}: {volume} != {expected}"
+        );
+    }
+}
+
 /// SolidCraft's complete measurements, used to distinguish symmetric but misplaced flanges.
 fn sheet_measurements(cli: &Path, input: &Path, output: &Path) -> Value {
     let status = std::process::Command::new(cli)
