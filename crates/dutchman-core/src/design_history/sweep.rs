@@ -38,11 +38,12 @@ pub(super) fn project(
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
     let mut normalized = operation.clone();
+    // The body form comes first: the proof of a first body needs a stated solid.
+    let unstated_body = settle_unstated_body(&mut normalized, plan);
     if let Some(output) = normalized.get_mut("output") {
         let first = super::ops::settle_first_body(output, feature, plan);
         *output = super::ops::settle_sole_body(&first, feature, plan);
     }
-    let unstated_body = settle_unstated_body(&mut normalized, plan);
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
             .pointer("/section/picks/kind")
@@ -114,7 +115,12 @@ pub(super) fn project(
     }
     dependencies.sort();
     dependencies.dedup();
-    held_sections(operation, &entities)?;
+    held_sections(
+        operation,
+        &entities,
+        &["section", "path"],
+        "its sweep holds a sketch that neither its section nor its path names",
+    )?;
     if let Some(fields) = row.as_object_mut() {
         let names = creo_option_names(operation);
         if !names.is_empty() {
@@ -400,14 +406,19 @@ fn creo_option_names(operation: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Refuses a Creo sweep that holds a sketch which neither its section nor its path names,
+/// Refuses a Creo sweep or loft that holds a sketch which none of its `operands` names,
 /// since that sketch may be a further section.
-fn held_sections(operation: &Value, entities: &BTreeMap<&str, &Value>) -> Result<(), String> {
+pub(super) fn held_sections(
+    operation: &Value,
+    entities: &BTreeMap<&str, &Value>,
+    operands: &[&str],
+    refusal: &str,
+) -> Result<(), String> {
     let Some(held) = operation.pointer("/native_options/creo:section") else {
         return Ok(());
     };
     let mut names = Vec::new();
-    for operand in ["section", "path"] {
+    for operand in operands {
         if let Some(value) = operation.get(operand) {
             crate::assembly::strings(value, &mut names);
         }
@@ -435,7 +446,7 @@ fn held_sections(operation: &Value, entities: &BTreeMap<&str, &Value>) -> Result
     if all_named {
         Ok(())
     } else {
-        Err("its sweep holds a sketch that neither its section nor its path names".into())
+        Err(refusal.into())
     }
 }
 
@@ -862,15 +873,16 @@ mod creo_record_tests {
     fn a_held_sketch_must_be_the_section_or_the_path() {
         let line = json!({"id":"line","sketch":"rail"});
         let entities = BTreeMap::from([("line", &line)]);
+        let check = |operation: &Value| {
+            held_sections(operation, &entities, &["section", "path"], "refused")
+        };
         for held in ["profile", "rail"] {
-            held_sections(&operation(held), &entities).unwrap();
+            check(&operation(held)).unwrap();
         }
-        assert!(held_sections(&operation("third"), &entities)
-            .unwrap_err()
-            .contains("neither its section nor its path"));
+        assert_eq!(check(&operation("third")).unwrap_err(), "refused");
         let mut unread = operation("profile");
         unread["native_options"]["creo:section"] = json!({"kind":"ordered_selection","value":{}});
-        assert!(held_sections(&unread, &entities).is_err());
+        assert!(check(&unread).is_err());
     }
 
     #[test]

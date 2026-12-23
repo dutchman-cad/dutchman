@@ -48,12 +48,19 @@ pub(super) fn project(
         own: plan.owned.get(feature).map_or(&[][..], Vec::as_slice),
     };
     let mut settled = operation.clone();
+    // The body form comes first: the proof of a first body needs a stated solid.
+    let unstated_body = super::sweep::settle_unstated_body(&mut settled, plan);
     if let Some(output) = settled.get_mut("output") {
         let first = super::ops::settle_first_body(output, feature, plan);
         *output = super::ops::settle_sole_body(&first, feature, plan);
     }
-    let unstated_body = super::sweep::settle_unstated_body(&mut settled, plan);
     let mut row = normalize(&settled, &selections)?;
+    super::sweep::held_sections(
+        operation,
+        &entities,
+        &["sections", "cross", "guides", "spine"],
+        "its loft holds a sketch that none of its sections or paths names",
+    )?;
     if unstated_body {
         if let Some(fields) = row.as_object_mut() {
             fields.insert("unstated_body".into(), json!(true));

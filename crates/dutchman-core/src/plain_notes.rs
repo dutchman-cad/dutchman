@@ -218,6 +218,26 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
         Shown::Yes,
     ),
+    coded(
+        "design-history/body-form-unstated",
+        "The file doesn't say whether a feature makes a solid or a surface, so Dutchman made a solid, as every saved body is one; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/target-body-inferred",
+        "The file doesn't say which body a feature changes, so Dutchman used the only body there was at that point; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/face-from-producer",
+        "Dutchman worked out which face a shell removes from the feature that made the face, because the file doesn't store the model before that step; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/native-options-unread",
+        "Some of a feature's settings weren't read; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
 ];
 
 /// The row that covers a note, from its loss code (or its subject and message when it has no code).

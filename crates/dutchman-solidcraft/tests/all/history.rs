@@ -1093,6 +1093,69 @@ fn solidcraft_native_option_loft_keeps_only_matching_geometry() {
     }
 }
 
+/// `model` with `change` applied to its one `family` operation, before any conversion.
+fn change_design_operation(mut model: Model, family: &str, change: impl Fn(&mut Value)) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["operation"]["kind"] == family)
+        .unwrap();
+    change(&mut feature["definition"]["operation"]["value"]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_sweep_or_loft_with_unread_records_waits_for_the_comparison() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let without_body_form = |operation: &mut Value| {
+        operation["output"].as_object_mut().unwrap().remove("body");
+    };
+    let with_recipe = |operation: &mut Value| {
+        operation["source_settings"] = json!({"creo:recipe":
+            {"kind":"text","value":{"kind":"literal","value":"synthetic"}}});
+    };
+    let cases = [
+        ("sweep", sweep_history(|_| {})),
+        ("loft", loft_history(4.0, |_| {})),
+    ];
+    for (family, model) in cases {
+        let (_, report) = convert(&model, &writer);
+        assert!(
+            !history_line(&report).contains("kept hidden"),
+            "{family}: {}",
+            history_line(&report)
+        );
+        for (changed, code) in [
+            (
+                change_design_operation(model.clone(), family, without_body_form),
+                "design-history/body-form-unstated",
+            ),
+            (
+                change_design_operation(model.clone(), family, with_recipe),
+                "design-history/native-options-unread",
+            ),
+        ] {
+            let (_, report) = convert(&changed, &writer);
+            assert!(
+                history_line(&report).contains("kept hidden beside the original"),
+                "{family} {code}: {}",
+                history_line(&report)
+            );
+            assert!(
+                report
+                    .losses()
+                    .iter()
+                    .any(|loss| loss.code.as_deref() == Some(code)),
+                "{family} {code}"
+            );
+        }
+    }
+}
+
 /// Audit only decoded CADIR settings; this does not infer Inventor's native end conditions.
 #[test]
 fn loft_settings_audit_preserves_source_order_and_two_section_mode() {

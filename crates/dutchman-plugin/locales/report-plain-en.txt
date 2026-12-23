@@ -26,3 +26,7 @@ The features of each part were grouped into a folder in the timeline.
 Parts were placed with the position rule chosen for this conversion.
 Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.
 Some parts use a stored position that nothing else confirms; check them if one looks misplaced.
+The file doesn't say whether a feature makes a solid or a surface, so Dutchman made a solid, as every saved body is one; check it if the shape looks wrong.
+The file doesn't say which body a feature changes, so Dutchman used the only body there was at that point; check it if the shape looks wrong.
+Dutchman worked out which face a shell removes from the feature that made the face, because the file doesn't store the model before that step; check it if the shape looks wrong.
+Some of a feature's settings weren't read; check it if the shape looks wrong.

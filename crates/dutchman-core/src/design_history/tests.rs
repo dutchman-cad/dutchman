@@ -4240,3 +4240,179 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+/// A join whose target bodies the source leaves unread.
+fn unread_join() -> Value {
+    json!({"kind": "apply", "op": {"kind": "join"},
+        "targets": {"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "unread"}}})
+}
+
+/// A sweep of sketch 2 along sketch 3 that states `boolean` and no body form.
+fn sweep_without_body_form(boolean: Value) -> Value {
+    let mut section = whole_sketch(2);
+    section["kind"] = json!("profile");
+    json!({"kind": "sweep", "value": {"section": section, "path": whole_sketch(3),
+        "controls": {}, "guides": [], "limits": {}, "output": {"boolean": boolean},
+        "native_options": {}, "source_settings": {}}})
+}
+
+/// A loft from sketch 2 to sketch 3 that states `boolean` and no body form.
+fn loft_without_body_form(boolean: Value) -> Value {
+    let section = |sketch| {
+        let mut form = whole_sketch(sketch);
+        form["kind"] = json!("profile");
+        json!({"form": form})
+    };
+    json!({"kind": "loft", "value": {"sections": [section(2), section(3)], "cross": [],
+        "guides": [], "shape": {}, "output": {"boolean": boolean},
+        "native_options": {}, "source_settings": {}}})
+}
+
+/// The row and report of `consumer`, which follows its two sketches and, with `block`, a solid
+/// block. The synthetic cube is the one saved body.
+fn consumer_of_two_sketches(consumer: Value, block: bool) -> (Value, Report) {
+    let active = |mut row: Value| {
+        row["suppressed"] = lit(json!(false));
+        row
+    };
+    let sketch = |n| json!({"kind": "sketch", "value": sketch_id(n)});
+    let mut features = Vec::new();
+    let mut sketches = vec![square_sketch(2, 3), square_sketch(3, 4)];
+    if block {
+        features.push(active(feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )));
+        sketches.push(square_sketch(1, 1));
+    }
+    features.push(active(feature(3, "Section", sketch(2))));
+    features.push(active(feature(4, "Path", sketch(3))));
+    features.push(active(feature(2, "Consumer", consumer)));
+    let mut ir = design_only(features, sketches, None);
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let row = rows(&ir)
+        .into_iter()
+        .find(|row| row["name"] == "Consumer")
+        .unwrap();
+    (operation(&row).clone(), report)
+}
+
+#[test]
+fn a_sweep_or_loft_with_no_body_form_takes_the_only_body() {
+    let cases = [
+        (sweep_without_body_form(unread_join()), "/value/shape/op"),
+        (loft_without_body_form(unread_join()), "/value/op"),
+    ];
+    for (consumer, op) in cases {
+        let (row, report) = consumer_of_two_sketches(consumer, true);
+        assert_eq!(
+            row.pointer(op).and_then(Value::as_str),
+            Some("join"),
+            "{report:?}"
+        );
+        let codes = codes(&report);
+        assert!(codes.iter().any(|code| code == super::CODE_BODY_FORM));
+        assert!(codes.iter().any(|code| code == super::CODE_INFERRED_TARGET));
+    }
+}
+
+#[test]
+fn a_sweep_or_loft_with_no_body_form_and_no_body_before_it_makes_the_first() {
+    let cases = [
+        (sweep_without_body_form(unread_join()), "/value/shape/op"),
+        (loft_without_body_form(unread_join()), "/value/op"),
+    ];
+    for (consumer, op) in cases {
+        let (row, report) = consumer_of_two_sketches(consumer, false);
+        assert_eq!(
+            row.pointer(op).and_then(Value::as_str),
+            Some("new_body"),
+            "{report:?}"
+        );
+        let codes = codes(&report);
+        assert!(codes.iter().any(|code| code == super::CODE_BODY_FORM));
+        assert!(!codes.iter().any(|code| code == super::CODE_INFERRED_TARGET));
+    }
+}
+
+#[test]
+fn a_revolve_with_an_unread_join_takes_the_only_body() {
+    let mut turn = revolve(1, blind(std::f64::consts::TAU));
+    turn["value"]["output"]["boolean"] = unread_join();
+    let active = |mut row: Value| {
+        row["suppressed"] = lit(json!(false));
+        row
+    };
+    let mut ir = design_only(
+        vec![
+            active(feature(
+                1,
+                "Block",
+                extrude(1, Some(blind(10.0)), new_body()),
+            )),
+            active(feature(2, "Consumer", turn)),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let row = rows(&ir)
+        .into_iter()
+        .find(|row| row["name"] == "Consumer")
+        .unwrap();
+    assert_eq!(operation(&row)["value"]["op"], "join", "{report:?}");
+    assert!(codes(&report)
+        .iter()
+        .any(|code| code == super::CODE_INFERRED_TARGET));
+}
+
+#[test]
+fn a_sweep_or_loft_holding_a_further_sketch_is_refused() {
+    let held = |sketch| json!({"kind": "ordered_selection", "value": whole_sketch(sketch)});
+    for (mut consumer, refusal) in [
+        (
+            sweep_without_body_form(new_body()),
+            "neither its section nor its path names",
+        ),
+        (
+            loft_without_body_form(new_body()),
+            "none of its sections or paths names",
+        ),
+    ] {
+        consumer["value"]["native_options"]["creo:section"] = held(2);
+        let (row, report) = consumer_of_two_sketches(consumer.clone(), true);
+        assert_ne!(row["kind"], "native", "{report:?}");
+        consumer["value"]["native_options"]["creo:section"] = held(1);
+        let (_, report) = consumer_of_two_sketches(consumer, true);
+        assert!(
+            report.losses().iter().any(|l| l.detail.contains(refusal)),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_sweep_or_loft_note_names_a_recorded_recipe() {
+    for (family, mut consumer) in [
+        ("sweep", sweep_without_body_form(new_body())),
+        ("loft", loft_without_body_form(new_body())),
+    ] {
+        consumer["value"]["source_settings"] = json!({"creo:recipe":
+            {"kind": "text", "value": {"kind": "literal", "value": "synthetic"}}});
+        let (_, report) = consumer_of_two_sketches(consumer, true);
+        let note = report
+            .losses()
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some("design-history/native-options-unread"))
+            .unwrap();
+        assert!(
+            note.detail
+                .starts_with(&format!("{family} options were not read: creo:recipe;")),
+            "{}",
+            note.detail
+        );
+    }
+}

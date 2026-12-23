@@ -852,11 +852,6 @@ pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
     if before.count != 1 {
         return false;
     }
-    // After a possible split a saved sheet may come from a step that states no result form
-    // and is counted as a body, so the saved solids no longer show how many pieces there are.
-    if before.may_split && plan.saves_sheet && !every_result_states_solid(plan) {
-        return false;
-    }
     // The saved bodies only contradict or confirm the timeline. They never say how many
     // bodies an earlier step met.
     let all = stated_bodies(plan, None);
@@ -869,6 +864,10 @@ pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
             !matches!(own_boolean(feature, plan), Some("cut" | "intersect"))
                 && general == 0
                 && saved == all.count
+                // A step that states no result form is counted as a body, though it may have
+                // made a surface, saved as a sheet or not saved at all. Next to another body
+                // it could then make up for a second piece.
+                && (all.count == 1 || every_result_states_solid(plan))
                 && later_steps_keep_pieces(*position, !before.split_by_boolean, plan)
         }
         (Some(saved), Some(all)) => saved
@@ -4097,7 +4096,8 @@ mod timeline_body_tests {
     }
 
     fn extrude(boolean: Value) -> Value {
-        step(json!({"kind":"extrude","value":{"profile":{},"output":{"boolean":boolean}}}))
+        step(json!({"kind":"extrude","value":{"profile":{},
+            "output":{"body":{"kind":"solid"},"boolean":boolean}}}))
     }
 
     /// A plan of `earlier` steps and a hole after them, in one component.
@@ -4266,6 +4266,48 @@ mod timeline_body_tests {
     }
 
     #[test]
+    fn after_a_possible_split_each_of_several_bodies_has_to_state_a_solid() {
+        let cut = extrude(json!({"kind":"apply","op":{"kind":"cut"}}));
+        let mut unstated = block();
+        unstated["definition"]["operation"]["value"]["output"] =
+            json!({"boolean":{"kind":"new_body"}});
+        // A later one may be a surface that no saved body shows, which would let the count
+        // of the saved bodies stand for a second piece.
+        for (later, proven) in [(unstated.clone(), false), (block(), true)] {
+            let mut design = plan(vec![block(), cut.clone()]);
+            let at = design.positions.len();
+            design.positions.insert("later".to_owned(), at);
+            design.owners.insert("later".to_owned(), None);
+            design.features.insert("later".to_owned(), later);
+            design.final_body_count = Some(2);
+            assert_eq!(sole_body_without_state("hole", &design), proven);
+        }
+        // The only body of the design has no other step to make up for a second piece.
+        let mut alone = plan(vec![unstated.clone(), cut]);
+        alone.final_body_count = Some(1);
+        assert!(sole_body_without_state("hole", &alone));
+        alone.final_body_count = Some(2);
+        assert!(!sole_body_without_state("hole", &alone));
+        // With no split there is no piece to make up for.
+        assert!(sole_body_without_state("hole", &plan(vec![unstated])));
+    }
+
+    #[test]
+    fn a_later_sweep_or_loft_keeps_the_pieces_only_as_a_new_body() {
+        for family in ["sweep", "loft"] {
+            for (boolean, kept) in [
+                (json!({"kind":"new_body"}), true),
+                (json!({"kind":"apply","op":{"kind":"join"}}), false),
+            ] {
+                let later = step(json!({"kind":family,"value":{"output":{"boolean":boolean}}}));
+                // The plan ends with a hole, which the `holes_only` argument lets through.
+                let design = plan(vec![block(), later]);
+                assert_eq!(later_steps_keep_pieces(0, true, &design), kept, "{family}");
+            }
+        }
+    }
+
+    #[test]
     fn an_unknown_step_or_a_part_cut_out_of_a_design_proves_nothing() {
         let unknown = step(json!({"kind":"native"}));
         assert!(!sole_body_without_state(
@@ -4284,7 +4326,6 @@ mod timeline_body_tests {
             design.owners.insert("later".to_owned(), None);
             design.features.insert("later".to_owned(), later);
             design.final_body_count = Some(2);
-            design.saves_sheet = true;
             assert!(!sole_body_without_state("hole", &design));
         }
         // A general body can be a solid the steps do not explain, or a piece of a split one.

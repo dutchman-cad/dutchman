@@ -529,11 +529,12 @@ pub(super) fn edge_flange(
     };
     // SolidCraft measures from where the outer faces meet. Along the flange, that point is
     // thickness * tan(angle / 2) farther from the tip than where the inner faces meet.
-    let (height, bound) = if inner {
-        let outer = super::helpers::clean(height + base.thickness * (angle / 2.0).tan());
-        (outer, None)
+    // A parameter bound to the inner height does not state the outer one.
+    let bound = if inner {
+        let outer = height + base.thickness * (angle / 2.0).tan();
+        Some(format!("{} mm", super::helpers::clean(outer)))
     } else {
-        (height, ctx.bound_parameter(feature, height))
+        ctx.bound_parameter(feature, height)
     };
     let id = ctx.id();
     Ok(json!({
@@ -1593,6 +1594,22 @@ mod typed_tests {
                 .unwrap_err()
                 .contains("relief")
         );
+    }
+
+    #[test]
+    fn a_typed_flange_names_both_height_datums() {
+        let model = json!({});
+        for datum in ["inner_sharp", "outer_sharp"] {
+            let mut ctx = Context::new(&model);
+            let flange = json!({"kind": {"kind": "flange", "value": {
+                "edges": {"kind": BASE_EDGE, "value": 0},
+                "height": {"kind": "distance"}, "height_datum": datum,
+                "position": "material_inside",
+                "bend": {"radius": 2.0, "radius_side": "inside"}}}});
+            // The refusal after the datum's: no width is stated.
+            let refused = typed(&json!({}), &flange, &mut ctx, &[]).err().unwrap();
+            assert!(refused.contains("part of its edge"), "{datum}: {refused}");
+        }
     }
 
     #[test]

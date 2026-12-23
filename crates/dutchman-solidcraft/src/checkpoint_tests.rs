@@ -611,3 +611,44 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
         }
     }
 }
+
+#[test]
+fn a_flange_search_evaluates_the_original_once() {
+    use crate::history::infer::Host as _;
+    #[derive(Debug, Default)]
+    struct Labelled(Mutex<Vec<String>>);
+    impl SolidCraftEvaluator for Labelled {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("Synthetic full evaluation was not requested".into())
+        }
+        fn measure(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            self.0.lock().unwrap().push(label.to_owned());
+            Ok(
+                json!({"bodies":[{"name":"Synthetic cube","volume_mm3":1000.0,
+                "area_mm2":600.0,"bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]}),
+            )
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("Synthetic commands were not requested".into())
+        }
+    }
+    let (model, step, history) = fixture();
+    let host = std::sync::Arc::new(Labelled::default());
+    let writer = SolidCraftWriter::new()
+        .target_version(Some(SolidCraftVersion::default()))
+        .evaluator(host.clone());
+    let mut measuring = Measuring {
+        writer: &writer,
+        model: &model,
+        step: &step,
+        progress: None,
+        search: None,
+    };
+    assert!(measuring.start_search(Duration::from_secs(60)));
+    measuring.search_fit(&history);
+    measuring.search_fit(&history);
+    let labels = host.0.lock().unwrap();
+    let originals = labels.iter().filter(|label| *label == "original").count();
+    assert_eq!(originals, 1, "{labels:?}");
+    assert!(labels.len() > 2, "{labels:?}");
+}

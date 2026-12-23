@@ -340,11 +340,6 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         plan.references = reference::references(ir, &plan.features);
     }
     plan.split_out = ir.fragment;
-    plan.saves_sheet = ir
-        .geometry
-        .bodies
-        .iter()
-        .any(|body| body.kind == cadmpeg_ir::topology::BodyKind::Sheet);
     if plan.order.scopes.len() == 1 && ops::one_component_builds(&plan) {
         plan.final_body_count = Some(
             ir.geometry
@@ -735,8 +730,6 @@ struct Plan {
     saved_general_count: usize,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
     split_out: bool,
-    /// The source saves a sheet body.
-    saves_sheet: bool,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -870,7 +863,6 @@ impl Plan {
             final_body_count: None,
             saved_general_count: 0,
             split_out: false,
-            saves_sheet: false,
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -1594,6 +1586,18 @@ impl Rows {
                     .pointer("/value/unread_source_settings_count")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                // What a sweep or loft row was written without, from either option map.
+                let option_names: Option<Vec<String>> = definition
+                    .pointer("/value/native_option_names")
+                    .and_then(Value::as_array)
+                    .map(|names| {
+                        names
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    });
+                let unstated_body = definition.pointer("/value/unstated_body").is_some();
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
@@ -1613,9 +1617,8 @@ impl Rows {
                                 ),
                             );
                         }
-                    } else if (matches!(label, "helical_sweep" | "loft") && options.is_some())
-                        || (label == "sweep"
-                            && definition.pointer("/value/native_option_names").is_some())
+                    } else if (label == "helical_sweep" && options.is_some())
+                        || (matches!(label, "sweep" | "loft") && option_names.is_some())
                         || (unread_sheet_options
                             && (options.is_some() || unread_source_settings_count == 0))
                     {
@@ -1625,17 +1628,20 @@ impl Rows {
                             "sweep" => "sweep",
                             _ => "sheet-metal native",
                         };
-                        let keys = options
-                            .map(|options| options.keys().cloned().collect::<Vec<_>>().join(", "))
-                            .unwrap_or_else(|| "sheet-metal rule options".to_owned());
-                        report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; rebuilt geometry must match the original"));
+                        let keys = option_names
+                            .or_else(|| options.map(|options| options.keys().cloned().collect()))
+                            .map_or_else(
+                                || "sheet-metal rule options".to_owned(),
+                                |names| names.join(", "),
+                            );
+                        report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; only a comparison of the rebuilt geometry with the original confirms the result"));
                     }
-                    if definition.pointer("/value/unstated_body").is_some() {
+                    if unstated_body {
                         report.push_coded(
                             Severity::Info,
                             &header.name,
                             CODE_BODY_FORM,
-                            "the source does not state whether this makes a solid or a surface; it was written as a solid because every saved body is one; rebuilt geometry must match the original",
+                            "the source does not state whether this makes a solid or a surface; it was written as a solid because every saved body is one; only a comparison of the rebuilt geometry with the original confirms the result",
                         );
                     }
                     if unread_source_settings_count > 0 {
@@ -1643,7 +1649,7 @@ impl Rows {
                             Severity::Info,
                             &header.name,
                             "design-history/native-options-unread",
-                            format!("sheet-metal source settings were not read: {unread_source_settings_count} keys; rebuilt geometry must match the original"),
+                            format!("sheet-metal source settings were not read: {unread_source_settings_count} keys; only a comparison of the rebuilt geometry with the original confirms the result"),
                         );
                     }
                     self.features.push(row);

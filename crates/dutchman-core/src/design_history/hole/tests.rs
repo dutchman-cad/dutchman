@@ -855,6 +855,37 @@ fn entry_start(normal: [f64; 3]) -> Value {
 }
 
 #[test]
+fn an_unread_target_of_a_creo_hole_with_a_restated_entry_face_is_inferred() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let plan = super::Plan::new(&design).unwrap();
+    let operation = hole(bore(4.0), |v| {
+        v["positions"] = json!({"kind": "placed", "value": [{"inputs": [], "after": [],
+            "resolved_in": {}, "resolved": xyz([3.0, 4.0, 10.0])}]});
+        v["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
+            "picks": {"kind": "unread"}});
+        v["start"] = entry_start([0.0, 0.0, 1.0]);
+    });
+    let (row, _) = super::project(
+        &operation["value"],
+        "creo:model:feature#2",
+        &plan,
+        &super::Sketches::new(&design),
+        &super::Binder::new(&design),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["infer_target_face"], true, "{row:?}");
+}
+
+#[test]
 fn a_creo_entry_face_that_restates_its_placements_is_not_bound() {
     let ir = design_only(
         vec![feature(

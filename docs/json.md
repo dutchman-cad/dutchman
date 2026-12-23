@@ -3070,7 +3070,8 @@ direction into it, the hole is rebuilt from the positions without binding the fa
 reader takes the direction of a hole with no entry face from the sign of its stored axis, which
 the file does not confirm. If that sense points away from the only body and would remove
 nothing, the feature reports `blocked`. A hole whose file states its direction is kept as
-stated.
+stated. A Creo hole with no entry face is shown as the model only when its rebuilt geometry was
+compared with the original; otherwise the original stays visible beside the history.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
 
@@ -3086,8 +3087,9 @@ step takes the only body that the earlier steps leave. `losses[]` then holds an
 The schema is unchanged. The step stops with a reason when the earlier steps leave several
 bodies or a sheet, when one of them doesn't say whether it is active, or when another component
 builds a body. After a join, cut, or hole that may have left separate pieces, the saved bodies
-must show that one piece is left, and a cut or intersection stays unread. A saved sheet body
-also keeps the target unread there, unless every step that starts a body states a solid. A
+must show that one piece is left, and a cut or intersection stays unread. The target also
+stays unread there when several steps start a body and one of them states no solid, since a
+surface could then make up the count of saved bodies. A
 saved body that is not proven to be a solid or a sheet counts as a possible solid, and after a
 possible split it keeps the target unread. A later hole also keeps it unread when a join, cut,
 or intersection could have split the body. Where only holes could have split it, Dutchman
