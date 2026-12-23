@@ -509,7 +509,7 @@ fn restate_with_limit(
             "geometry",
             "geometry/solid-written-open",
             format!(
-                "{reduced} {what} in part \"{}\": solid shells are incomplete or open; export STEP from the source application and convert that instead",
+                "{reduced} {what} in part \"{}\": solid shells are incomplete or open in the STEP text. If the part opens incomplete in SolidCraft, export STEP from the source application and convert that instead",
                 model.name
             ),
         );
@@ -1239,6 +1239,7 @@ mod tests {
         assert!(report.losses().iter().any(|loss| {
             loss.stage == Stage::Write
                 && loss.severity == Severity::Degraded
+                && loss.code.as_deref() == Some("geometry/solid-written-open")
                 && loss.detail.contains("in part \"Synthetic cover\"")
                 && loss.detail.contains("converted to an open sheet")
         }));

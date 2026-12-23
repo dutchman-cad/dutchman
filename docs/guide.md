@@ -2178,5 +2178,6 @@ The desktop app shows it with **Show activity** in **Settings** and includes the
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
 
 When STEP writes a solid as an open sheet, the conversion report names the affected part
-and records `geometry/solid-written-open`. Export STEP from the source application and
-convert that instead when faces cannot be restated yet.
+and records `geometry/solid-written-open`. The part can still come out complete, for example
+when its steps are rebuilt. If it opens incomplete in SolidCraft, export STEP from the source
+application and convert that instead.
