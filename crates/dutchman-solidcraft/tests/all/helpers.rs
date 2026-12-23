@@ -222,7 +222,7 @@ fn used_subshape_binder_reports_missing_source_geometry() {
 }
 
 /// The CC0 two-body recipe, with its sub-shape binder read as a plain shape binder.
-fn two_body_shape_binder() -> dutchman_core::Model {
+pub(crate) fn two_body_shape_binder() -> dutchman_core::Model {
     let original = std::fs::read(fixture("freecad_0_21_2_F16b.FCStd")).unwrap();
     let mut archive = ZipArchive::new(Cursor::new(original)).unwrap();
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -248,7 +248,6 @@ fn two_body_shape_binder() -> dutchman_core::Model {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1907: a design with a second modeling root loses its editable history"]
 fn a_two_body_shape_binder_design_keeps_its_editable_history() {
     let _integration_test = crate::parallel_test();
     if !Format::FreeCadDocument.can_convert() {
@@ -257,11 +256,11 @@ fn a_two_body_shape_binder_design_keeps_its_editable_history() {
     }
     let mapping =
         dutchman_solidcraft::mapped_history(&two_body_shape_binder(), &mut Report::default());
-    assert!(
-        mapping.features.is_ok(),
-        "{:?}",
-        mapping.features.as_ref().err()
-    );
+    let features = mapping.features.as_ref().unwrap();
+    // One pad for each Body, each making its own.
+    let pads: Vec<_> = features.iter().filter(|f| f["type"] == "extrude").collect();
+    assert_eq!(pads.len(), 2, "{features:?}");
+    assert!(pads.iter().all(|pad| pad["operation"] == "new_body"));
 }
 
 #[test]
@@ -272,53 +271,6 @@ fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
         return;
     }
     let model = two_body_shape_binder();
-    // Keep the original two-body case: it must retain the binder proof while
-    // declining the independent solid recipe, rather than joining the timelines.
-    let mut report = Report::default();
-    let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
-    assert!(mapping
-        .features
-        .as_ref()
-        .unwrap_err()
-        .contains("multiple modeling timelines"));
-    let helper = mapping
-        .outcomes
-        .iter()
-        .find(|f| f.name.as_deref() == Some("DatumReference"))
-        .unwrap();
-    assert_eq!(helper.status, FeatureStatus::NotNeeded);
-
-    // Restore this plane-mapping test's premise: omit only the secondary solid
-    // recipes. Keep the two roots, their binder and the attached sketch intact.
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let secondary = wire["design"]["scopes"][0]["roots"][1].clone();
-    let solid_ids: Vec<_> = wire["design"]["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| {
-            row.pointer("/definition/operation/kind")
-                .and_then(serde_json::Value::as_str)
-                == Some("extrude")
-        })
-        .map(|row| row["id"].clone())
-        .collect();
-    let members = wire["design"]["containers"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|row| row["value"]["id"] == secondary)
-        .unwrap()["value"]["members"]
-        .as_array_mut()
-        .unwrap();
-    let before = members.len();
-    members.retain(|row| !solid_ids.contains(&row["value"]));
-    assert!(
-        members.len() < before,
-        "the secondary solid recipe must be removed"
-    );
-    let mut model = model;
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let mut report = Report::default();
     let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
     assert!(

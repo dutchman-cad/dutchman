@@ -814,6 +814,7 @@ mod history_tests {
             stored_bodies: Default::default(),
             stored_results: Default::default(),
             stored_states: Default::default(),
+            roots: Default::default(),
             params: vec![json!({"name": "d1", "expr": "10 mm", "unit": "mm", "model": true})],
             features: vec![
                 json!({"id": 1, "name": "Sketch1", "type": "sketch", "suppressed": false}),

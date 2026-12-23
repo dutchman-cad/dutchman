@@ -11,6 +11,7 @@ pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
 mod blocks;
+pub(crate) mod body_roots;
 mod cap;
 #[cfg(test)]
 mod captured_profile_tests;
@@ -108,6 +109,8 @@ pub(crate) struct History {
     /// by [`stored_states::measure`] once a history is about to be kept in part.
     pub(crate) stored_states:
         BTreeMap<usize, dutchman_core::design_history::states::measures::StoredStep>,
+    /// The bodies kept apart where several roots of one part each build their own.
+    pub(crate) roots: body_roots::Bodies,
     pub(crate) params: Vec<Value>,
     pub(crate) features: Vec<Value>,
     /// The looks of the bodies the history makes, by body name.
@@ -2553,6 +2556,7 @@ fn map_into(
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
+    let mut turns = body_roots::Turns::of(&features, target_version);
     // A history cut short on request (`--stop-at-feature`) still carries the finished design's
     // stored shape. No feature it keeps is the source's last, so none is checked against it:
     // the kept prefix stops there, and the rest is that stored shape.
@@ -2616,6 +2620,8 @@ fn map_into(
         })
         .collect();
     for (position, feature) in features.into_iter().enumerate() {
+        // Each body has its own history: what stops one does not stop another.
+        turns.turn(feature, &mut ctx.builds, &mut blocked);
         if let Some(timeline) = &timeline {
             timeline.at(position as u64 + 1, name(feature));
         }
@@ -2825,6 +2831,7 @@ fn map_into(
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
+        let generated_bodies = ctx.generated_bodies.len();
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
@@ -2907,7 +2914,10 @@ fn map_into(
         // One step that can't be rebuilt may stand as the body the source stores after it.
         let mut frozen = None;
         let mapped = mapped.or_else(|reason| {
+            // A frozen shape stands for a body's stored state, which is not yet told apart
+            // from another root's.
             if !freeze
+                || turns.rooted()
                 || blocked.is_some()
                 || history.frozen.is_some()
                 || operation_kind(feature) == Some("split_face")
@@ -2941,6 +2951,19 @@ fn map_into(
             imported_body = true;
             frozen = Some(reason);
             Ok(Mapped::Feature(imported))
+        });
+        let mapped = mapped.and_then(|mut mapped| {
+            let last = match &mut mapped {
+                Mapped::Feature(built) => Some(built),
+                Mapped::Nothing | Mapped::Consumed => None,
+            };
+            turns.place(
+                history.features.get_mut(before..).unwrap_or_default(),
+                last,
+                &mut ctx,
+                (named_bodies, generated_bodies),
+            )?;
+            Ok(mapped)
         });
         match mapped {
             Ok(Mapped::Nothing) => {
@@ -3214,6 +3237,7 @@ fn map_into(
                     history.measured.insert(id, kind);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
+                turns.written(id);
                 if Some(id) == last_emitted {
                     if let Some(mut centers) = out.last().and_then(|outcome| {
                         compared_state(outcome, feature).or_else(|| {
@@ -3253,6 +3277,9 @@ fn map_into(
             }
         }
     }
+    turns.finish(&mut ctx.builds, &mut blocked);
+    history.roots = std::mem::take(&mut turns.bodies);
+    body_roots::add_earlier_bodies(&mut history);
     history.growth = growth;
     history.reapplied = out
         .iter()

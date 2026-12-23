@@ -24,6 +24,24 @@ sketches remain available; a successfully replayed body cannot stay merely becau
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
 
+### A part with several Bodies
+
+Each PartDesign Body keeps its own history in a SolidCraft design. A Body holds one solid, so
+a step changes only its own Body's: a later Body's first step makes it, and every step after
+names it, so Bodies that touch or overlap stay separate. A Body that can't be rebuilt costs
+only itself, and the report says how many steps of each were rebuilt. Where the history is
+partial, the usual layout above applies to the part as a whole.
+
+These are not rebuilt yet beside another Body, and the report names the reason:
+
+- a step that reads another Body's result;
+- a later Body the source moves as a whole, unless it is a part of its own;
+- a later Body's shell, draft or other step that can't name the body it works on;
+- a later Body's history for SolidCraft targets older than 0.60.
+
+The FreeCAD macro and other outputs keep their own handling: where a later Body needs a step
+to name its body, that Body is not rebuilt there.
+
 ## Incomplete inputs
 
 A `.FCStd` document needs a readable ZIP container and a `Document.xml` member.

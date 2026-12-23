@@ -794,9 +794,11 @@ impl SolidCraftWriter {
         if matches!(live, Live::Partial | Live::PartialHidden | Live::Unverified) {
             // Linked-root originals need explicit names even without appearance overrides.
             let namespace_original = live == Live::Partial
-                && history.stop.as_deref().is_some_and(|reason| {
-                    reason.contains("cross-root") || reason.contains("multiple modeling timelines")
-                })
+                && (!history.roots.steps.is_empty()
+                    || history.stop.as_deref().is_some_and(|reason| {
+                        reason.contains("cross-root")
+                            || reason.contains("multiple modeling timelines")
+                    }))
                 && model
                     .ir
                     .design
@@ -3648,6 +3650,9 @@ impl SolidCraftWriter {
             mapping.withdraw_notes(&mut history_report);
             report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
+            if let Ok(mapped) = &mapping.result {
+                history::body_roots::report(mapped, &mapping.features, report);
+            }
             let flat = |reason: String| Outcome {
                 mode: Mode::Import,
                 check: Check::Flattened(reason),
@@ -3985,11 +3990,17 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
     for feature in &mut mapping.features {
         feature.output = Default::default();
     }
+    // The callers write no body targets, which a later body's steps need.
+    let without = mapping.result.as_ref().ok().and_then(|history| {
+        history::body_roots::without_targets(&history.roots, &mut mapping.features)
+    });
     MappedHistory {
-        features: mapping.result.and_then(|history| match history.stop {
-            Some(why) => Err(why),
-            None => Ok(history.features),
-        }),
+        features: mapping
+            .result
+            .and_then(|history| match history.stop.or(without) {
+                Some(why) => Err(why),
+                None => Ok(history.features),
+            }),
         sketches: mapping.references.features,
         outcomes: mapping.features,
         parameter_values: parameter_values(model, &mapping.references.params),

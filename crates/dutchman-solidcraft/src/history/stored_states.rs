@@ -43,6 +43,10 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
     let Ok(history) = result else {
         return;
     };
+    // A stored state after a step holds one root's body, and the replay holds every body.
+    if !history.roots.steps.is_empty() {
+        return;
+    }
     // These bodies are written once, as the design ends with them. The replay holds them so from
     // the first step on, whatever the later steps still do to them in the source.
     let finished: BTreeSet<String> = history

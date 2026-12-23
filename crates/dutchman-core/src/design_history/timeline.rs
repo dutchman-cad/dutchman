@@ -20,6 +20,14 @@ pub(super) struct Order {
     pub rolled_back: BTreeSet<String>,
     /// Each scope's own history, in the order the design states the scopes.
     pub scopes: Vec<ScopeOrder>,
+    /// The root that lists each member, where a scope has several roots that each build
+    /// exactly one solid. Empty for every other design.
+    pub bodies: BTreeMap<String, String>,
+    /// Steps of later bodies that the source moves as a whole. They can't be placed beside
+    /// the other bodies of the same part; a part cut out for one body places it.
+    pub moved: BTreeMap<String, String>,
+    /// One of several such roots, not the first, is rolled back.
+    pub side_rollback: bool,
 }
 
 /// The history of one scope.
@@ -68,6 +76,9 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
         refusals: BTreeMap::new(),
         rolled_back: BTreeSet::new(),
         scopes: Vec::new(),
+        bodies: BTreeMap::new(),
+        moved: BTreeMap::new(),
+        side_rollback: false,
     };
     for scope in scopes {
         if let Some(reason) = super::configuration::overridden(&configurations, scope) {
@@ -145,18 +156,49 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     })?,
                     [only, ..] => *only,
                 };
-                if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
+                // A container of kind `body` builds one solid by definition, so its steps
+                // change that solid and no other. Where every modelling root is one, each
+                // keeps its own history.
+                let one_solid_each = modelling.len() > 1
+                    && modelling.iter().all(|id| {
+                        containers
+                            .get(id)
+                            .is_some_and(|row| text(payload(row), "kind") == Some("body"))
+                    });
+                let primary_rollback = timeline(&containers, only, 0, &mut flat)?;
+                if let Some(start) = primary_rollback {
                     rolled_back.extend(flat.members.iter().skip(first + start).cloned());
                 }
+                // A rollback of the first root keeps the reading with one history.
+                let separate = one_solid_each && primary_rollback.is_none();
                 let mut root_members = vec![flat.members.get(first..).unwrap_or_default().to_vec()];
+                if separate {
+                    for member in root_members.iter().flatten() {
+                        order.bodies.insert(member.clone(), only.to_owned());
+                    }
+                }
                 for id in timelines.into_iter().filter(|id| *id != only) {
                     let start = flat.members.len();
-                    if timeline(&containers, id, 0, &mut flat)?.is_some() {
-                        return Err(format!("the side root {id} is rolled back"));
+                    if let Some(at) = timeline(&containers, id, 0, &mut flat)? {
+                        if !(separate && modelling.contains(&id)) {
+                            return Err(format!("the side root {id} is rolled back"));
+                        }
+                        order.side_rollback = true;
+                        for member in flat.members.iter().skip(at) {
+                            flat.refusals.insert(
+                                member.clone(),
+                                format!("the side root {id} is rolled back"),
+                            );
+                        }
                     }
                     let members = flat.members.get(start..).unwrap_or_default().to_vec();
                     if modelling.contains(&id) {
-                        for member in &members {
+                        if separate {
+                            for member in &members {
+                                order.bodies.insert(member.clone(), id.to_owned());
+                            }
+                        }
+                        for member in members.iter().filter(|_| !separate) {
                             if features.get(member.as_str()).is_some_and(|feature| {
                                 independent_group_feature(feature)
                                     || plane_binders.contains(member.as_str())
@@ -168,6 +210,32 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                             ));
                         }
                         root_members.push(members);
+                    }
+                }
+                // The history of a body the source moves as a whole is stated before the
+                // move, which isn't written yet. Keep it imported instead of building it
+                // where it is not.
+                if separate {
+                    for id in modelling.iter().filter(|id| **id != only) {
+                        let moved = containers.get(id).is_some_and(|row| {
+                            payload(row)
+                                .get("placement")
+                                .is_some_and(|placement| !placement.is_null())
+                        });
+                        if !moved {
+                            continue;
+                        }
+                        for (member, root) in &order.bodies {
+                            let helper = features.get(member.as_str()).is_some_and(|feature| {
+                                independent_group_feature(feature)
+                                    || plane_binders.contains(member.as_str())
+                            });
+                            if root == id && !helper {
+                                order.moved.insert(member.clone(), format!(
+                                    "the body of {id} is moved as a whole, which is not supported yet beside other bodies"
+                                ));
+                            }
+                        }
                     }
                 }
                 // Root listing order is not a modeling order. No recipe may read a
@@ -218,7 +286,12 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                                             .is_some_and(|value| references(value, &identities))
                                     })
                             }) {
-                                return Err(format!("the extra root consumes another root's result at {id}; cross-root modeling order is not supported yet"));
+                                let why = format!("the extra root consumes another root's result at {id}; cross-root modeling order is not supported yet");
+                                // Bodies kept apart lose only the step that reads across.
+                                if !separate {
+                                    return Err(why);
+                                }
+                                flat.refusals.insert(id.clone(), why);
                             }
                         }
                     }

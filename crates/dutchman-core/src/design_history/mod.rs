@@ -163,6 +163,11 @@ pub(crate) fn histories(design: &cadmpeg_ir::document::Design) -> Option<Vec<Sco
         ..Default::default()
     };
     let order = timeline::order(&serde_json::to_value(&history).ok()?).ok()?;
+    // A part cut out of the design states one history, which cannot hold a second root's
+    // rollback.
+    if order.side_rollback {
+        return None;
+    }
     Some(
         order
             .scopes
@@ -706,7 +711,18 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             );
             continue;
         }
+        let from = out.features.len();
         plan.feature(id, &sketches, &binder, &mut out, report);
+        if let Some(root) = plan.order.bodies.get(id) {
+            for row in out.features.iter_mut().skip(from) {
+                if let Some(properties) = row
+                    .get_mut("source_properties")
+                    .and_then(Value::as_object_mut)
+                {
+                    properties.insert("body_root".to_owned(), json!(root));
+                }
+            }
+        }
     }
     // Sketches outside the timeline remain reference geometry. Their owning
     // feature supplies identity, not an invented position in editable history.
@@ -979,6 +995,7 @@ impl<'a> Plan<'a> {
 
     fn new(design: &'a Value) -> Result<Self, String> {
         let mut order = timeline::order(design)?;
+        order.refusals.extend(std::mem::take(&mut order.moved));
         let features: BTreeMap<String, &Value> = json::rows(design, "features")
             .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature)))
             .collect();

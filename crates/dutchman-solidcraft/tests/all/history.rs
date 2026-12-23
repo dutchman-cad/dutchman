@@ -23498,6 +23498,44 @@ fn partial_history_replays_beside_the_unchanged_original() {
     );
 }
 
+/// Two Bodies stay two: each pad makes its own, and neither joins the other.
+#[test]
+fn cc0_freecad_two_bodies_keep_a_history_each() {
+    let _integration_test = crate::parallel_test();
+    if !dutchman_core::Format::FreeCadDocument.can_convert() {
+        return;
+    }
+    let writer = SolidCraftWriter::new();
+    let target = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+    if target < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        return;
+    }
+    let model = crate::helpers::two_body_shape_binder();
+    let (document, report) = convert(&model, &writer);
+    assert_eq!(
+        report.outcome().unwrap().mode,
+        Mode::History,
+        "{}; losses: {:?}",
+        history_line(&report),
+        report.losses()
+    );
+    let features = document["features"].as_array().unwrap();
+    assert_eq!(
+        features.iter().filter(|f| f["type"] == "extrude").count(),
+        2
+    );
+    if let Some(cli) = solidcraft() {
+        let (bytes, _) = written_with(&model, &writer);
+        let mut measured = volumes(&cli, &bytes);
+        measured.sort_by(f64::total_cmp);
+        // As many bodies as the source has, 3000 and 6000 mm³.
+        assert_eq!(measured.len(), 2, "{measured:?}");
+        for (actual, expected) in measured.iter().zip([3000.0, 6000.0]) {
+            assert!((actual - expected).abs() < 1e-6, "{measured:?}");
+        }
+    }
+}
+
 #[test]
 fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
     let _integration_test = crate::parallel_test();

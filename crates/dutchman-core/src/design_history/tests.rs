@@ -2048,6 +2048,64 @@ fn a_primary_native_consumer_keeps_the_earlier_prefix() {
     }
 }
 
+/// The two roots as FreeCAD Bodies, each holding one solid by definition.
+fn independent_bodies() -> Value {
+    let mut wire = independent_modeling_roots();
+    for root in [0, 1] {
+        wire["design"]["containers"][root]["value"]["kind"] = json!("body");
+    }
+    wire
+}
+
+#[test]
+fn every_body_keeps_its_own_history() {
+    let wire = independent_bodies();
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(order.refusals.is_empty(), "{:?}", order.refusals);
+    assert_ne!(order.bodies[&feature_id(1)], order.bodies[&feature_id(2)]);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let (projected, written) = super::project(&ir, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    for feature in projected["features"].as_array().unwrap() {
+        if feature["id"] == feature_id(1) || feature["id"] == feature_id(2) {
+            assert!(
+                feature["source_properties"]["body_root"].is_string(),
+                "{feature}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_body_that_reads_another_loses_only_the_reading_step() {
+    let mut wire = independent_bodies();
+    wire["design"]["features"][1]["inputs"] = json!([{"kind":"feature","value":feature_id(1)}]);
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(!order.refusals.contains_key(&feature_id(1)));
+    assert!(order.refusals[&feature_id(2)].contains("cross-root"));
+}
+
+#[test]
+fn a_rolled_back_or_moved_later_body_costs_only_itself() {
+    let mut wire = independent_bodies();
+    wire["design"]["containers"][1]["value"]["rollback"] =
+        json!({"kind":"before","value":{"kind":"feature","value":feature_id(2)}});
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(!order.refusals.contains_key(&feature_id(1)));
+    assert!(order.refusals[&feature_id(2)].contains("rolled back"));
+    assert!(order.side_rollback);
+
+    let mut wire = independent_bodies();
+    for root in [0, 1] {
+        wire["design"]["containers"][root]["value"]["placement"] = json!({"kind":"resolved"});
+    }
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    // The first body is read as before; a part cut out for the second places it.
+    assert!(order.refusals.is_empty(), "{:?}", order.refusals);
+    assert!(!order.moved.contains_key(&feature_id(1)));
+    assert!(order.moved[&feature_id(2)].contains("moved as a whole"));
+}
+
 #[test]
 fn cross_root_consumption_is_declined() {
     for (consumer, producer) in [(0, 2), (1, 1)] {
