@@ -3542,6 +3542,19 @@ fn a_body_stands_as_final_only_when_every_record_matches() {
             expected,
             "moved {moved}, renamed {renamed}"
         );
+        // `made_by` leaves out a body that stands as final; this gives it with its state.
+        let body = expected.then(|| {
+            vec![super::StateBody {
+                id: "synthetic:cube:body#0".to_owned(),
+                name: ir.geometry.bodies[0].name.clone(),
+                evaluation: "test:design:evaluation#1".to_owned(),
+                state_of: Some("synthetic:cube:body#0".to_owned()),
+            }]
+        });
+        assert_eq!(
+            index.final_bodies_after(&feature_id(1), &["synthetic:cube:body#0"]),
+            body
+        );
         assert!(!index.stands_as_final(&feature_id(2), &["synthetic:cube:body#0"]));
         assert!(!index.stands_as_final(&feature_id(1), &[]));
     }

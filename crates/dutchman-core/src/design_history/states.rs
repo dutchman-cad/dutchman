@@ -1259,6 +1259,26 @@ impl<'a> StateIndex<'a> {
         })
     }
 
+    /// The bodies `ids` in the state right after `feature`, in that order, when each of them
+    /// [stands there as final](Self::stands_as_final). [`Self::made_by`] leaves such bodies out.
+    pub fn final_bodies_after(&self, feature: &str, ids: &[&str]) -> Option<Vec<StateBody>> {
+        if !self.stands_as_final(feature, ids) {
+            return None;
+        }
+        let place = self.outputs.places.get(feature)?;
+        let (evaluation, held, _) = bodies(self, place.scope, &place.after)?;
+        ids.iter()
+            .map(|id| {
+                Some(StateBody {
+                    id: (*id).to_owned(),
+                    name: held.get(*id)?.clone(),
+                    evaluation: evaluation.clone(),
+                    state_of: Some((*id).to_owned()),
+                })
+            })
+            .collect()
+    }
+
     /// The records of the state right after `feature`. `None` when no state says.
     pub fn records_after(&self, feature: &str) -> Option<Rc<Topology>> {
         let place = self.outputs.places.get(feature)?;

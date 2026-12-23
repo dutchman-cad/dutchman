@@ -3,7 +3,8 @@
 //! timeline, so the features after them keep their history.
 //!
 //! When the source keeps a base feature's own body (a history body, which cadmpeg gives when a
-//! later feature changes it), that body is imported and the later features rebuild on it.
+//! later feature changes it), that body is imported and the later features rebuild on it. Beside
+//! such a body, one the stored state shows already as the design ends is imported from that state.
 //! Otherwise the bodies are the design's as it ends, so a base body a later feature changes is
 //! imported changed already. A later join, cut or intersection re-applies to it without changing
 //! the shape: those features are kept but marked as re-applied, not rebuilt, and the base feature as
@@ -66,17 +67,11 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     if ids.len() > 1 {
         let found = stored_bodies(feature, &ids, ctx);
         // No state of any of them is missing evidence: the final bodies are imported, with
-        // the same checks as one body. States of only some are never mixed with the others.
+        // the same checks as one body.
         if found.iter().all(|body| matches!(body, Stored::Missing)) {
             return place(feature, &ids, ctx);
         }
-        let nests = found
-            .into_iter()
-            .map(|body| match body {
-                Stored::Proven(nest) => Some(nest),
-                Stored::Missing | Stored::Conflicting => None,
-            })
-            .collect::<Option<Vec<_>>>()
+        let nests = with_final_bodies(feature, &ids, found, ctx)
             .ok_or_else(|| format!("its {} bodies do not all have a unique stored state; importing part of a base feature is not supported yet", ids.len()))?;
         return import_history_bodies(feature, &nests, ctx);
     }
@@ -142,6 +137,39 @@ fn stands_as_final(feature: &Value, ids: &[&str], ctx: &Context) -> bool {
         .and_then(Value::as_str)
         .zip(ctx.states())
         .is_some_and(|(id, states)| states.stands_as_final(id, ids))
+}
+
+/// Every body of `ids` as the base feature made it, from what the stored states say of each.
+/// The states give no body of its own for one the design ends with unchanged, so a missing one
+/// counts when the state right after the base feature shows it as the design ends. `None` when
+/// any other is missing, or could be one of several.
+fn with_final_bodies(
+    feature: &Value,
+    ids: &[&str],
+    found: Vec<Stored>,
+    ctx: &Context,
+) -> Option<Vec<StoredBody>> {
+    let missing: Vec<&str> = ids
+        .iter()
+        .zip(&found)
+        .filter(|(_, body)| matches!(body, Stored::Missing))
+        .map(|(id, _)| *id)
+        .collect();
+    let finals = if missing.is_empty() {
+        Vec::new()
+    } else {
+        let id = feature.get("id").and_then(Value::as_str)?;
+        ctx.states()?.final_bodies_after(id, &missing)?
+    };
+    let mut finals = finals.into_iter();
+    found
+        .into_iter()
+        .map(|body| match body {
+            Stored::Proven(nest) => Some(nest),
+            Stored::Missing => finals.next(),
+            Stored::Conflicting => None,
+        })
+        .collect()
 }
 
 /// The reason an extrude cannot be written when the source keeps its wall thickness outside
