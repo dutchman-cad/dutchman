@@ -344,6 +344,42 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
 }
 
 #[test]
+fn each_part_studio_of_an_assembly_goes_by_its_own_name() {
+    for (names, expected) in [
+        (
+            ["Plate", "Lid"],
+            ["Plate (Part Studio)", "Lid (Part Studio)"],
+        ),
+        (
+            ["Plate", "Plate"],
+            ["Plate (Part Studio)", "Plate (Part Studio second)"],
+        ),
+    ] {
+        let bytes = changed(&assembly_bundle(false), |path, value| {
+            if path == "manifest.json" {
+                for (index, name) in names.iter().enumerate() {
+                    value["elements"][index]["name"] = json!(name);
+                }
+            }
+        });
+        let (model, _) = read(&bytes);
+        let model = model.unwrap();
+        let mut files: Vec<_> = model
+            .assembly
+            .as_ref()
+            .unwrap()
+            .parts
+            .iter()
+            .filter_map(|part| part.source_file.as_deref())
+            .collect();
+        files.sort_unstable();
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(files, expected);
+    }
+}
+
+#[test]
 fn assembly_missing_studio_keeps_the_other_instances_and_reports_loss() {
     let (model, report) = read(&assembly_bundle(true));
     let model = model.unwrap();

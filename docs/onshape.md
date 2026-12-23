@@ -15,6 +15,7 @@ Malformed containers and resource limits do not trigger the legacy reader.
 An **Assembly** bundle keeps its subassemblies, whatever rollback evidence it states. The legacy
 reader reads an assembly only when the codec refuses the bundle; it places every part at its
 position in the whole assembly, without subassemblies.
+The report names each Part Studio of an assembly by its own name.
 In an assembly, a step with such an option is not dropped to the legacy reader: history stops at
 that step, and the report names the Part Studio, the step and the option
 (`onshape/history.option-not-supported`).
