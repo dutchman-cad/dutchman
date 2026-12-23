@@ -373,6 +373,7 @@ pub(crate) fn write(
     if let (false, Some(fields)) = (visibility.is_empty(), doc.as_object_mut()) {
         fields.insert("visibility".to_owned(), Value::Object(visibility));
     }
+    let before = builder.outcomes.len();
     if !builder.writer.import_only {
         let projected = builder
             .design_rows
