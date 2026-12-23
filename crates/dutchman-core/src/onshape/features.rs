@@ -666,8 +666,21 @@ pub(super) fn map(
         "isPartial",
         "allowEdgeOverflow",
     ] {
-        if enabled(feature, key)? {
-            return Err(format!("{key} is not supported yet"));
+        // Onshape writes the default, true, on every fillet: SolidCraft's ordinary fillet
+        // overflows its neighbors the same way. Only a fillet told to keep edges differs.
+        let fillet = key == "allowEdgeOverflow"
+            && feature.get("featureType").and_then(Value::as_str) == Some("fillet");
+        let differs = if fillet {
+            parameter(feature, key).is_ok() && !enabled(feature, key)?
+        } else {
+            enabled(feature, key)?
+        };
+        if differs {
+            return Err(if fillet {
+                "a fillet that keeps edges (allowEdgeOverflow off) is not supported yet".into()
+            } else {
+                format!("{key} is not supported yet")
+            });
         }
     }
     if enabled(feature, "symmetric")? && text(feature, "featureType")? != "extrude" {

@@ -174,6 +174,50 @@ fn a_solved_circle_the_reader_cannot_use_stops_its_sketch_with_the_reason() {
     );
 }
 
+/// What a fillet with these overflow settings becomes in the in-tree reader.
+fn overflow_fillet(settings: &[(&str, bool)]) -> (Value, crate::Report) {
+    let mut rounding = fillet();
+    for (key, value) in settings {
+        rounding["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"parameterId":key,"value":value}));
+    }
+    let bytes = bundle(
+        vec![sketch("drawn"), extrude("plate", "drawn"), rounding],
+        &[(1, json!([])), (2, json!([body()])), (3, json!([body()]))],
+    );
+    let mut report = crate::Report::default();
+    let model = crate::read_onshape_in_tree(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
+    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features.sort_by_key(|feature| feature["ordinal"].as_u64());
+    (kind(&wire, 2).clone(), report)
+}
+
+#[test]
+fn a_fillet_with_onshapes_default_overflow_is_an_ordinary_fillet() {
+    for settings in [&[][..], &[("allowEdgeOverflow", true)]] {
+        let (kind, report) = overflow_fillet(settings);
+        assert_eq!(kind, "fillet", "{settings:?}: {:?}", report.losses());
+    }
+    let (kind, report) = overflow_fillet(&[("allowEdgeOverflow", false)]);
+    assert_eq!(kind, "native");
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("keeps edges")),
+        "{:?}",
+        report.losses()
+    );
+}
+
 fn selection(key: &str, selected: &str) -> Value {
     json!({"parameterId":key,"queries":[{"deterministicIds":[selected]}]})
 }

@@ -5,3 +5,4 @@
   circle drawn with no radius stopped every later step.
 - Keep the rest of a sketch when a construction circle has no radius: it is left out with a loss
   that names it.
+- Keep Onshape fillets that state the default edge overflow in assemblies.
