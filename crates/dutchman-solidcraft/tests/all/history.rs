@@ -43243,7 +43243,7 @@ fn object_offset_normal_planes_and_curved_refusals() {
     ] {
         let surface = if matches!(kind, "plane" | "slanted") {
             json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":12.0},
-                "normal":{"x":0.0,"y":if kind == "slanted" { 0.6 } else { 0.0 },"z":0.8},"u_axis":{"x":1.0,"y":0.0,"z":0.0}})
+                "normal":{"x":0.0,"y":if kind == "slanted" { 0.6 } else { 0.0 },"z":if kind == "slanted" { 0.8 } else { 1.0 }},"u_axis":{"x":1.0,"y":0.0,"z":0.0}})
         } else {
             torus_ring()
         };
