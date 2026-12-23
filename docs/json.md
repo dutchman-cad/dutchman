@@ -3143,7 +3143,12 @@ history, the hole takes the only body that the earlier steps leave. `losses[]` t
 `Info` note with code `design-history/target-body-inferred` and the hole's name in `subject`.
 The schema is unchanged. The hole stops with a reason when the earlier steps leave several
 bodies, when one of them doesn't say whether it is active, or when another component builds a
-body.
+body. A step that states a surface result ends the proof. So does a saved sheet body after a
+possible split, unless every step that starts a body states a solid. A saved body that is not
+proven to be a solid or a sheet counts as a possible solid, and after a possible split it keeps
+the target unread. A later hole also keeps the target unread when a join, cut, or intersection
+could have split the body. Where only holes could have split it, Dutchman assumes that no later
+hole removes one of the pieces completely.
 
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
@@ -3176,6 +3181,11 @@ this joint can't be read yet. It changes no body, but parts may not sit where th
 joint puts them." The subject is the feature name. A suppressed or rolled back step
 gets no loss. In an assembly the joint list also names the step, in quotes:
 `joint 3 ("Rigid 1"): what it holds together can't be read yet`.
+
+The `design-history/unplaced-plane-left-out` informational note names a datum plane left
+out because its position could not be read and nothing in the design refers to it. A
+plane that a feature, sketch, or parent list names is still refused, as is one that a
+reference the reader did not read could name. Edge selections cannot name a plane.
 
 Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys

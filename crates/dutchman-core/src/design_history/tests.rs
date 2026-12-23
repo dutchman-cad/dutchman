@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use super::ops::{refuse_stated, EXTRUDE_KEYS, REVOLVE_KEYS};
 use super::{
     Projected, CODE_CONSTRUCTION, CODE_DECLINED, CODE_FEATURE, CODE_PROJECTED, CODE_ROLLED_BACK,
+    CODE_UNPLACED_PLANE,
 };
 use crate::Report;
 
@@ -1295,32 +1296,154 @@ fn creo_datum_unknown_option_is_refused_by_name() {
         .any(|loss| loss.code.as_deref() == Some("design-history/native-options-kept")));
 }
 
-#[test]
-fn a_datum_with_no_resolved_placement_declines_with_its_reason() {
-    let mut ir = design_only(
-        vec![datum(
-            1,
-            "XY Plane",
-            "plane",
-            json!({"inputs": [], "after": [], "resolved_in": {}}),
-        )],
-        vec![],
-        None,
-    );
+/// A datum plane as the Creo reader states one it could not place.
+fn unplaced_plane(n: u32) -> Value {
+    datum(
+        n,
+        "Unplaced",
+        "plane",
+        json!({"inputs": [{"reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+            "picks": {"kind": "unread"}}}}], "after": [], "resolved_in": {}}),
+    )
+}
+
+fn pick_of(n: u32) -> Value {
+    json!([{"reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+        "picks": {"kind": "named", "value": [{"target": {"kind": "datum",
+            "value": {"feature": feature_id(n)}}}]}}}}])
+}
+
+/// Projects `later` behind the unplaced plane 1: whether the plane was left out, and the report.
+fn behind_unplaced_plane(
+    mut later: Vec<Value>,
+    sketches: Vec<(Value, Vec<Value>)>,
+) -> (bool, Report) {
+    later.insert(0, unplaced_plane(1));
+    let ir = design_only(later, sketches, None);
     let mut report = Report::default();
-    let written = project(&mut ir, &mut report).unwrap();
-    assert_eq!(written.unprojected, 1);
-    let loss = report
+    let (rows, _) = super::project(&ir, &mut report).unwrap();
+    let left_out = !rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == feature_id(1));
+    (left_out, report)
+}
+
+fn block_feature(n: u32) -> Value {
+    feature(n, "Block", extrude(1, Some(blind(3.0)), new_body()))
+}
+
+fn assert_plane_kept(later: Vec<Value>, sketches: Vec<(Value, Vec<Value>)>) {
+    let (left_out, report) = behind_unplaced_plane(later, sketches);
+    assert!(!left_out, "{report:?}");
+    assert!(
+        report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some(CODE_FEATURE)
+                && loss.subject == "Unplaced"
+                && loss.detail.contains("its construction picks were not read")
+        }),
+        "{report:?}"
+    );
+    assert!(!report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some(CODE_UNPLACED_PLANE) && loss.subject == "Unplaced"
+    }));
+}
+
+#[test]
+fn an_unused_unplaced_plane_is_left_out_with_a_note() {
+    // A placed datum keeps its unread inputs; they can't change where it is.
+    let mut placed = creo_datum();
+    placed["id"] = json!(feature_id(3));
+    placed["definition"]["operation"]["value"]["element"]["value"]["inputs"] =
+        unplaced_plane(1)["definition"]["operation"]["value"]["element"]["value"]["inputs"].clone();
+    let (left_out, report) =
+        behind_unplaced_plane(vec![placed, block_feature(2)], vec![square_sketch(1, 2)]);
+    assert!(left_out, "{report:?}");
+    let note = report
         .losses()
         .iter()
-        .find(|loss| loss.code.as_deref() == Some(CODE_FEATURE))
+        .find(|loss| loss.code.as_deref() == Some(CODE_UNPLACED_PLANE))
         .unwrap();
-    assert!(
-        loss.detail
-            .contains("its construction has no inputs or resolved value"),
-        "{}",
-        loss.detail
+    assert_eq!(note.subject, "Unplaced");
+    assert!(note.detail.contains("its position could not be read"));
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(CODE_FEATURE)));
+}
+
+#[test]
+fn an_unread_edge_selection_cannot_use_an_unplaced_plane() {
+    let flange = json!({"kind": "sheet_metal", "value": {
+        "kind": {"kind": "flange", "value": {
+            "edges": {"at": {"kind": "input"}, "picks": {"kind": "unread"}},
+            "angle": {"kind": "literal", "value": 1.5}, "bend": {}}},
+        "native_options": {}, "source_settings": {}}});
+    let (left_out, report) = behind_unplaced_plane(vec![feature(2, "Flange", flange)], vec![]);
+    assert!(left_out, "{report:?}");
+}
+
+#[test]
+fn an_unread_boolean_target_cannot_use_an_unplaced_plane() {
+    let mut later = block_feature(2);
+    later["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind": "apply",
+        "op": {"kind": "join"}, "targets": {"kind": "selected", "at": {"kind": "input"},
+        "picks": {"kind": "unread"}}});
+    let (left_out, report) = behind_unplaced_plane(vec![later], vec![square_sketch(1, 2)]);
+    assert!(left_out, "{report:?}");
+}
+
+#[test]
+fn an_unplaced_plane_a_sketch_uses_is_refused() {
+    let (mut sketch, entities) = square_sketch(1, 2);
+    sketch["plane"]["inputs"] = pick_of(1);
+    sketch["plane"]["inputs"][0]["role"] =
+        json!({"subject": "whole", "relation": {"kind": "coincident"}});
+    assert_plane_kept(vec![block_feature(2)], vec![(sketch, entities)]);
+}
+
+#[test]
+fn an_unplaced_plane_used_through_a_second_datum_is_refused() {
+    let second = datum(
+        2,
+        "Second",
+        "plane",
+        json!({"inputs": pick_of(1), "after": [], "resolved_in": {}}),
     );
+    assert_plane_kept(vec![second], vec![]);
+}
+
+#[test]
+fn an_unplaced_plane_a_creo_parent_list_names_is_refused() {
+    for key in ["creo:parent_feature_ids", "creo:strong_parent_feature_ids"] {
+        let mut later = block_feature(2);
+        later["definition"]["operation"]["value"]["native_options"] = json!({key:
+            {"kind": "list", "value": [{"kind": "integer",
+                "value": {"kind": "literal", "value": 1}}]}});
+        assert_plane_kept(vec![later], vec![square_sketch(1, 2)]);
+    }
+}
+
+#[test]
+fn an_unread_reference_elsewhere_keeps_an_unplaced_plane_refused() {
+    let (mut sketch, entities) = square_sketch(1, 2);
+    sketch["plane"] =
+        unplaced_plane(1)["definition"]["operation"]["value"]["element"]["value"].clone();
+    sketch["plane"]["kind"] = json!("placed");
+    assert_plane_kept(vec![block_feature(2)], vec![(sketch, entities)]);
+    assert_plane_kept(vec![feature(2, "Unknown", native("test:unknown"))], vec![]);
+}
+
+#[test]
+fn a_design_of_only_an_unused_unplaced_plane_has_no_history_rows() {
+    let ir = design_only(vec![unplaced_plane(1)], vec![], None);
+    let mut report = Report::default();
+    assert!(super::project(&ir, &mut report).is_none());
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(CODE_UNPLACED_PLANE)));
 }
 
 #[test]

@@ -784,12 +784,7 @@ pub(crate) fn map(
                 .to_owned(),
         );
     }
-    let operation = match operation(definition.get("op"))? {
-        // A join before any feature built a body has nothing to join: it makes the first body,
-        // which is then named like any other new body.
-        "join" if !ctx.builds => "new_body",
-        operation => operation,
-    };
+    let operation = first_body(operation(definition.get("op"))?, ctx);
     if operation == "cut"
         && extent.get("through_all").and_then(Value::as_bool) == Some(true)
         && ctx.named_bodies.is_empty()
@@ -1938,6 +1933,17 @@ fn start_offset(start: Option<&Value>) -> Result<Option<f64>, String> {
     }
 }
 
+/// A join before any feature built a body has nothing to join: it makes the first body,
+/// which is then named like any other new body. Shared by the features that sweep or loft a
+/// profile.
+pub(super) fn first_body(operation: &'static str, ctx: &Context) -> &'static str {
+    if operation == "join" && !ctx.builds {
+        "new_body"
+    } else {
+        operation
+    }
+}
+
 /// SolidCraft's operation for a CADIR boolean.
 pub(super) fn operation(op: Option<&Value>) -> Result<&'static str, String> {
     match op.and_then(Value::as_str) {
@@ -2190,6 +2196,15 @@ mod tests {
         let through = json!({"extent": {"kind": "symmetric",
             "side": {"termination": {"kind": "through_all"}}}});
         assert!(symmetric_ends(&through, &Map::new(), &sketch, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_join_before_any_body_makes_the_first_body() {
+        let mut ctx = Context::testing(&Value::Null);
+        assert_eq!(first_body("join", &ctx), "new_body");
+        assert_eq!(first_body("cut", &ctx), "cut");
+        ctx.builds = true;
+        assert_eq!(first_body("join", &ctx), "join");
     }
 
     #[test]

@@ -1314,7 +1314,7 @@ pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -
     best.map(|(_, point)| point)
 }
 
-fn distance_to_edge(p: P2, a: P2, b: P2) -> f64 {
+pub(super) fn distance_to_edge(p: P2, a: P2, b: P2) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let length = dx * dx + dy * dy;
     if length <= 0.0 {

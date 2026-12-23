@@ -1,5 +1,7 @@
 //! Datum features for the history projection. Stored resolved values are authoritative; this
 //! is not a construction solver. Unmodified principal-plane picks also state a placement.
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 
 use super::json::{kind, payload};
@@ -595,6 +597,131 @@ pub(super) fn state_plane(feature: &mut Value, projected: &Value) {
     if let Some(feature) = feature.as_object_mut() {
         feature.remove("placement");
     }
+}
+
+/// Whether the design refers to the feature `id`, or can't be shown not to. Listing it in
+/// the timeline and storing states at it are not references. A reference that was not read
+/// could be to it, unless it selects edges or settles a construction that states its result.
+pub(super) fn may_be_referenced(design: &Value, id: &str) -> bool {
+    let mut ids = BTreeSet::from([id.to_owned()]);
+    // A name entry stands for something the feature made; a consumer may pick it by name.
+    let names = design.get("names").unwrap_or(&Value::Null);
+    super::timeline::collect_named_identities(names, &[id.to_owned()], &mut ids);
+    // Creo also lists a feature's parents by the source's own feature number.
+    let number = id.rsplit_once('#').and_then(|(_, n)| n.parse::<u64>().ok());
+    let Some(arenas) = design.as_object() else {
+        return true;
+    };
+    arenas
+        .iter()
+        .filter(|(arena, _)| !matches!(arena.as_str(), "containers" | "evaluations" | "names"))
+        .flat_map(|(arena, rows)| {
+            rows.as_array()
+                .into_iter()
+                .flatten()
+                .map(move |row| (arena.as_str(), row))
+        })
+        .filter(|(arena, row)| {
+            *arena != "features" || row.get("id").and_then(Value::as_str) != Some(id)
+        })
+        .any(|(arena, row)| {
+            names_one(row, &ids)
+                || match arena {
+                    "features" => {
+                        number.is_some_and(|number| lists_parent(row, number))
+                            || feature_hides_reference(row)
+                    }
+                    "sketches" | "spatial_sketches" => hides_reference(row),
+                    _ => false,
+                }
+        })
+}
+
+fn names_one(value: &Value, ids: &BTreeSet<String>) -> bool {
+    match value {
+        Value::String(value) => ids.contains(value),
+        Value::Array(values) => values.iter().any(|value| names_one(value, ids)),
+        Value::Object(values) => values.values().any(|value| names_one(value, ids)),
+        _ => false,
+    }
+}
+
+fn lists_parent(feature: &Value, number: u64) -> bool {
+    fn holds(value: &Value, number: u64) -> bool {
+        match value {
+            Value::Number(value) => value.as_u64() == Some(number),
+            Value::Array(values) => values.iter().any(|value| holds(value, number)),
+            Value::Object(values) => values.values().any(|value| holds(value, number)),
+            _ => false,
+        }
+    }
+    feature
+        .pointer("/definition/operation/value/native_options")
+        .and_then(Value::as_object)
+        .is_some_and(|options| {
+            options.iter().any(|(key, value)| {
+                key.starts_with("creo:")
+                    && key.ends_with("parent_feature_ids")
+                    && holds(value, number)
+            })
+        })
+}
+
+/// A datum that needs a reference it did not read has no position and is judged on its own.
+fn feature_hides_reference(feature: &Value) -> bool {
+    match feature
+        .pointer("/definition/operation/kind")
+        .and_then(Value::as_str)
+    {
+        Some("datum") => false,
+        Some("native" | "unresolved") => true,
+        _ => hides_reference(feature),
+    }
+}
+
+fn hides_reference(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(hides_reference),
+        Value::Object(fields) => {
+            // A construction that states its result does not need what it was built from.
+            let settled = fields.contains_key("inputs")
+                && fields.get("resolved").is_some_and(|v| !v.is_null());
+            matches!(
+                fields.get("kind").and_then(Value::as_str),
+                Some("unread" | "unresolved")
+            ) || fields
+                .get("target")
+                .is_some_and(|target| super::json::kind(target) == Some("native"))
+                || (fields.contains_key("at") && fields.get("native").is_some_and(|v| !v.is_null()))
+                || fields.iter().any(|(key, value)| {
+                    // An edge selection can't hold a datum plane, nor can the bodies a
+                    // Boolean takes.
+                    key != "edges"
+                        && !(settled && key == "inputs")
+                        && !(key == "targets"
+                            && fields.get("kind").and_then(Value::as_str) == Some("apply"))
+                        && hides_reference(value)
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether the feature is a datum plane whose only obstacle is that its position was not
+/// read: the rest of its record projects. A linked plane names another source and is not one.
+pub(super) fn unplaced_plane(feature: &Value) -> bool {
+    let value = |path: &str| feature.pointer(path);
+    let Some(construction) = value("/definition/operation/value/element/value") else {
+        return false;
+    };
+    value("/definition/operation/kind").and_then(Value::as_str) == Some("datum")
+        && value("/definition/operation/value/element/kind").and_then(Value::as_str)
+            == Some("plane")
+        && value("/definition/operation/value/link").is_none()
+        && construction.get("resolved").is_none_or(Value::is_null)
+        && bounded(feature).is_ok()
+        && project(feature)
+            .is_err_and(|reason| reason == super::plane::unresolved_reason(construction))
 }
 
 /// The model-history operation of a datum feature: a plane, an axis or a point, as the

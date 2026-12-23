@@ -101,6 +101,7 @@ const SIDES: &str = "the two faces of its input edge cannot be told apart on Sol
 const RING_SIDES: &str = "the faces of its circular input edge are not proven to be a plane square to its axis and a coaxial cylinder on SolidCraft's replay before it, so where the chamfer runs cannot be proven yet";
 /// Why a chamfer's reference face stays refused. A reason follows it where one is known.
 pub(crate) const REFERENCE: &str = "its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face";
+const CURVED_PICK: &str = "unequal chamfers on curved edges picked by their faces or a witness carrier are not supported yet";
 const SQUARE: &str =
     "distance-and-angle chamfers on non-perpendicular input faces are not supported yet";
 const BESIDE_CURVE: &str = "45-degree distance-and-angle chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
@@ -1000,7 +1001,7 @@ fn group(
     let angle_chamfer = setbacks.is_none()
         && group.pointer("/spec/kind").and_then(Value::as_str) == Some("distance_angle");
     let named_edges = if selection.get("kind").and_then(Value::as_str) == Some("faces_edge") {
-        if curvature || angle_chamfer || offset_chamfer || setbacks.is_some() {
+        if curvature || offset_chamfer || (kind == "fillet" && setbacks.is_some()) {
             return Err(
                 "generated-face edge picks for this blend treatment are not supported yet"
                     .to_owned(),
@@ -1011,7 +1012,7 @@ fn group(
         Vec::new()
     };
     let carriers = if selection.get("kind").and_then(Value::as_str) == Some("carrier_edge") {
-        if curvature || angle_chamfer || offset_chamfer || setbacks.is_some() {
+        if curvature || offset_chamfer || (kind == "fillet" && setbacks.is_some()) {
             return Err(
                 "witness-carrier edge picks for this blend treatment are not supported yet"
                     .to_owned(),
@@ -1114,7 +1115,11 @@ fn group(
                 second,
                 firsts,
                 unnamed,
-                faces: if inputs.iter().any(|input| input.straight) {
+                // Edges picked by their faces or a carrier are known only once rebuilt.
+                faces: if inputs.iter().any(|input| input.straight)
+                    || !named_edges.is_empty()
+                    || !carriers.is_empty()
+                {
                     proof_ctx.iter().map(source_faces).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect()
                 } else {
                     Vec::new()
@@ -2193,14 +2198,6 @@ pub(crate) fn prove(
     if let Some(Err(why)) = pending.unequal.as_ref().and_then(|u| u.binding.as_ref()) {
         return Err(why.clone());
     }
-    if !pending.named_edges.is_empty() {
-        return prove_named(&pending.named_edges, bodies, faces);
-    }
-    if !pending.carriers.is_empty() {
-        return prove_carriers(&pending.carriers, bodies);
-    }
-    let mut chosen: Vec<(usize, usize)> = Vec::new();
-    let mut picks = Vec::new();
     // The faces a 45-degree chamfer's edges may be proven square from.
     let square_faces = |b: usize| -> &[ReplayedFace] {
         if pending.square_faces {
@@ -2209,6 +2206,23 @@ pub(crate) fn prove(
             &[]
         }
     };
+    if !pending.named_edges.is_empty() || !pending.carriers.is_empty() {
+        let selections = if pending.named_edges.is_empty() {
+            prove_carriers(&pending.carriers, bodies)?
+        } else {
+            prove_named(&pending.named_edges, bodies, faces)?
+        };
+        if pending.angle_chamfer {
+            for (b, input, edge, edges) in picked(&selections, bodies)? {
+                if !square(&input, edge, edges, square_faces(b)) {
+                    return Err(unsquare(pending, &input, edge, edges));
+                }
+            }
+        }
+        return Ok(selections);
+    }
+    let mut chosen: Vec<(usize, usize)> = Vec::new();
+    let mut picks = Vec::new();
     for input in &pending.edges {
         if chosen.len() >= LIMIT {
             return Err("its rebuilt edge path exceeds the blend limit".to_owned());
@@ -2430,6 +2444,61 @@ pub(crate) fn prove(
         }
     }
     Ok(selections)
+}
+
+type Picked<'a> = (usize, Input, &'a ReplayedEdge, &'a [ReplayedEdge]);
+
+/// Each selected rebuilt edge: its body's index, the edge as an input edge, the edge itself and
+/// its body's edges.
+fn picked<'a>(
+    selections: &[Selection],
+    bodies: &'a ReplayedBodies,
+) -> Result<Vec<Picked<'a>>, String> {
+    let mut found = Vec::new();
+    for selection in selections {
+        let (index, edges) = bodies
+            .iter()
+            .enumerate()
+            .find_map(|(index, (body, edges))| {
+                (*body == selection.body).then_some((index, edges.as_slice()))
+            })
+            .ok_or(INPUT)?;
+        for &point in &selection.points {
+            let edge = edges.iter().find(|edge| edge.mid == point).ok_or(INPUT)?;
+            let input = Input {
+                point,
+                ends: (edge.start, edge.end),
+                tangent: unit(sub(edge.end, edge.start)).unwrap_or_default(),
+                length: edge.length,
+                straight: straight(edge),
+                circle: None,
+            };
+            found.push((index, input, edge, edges));
+        }
+    }
+    Ok(found)
+}
+
+/// The input edges [`cuts`] works from: those the source stored, or, for edges picked by their
+/// faces or a witness carrier, the rebuilt edges `selections` chose, which must be straight.
+pub(super) fn cut_inputs(
+    pending: &Pending,
+    selections: &[Selection],
+    bodies: &ReplayedBodies,
+) -> Result<Vec<Input>, String> {
+    if !pending.edges.is_empty() {
+        return Ok(pending.edges.clone());
+    }
+    picked(selections, bodies)?
+        .into_iter()
+        .map(|(_, input, _, _)| {
+            if input.straight {
+                Ok(input)
+            } else {
+                Err(CURVED_PICK.to_owned())
+            }
+        })
+        .collect()
 }
 
 /// A measured carrier can prove an arc even when its display samples use another parameter.
@@ -5428,6 +5497,106 @@ mod tests {
         ctx.feature_ids.clear();
         let reason = super::carrier_edges(&produced, &ctx).unwrap_err();
         assert!(reason.contains("not replayed"), "{reason}");
+    }
+
+    #[test]
+    fn unequal_chamfers_take_edges_picked_by_a_carrier_but_two_offset_fillets_do_not() {
+        let edges = json!({"kind": "carrier_edge", "value": {"edges": [{"curve": {
+            "kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+            "direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}]}});
+        let chamfer = |spec: Value| {
+            blend(
+                "chamfer",
+                json!([{"edges": edges, "spec": spec}]),
+                json!({}),
+                None,
+            )
+        };
+        let (two, _) =
+            chamfer(json!({"kind": "two_distances", "first": 1.0, "second": 3.0})).unwrap();
+        assert!(two.get("distance2").is_some(), "{two}");
+        let angle = std::f64::consts::FRAC_PI_6;
+        let (slant, _) =
+            chamfer(json!({"kind": "distance_angle", "distance": 2.0, "angle": angle})).unwrap();
+        assert_eq!(slant["angle"], json!("30 deg"));
+        let reason = blend(
+            "fillet",
+            json!([{"edges": edges, "tangency_weight": 1.0,
+                "radius": {"kind": "asymmetric", "offset_one": 1.0, "offset_two": 3.0}}]),
+            json!({}),
+            Some(crate::SolidCraftVersion::V0_68_0),
+        )
+        .unwrap_err();
+        assert!(reason.contains("witness-carrier edge picks"), "{reason}");
+    }
+
+    /// A chamfer of the cube's top front edge, picked by its carrier.
+    fn carried_top_front() -> super::Pending {
+        let mut pending = proof(Vec::new());
+        pending.carriers = vec![super::Carrier::Line {
+            origin: [0.0, 0.0, 10.0],
+            direction: [1.0, 0.0, 0.0],
+        }];
+        pending
+    }
+
+    #[test]
+    fn an_unequal_chamfer_on_a_picked_edge_takes_its_order_from_the_final_face() {
+        let bodies = vec![cube("A", 0.0)];
+        let pending = carried_top_front();
+        let selections = super::prove(&pending, &bodies, &[]).unwrap();
+        let inputs = super::cut_inputs(&pending, &selections, &bodies).unwrap();
+        for (face, on) in [
+            (top_first(0.0), [5.0, 1.0, 10.0]),
+            (front_first(0.0), [5.0, 0.0, 9.0]),
+        ] {
+            let unequal = unequal(super::Second::Distance(3.0), vec![face]);
+            let cuts = super::cuts(&unequal, &inputs, &bodies, &[]).unwrap();
+            assert!(cuts[0].points.iter().any(|&p| super::near(p, on)));
+        }
+        // 1 mm along the top and 30 degrees from it: tan 30 down the front.
+        let down = 10.0 - std::f64::consts::FRAC_PI_6.tan();
+        let angled = unequal(
+            super::Second::Angle(std::f64::consts::FRAC_PI_6),
+            vec![face([1.0, 10.0], [0.0, down], 0.0)],
+        );
+        assert!(super::cuts(&angled, &inputs, &bodies, &[]).is_ok());
+        let unshown = unequal(super::Second::Distance(3.0), Vec::new());
+        assert!(super::cuts(&unshown, &inputs, &bodies, &[])
+            .unwrap_err()
+            .contains("no chamfer face"));
+    }
+
+    #[test]
+    fn a_45_degree_chamfer_on_a_picked_edge_still_needs_square_faces() {
+        let mut pending = carried_top_front();
+        pending.angle_chamfer = true;
+        assert!(super::prove(&pending, &vec![cube("A", 0.0)], &[]).is_ok());
+        let alone = vec![(
+            "A".to_owned(),
+            vec![line([0.0, 0.0, 10.0], [10.0, 0.0, 10.0])],
+        )];
+        assert!(super::prove(&pending, &alone, &[])
+            .unwrap_err()
+            .contains("non-perpendicular"));
+    }
+
+    #[test]
+    fn an_unequal_chamfer_on_a_curved_picked_edge_is_refused() {
+        let mut pending = proof(Vec::new());
+        pending.named_edges = vec![super::NamedEdge {
+            faces: ["F1:+z", "F2:blend(F1:-x|F1:-y)"].map(|name| super::NamedFace {
+                name: name.to_owned(),
+                family: false,
+            }),
+            ends: Vec::new(),
+            indexed: false,
+        }];
+        let bodies = vec![("Body".to_owned(), vec![arc_edge()])];
+        let selections = super::prove(&pending, &bodies, &[arc_faces()]).unwrap();
+        assert!(super::cut_inputs(&pending, &selections, &bodies)
+            .unwrap_err()
+            .contains("curved edges picked"));
     }
 
     #[test]

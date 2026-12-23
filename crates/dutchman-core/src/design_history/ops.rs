@@ -213,7 +213,7 @@ fn project_operation(
             feature,
             &plan.input_topologies,
             plan.unevaluated.contains(feature),
-            sole_earlier_extrude(feature, plan),
+            shell_producer(feature, plan).as_ref(),
             binder,
         ),
         Some("sheet_metal") => {
@@ -949,6 +949,137 @@ pub(super) fn only_body(output: &Value, feature: &str, plan: &Plan) -> Option<On
     .then_some(OnlyBody::First)
 }
 
+/// The extrude whose faces a feature may name, and how far the fillets and chamfers between
+/// them can have trimmed those faces.
+fn shell_producer<'p>(feature: &str, plan: &'p Plan) -> Option<super::dress_up::Producer<'p>> {
+    let (id, blends) = sole_earlier_extrude(feature, plan)?;
+    // A binder of its own: these dimensions drive nothing in the feature being read.
+    let binder = Binder::new(plan.design);
+    Some(super::dress_up::Producer {
+        id,
+        trim: blend_trim(&blends, &binder),
+    })
+}
+
+/// The one extrude whose body a feature meets: the only step before it that makes a body, and
+/// a new one. Fillets and chamfers between them trim that body's faces and leave each on its
+/// surface, so they are returned with it. A later step that could move one of its faces rules
+/// it out too, as the source states a face's surface only as the design ends.
+fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<(&'p str, Vec<&'p Value>)> {
+    let position = plan.positions.get(feature)?;
+    let mut producer = None;
+    let mut blends = Vec::new();
+    for (id, at) in &plan.positions {
+        if id == feature {
+            continue;
+        }
+        let row = plan.features.get(id)?;
+        let operation = row.pointer("/definition/operation")?;
+        let kind = kind(operation)?;
+        if matches!(kind, "sketch" | "datum") || super::suppressed(row).ok()? == Some(true) {
+            continue;
+        }
+        if matches!(kind, "fillet" | "chamfer") {
+            if at < position {
+                blends.push(operation);
+            }
+            continue;
+        }
+        if at > position {
+            if kind != "hole" {
+                return None;
+            }
+        } else if producer.is_none()
+            && kind == "extrude"
+            && operation
+                .pointer("/value/output/boolean/kind")
+                .and_then(Value::as_str)
+                == Some("new_body")
+        {
+            producer = Some(id.as_str());
+        } else {
+            return None;
+        }
+    }
+    Some((producer?, blends))
+}
+
+/// The sum of everything `blends` set back from an edge between faces at a right angle, and
+/// whether one of those setbacks holds only at a right angle. `None` when any size or law is
+/// one this does not read.
+fn blend_trim(blends: &[&Value], binder: &Binder<'_>) -> Option<(f64, bool)> {
+    let mut trim = (0.0, false);
+    for operation in blends {
+        let fillet = kind(operation)? == "fillet";
+        let value = payload(operation);
+        let (rows, typed) = match value.get("sets").and_then(Value::as_array) {
+            Some(sets) => (sets, true),
+            None => (value.get("groups").and_then(Value::as_array)?, false),
+        };
+        if rows.is_empty() {
+            return None;
+        }
+        for row in rows {
+            let weight = if typed {
+                row.pointer("/section/weight")
+            } else {
+                row.get("tangency_weight").filter(|v| !v.is_null())
+            };
+            if let Some(weight) = weight {
+                if binder.number(weight).ok()? != 1.0 {
+                    return None;
+                }
+            }
+            let section = row.get("section");
+            if section
+                .and_then(|section| section.get("profile"))
+                .is_some_and(|profile| super::json::kind(profile) != Some("circular"))
+            {
+                return None;
+            }
+            let law = match (typed, fillet) {
+                (true, true) => section?.get("size")?,
+                (true, false) => row.get("size")?,
+                (false, true) => row.get("radius")?,
+                (false, false) => row.get("spec")?,
+            };
+            let fields = if typed { payload(law) } else { law };
+            let read = |dimension: Option<&Value>| {
+                let number = binder.number(dimension?).ok()?.abs();
+                number.is_finite().then_some(number)
+            };
+            let one = |name: &str| {
+                read(if typed {
+                    Some(fields)
+                } else {
+                    fields.get(name)
+                })
+            };
+            let setback = match (super::json::kind(law)?, fillet) {
+                ("radius" | "constant", true) => one("radius")?,
+                // No setback of a chord-length fillet exceeds its chord times the corner
+                // factor the writer applies.
+                ("chord" | "chordal", true) => one("chord_length")?,
+                ("distance", false) => one("distance")?,
+                ("distances" | "two_distances", false) => {
+                    read(fields.get("first"))?.max(read(fields.get("second"))?)
+                }
+                ("distance_angle", false) => {
+                    let angle = read(fields.get("angle"))?;
+                    if angle >= std::f64::consts::FRAC_PI_2 {
+                        return None;
+                    }
+                    trim.1 = true;
+                    read(fields.get("distance"))? * angle.tan().max(1.0)
+                }
+                _ => return None,
+            };
+            trim.0 += setback;
+        }
+    }
+    Some(trim)
+}
+
 /// Why a target stays unread in a design that can hold bodies of other components.
 pub(super) const OTHER_COMPONENTS: &str =
     "its target body isn't stated in the file, and a body of another component could be the target";
@@ -974,6 +1105,12 @@ pub(super) fn several_components_may_build(plan: &Plan) -> bool {
 
 /// Whether the timeline alone proves one body before a feature whose source stores no input
 /// state. A stored state always decides over the timeline.
+///
+/// After a possible split the saved bodies confirm one body only if no piece went missing
+/// later. The feature itself may remove a piece: it then took that piece as a target, and the
+/// writer still requires exactly one rebuilt body before a hole. A later hole may remove a
+/// piece that a cut or join left. Where only holes could have split the body, this assumes
+/// that no later hole removes one of the pieces completely.
 pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
     let Some(position) = plan.positions.get(feature) else {
         return false;
@@ -992,21 +1129,44 @@ pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
     if before.count != 1 {
         return false;
     }
+    // After a possible split a saved sheet may come from a step that states no result form
+    // and is counted as a body, so the saved solids no longer show how many pieces there are.
+    if before.may_split && plan.saves_sheet && !every_result_states_solid(plan) {
+        return false;
+    }
     // The saved bodies only contradict or confirm the timeline. They never say how many
     // bodies an earlier step met.
     let all = stated_bodies(plan, None);
+    // A general body is not proven to be a solid or a sheet, so it can be one more solid.
+    // It never confirms a count: after a possible split it may be one of the pieces.
+    let general = plan.saved_general_count;
     match (plan.final_body_count, all) {
         (Some(saved), Some(all)) if before.may_split => {
-            saved == all.count && later_steps_keep_pieces(*position, plan)
+            general == 0
+                && saved == all.count
+                && later_steps_keep_pieces(*position, !before.split_by_boolean, plan)
         }
-        (Some(saved), Some(all)) => saved <= all.count,
+        (Some(saved), Some(all)) => saved
+            .checked_add(general)
+            .is_some_and(|possible| possible <= all.count),
         _ => !before.may_split,
     }
 }
 
+/// Whether every step that starts a body states that the body is a solid.
+fn every_result_states_solid(plan: &Plan) -> bool {
+    plan.positions.keys().all(|id| {
+        step_operation(id, plan).is_none_or(|operation| {
+            operation.pointer("/value/output/boolean").and_then(kind) != Some("new_body")
+                || operation.pointer("/value/output/body").and_then(kind) == Some("solid")
+        })
+    })
+}
+
 /// Whether no step after `position` can join two pieces of a body or remove a whole piece, so
-/// the saved bodies also count the pieces that a step before `position` left.
-fn later_steps_keep_pieces(position: usize, plan: &Plan) -> bool {
+/// the saved bodies also count the pieces that a step before `position` left. A hole can remove
+/// a small piece, so a later hole counts as safe only where `holes_only` could split the body.
+fn later_steps_keep_pieces(position: usize, holes_only: bool, plan: &Plan) -> bool {
     plan.positions
         .iter()
         .filter(|(_, at)| **at > position)
@@ -1015,7 +1175,14 @@ fn later_steps_keep_pieces(position: usize, plan: &Plan) -> bool {
                 return false;
             };
             match kind(operation) {
-                Some("sketch" | "datum" | "fillet" | "chamfer" | "hole") => true,
+                Some("sketch" | "datum" | "fillet" | "chamfer") => true,
+                Some("hole") => {
+                    holes_only
+                        || plan
+                            .features
+                            .get(id)
+                            .is_some_and(|row| matches!(super::suppressed(row), Ok(Some(true))))
+                }
                 Some("extrude" | "revolve") => {
                     operation.pointer("/value/output/boolean").and_then(kind) == Some("new_body")
                         || plan
@@ -1033,6 +1200,8 @@ struct StatedBodies {
     count: usize,
     /// A join, cut, or hole can leave its one body in separate pieces.
     may_split: bool,
+    /// A join, cut, or intersection could have done it, not only holes.
+    split_by_boolean: bool,
 }
 
 /// The bodies that the steps before `end`, or all steps, state. `None` where a step's effect on
@@ -1047,6 +1216,7 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
     let mut bodies = StatedBodies {
         count: 0,
         may_split: false,
+        split_by_boolean: false,
     };
     for (id, _) in steps {
         let operation = step_operation(id, plan)?;
@@ -1059,11 +1229,20 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
         }
         match kind(operation)? {
             "extrude" | "revolve" if operation.pointer("/value/profile").is_some() => {
+                // A sheet is not a body that a solid cut or a hole can take, and the saved
+                // count holds solids only.
+                if operation
+                    .pointer("/value/output/body")
+                    .is_some_and(|body| kind(body) != Some("solid"))
+                {
+                    return None;
+                }
                 let boolean = operation.pointer("/value/output/boolean")?;
                 match (kind(boolean)?, boolean.get("op").and_then(kind)) {
                     ("new_body", _) => bodies.count = bodies.count.checked_add(1)?,
                     ("apply", Some("join" | "cut" | "intersect")) if bodies.count == 1 => {
                         bodies.may_split = true;
+                        bodies.split_by_boolean = true;
                     }
                     _ => return None,
                 }
@@ -1078,41 +1257,6 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
 
 fn step_operation<'p>(id: &str, plan: &'p Plan) -> Option<&'p Value> {
     plan.features.get(id)?.pointer("/definition/operation")
-}
-
-/// The one extrude whose body a feature meets: the only step before it that builds geometry,
-/// making a new body. A later step that could move one of its faces rules it out too, as the
-/// source states a face's surface only as the design ends.
-fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<&'p str> {
-    let position = plan.positions.get(feature)?;
-    let mut producer = None;
-    for (id, at) in &plan.positions {
-        if id == feature {
-            continue;
-        }
-        let row = plan.features.get(id)?;
-        let operation = row.pointer("/definition/operation")?;
-        let kind = kind(operation)?;
-        if matches!(kind, "sketch" | "datum") || super::suppressed(row).ok()? == Some(true) {
-            continue;
-        }
-        if at > position {
-            if !matches!(kind, "hole" | "fillet" | "chamfer") {
-                return None;
-            }
-        } else if producer.is_none()
-            && kind == "extrude"
-            && operation
-                .pointer("/value/output/boolean/kind")
-                .and_then(Value::as_str)
-                == Some("new_body")
-        {
-            producer = Some(id.as_str());
-        } else {
-            return None;
-        }
-    }
-    producer
 }
 
 /// An unread join is unambiguous only before any possible body-producing feature.
@@ -1217,7 +1361,9 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
     Ok("new_body")
 }
 
-/// Normalize only a proven first solid; all other operands retain their reader's refusal.
+/// `output` as a revolve, loft or sweep reads it: a join with unread targets and no body before
+/// it makes the first body, by the same proof as for an extrude. Every other output is returned
+/// as stated, so it keeps its reader's refusal.
 pub(super) fn first_body_output(output: &Value, feature: &str, plan: &Plan) -> Value {
     if reads_join_proof(output) && extrude_op(output, feature, plan) == Ok("new_body") {
         json!({"body":{"kind":"solid"},"boolean":{"kind":"new_body"}})
@@ -4870,6 +5016,41 @@ mod boolean_target_tests {
     }
 
     #[test]
+    fn an_unread_join_is_settled_only_when_it_makes_the_first_body() {
+        let plan = |earlier: &str| {
+            Plan::new(Box::leak(Box::new(
+                json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                    {"kind":"feature","value":"earlier"},{"kind":"feature","value":"consumer"}]}}],
+                "features":[{"id":"earlier","definition":{"operation":{"kind":earlier}}},
+                    {"id":"consumer","definition":{"operation":{"kind":"revolve"}}}]}),
+            )))
+            .unwrap()
+        };
+        let output = |body: Value, op: &str| {
+            let mut output = json!({"boolean":{"kind":"apply","op":{"kind":op},
+                "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+            if !body.is_null() {
+                output["body"] = body;
+            }
+            output
+        };
+        let join = output(json!({"kind":"solid"}), "join");
+        assert_eq!(
+            first_body_output(&join, "consumer", &plan("datum"))["boolean"],
+            json!({"kind":"new_body"})
+        );
+        // A body may exist, or the output does not state enough: the output stays as stated.
+        assert_eq!(first_body_output(&join, "consumer", &plan("extrude")), join);
+        for kept in [
+            output(Value::Null, "join"),
+            output(json!({"kind":"solid"}), "cut"),
+        ] {
+            assert_eq!(first_body_output(&kept, "consumer", &plan("datum")), kept);
+        }
+    }
+
+    #[test]
     fn unread_join_has_one_target_only_with_one_proven_input_body() {
         let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
@@ -4927,6 +5108,27 @@ mod boolean_target_tests {
         assert!(extrude_op(&output, "consumer", &plan)
             .unwrap_err()
             .contains("ambiguous"));
+    }
+
+    #[test]
+    fn a_revolve_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
+        let operation = json!({"output":{"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"unread"}}}}});
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":"consumer"}]}}],
+            "features":[{"id":"consumer",
+                "definition":{"operation":{"kind":"revolve","value":operation}}}]});
+        let (row, _) = revolve(
+            &operation,
+            "consumer",
+            &Plan::new(&design).unwrap(),
+            &Sketches::new(&design),
+            &Binder::new(&Value::Null),
+        )
+        .unwrap();
+        assert_eq!(row["value"]["op"], "new_body");
     }
 }
 
@@ -6415,6 +6617,91 @@ mod open_profile_side_tests {
 }
 
 #[cfg(test)]
+mod sole_extrude_tests {
+    use super::*;
+
+    fn step(operation: Value) -> Value {
+        json!({"definition":{"operation":operation}})
+    }
+
+    fn extrude(boolean: &str) -> Value {
+        step(json!({"kind":"extrude","value":{"output":{"boolean":{"kind":boolean}}}}))
+    }
+
+    fn producer(steps: &[(&str, Value)]) -> Option<String> {
+        let mut plan = Plan::new(Box::leak(Box::new(json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))))
+        .unwrap();
+        for (at, (id, row)) in steps.iter().enumerate() {
+            plan.positions.insert((*id).to_owned(), at);
+            plan.features
+                .insert((*id).to_owned(), Box::leak(Box::new(row.clone())));
+        }
+        sole_earlier_extrude("shell", &plan).map(|(id, _)| id.to_owned())
+    }
+
+    #[test]
+    fn the_setbacks_before_a_shell_add_up_and_an_unread_one_stops_it() {
+        let trim = |blends: &[Value]| {
+            let blends: Vec<&Value> = blends.iter().collect();
+            blend_trim(&blends, &Binder::new(&Value::Null))
+        };
+        let mm = |value: f64| json!({"kind":"literal","value":value});
+        let chamfer =
+            |size: Value| json!({"kind":"chamfer","value":{"sets":[{"edges":{},"size":size}]}});
+        let fillet = |size: Value| {
+            json!({"kind":"fillet","value":{"sets":[{"kind":"edges","edges":{},
+                "section":{"size":size}}]}})
+        };
+        assert_eq!(trim(&[]), Some((0.0, false)));
+        let distance = chamfer(json!({"kind":"distance","value":mm(3.0)}));
+        let radius = fillet(json!({"kind":"radius","value":mm(2.0)}));
+        assert_eq!(trim(&[distance.clone(), radius]), Some((5.0, false)));
+        let grouped = json!({"kind":"chamfer","value":{"groups":[{"edges":{},
+            "spec":{"kind":"two_distances","first":mm(1.0),"second":mm(4.0)}}]}});
+        assert_eq!(trim(&[grouped]), Some((4.0, false)));
+        let angled = chamfer(json!({"kind":"distance_angle",
+            "value":{"distance":mm(2.0),"angle":mm(0.5)}}));
+        assert_eq!(trim(&[angled]), Some((2.0, true)));
+        for unread in [
+            chamfer(json!({"kind":"native","value":"x"})),
+            fillet(json!({"kind":"variable","value":{}})),
+            json!({"kind":"fillet","value":{}}),
+        ] {
+            assert_eq!(trim(&[distance.clone(), unread]), None);
+        }
+    }
+
+    #[test]
+    fn a_shell_meets_the_body_of_the_only_extrude_before_it() {
+        let block = ("block", extrude("new_body"));
+        let shell = ("shell", step(json!({"kind":"shell","value":{}})));
+        let sketch = ("sketch", step(json!({"kind":"sketch","value":{}})));
+        let hole = ("hole", step(json!({"kind":"hole","value":{}})));
+        let proven = [sketch, block.clone(), shell.clone(), hole.clone()];
+        assert_eq!(producer(&proven).as_deref(), Some("block"));
+        // A chamfer or fillet between them leaves the face on its surface.
+        for edge in ["chamfer", "fillet"] {
+            let edge = ("edge", step(json!({"kind":edge,"value":{}})));
+            let steps = [block.clone(), edge, shell.clone()];
+            assert_eq!(producer(&steps).as_deref(), Some("block"));
+        }
+        // Another step between them may have changed the face.
+        assert_eq!(producer(&[block.clone(), hole, shell.clone()]), None);
+        // Two extrudes, or one that does not make the body.
+        let other = ("other", extrude("new_body"));
+        assert_eq!(producer(&[block.clone(), other, shell.clone()]), None);
+        assert_eq!(
+            producer(&[("block", extrude("apply")), shell.clone()]),
+            None
+        );
+        // A later step that may move a face leaves its surface unproven.
+        let moved = ("moved", step(json!({"kind":"move_faces","value":{}})));
+        assert_eq!(producer(&[block, shell, moved]), None);
+    }
+}
+
+#[cfg(test)]
 mod timeline_body_tests {
     use super::*;
 
@@ -6502,10 +6789,21 @@ mod timeline_body_tests {
         let unknown = step(json!({"kind":"native"}));
         assert!(!behind(vec![block(), apply("cut")], unknown));
         // These neither join pieces nor remove one.
-        for kind in ["fillet", "chamfer", "hole", "sketch"] {
+        for kind in ["fillet", "chamfer", "sketch"] {
             let later = step(json!({ "kind": kind }));
             assert!(behind(vec![block(), apply("cut")], later), "{kind}");
         }
+        // A later hole can remove a piece that a cut or join left. Holes alone are assumed
+        // not to leave a piece that another hole removes.
+        let hole = || step(json!({"kind":"hole","value":{}}));
+        for op in ["join", "cut", "intersect"] {
+            assert!(!behind(vec![block(), apply(op)], hole()), "{op}");
+        }
+        assert!(behind(vec![block(), hole()], hole()));
+        assert!(!behind(vec![block(), apply("cut"), hole()], hole()));
+        let mut skipped = hole();
+        skipped["suppressed"]["value"] = json!(true);
+        assert!(behind(vec![block(), apply("cut")], skipped));
         let mut inactive = apply("join");
         inactive["suppressed"]["value"] = json!(true);
         assert!(behind(vec![block(), apply("cut")], inactive));
@@ -6518,56 +6816,35 @@ mod timeline_body_tests {
             "hole",
             &plan(vec![block(), unknown])
         ));
+        let mut sheet = block();
+        sheet["definition"]["operation"]["value"]["output"]["body"] = json!({"kind":"sheet"});
+        // A surface is no body, before the hole or after it.
+        assert!(!sole_body_without_state("hole", &plan(vec![sheet.clone()])));
+        let cut = extrude(json!({"kind":"apply","op":{"kind":"cut"}}));
+        for later in [sheet, block()] {
+            let mut design = plan(vec![block(), cut.clone()]);
+            let at = design.positions.len();
+            design.positions.insert("later".to_owned(), at);
+            design.owners.insert("later".to_owned(), None);
+            design.features.insert("later".to_owned(), later);
+            design.final_body_count = Some(2);
+            design.saves_sheet = true;
+            assert!(!sole_body_without_state("hole", &design));
+        }
+        // A general body can be a solid the steps do not explain, or a piece of a split one.
+        let mut general = plan(vec![block()]);
+        general.final_body_count = Some(0);
+        general.saved_general_count = 1;
+        assert!(sole_body_without_state("hole", &general));
+        general.final_body_count = Some(1);
+        assert!(!sole_body_without_state("hole", &general));
+        let mut split = plan(vec![block(), cut.clone()]);
+        split.final_body_count = Some(1);
+        split.saved_general_count = 1;
+        assert!(!sole_body_without_state("hole", &split));
         let mut part = plan(vec![block()]);
         part.split_out = true;
         assert!(!sole_body_without_state("hole", &part));
-    }
-}
-
-#[cfg(test)]
-mod sole_extrude_tests {
-    use super::*;
-
-    fn step(operation: Value) -> Value {
-        json!({"definition":{"operation":operation}})
-    }
-
-    fn extrude(boolean: &str) -> Value {
-        step(json!({"kind":"extrude","value":{"output":{"boolean":{"kind":boolean}}}}))
-    }
-
-    fn producer(steps: &[(&str, Value)]) -> Option<String> {
-        let mut plan = Plan::new(Box::leak(Box::new(json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))))
-        .unwrap();
-        for (at, (id, row)) in steps.iter().enumerate() {
-            plan.positions.insert((*id).to_owned(), at);
-            plan.features
-                .insert((*id).to_owned(), Box::leak(Box::new(row.clone())));
-        }
-        sole_earlier_extrude("shell", &plan).map(str::to_owned)
-    }
-
-    #[test]
-    fn a_shell_meets_the_body_of_the_only_extrude_before_it() {
-        let block = ("block", extrude("new_body"));
-        let shell = ("shell", step(json!({"kind":"shell","value":{}})));
-        let sketch = ("sketch", step(json!({"kind":"sketch","value":{}})));
-        let hole = ("hole", step(json!({"kind":"hole","value":{}})));
-        let proven = [sketch, block.clone(), shell.clone(), hole.clone()];
-        assert_eq!(producer(&proven).as_deref(), Some("block"));
-        // A step between them may have changed the face.
-        assert_eq!(producer(&[block.clone(), hole, shell.clone()]), None);
-        // Two extrudes, or one that does not make the body.
-        let other = ("other", extrude("new_body"));
-        assert_eq!(producer(&[block.clone(), other, shell.clone()]), None);
-        assert_eq!(
-            producer(&[("block", extrude("apply")), shell.clone()]),
-            None
-        );
-        // A later step that may move a face leaves its surface unproven.
-        let moved = ("moved", step(json!({"kind":"move_faces","value":{}})));
-        assert_eq!(producer(&[block, shell, moved]), None);
     }
 }
 

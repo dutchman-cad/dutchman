@@ -253,8 +253,10 @@ rebuilt edge must lie on it, and a stated producing feature must be written earl
 history. Otherwise the blend is refused with the reason: no rebuilt edge or more than one lies on
 the carrier, or the carrier is another kind of curve. A pick with no witness carrier, and a design
 scope that has evaluations but none holding the pick, still report that the historical input
-topology is missing. Curvature-continuous fillets, distance-and-angle chamfers, and unequal
-chamfers are not supported with these picks yet.
+topology is missing. A distance-and-angle or two-distance chamfer works with these picks, and with
+edges named by their two generated faces: a 45-degree one needs faces that meet square, and an
+unequal one needs a straight edge and takes the face for its first distance from the source's final
+body. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
 
 ## Imported solids
 
@@ -358,3 +360,16 @@ complete boundary and matches it against the replayed input body. Mixed face and
 sketch picks are refused as a complete selection. A feature reference used as a
 sketch must carry exactly one sketch. Existing feature-result sweep operands retain
 their producer identity and the writer's existing proof.
+
+## The first body
+
+A join with no body before it has nothing to join, so it makes the first body. This holds for
+extrudes, revolves, lofts, and sweeps. Where the design does not state which bodies a join
+takes, we read it this way only when no earlier feature can have made a body and the design
+states that the result is a solid.
+
+## Sketches a loft owns
+
+A loft section or guide may be a sketch that belongs to the loft itself and that no timeline
+feature carries. We write it just before the loft. A sketch owned by a later feature, or
+carried by a feature that does not come before the loft, is refused.

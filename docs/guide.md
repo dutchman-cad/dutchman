@@ -1181,7 +1181,7 @@ faces cannot establish which face existed before shelling.
 
 Some files (Creo parts) store no model before a shell and name the removed face only by the
 feature that made it. Dutchman rebuilds such a shell when the only step before it that builds
-geometry is a blind extrude of a sketch, one-sided or symmetric, making a new body, and the surface the file
+geometry, apart from fillets and chamfers, is a blind extrude of a sketch, one-sided or symmetric, making a new body, and the surface the file
 states for the face fits exactly one of that extrude's faces: its end cap, its start cap, or
 the side made from one line, arc, or circle. The report says the face was found this way. A
 later step other than a hole, fillet, or chamfer, or a surface that fits no face or two

@@ -699,13 +699,17 @@ fn produced(change: impl FnOnce(&mut Value)) -> Result<(Value, Vec<String>), Str
             "normal":{"x":0.0,"y":0.0,"z":1.0}}}}]}});
     change(&mut op);
     let design = json!({});
+    let block = Producer {
+        id: "block",
+        trim: Some((0.0, false)),
+    };
     project(
         "shell",
         &op,
         "f",
         &[],
         false,
-        Some("block"),
+        Some(&block),
         &Binder::new(&design),
     )
 }
@@ -776,4 +780,60 @@ fn only_solidworks_carries_an_unstated_shell_direction() {
         project("shell", &op, "f", &[state()], false, None, &binder).unwrap_err(),
         "its shell direction is not resolved"
     );
+}
+
+#[test]
+fn a_named_face_is_refused_when_a_blend_before_the_shell_has_an_unread_size() {
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"face","feature":"block"}}},
+        "witness":{"surface":{"kind":"plane","origin":{"x":0.0,"y":0.0,"z":4.0},
+            "normal":{"x":0.0,"y":0.0,"z":1.0}}}}]}});
+    let mut op = operands("shell");
+    op["removed"] = selection;
+    let block = Producer {
+        id: "block",
+        trim: None,
+    };
+    let why = project(
+        "shell",
+        &op,
+        "f",
+        &[],
+        false,
+        Some(&block),
+        &Binder::new(&json!({})),
+    )
+    .unwrap_err();
+    assert!(why.contains("a size that is not read"), "{why}");
+}
+
+#[test]
+fn without_stored_states_a_plane_decides_and_a_curved_face_takes_its_extrude() {
+    let shell = |surface: Value| {
+        let mut op = operands("shell");
+        op["removed"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"entity","value":{"kind":"generated",
+                "value":{"kind":"face","feature":"block"}}},
+            "witness":{"surface":surface}}]}});
+        op
+    };
+    let plane = shell(json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":4.0},
+        "normal":{"x":0.0,"y":0.0,"z":1.0}}));
+    let cylinder = shell(json!({"kind":"cylinder","origin":{"x":0.0,"y":0.0,"z":0.0},
+        "axis":{"x":0.0,"y":0.0,"z":1.0},"radius":2.0}));
+    let block = Producer {
+        id: "block",
+        trim: Some((0.0, false)),
+    };
+    let read = |op: &Value, producer: Option<&Producer<'_>>| {
+        let design = json!({});
+        project("shell", op, "f", &[], true, producer, &Binder::new(&design))
+    };
+    let (row, _) = read(&plane, Some(&block)).unwrap();
+    assert_eq!(row["value"]["removed_faces"]["kind"], "carrier_face");
+    let (row, _) = read(&cylinder, Some(&block)).unwrap();
+    assert_eq!(row["value"]["removed_faces"]["kind"], "produced");
+    assert!(read(&cylinder, None)
+        .unwrap_err()
+        .contains("only a curved surface"));
 }

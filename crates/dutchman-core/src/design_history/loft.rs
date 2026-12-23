@@ -48,6 +48,7 @@ pub(super) fn project(
             .get(feature)
             .ok_or("a loft has no timeline position")?,
         input_after: plan.input_after(feature),
+        own: plan.owned.get(feature).map_or(&[][..], Vec::as_slice),
     };
     let mut operation = operation.clone();
     if let Some(output) = operation.get("output") {
@@ -86,6 +87,9 @@ struct Selections<'a> {
     consumer: usize,
     /// The feature the consumer's stored input state follows.
     input_after: Option<&'a str>,
+    /// The sketches the consumer owns that no timeline feature carries. Each gets its own row,
+    /// written just before the consumer.
+    own: &'a [String],
 }
 
 impl Selections<'_> {
@@ -95,6 +99,9 @@ impl Selections<'_> {
             .get(id)
             .ok_or("a loft section or path sketch is missing")?;
         let owner = text(row, "owner").ok_or("a loft sketch owner is missing")?;
+        if self.own.iter().any(|own| own == id) {
+            return Ok(());
+        }
         let producer = self
             .positions
             .get(owner)

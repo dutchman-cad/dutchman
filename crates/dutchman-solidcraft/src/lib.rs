@@ -501,6 +501,7 @@ impl SolidCraftWriter {
         self.keep_unverified_hidden()
             || history.topological_replay_required
             || history.native_loft_replay_required
+            || !history.unsided.is_empty()
     }
 
     /// The time available for report-only verification of the completed archive.
@@ -1469,6 +1470,9 @@ impl SolidCraftWriter {
                     Self::stop_geometry_difference(mapping, difference);
                     continue;
                 }
+                if unsided_stop(mapping, None) {
+                    continue;
+                }
                 return Ok(Check::Partial(format!(
                     "{summary}; prefix unverified: {why}"
                 )));
@@ -1476,9 +1480,12 @@ impl SolidCraftWriter {
             let cli = match &cli {
                 Ok(cli) => cli,
                 Err(why) => {
+                    if unsided_stop(mapping, None) {
+                        continue;
+                    }
                     return Ok(Check::Partial(format!(
                         "{summary}; prefix unverified: {why}"
-                    )))
+                    )));
                 }
             };
             if let Err(why) = work.charge() {
@@ -1492,6 +1499,9 @@ impl SolidCraftWriter {
             if let Some(why) = self.memory_refusal() {
                 if let Some(difference) = unproven {
                     Self::stop_geometry_difference(mapping, difference);
+                    continue;
+                }
+                if unsided_stop(mapping, None) {
                     continue;
                 }
                 return Ok(Check::Partial(format!("{summary}; {why}")));
@@ -1584,6 +1594,10 @@ impl SolidCraftWriter {
                     if !confirmed && unconfirmed_stop(mapping, &rows.unwrap_or_default()) {
                         continue;
                     }
+                    // Matching centers cannot tell the two sides of a sheet apart.
+                    if unsided_stop(mapping, bodies.as_deref()) {
+                        continue;
+                    }
                     let Ok(history) = &mapping.result else { break };
                     if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
                         let budget = self.timeout;
@@ -1665,6 +1679,9 @@ impl SolidCraftWriter {
                 verify::Outcome::Unverified(why) => {
                     if let Some(difference) = unproven {
                         Self::stop_geometry_difference(mapping, difference);
+                        continue;
+                    }
+                    if unsided_stop(mapping, None) {
                         continue;
                     }
                     return Ok(Check::Partial(format!(
@@ -2929,6 +2946,20 @@ fn has_body_edit(history: &history::History) -> bool {
             Some("sketch" | "import")
         )
     })
+}
+
+/// Shortens `mapping` before the first flat sheet whose side `replayed` does not prove.
+fn unsided_stop(mapping: &mut history::Mapping, replayed: Option<&[verify::Placed]>) -> bool {
+    let Some((source, why)) = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.first_unproven_side(replayed))
+    else {
+        return false;
+    };
+    history::shorten(mapping, source, why);
+    true
 }
 
 fn partial_summary(history: &history::History) -> String {

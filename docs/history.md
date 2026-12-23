@@ -617,6 +617,10 @@ well as that whole loop on its own, the whole loop is not a region of the sketch
 inside divide it), so it is written as the ring around them plus the disc of each: the same
 material, in regions SolidCraft knows.
 
+A whole-sketch selection needs a curve that can bound a profile. When a sketch holds only
+points and helper curves, the history stops and says so. An outline is not closed with a side
+the source does not state.
+
 A cut or intersection that comes before any feature builds a body has nothing to cut, so it is
 not mapped: the report says so ("it cuts or intersects a body, and no earlier feature in the
 history builds one") instead of SolidCraft refusing the history when it replays it.

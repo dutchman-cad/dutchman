@@ -202,6 +202,8 @@ pub const CODE_DECLINED: &str = "design-history/not-projected";
 pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 /// The loss code of a sketch whose entities the design does not state as construction or not.
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
+/// A datum plane nothing refers to was left out because its position was not read.
+pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 /// What the report says of a joint or rigid group that the design reader could not decode.
@@ -403,6 +405,11 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .iter()
         .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
         .count();
+    plan.saves_sheet = ir
+        .geometry
+        .bodies
+        .iter()
+        .any(|body| body.kind == cadmpeg_ir::topology::BodyKind::Sheet);
     if plan.order.scopes.len() == 1 && ops::one_component_builds(&plan) {
         plan.final_body_count = Some(
             ir.geometry
@@ -411,6 +418,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
                 .count(),
         );
+        plan.saved_general_count = ir
+            .geometry
+            .bodies
+            .iter()
+            .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::General)
+            .count();
     }
     let outputs_index = states::StateIndex::new(ir);
     imported::prepare(&mut plan, ir, &outputs_index);
@@ -706,6 +719,15 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             );
             continue;
         }
+        if plan.unused_unplaced_plane(id) {
+            report.push_coded(
+                Severity::Info,
+                plan.features.get(id).and_then(|feature| text(feature, "name")).unwrap_or(id),
+                CODE_UNPLACED_PLANE,
+                "the datum plane was left out because its position could not be read; nothing in the design refers to it",
+            );
+            continue;
+        }
         plan.feature(id, &sketches, &binder, &mut out, report);
     }
     // Sketches outside the timeline remain reference geometry. Their owning
@@ -884,10 +906,15 @@ struct Plan<'a> {
     unevaluated: BTreeSet<String>,
     /// The number of solid bodies the finished design or part holds.
     final_solids: usize,
+    /// How many bodies the source saves that are not proven to be a solid or a sheet, where
+    /// `final_body_count` is stated.
+    saved_general_count: usize,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
     split_out: bool,
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
+    /// The source saves a sheet body.
+    saves_sheet: bool,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -1201,8 +1228,10 @@ impl<'a> Plan<'a> {
             datum_inputs: BTreeSet::new(),
             unevaluated: BTreeSet::new(),
             final_solids: 0,
+            saved_general_count: 0,
             split_out: false,
             final_body_count: None,
+            saves_sheet: false,
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -1402,6 +1431,21 @@ impl<'a> Plan<'a> {
             && !self.features.iter().any(|(other, feature)| {
                 self.positions.get(other) > self.positions.get(id) && input_references(feature, id)
             })
+    }
+
+    /// A datum plane with no position read, which no later rebuilding can need: it owns no
+    /// sketch, and nothing in the design refers to it or could.
+    fn unused_unplaced_plane(&self, id: &str) -> bool {
+        self.features.get(id).is_some_and(|feature| {
+            datum::unplaced_plane(feature)
+                // Its picks or the stored states may still place it.
+                && datum::project_in(feature, self).is_err()
+                && matches!(suppressed(feature), Ok(None | Some(false)))
+                && unsupported_envelope(feature).is_none()
+                && !self.order.refusals.contains_key(id)
+                && self.owned.get(id).is_none_or(Vec::is_empty)
+                && !datum::may_be_referenced(self.design, id)
+        })
     }
 
     /// Writes the rows of one timeline feature: the sketches it owns, then itself.

@@ -377,6 +377,11 @@ impl<'a> Sketches<'a> {
                     return Err("a boundary curve has no solved geometry".into());
                 }
                 if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
+                    // Only points or helpers are left: no loop was asked for by number,
+                    // so say what the sketch lacks.
+                    if filtered.as_array().is_some_and(Vec::is_empty) {
+                        return Err("its sketch has no curve that can bound a profile".into());
+                    }
                     // Before point filtering, whole-sketch picks reached the writer
                     // unchanged. That stays right for a divided outline and for
                     // separate rings, whose whole area the sketch shows.
@@ -3312,6 +3317,69 @@ mod curve_kind_audit_tests {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod native_helper_tests {
     use super::*;
+
+    fn pick(entities: Vec<Value>, target: Value) -> Result<Value, String> {
+        let id = super::super::tests::sketch_id(1);
+        let design = json!({"sketches":[{"id":id,"loops":[]}],"sketch_entities":entities});
+        Sketches::new(&design).profile_selection(
+            &json!({"picks":{"kind":"named","value":[{"target":target}]}}),
+            &id,
+        )
+    }
+
+    /// A square with one point on its first corner, so the whole-sketch pick is filtered.
+    fn square_and_point() -> Vec<Value> {
+        let (_, mut entities) = super::super::tests::square_sketch(1, 1);
+        let mut point = entities[0].clone();
+        point["id"] = json!("point");
+        point["construction"] = Value::Null;
+        point["definition"] =
+            json!({"kind":"free","value":{"kind":"point","value":{"u":0.,"v":0.}}});
+        entities.push(point);
+        entities
+    }
+
+    #[test]
+    fn a_sketch_of_construction_curves_and_points_says_it_has_no_bounding_curve() {
+        let mut entities = square_and_point();
+        for entity in entities.iter_mut().take(3) {
+            entity["construction"] = json!(true);
+        }
+        entities[3]["construction"] = json!(true);
+        entities[3]["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"},"solved":null}});
+        let whole = json!({"kind":"sketch","value":super::super::tests::sketch_id(1)});
+        assert_eq!(
+            pick(entities, whole).unwrap_err(),
+            "its sketch has no curve that can bound a profile"
+        );
+    }
+
+    #[test]
+    fn a_loop_the_sketch_lacks_is_refused() {
+        let region = json!({"kind":"sketch_loop_region","value":{
+            "sketch":super::super::tests::sketch_id(1),"outer":1,"holes":[]}});
+        assert_eq!(
+            pick(square_and_point(), region).unwrap_err(),
+            "it selects a sketch profile that does not exist"
+        );
+    }
+
+    #[test]
+    fn an_outline_whose_sides_cross_is_refused() {
+        let mut entities = square_and_point();
+        for (entity, (start, end)) in entities.iter_mut().zip([
+            ([0., 0.], [10., 10.]),
+            ([10., 10.], [10., 0.]),
+            ([10., 0.], [0., 10.]),
+            ([0., 10.], [0., 0.]),
+        ]) {
+            entity["definition"]["value"]["value"] = json!({
+                "start":{"u":start[0],"v":start[1]},"end":{"u":end[0],"v":end[1]}});
+        }
+        let whole = json!({"kind":"sketch","value":super::super::tests::sketch_id(1)});
+        assert!(pick(entities, whole).is_err());
+    }
 
     fn selected(mut entities: Vec<Value>, form: &str) -> Result<Value, String> {
         entities.push(

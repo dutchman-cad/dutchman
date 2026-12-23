@@ -158,6 +158,11 @@ pub(crate) struct History {
     /// Why a feature of `unconfirmed` is there, when it took the only body of its part because
     /// the source doesn't settle which body it changes.
     pub(crate) only_bodies: BTreeMap<u64, &'static str>,
+    /// Ids of flat sheets whose source does not state on which side of the sketch the
+    /// thickness lies, each with that thickness (mm; zero when unread). Dutchman takes the
+    /// sketch's normal. A partial history keeps one only when the replayed box proves the side
+    /// ([`History::first_unproven_side`]).
+    pub(crate) unsided: BTreeMap<u64, f64>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -674,6 +679,19 @@ fn only_body(feature: &Value) -> Option<&'static str> {
     }
 }
 
+/// Whether `feature` is a flat sheet that states no side of its sketch for its thickness.
+fn unsided_sheet(feature: &Value) -> bool {
+    operation_kind(feature) == Some("sheet_metal_base_flange")
+        && operation(feature).get("side").is_none_or(Value::is_null)
+}
+
+fn unsided_why(name: &str) -> String {
+    format!(
+        "feature \"{name}\": the file does not state on which side of its sketch the sheet lies, \
+         and SolidCraft's check could not confirm the side"
+    )
+}
+
 /// The bodies the source stores in the state right after `feature`: the centers of their
 /// boxes, from `id:x,y,z;id:x,y,z` in its `body_centers`, each exact when its id is in
 /// `body_centers_exact`. `None` when it has none, which is unknown, when an entry can't be
@@ -924,6 +942,8 @@ impl History {
                     "feature \"{name}\": its profile is the whole of a sketch with several \
                      profiles, and SolidCraft's check could not confirm which it takes"
                 )
+            } else if self.unsided.contains_key(&id) {
+                unsided_why(name)
             } else {
                 let kind = self.measured.get(&id)?;
                 format!(
@@ -933,6 +953,61 @@ impl History {
             };
             Some((*self.sources.get(&id)?, why))
         })
+    }
+
+    /// The source row of the first kept flat sheet whose side the replayed bodies do not
+    /// prove, and why it cannot stay.
+    pub(crate) fn first_unproven_side(
+        &self,
+        replayed: Option<&[crate::verify::Placed]>,
+    ) -> Option<(usize, String)> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            let thickness = *self.unsided.get(&id)?;
+            if self.side_proven(id, thickness, replayed) {
+                return None;
+            }
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            Some((*self.sources.get(&id)?, unsided_why(name)))
+        })
+    }
+
+    /// A sheet on the wrong side is the same sheet moved by its thickness, so only its place
+    /// tells the sides apart; a box center compared within the usual tolerance does not. The
+    /// side is proven when the sheet is the one feature that shapes a body, the source stores
+    /// that body's own box, and every limit of the replayed box is within half a thickness of
+    /// the stored one (a move by the thickness shifts some limit by more than that). Anything
+    /// unknown proves nothing.
+    fn side_proven(
+        &self,
+        id: u64,
+        thickness: f64,
+        replayed: Option<&[crate::verify::Placed]>,
+    ) -> bool {
+        let alone = self.live_features().iter().all(|feature| {
+            feature.get("id").and_then(Value::as_u64) == Some(id)
+                || feature.get("suppressed").and_then(Value::as_bool) == Some(true)
+                || keeps_bodies(feature)
+        });
+        let (Some([stored]), Some([built])) = (self.stored_bodies_at_end(), replayed) else {
+            return false;
+        };
+        let (true, Some(lengths), Some(center), Some(built_lengths)) =
+            (stored.exact, stored.lengths, built.center, built.lengths)
+        else {
+            return false;
+        };
+        let slack = thickness / 2.0;
+        alone
+            && stored
+                .center
+                .iter()
+                .zip(lengths)
+                .zip(center.iter().zip(built_lengths))
+                .all(|((a, a_length), (b, b_length))| {
+                    ((a - a_length / 2.0) - (b - b_length / 2.0)).abs() < slack
+                        && ((a + a_length / 2.0) - (b + b_length / 2.0)).abs() < slack
+                })
     }
 
     /// Source features that became SolidCraft features, but those that only re-apply to a base
@@ -3357,6 +3432,10 @@ fn map_into(
                     history.unconfirmed.insert(id);
                     history.only_bodies.insert(id, why);
                 }
+                if !imported_body && unsided_sheet(feature) {
+                    let thickness = sketch::number(operation(feature).get("thickness"));
+                    history.unsided.insert(id, thickness.unwrap_or(0.0));
+                }
             }
         }
     }
@@ -4025,9 +4104,14 @@ fn prove_blend_inputs(
                                     .unequal
                                     .as_ref()
                                     .map(|unequal| {
+                                        let inputs = blend::cut_inputs(
+                                            pending,
+                                            &selections,
+                                            &before.bodies,
+                                        )?;
                                         blend::cuts(
                                             unequal,
-                                            &pending.edges,
+                                            &inputs,
                                             &before.bodies,
                                             &before.faces,
                                         )
@@ -7990,6 +8074,198 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_sheet_without_a_stated_side_waits_for_confirmation() {
+        let sheet = |side: Value| {
+            feature(
+                1,
+                0,
+                "Wall",
+                json!({"kind": "sheet_metal_base_flange", "value": {"thickness": 2.0, "side": side}}),
+            )
+        };
+        assert!(unsided_sheet(&sheet(Value::Null)));
+        assert!(!unsided_sheet(&sheet(json!("forward"))));
+        assert!(!unsided_sheet(&sheet(json!("reverse"))));
+        let extrude = feature(1, 0, "Extrude", json!({"kind": "extrude", "value": {}}));
+        assert!(!unsided_sheet(&extrude));
+    }
+
+    /// A context holding `source` with a sketch on the XY plane for each of `sketches`.
+    fn with_sketches<'a>(source: &'a Value, sketches: &[(&str, u64)]) -> Context<'a> {
+        let mut ctx = Context::testing(source);
+        for &(id, feature) in sketches {
+            ctx.sketches.insert(
+                id.to_owned(),
+                sketch::Mapped {
+                    feature,
+                    normal: [0.0, 0.0, 1.0],
+                    origin: [0.0, 0.0, 0.0],
+                    x_dir: [1.0, 0.0, 0.0],
+                    y_dir: [0.0, 1.0, 0.0],
+                    point_displacement: 0.0,
+                    points: Vec::new(),
+                    shapes: BTreeMap::new(),
+                },
+            );
+        }
+        ctx
+    }
+
+    fn circle_in(sketch: &str) -> Value {
+        json!({"id": format!("circle-{sketch}"), "sketch": sketch, "construction": false,
+            "geometry": {"kind": "circle", "center": {"u": 5.0, "v": 0.0}, "radius": 1.0}})
+    }
+
+    #[test]
+    fn a_revolve_loft_or_sweep_stored_as_a_join_makes_the_first_body() {
+        let source = json!({"sketches": [{"id": "a"}, {"id": "b"}],
+            "sketch_entities": [circle_in("a"), circle_in("b")],
+            "spatial_sketches": [{"id": "path"}],
+            "spatial_sketch_entities": [{"id": "rail", "sketch": "path", "construction": false}]});
+        let feature = json!({"id": "f", "name": "Body"});
+        let profile = |id: &str| json!({"kind": "sketch", "value": id});
+
+        let mut ctx = with_sketches(&source, &[("a", 1)]);
+        let definition = json!({"op": "join", "construction": {"kind": "resolved", "value": {
+            "solid": true, "profile": profile("a"),
+            "axis": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "direction": {"x": 0.0, "y": 1.0, "z": 0.0}},
+            "extent": {"kind": "one_sided",
+                "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}}}});
+        let row = revolve::map(&feature, &definition, &mut ctx).unwrap();
+        assert_eq!(row["operation"], "new_body");
+
+        let mut ctx = with_sketches(&source, &[("a", 1), ("b", 2)]);
+        let definition = json!({"op": "join",
+            "sections": [{"value": profile("a")}, {"value": profile("b")}]});
+        let row = loft::map(&feature, &definition, &mut ctx, &mut Vec::new()).unwrap();
+        assert_eq!(row["operation"], "new_body");
+
+        let mut ctx = with_sketches(&source, &[("a", 1)]);
+        ctx.spatial.insert(
+            "path".to_owned(),
+            spatial::Mapped {
+                feature: 2,
+                wires: BTreeMap::from([("rail".to_owned(), vec!["w1".to_owned()])]),
+            },
+        );
+        let definition = json!({
+            "shape": {"kind": "solid", "op": "join",
+                "section": {"kind": "profile", "value": profile("a")}},
+            "path": {"kind": "spatial_sketch_curves",
+                "value": {"sketch": "path", "curves": ["rail"]}}});
+        let row = sweep::map(&feature, &definition, &mut ctx).unwrap();
+        assert_eq!(row["operation"], "new_body");
+    }
+
+    #[test]
+    fn a_shell_finds_a_face_of_the_extrude_mapped_before_it() {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let entities: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(i, (a, b))| {
+                json!({"id": format!("side{i}"), "sketch": "a", "construction": false,
+                    "geometry": {"kind": "line", "start": {"u": a[0], "v": a[1]},
+                        "end": {"u": b[0], "v": b[1]}}})
+            })
+            .collect();
+        let ring: Vec<Value> = (0..4)
+            .map(|i| json!({"entity": format!("side{i}")}))
+            .collect();
+        let source = json!({"sketches": [{"id": "a", "profiles": [ring]}],
+            "sketch_entities": entities});
+        let mut ctx = with_sketches(&source, &[("a", 1)]);
+        let block = json!({"id": "block", "name": "Block"});
+        let definition = json!({"profile": {"kind": "sketch", "value": "a"},
+            "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+            "extent": {"kind": "one_sided",
+                "side": {"termination": {"kind": "blind", "length": 4.0}}},
+            "op": "new_body"});
+        extrude::map(&block, &definition, &mut ctx, &[]).unwrap();
+        ctx.named_bodies = vec![("body".to_owned(), "Body 1".to_owned())];
+        ctx.generated_bodies.clear();
+        let top = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 4.0},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0}});
+        let definition = json!({"thickness": 1.0, "outward": false,
+            "removed_faces": {"kind": "produced", "value": {"feature": "block",
+                "surfaces": [top], "reach": 0.0, "square_only": false}}});
+        let row = shell::map(
+            &json!({"id": "shell", "name": "Shell"}),
+            &definition,
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(row["faces"][0][2], 4.0);
+    }
+
+    #[test]
+    fn only_the_boxes_limits_prove_the_side_of_a_sheet() {
+        use crate::verify::{Placed, StoredBody};
+
+        // A 100 x 50 sheet, 2 thick, on the positive side of its sketch.
+        let stored = StoredBody {
+            lengths: Some([100.0, 50.0, 2.0]),
+            center: [50.0, 25.0, 1.0],
+            exact: true,
+            volume: None,
+            faces: None,
+        };
+        let placed = |z: f64| Placed {
+            lengths: stored.lengths,
+            center: Some([50.0, 25.0, z]),
+            size: None,
+            volume: None,
+            faces: None,
+        };
+        let history = |stored: StoredBody| History {
+            features: vec![
+                json!({"id": 1, "name": "Sketch 1", "type": "sketch"}),
+                json!({"id": 2, "name": "Wall", "type": "sheet_base"}),
+            ],
+            sources: BTreeMap::from([(1, 0), (2, 1)]),
+            stored_bodies: [(2, vec![stored])].into(),
+            unsided: BTreeMap::from([(2, 2.0)]),
+            ..History::default()
+        };
+        let right = history(stored);
+        assert_eq!(right.first_unproven_side(Some(&[placed(1.0)])), None);
+        // The other side is within the center tolerance of a partial history, and unproven.
+        let (source, why) = right.first_unproven_side(Some(&[placed(-1.0)])).unwrap();
+        assert_eq!(source, 1);
+        assert!(why.contains("could not confirm the side"), "{why}");
+        // Nothing unknown proves a side.
+        assert!(right.first_unproven_side(None).is_some());
+        let no_center = Placed {
+            center: None,
+            ..placed(1.0)
+        };
+        assert!(right.first_unproven_side(Some(&[no_center])).is_some());
+        for unknown in [
+            StoredBody {
+                exact: false,
+                ..stored
+            },
+            StoredBody {
+                lengths: None,
+                ..stored
+            },
+        ] {
+            let history = history(unknown);
+            assert!(history.first_unproven_side(Some(&[placed(1.0)])).is_some());
+        }
+        // Another feature shapes the body, so its box no longer says where the sheet is.
+        let mut joined = history(stored);
+        joined
+            .features
+            .insert(1, json!({"id": 3, "name": "Block", "type": "extrude"}));
+        assert!(joined.first_unproven_side(Some(&[placed(1.0)])).is_some());
+        // An unverified complete history with such a sheet stays behind the original.
+        assert!(crate::SolidCraftWriter::new().keep_unverified_history_hidden(&right));
+    }
+
+    #[test]
     fn a_whole_sketch_of_several_profiles_waits_for_confirmation() {
         let model = json!({"sketches": [
             {"id": "two", "profiles": [[{"entity": "a", "reversed": false}], [{"entity": "b", "reversed": false}]]},
@@ -8037,6 +8313,11 @@ mod tests {
             "{why}"
         );
         history.unconfirmed.clear();
+        history.unsided.insert(3, 2.0);
+        let (source, why) = history.first_unconfirmed().unwrap();
+        assert_eq!(source, 2);
+        assert!(why.contains("could not confirm the side"), "{why}");
+        history.unsided.clear();
         history.measured.insert(3, "profile region");
         let (source, why) = history.first_unconfirmed(&BTreeSet::new()).unwrap();
         assert_eq!(source, 2);
