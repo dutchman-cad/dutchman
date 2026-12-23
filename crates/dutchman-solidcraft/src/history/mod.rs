@@ -1793,8 +1793,11 @@ impl<'a> Context<'a> {
     /// extrude or a sweep can add or remove material, so its effect stays unknown.
     fn growth_of(&self, feature: &Value) -> Growth {
         match growth_of(feature) {
-            Growth::Builds if self.refused_reference(feature) => Growth::Inert,
-            Growth::Builds if matches!(self.refused_kind(feature), Some("fillet" | "chamfer")) => {
+            // The row of a refused sketch or datum names no operation that builds.
+            Growth::Builds | Growth::Displaces if self.refused_reference(feature) => Growth::Inert,
+            Growth::Builds | Growth::Displaces
+                if matches!(self.refused_kind(feature), Some("fillet" | "chamfer")) =>
+            {
                 Growth::Rounds
             }
             growth => growth,
@@ -7359,26 +7362,28 @@ mod tests {
     fn a_refused_feature_is_classed_only_when_its_kind_alone_settles_it() {
         let model = json!({});
         let mut ctx = Context::testing(&model);
-        for (kind, growth) in [
-            ("sketch", Growth::Inert),
-            ("spatial_sketch", Growth::Inert),
-            ("datum", Growth::Inert),
-            ("fillet", Growth::Rounds),
-            ("chamfer", Growth::Rounds),
+        // Each kind, what its row alone says, and what it says with the stated kind.
+        for (kind, unstated, growth) in [
+            ("sketch", Growth::Displaces, Growth::Inert),
+            ("spatial_sketch", Growth::Displaces, Growth::Inert),
+            ("datum", Growth::Displaces, Growth::Inert),
+            ("fillet", Growth::Builds, Growth::Rounds),
+            ("chamfer", Growth::Builds, Growth::Rounds),
             // These can add or remove material: the stated Boolean settles nothing here.
-            ("extrude", Growth::Builds),
-            ("revolve", Growth::Builds),
-            ("sweep", Growth::Builds),
-            ("loft", Growth::Builds),
-            ("hole", Growth::Builds),
-            ("shell", Growth::Builds),
-            ("draft", Growth::Builds),
-            ("pattern", Growth::Builds),
-            ("combine", Growth::Builds),
+            ("extrude", Growth::Builds, Growth::Builds),
+            ("revolve", Growth::Builds, Growth::Builds),
+            ("sweep", Growth::Builds, Growth::Builds),
+            ("loft", Growth::Builds, Growth::Builds),
+            // A hole only removes material.
+            ("hole", Growth::Removes, Growth::Removes),
+            ("shell", Growth::Builds, Growth::Builds),
+            ("draft", Growth::Builds, Growth::Builds),
+            ("pattern", Growth::Builds, Growth::Builds),
+            // A combine consumes bodies.
+            ("combine", Growth::Displaces, Growth::Displaces),
         ] {
             let (row, stated) = refused(kind);
-            // With nothing stated the effect is unknown.
-            assert_eq!(ctx.growth_of(&row), Growth::Builds, "{kind}");
+            assert_eq!(ctx.growth_of(&row), unstated, "{kind}");
             ctx.stated.insert(kind.to_owned(), stated);
             assert_eq!(ctx.growth_of(&row), growth, "{kind}");
             assert_eq!(ctx.refused_reference(&row), growth == Growth::Inert);
