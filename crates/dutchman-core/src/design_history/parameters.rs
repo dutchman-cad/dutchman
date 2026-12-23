@@ -789,7 +789,7 @@ fn member_and_local(id: &str) -> (Option<String>, LocalIdentity) {
 /// The parameter row `id` names, in whichever scope of the design holds it: the row of that
 /// exact id, else the one row of the same member and local identity, else the one row that
 /// leaves the member unstated on either side, else the one row of that source name.
-fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
+pub(super) fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
     let all = || super::json::rows(design, "parameters");
     let missing = || format!("dimension parameter {id} is missing");
     let ambiguous = || format!("dimension parameter {id} is ambiguous");

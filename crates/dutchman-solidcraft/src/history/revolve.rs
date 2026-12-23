@@ -129,7 +129,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let axis =
         sketch_line(construction.get("axis"), &sketch_id, sketch).unwrap_or_else(|| placed.clone());
     let (mut angle, symmetric, mut other_side) = turn(construction.get("extent"), ctx)?;
-    let mut bound = None;
+    let mut before = None;
     let mut face_side = false;
     if let Some(second) = other_side {
         if !crate::VersionGate::UnequalRevolve.supported(ctx.target_version) {
@@ -170,19 +170,21 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             )?
         };
         face_side = face_profile.is_some();
-        bound = ctx
+        before = ctx
             .bound_parameter(feature, angle.abs())
             .or_else(|| ctx.owned_parameter(feature, "AlongAngle", angle.abs()));
     }
-    // Where names are compared before they are written, a binding found above is offered
-    // like any other. The stored angle's own comes first: it covers symmetric turns, and
-    // does not rest on two numbers being equal.
+    // A name written before names were compared stays as it was. A Creo angle was always
+    // compared, so there the stored angle's own binding comes first, as it does for every
+    // angle that is new: it covers symmetric turns, and does not rest on two numbers being
+    // equal.
+    let compared = super::live::always_compared(ctx);
+    let before_unchecked = before.is_some() && !compared;
     // Neither angle of an unequal revolve is known to be the parameter's.
-    let offered = if other_side.is_none() && super::live::follows_parameters(ctx) {
-        let found = bound.take();
-        super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()).or(found)
-    } else {
-        None
+    let offered = match before {
+        _ if other_side.is_some() => None,
+        Some(name) if !compared => Some(name),
+        before => super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()).or(before),
     };
     if surface && TAU - angle.abs() <= FULL_TURN {
         return Err(
@@ -207,7 +209,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         "sketch": sketch_feature,
         "profiles": profiles,
         "axis": axis,
-        "angle": angle_text(angle, bound),
+        "angle": format!("{} deg", angle.to_degrees()),
         "operation": operation,
         "convention": "sketch_normal",
     });
@@ -238,7 +240,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             } else {
                 name
             };
-            super::live::offer(fields, "angle", signed);
+            if before_unchecked {
+                super::live::offer_unchecked(fields, "angle", signed);
+            } else {
+                super::live::offer(fields, "angle", signed);
+            }
         }
         if let Some(names) = body_names {
             fields.insert("body_names".to_owned(), json!(names));

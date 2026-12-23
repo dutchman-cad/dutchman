@@ -238,7 +238,9 @@ says which. Later body-building features then remain blocked, and the final STEP
 
 Assigned variables remain design parameters even if no sketch can be mapped and
 conversion falls back to the STEP body. Sketch dimensions and blind extrude depths
-that use `#name` retain the parameter dependency, including symmetric extrudes.
+that use `#name` retain the parameter dependency, including symmetric extrudes. Where SolidCraft
+rebuilds different bodies with a depth's parameter name, the depth keeps its number
+([history](history.md#feature-by-feature)).
 The reader evaluates lengths in millimeters while keeping literal units in the
 written expression and a compatible display unit on design parameters. Neutral
 design-level parameters remain available when no sketch maps when the source

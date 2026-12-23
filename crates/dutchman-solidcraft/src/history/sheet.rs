@@ -5,6 +5,7 @@ use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
 use super::corner_join::{with_relief, CornerRelief};
+use super::live::Slot;
 use super::profile::profile;
 use super::sketch::{cross, dot, number, v3, Shape, P2, V3};
 use super::{name, Context};
@@ -1359,6 +1360,8 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
         "extent",
         "operation",
         "body_names",
+        super::live::NAMES,
+        super::live::UNCHECKED,
     ];
     if fields.get("type").and_then(Value::as_str) != Some("extrude")
         || fields.get("operation").and_then(Value::as_str) != Some("new_body")
@@ -1391,8 +1394,20 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
         super::operation(ctx.row("features", source)?).pointer("/extent/side/termination/length"),
     )
     .filter(|depth| *depth > 0.0)?;
+    // A name the pad would be written with stands for its number until names are settled.
+    let bound = fields
+        .get(super::live::UNCHECKED)
+        .and_then(|marks| marks.get("extent/distance"))
+        .and_then(|_| {
+            fields
+                .get(super::live::NAMES)?
+                .get("extent/distance")?
+                .as_str()
+        });
     let expression = match millimetres(Some(distance)) {
-        Some(literal) if (literal - depth).abs() <= 1e-9 * depth.max(1.0) => None,
+        Some(literal) if (literal - depth).abs() <= 1e-9 * depth.max(1.0) => {
+            bound.map(str::to_owned)
+        }
         Some(_) => return None,
         None => Some(distance.as_str()?.to_owned()),
     };
@@ -1616,25 +1631,54 @@ fn wall(
     if stored.is_some() {
         ctx.topological_replay_required = true;
     }
-    let length = |value: f64| {
-        ctx.bound_parameter(feature, value)
-            .unwrap_or_else(|| format!("{value} mm"))
-    };
-    // The wall on a pad names the inner faces itself, so it keeps the source's parameter. Any
-    // other height from the inner faces is not the value of that parameter any more.
+    // The wall on a pad names the inner faces itself, so it keeps the source's parameter. A
+    // parameter bound to the inner height of any other wall does not state the outer one.
+    let named_height = !inner || pad;
     let written_height = if inner && !pad {
         format!("{} mm", super::helpers::clean(outer_height))
     } else {
-        length(height)
+        format!("{height} mm")
     };
+    // Names written before names were compared, from the projected binding.
+    let before = [
+        (
+            "height",
+            named_height
+                .then(|| ctx.bound_parameter(feature, height))
+                .flatten(),
+        ),
+        ("angle", ctx.bound_parameter(feature, angle)),
+        ("radius", ctx.bound_parameter(feature, radius)),
+    ];
+    let names = [
+        ("height", Slot::FlangeHeight, named_height.then_some(height)),
+        ("angle", Slot::FlangeAngle, Some(angle)),
+        ("radius", Slot::FlangeRadius, Some(radius)),
+    ]
+    .map(|(key, slot, value)| {
+        let name = value.and_then(|value| super::live::expression(ctx, feature, slot, value));
+        (key, name)
+    });
     let mut out = json!({
         "id": 0,
         "name": name(feature),
         "type": "sheet_flange", "suppressed": false,
         "edges": points, "height": written_height,
-        "angle": ctx.bound_parameter(feature, angle).unwrap_or_else(|| format!("{} deg", angle.to_degrees())),
-        "radius": length(radius), "position": position,
+        "angle": format!("{} deg", angle.to_degrees()),
+        "radius": format!("{radius} mm"), "position": position,
     });
+    if let Some(fields) = out.as_object_mut() {
+        for (key, name) in names {
+            if let Some(name) = name {
+                super::live::offer(fields, key, name);
+            }
+        }
+        for (key, name) in before {
+            if let Some(name) = name {
+                super::live::offer_unchecked(fields, key, name);
+            }
+        }
+    }
     if let (Some((start, end)), Some(fields)) = (ends, out.as_object_mut()) {
         for (key, value) in [("start_setback", start), ("end_setback", end)] {
             fields.insert(
@@ -1651,7 +1695,10 @@ fn wall(
         if let Some((start, end)) = setbacks_along(setbacks, &picks, relief, &base)? {
             for (key, value) in [("start_setback", start), ("end_setback", end)] {
                 if value > 0.0 {
-                    fields.insert(key.to_owned(), json!(length(value)));
+                    fields.insert(key.to_owned(), json!(format!("{value} mm")));
+                    if let Some(name) = ctx.bound_parameter(feature, value) {
+                        super::live::offer_unchecked(fields, key, name);
+                    }
                 }
             }
             fields.insert("bend_relief_shape".to_owned(), json!("rectangular"));

@@ -34,7 +34,7 @@ mod hole_sides;
 pub(crate) mod infer;
 mod late_join;
 mod live;
-pub(crate) use live::{drop_names, settle, NAMES};
+pub(crate) use live::{drop_names, settle, Rebuilt, NAMES, UNCHECKED};
 mod loft;
 mod modify;
 mod move_body;
@@ -1348,6 +1348,14 @@ impl History {
         }
         for feature in &mut self.features {
             order::shift_sketches(feature, offset);
+            // Feature sizes and angles that name a parameter follow its renaming.
+            for slot in live::NAMED {
+                if let Some(slot) = feature.pointer_mut(slot) {
+                    if let Some(expr) = slot.as_str() {
+                        *slot = Value::String(params::rename_in(expr, &renamed));
+                    }
+                }
+            }
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
@@ -1363,30 +1371,6 @@ impl History {
             }
             fields.insert("component".to_owned(), Value::from(component));
             rename_equations(fields, &renamed);
-            // Feature distances and angles that name a parameter follow its renaming.
-            for (parent, key) in [
-                ("extent", "distance"),
-                ("extent", "distance2"),
-                ("extent", "start_offset"),
-                ("", "angle"),
-                ("", "pitch"),
-                ("", "turns"),
-                ("", "height"),
-                ("", "radius"),
-                ("", "start_setback"),
-                ("", "end_setback"),
-            ] {
-                let slot = if parent.is_empty() {
-                    fields.get_mut(key)
-                } else {
-                    fields.get_mut(parent).and_then(|v| v.get_mut(key))
-                };
-                if let Some(slot) = slot {
-                    if let Some(expr) = slot.as_str() {
-                        *slot = Value::String(params::rename_in(expr, &renamed));
-                    }
-                }
-            }
             for key in ["constraints", "wire_constraints"] {
                 if let Some(constraints) = fields
                     .get_mut("sketch")
@@ -4964,6 +4948,7 @@ fn prove_blend_inputs(
                             .map(revolve::negated);
                         if let Some(offered) = offered {
                             live::offer(fields, "angle", offered);
+                            live::renumber(fields, "angle");
                         }
                     }
                     let start = pending.face.as_ref().and_then(|face| face.mirrored_start);
@@ -9287,7 +9272,6 @@ mod tests {
             .collect();
         let source = json!({"sketches": [{"id": "a", "profiles": [ring]}],
             "sketch_entities": entities});
-        let creo = crate::testing::from_format("creo");
         let mut ctx = with_sketches(&source, &[("a", 1)]);
         let block = json!({"id": "block", "name": "Block"});
         let definition = json!({"profile": {"kind": "sketch", "value": "a"},
@@ -9314,7 +9298,6 @@ mod tests {
         assert_eq!(row["thickness"], "1 mm");
 
         // The same shell, its thickness bound to a parameter the history writes.
-        ctx.source = Some(&creo);
         ctx.design = &design;
         ctx.params = BTreeMap::from([("p".to_owned(), "wall".to_owned())]);
         let row = shell::map(
