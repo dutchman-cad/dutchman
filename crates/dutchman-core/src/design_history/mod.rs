@@ -64,6 +64,7 @@ mod sheet_boundary;
 mod sketch;
 mod spatial;
 mod spatial_profiles;
+mod state_pass;
 pub mod states;
 mod sweep;
 pub(crate) mod timeline;
@@ -367,9 +368,6 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     project_design(ir, &design, report)
 }
 
-/// How many sampled input states are kept while pinned selections are read.
-const PINNED_SAMPLES: usize = 3;
-
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
     if states_no_history(design) {
@@ -413,197 +411,19 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         );
     }
     let outputs_index = states::StateIndex::new(ir);
-    imported::prepare(&mut plan, ir, &outputs_index);
-    plan.datum_inputs = plan
+    // Both lists are read once, so the check below stays linear in the feature count.
+    let referenced = referenced_by_others(&plan.features);
+    let sketch_owners: BTreeSet<&str> = json::rows(plan.design, "sketches")
+        .filter_map(|sketch| text(sketch, "owner"))
+        .collect();
+    let may_be_empty: BTreeSet<String> = plan
         .order
         .members
         .iter()
-        .filter(|id| {
-            plan.features
-                .get(*id)
-                .and_then(|feature| feature.pointer("/definition/operation/value/link"))
-                .is_some()
-        })
-        .filter(|id| outputs_index.has_current_input(id))
+        .filter(|id| plan.may_make_no_geometry(id, &referenced, &sketch_owners))
         .cloned()
         .collect();
-    plan.collect_join_proofs(&outputs_index);
-    plan.collect_target_producers(&outputs_index);
-    // Count consumers before resolving or cloning any stored input topology.
-    plan.input_topology_limit_exceeded = plan
-        .order
-        .members
-        .iter()
-        .filter(|id| plan.reads_input_topology(id))
-        .take(10_001)
-        .count()
-        > 10_000;
-    if !plan.input_topology_limit_exceeded {
-        // The faces and edges a pick can only name in the state just before its feature.
-        plan.input_topologies = plan
-            .order
-            .members
-            .iter()
-            .filter(|id| plan.reads_input_topology(id))
-            .filter_map(|id| {
-                if plan
-                    .features
-                    .get(id)
-                    .and_then(|f| f.pointer("/definition/operation/kind"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|kind| matches!(kind, "pattern"))
-                {
-                    outputs_index.input_bodies(id)
-                } else {
-                    let mut topology = outputs_index.input_topology(id).or_else(|| {
-                        plan.features
-                            .get(id)
-                            .and_then(|f| f.pointer("/definition/operation/kind"))
-                            .and_then(Value::as_str)
-                            .filter(|kind| matches!(*kind, "transform_bodies" | "delete_bodies"))
-                            .and_then(|_| outputs_index.input_bodies(id))
-                    })?;
-                    if plan
-                        .features
-                        .get(id)
-                        .and_then(|f| f.pointer("/definition/operation/kind"))
-                        .and_then(Value::as_str)
-                        == Some("shell")
-                    {
-                        if let Some(result) = outputs_index.shell_result(id) {
-                            topology
-                                .as_object_mut()?
-                                .insert("shell_result".into(), result);
-                        }
-                    }
-                    if plan
-                        .features
-                        .get(id)
-                        .and_then(|f| f.pointer("/definition/operation/value/kind/kind"))
-                        .and_then(Value::as_str)
-                        == Some("unchanged_corner")
-                        && outputs_index.changes_topology(id)
-                    {
-                        topology
-                            .as_object_mut()?
-                            .insert("corner_changes".into(), json!(true));
-                    }
-                    if let Some(operation) = plan
-                        .features
-                        .get(id)
-                        .and_then(|feature| feature.pointer("/definition/operation"))
-                        .filter(|operation| kind(operation) == Some("thread"))
-                    {
-                        // A nearby base snapshot is not the thread's captured input
-                        // face. Keep only states containing the selected identity.
-                        let picks = operation.pointer("/value/face/picks/value")?.as_array()?;
-                        let [pick] = picks.as_slice() else {
-                            return None;
-                        };
-                        let resolved = pick.get("resolved")?.as_array()?;
-                        let [face] = resolved.as_slice() else {
-                            return None;
-                        };
-                        if kind(face) != Some("face")
-                            || !topology
-                                .get("faces")?
-                                .as_array()?
-                                .contains(face.get("value")?)
-                        {
-                            return None;
-                        }
-                    }
-                    Some(topology)
-                }
-            })
-            .collect();
-        // Blends may pin their picks to a specific historical input position. Keep those
-        // separate from the implicit input so a missing pin cannot use a nearby state.
-        // Sets and blends may pin a few positions in turn, so more than one sample is kept.
-        outputs_index.keep_samples(PINNED_SAMPLES);
-        for id in &plan.order.members {
-            let Some(operation) = plan
-                .features
-                .get(id)
-                .and_then(|f| f.pointer("/definition/operation"))
-            else {
-                continue;
-            };
-            if !matches!(kind(operation), Some("fillet" | "chamfer")) {
-                continue;
-            }
-            for key in ["sets", "groups"] {
-                for group in payload(operation)
-                    .get(key)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .take(256)
-                {
-                    let Some(at) = group
-                        .pointer("/edges/at")
-                        .filter(|at| kind(at) == Some("pinned"))
-                    else {
-                        continue;
-                    };
-                    if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
-                        if !plan.input_topologies.contains(&topology) {
-                            plan.input_topologies.push(topology);
-                        }
-                    }
-                }
-            }
-        }
-        // Extent and face selections may also pin their picks to a historical input position.
-        for id in &plan.order.members {
-            let Some(operation) = plan
-                .features
-                .get(id)
-                .and_then(|f| f.pointer("/definition/operation"))
-            else {
-                continue;
-            };
-            if matches!(kind(operation), Some("fillet" | "chamfer")) {
-                continue;
-            }
-            let mut pins = Vec::new();
-            pinned_selections(payload(operation), 0, &mut pins);
-            for at in pins {
-                if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
-                    if !plan.input_topologies.contains(&topology) {
-                        plan.input_topologies.push(topology);
-                    }
-                }
-            }
-        }
-        for (index, state) in plan.input_topologies.iter().enumerate() {
-            if let Some(feature) = text(state, "input_of") {
-                plan.input_topologies_by_feature
-                    .entry(feature.to_owned())
-                    .or_default()
-                    .push(index);
-            }
-        }
-    }
-    // The first lookup of the input index: every state is collected by now.
-    plan.collect_hole_proofs(&outputs_index);
-    // Read from the states themselves: a state too large to sample has no topology row,
-    // and still holds its bodies.
-    plan.stored_inputs = plan
-        .order
-        .members
-        .iter()
-        .filter(|id| {
-            plan.features
-                .get(*id)
-                .and_then(|feature| feature.pointer("/definition/operation/value/output"))
-                .is_some_and(ops::unread_join_output)
-        })
-        .filter(|id| outputs_index.input_may_hold_bodies(id))
-        .cloned()
-        .collect();
-    plan.collect_pinned_faces(&outputs_index);
-    outputs_index.release_samples();
+    let steps = state_pass::read(&mut plan, &outputs_index, &may_be_empty);
     // Features with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated = plan
         .order
@@ -619,85 +439,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .cloned()
         .collect();
     let mut out = Rows::default();
-    plan.result_topologies = plan
-        .order
-        .members
-        .iter()
-        .filter_map(|id| {
-            // Keep tool identities independent of the sampled model checkpoint.
-            let mut bodies = outputs_index.identity_results(id);
-            if bodies.is_empty() {
-                bodies = outputs_index
-                    .made_by(id)
-                    .into_iter()
-                    .map(|body| body.id)
-                    .collect();
-            }
-            if let Some(mut topology) = plan
-                .features
-                .get(id)
-                .filter(|feature| {
-                    feature
-                        .pointer("/definition/operation/kind")
-                        .and_then(Value::as_str)
-                        == Some("extrude")
-                })
-                .and_then(|_| outputs_index.result_topology(id))
-            {
-                topology.as_object_mut()?.insert(
-                    "members".into(),
-                    json!(bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()),
-                );
-                return Some(topology);
-            }
-            if bodies.is_empty() {
-                return None;
-            }
-            Some(json!({"id":format!("design-result:{id}"),"output_of":id,
-                "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
-        })
-        .collect();
     // Attached sketches may pick a linked plane rather than carry a second copy of its solved
     // frame. Give the sketch reader the same proven plane.
     let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
     let binder = parameters::Binder::new(design);
-    // Both lists are read once, so the check below stays linear in the feature count.
-    let referenced = referenced_by_others(&plan.features);
-    let sketch_owners: BTreeSet<&str> = json::rows(plan.design, "sketches")
-        .filter_map(|sketch| text(sketch, "owner"))
-        .collect();
     for id in &plan.order.members {
-        let geometry_free = plan.features.get(id).is_some_and(|feature| {
-            feature
-                .pointer("/definition/operation/kind")
-                .and_then(Value::as_str)
-                == Some("native")
-                && feature
-                    .pointer("/definition/operation/value/kind")
-                    .and_then(Value::as_str)
-                    .is_some_and(|kind| {
-                        // Specific native handlers in ops::project keep the first chance,
-                        // including handlers that explain why replay must stop.
-                        kind.starts_with("sldprt:")
-                            && !matches!(
-                                kind.rsplit(':').next(),
-                                Some(
-                                    "tree_node"
-                                        | "mirror_shape"
-                                        | "JointOrigin"
-                                        | "As-built"
-                                        | "As-built Joint"
-                                )
-                            )
-                    })
-                && unsupported_envelope(feature).is_none()
-                && !plan.order.refusals.contains_key(id)
-                && plan.owned.get(id).is_none_or(Vec::is_empty)
-                && !referenced.contains(id.as_str())
-                && !sketch_owners.contains(id.as_str())
-                && outputs_index.unchanged(id)
-        });
-        if geometry_free {
+        if steps.get(id).is_some_and(|step| step.unchanged) {
             report.push_coded(
                 Severity::Info,
                 plan.features.get(id).and_then(|feature| text(feature, "name")).unwrap_or(id),
@@ -800,9 +547,16 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                         .collect::<Vec<_>>()
                 });
             let named = held.is_none();
-            let mut outputs = held.unwrap_or_else(|| outputs_index.final_outputs(id));
+            // A row of its own for an owned sketch is no step of the timeline: names only.
+            let step = steps.get(id);
+            let mut outputs = held
+                .or_else(|| step.map(|step| step.final_outputs.clone()))
+                .unwrap_or_default();
             if named && outputs.is_empty() {
-                outputs = outputs_index.named_outputs(id);
+                outputs = step.map_or_else(
+                    || outputs_index.named_outputs(id),
+                    |step| step.named_outputs.clone(),
+                );
                 if plan
                     .features
                     .get(id)
@@ -814,11 +568,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                         .pointer("/definition/value/kind")
                         .and_then(Value::as_str)
                         == Some("sketch");
-                    let produced: BTreeSet<String> = outputs_index
-                        .made_by(id)
-                        .into_iter()
-                        .map(|body| body.id)
-                        .collect();
+                    let produced = step.map_or(&[][..], |step| step.made.as_slice());
                     outputs.retain(|id| {
                         final_bodies.contains(id.as_str())
                             || produced.contains(id)
@@ -846,9 +596,17 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             format!("{unbound} final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colors are not bound to those rows"),
         );
     }
-    // The last read of the stored states: free them before the rows are assembled.
     drop(outputs_index);
     out.finish(report, plan)
+}
+
+/// An extrude start or end picked on faces of the state after the feature `after`.
+struct PinnedExtent<'a> {
+    feature: String,
+    after: &'a str,
+    /// The position as the selection states it.
+    at: &'a Value,
+    faces: BTreeSet<&'a str>,
 }
 
 /// The history the design states, ahead of any row.
@@ -908,23 +666,28 @@ struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    fn collect_hole_proofs(&mut self, index: &states::StateIndex<'_>) {
-        let unread = serde_json::json!({
-            "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
-        });
+    /// Whether the feature is a hole that leaves its target bodies unread.
+    fn has_unread_hole_targets(&self, id: &str) -> bool {
+        self.features.get(id).is_some_and(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("hole")
+                && feature.pointer("/definition/operation/value/targets")
+                    == Some(&json!({
+                        "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
+                    }))
+        })
+    }
+
+    /// Keeps `proof` for each hole with unread targets whose input holds several bodies. The
+    /// first lookup of the input index: every state is collected by now.
+    fn collect_hole_proofs(&mut self, proof: impl Fn(&str) -> Result<String, String>) {
         self.hole_targets = self
             .order
             .members
             .iter()
-            .filter(|id| {
-                self.features.get(*id).is_some_and(|feature| {
-                    feature
-                        .pointer("/definition/operation/kind")
-                        .and_then(Value::as_str)
-                        == Some("hole")
-                        && feature.pointer("/definition/operation/value/targets") == Some(&unread)
-                })
-            })
+            .filter(|id| self.has_unread_hole_targets(id))
             .filter(|id| {
                 // A pinned selection's state is not the hole's own input.
                 self.input_states(id).any(|state| {
@@ -935,29 +698,29 @@ impl<'a> Plan<'a> {
                             .is_some_and(|bodies| bodies.len() > 1)
                 })
             })
-            .map(|id| (id.clone(), index.unique_hole_target(id)))
+            .map(|id| (id.clone(), proof(id)))
             .collect();
     }
 
-    fn collect_join_proofs(&mut self, index: &states::StateIndex<'_>) {
-        self.proven_joins = self
-            .order
-            .members
-            .iter()
-            .filter(|id| {
-                self.features
-                    .get(*id)
-                    .and_then(|feature| feature.pointer("/definition/operation/value/output"))
-                    .is_some_and(ops::reads_join_proof)
-            })
-            .filter_map(|id| index.unique_join(id).map(|body| (id.clone(), body)))
-            .collect();
+    /// Whether the feature is a join whose target picks the source does not state.
+    fn joins_unread_targets(&self, id: &str) -> bool {
+        self.features
+            .get(id)
+            .and_then(|feature| feature.pointer("/definition/operation/value/output"))
+            .is_some_and(ops::unread_join_output)
     }
 
-    /// Reads the stored result of every feature that a Boolean or hole target names.
-    fn collect_target_producers(&mut self, index: &states::StateIndex<'_>) {
-        let named: BTreeSet<&str> = self
-            .features
+    /// Whether the feature's join is proven by the states around it.
+    fn reads_join_proof(&self, id: &str) -> bool {
+        self.features
+            .get(id)
+            .and_then(|feature| feature.pointer("/definition/operation/value/output"))
+            .is_some_and(ops::reads_join_proof)
+    }
+
+    /// The features that a Boolean or hole target names.
+    fn named_producers(&self) -> BTreeSet<&'a str> {
+        self.features
             .values()
             .flat_map(|feature| {
                 [
@@ -969,12 +732,46 @@ impl<'a> Plan<'a> {
             })
             .flatten()
             .filter_map(body::named_feature)
-            .collect();
-        self.target_windows = index.body_windows(&named);
-        self.target_producers = named
-            .into_iter()
-            .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
-            .collect();
+            .collect()
+    }
+
+    /// Whether a native feature nothing refers to may be left out, once the states before and
+    /// after it are shown to be equal.
+    fn may_make_no_geometry(
+        &self,
+        id: &str,
+        referenced: &BTreeSet<&str>,
+        sketch_owners: &BTreeSet<&str>,
+    ) -> bool {
+        self.features.get(id).is_some_and(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("native")
+                && feature
+                    .pointer("/definition/operation/value/kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| {
+                        // Specific native handlers in ops::project keep the first chance,
+                        // including handlers that explain why replay must stop.
+                        kind.starts_with("sldprt:")
+                            && !matches!(
+                                kind.rsplit(':').next(),
+                                Some(
+                                    "tree_node"
+                                        | "mirror_shape"
+                                        | "JointOrigin"
+                                        | "As-built"
+                                        | "As-built Joint"
+                                )
+                            )
+                    })
+                && unsupported_envelope(feature).is_none()
+                && !self.order.refusals.contains_key(id)
+                && self.owned.get(id).is_none_or(Vec::is_empty)
+                && !referenced.contains(id)
+                && !sketch_owners.contains(id)
+        })
     }
 
     fn new(design: &'a Value) -> Result<Self, String> {
@@ -1296,10 +1093,10 @@ impl<'a> Plan<'a> {
         json::state_input_after(first)
     }
 
-    /// Reads the states that extrude start and end faces are pinned to, apart from the
-    /// feature's input. Each consumer keeps one input topology; these are only its proofs.
-    fn collect_pinned_faces(&mut self, index: &states::StateIndex<'_>) {
-        let mut found: BTreeMap<(String, String), states::PinnedFaces> = BTreeMap::new();
+    /// The extrude start and end faces picked in the state of an earlier feature. The feature's
+    /// own input is among them: which state that is shows once the inputs are read.
+    fn pinned_extents(&self) -> Vec<PinnedExtent<'a>> {
+        let mut found = Vec::new();
         for id in &self.order.members {
             let Some(operation) = self
                 .features
@@ -1317,12 +1114,12 @@ impl<'a> Plan<'a> {
                 let Some(selection) = operation.pointer(pointer) else {
                     continue;
                 };
-                let Some(after) = extent::pinned_after(selection)
-                    .filter(|after| self.input_after(id) != Some(*after))
+                let (Some(after), Some(at)) =
+                    (extent::pinned_after(selection), selection.get("at"))
                 else {
                     continue;
                 };
-                let faces: BTreeSet<&str> = selection
+                let faces = selection
                     .pointer("/picks/value")
                     .and_then(Value::as_array)
                     .into_iter()
@@ -1330,15 +1127,34 @@ impl<'a> Plan<'a> {
                     .take(10_000)
                     .filter_map(|pick| pick.pointer("/resolved/0/value").and_then(Value::as_str))
                     .collect();
-                let Some(at) = selection.get("at") else {
-                    continue;
-                };
-                if let Some(held) = index.pinned_faces(id, at, &faces) {
-                    found
-                        .entry((id.clone(), after.to_owned()))
-                        .or_default()
-                        .extend(held);
-                }
+                found.push(PinnedExtent {
+                    feature: id.clone(),
+                    after,
+                    at,
+                    faces,
+                });
+            }
+        }
+        found
+    }
+
+    /// Keeps the faces read for each of `extents` that is not pinned to the feature's input.
+    /// Each consumer keeps one input topology; these are only its proofs.
+    fn collect_pinned_faces(
+        &mut self,
+        extents: &[PinnedExtent<'_>],
+        mut read: BTreeMap<usize, states::PinnedFaces>,
+    ) {
+        let mut found: BTreeMap<(String, String), states::PinnedFaces> = BTreeMap::new();
+        for (at, extent) in extents.iter().enumerate() {
+            if self.input_after(&extent.feature) == Some(extent.after) {
+                continue;
+            }
+            if let Some(held) = read.remove(&at) {
+                found
+                    .entry((extent.feature.clone(), extent.after.to_owned()))
+                    .or_default()
+                    .extend(held);
             }
         }
         self.pinned_faces = found;

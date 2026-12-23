@@ -349,6 +349,14 @@ them, the history mapper takes them, and a design split into components keeps on
 sketches need. A part that waits while an assembly's other files are read keeps none, and is
 projected again when it is mapped.
 
+A stored state is the whole model after a step, composed from the state it was stored as a change
+of. Fusion stores the last one whole and each earlier one as a change of the next, so
+`design_history/state_pass.rs` reads all states in one pass that follows how they build on each
+other, not the timeline. It takes everything the rows need from a state while the state is in
+memory and keeps the answers: the input topologies with what a shell or a corner changed, the
+extent faces pinned to earlier states, the proven targets, and the ids of the bodies each step made. At
+most 64 composed states and one sampled state are held at a time, and none once the pass ends.
+
 Curves that bound a selected trimmed sketch region stay solid (not
 construction), so SolidCraft splits the sketch there and sweeps that region, not the merged
 area around it. Complete-loop extrudes whose regions those curves subdivide use an editable
