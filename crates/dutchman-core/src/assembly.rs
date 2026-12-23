@@ -11,6 +11,7 @@ mod foreign;
 mod freecad;
 mod history_slice;
 mod linked_copy;
+mod missing_parts;
 mod part_list;
 mod poses;
 mod position_bounds;
@@ -25,6 +26,7 @@ mod solidworks;
 mod stored_states;
 mod visiting;
 
+pub(crate) use missing_parts::refuse_without_parts;
 pub use part_list::Parts;
 
 pub(crate) use export::placed_files;
@@ -666,6 +668,7 @@ fn keep_solid_edge_empty(
         hidden: occurrence_hidden(occurrence, false),
         unproven: false,
     });
+    report.record_missing_part(file);
     report.push_at(Stage::Input, Severity::Dropped, name.as_deref().unwrap_or(file),
         format!("Solid Edge reference {file} could not be found beside {} or in the search folders: {reason}; its empty occurrence is kept", folder.display()));
     Ok(())
@@ -1436,6 +1439,13 @@ fn local_components_in_document(
                     })
             })
     }) {
+        report.record_missing_part(
+            row.pointer("/prototype/document/path")
+                .and_then(Value::as_str)
+                .map(file_name)
+                .or_else(|| row.get("name").and_then(Value::as_str))
+                .unwrap_or_default(),
+        );
         report.push(
             Severity::Dropped,
             row.get("name").and_then(Value::as_str).unwrap_or("linked component"),

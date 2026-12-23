@@ -53,7 +53,9 @@ container.
   Dutchman looks for the referenced file beside the assembly first, then uses the shared
   [project and search folders](inventor.md#finding-the-part-files) (`--project`, `--search`).
   A missing or unreadable linked file is left out and reported by name; the other components
-  still convert. Cyclic links are left out and reported, with nesting limited to 32 levels.
+  still convert. When none of them can be read and the assembly holds no geometry, it is
+  refused and no output is written. Cyclic links are left out and reported, with nesting
+  limited to 32 levels.
   Links that name only a document identifier, or select subelements, are not supported yet.
   A PartDesign Body that an Assembly container links from its own document converts once, in
   the link's component at the link's placement, with its own history (sketches, pads, pockets,

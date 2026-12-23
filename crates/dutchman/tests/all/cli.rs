@@ -7127,3 +7127,45 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
         }
     }
 }
+
+/// Written out, an assembly without its part files would be an empty design that looks
+/// finished.
+#[test]
+fn an_assembly_without_any_of_its_part_files_is_refused() {
+    let _integration_test = crate::parallel_test();
+    for (assembly, part) in [
+        ("freecad-1.1.4-A01/A01a.FCStd", "P01a"),
+        ("alibre-asm-cc0/asm_two.AD_ASM", "asm_box"),
+    ] {
+        if assembly.ends_with(".FCStd") && !cfg!(feature = "freecad") {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir
+            .path()
+            .join(std::path::Path::new(assembly).file_name().unwrap());
+        std::fs::copy(fixture(assembly), &input).unwrap();
+        for target in ["solidcraft", "step"] {
+            let output = dir.path().join(format!("assembly.{target}"));
+            let out = dutchman(&[
+                "convert",
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                "--no-verify",
+                "--no-memory-check",
+                "--json",
+                "--quiet",
+            ]);
+            let report = json_of(&out);
+            assert_eq!(out.status.code(), Some(1), "{assembly}: {report}");
+            assert_eq!(report["ok"], false, "{assembly}: {report}");
+            let message = report["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("none of the assembly's parts could be found or read"),
+                "{assembly}: {message}"
+            );
+            assert!(message.contains(part), "{assembly}: {message}");
+            assert!(!output.exists(), "{assembly}: {target}");
+        }
+    }
+}
