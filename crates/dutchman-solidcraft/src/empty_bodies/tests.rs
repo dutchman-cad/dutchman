@@ -476,11 +476,13 @@ fn assembly_with_empty_bodies() -> Vec<u8> {
                     "tools": ["Cube", "Shim"]},
                 {"id": 5, "type": "combine", "name": "Two", "component": 1, "target": "Cube",
                     "tools": ["Gap"]},
+                {"id": 8, "type": "combine", "name": "Three", "component": 1,
+                    "operation": "cut", "target": "Gap", "tools": ["Cube"]},
                 import(6, 2, &second, json!(["Lid"]))],
             "timeline_groups": [{"id": 7, "name": "Cover", "features": [6], "parent": null}],
             "appearances": {"bodies": {"Gap": "red", "Lid": "blue"},
                 "faces": [{"body": "Lid"}, {"body": "Cube"}]},
-            "visibility": {"hidden_bodies": ["Cover:1/Lid", "Cube"]}}),
+            "visibility": {"hidden_bodies": ["Lid", "Lid (Cover:2)", "Cube"]}}),
         )
         .unwrap()
 }
@@ -493,14 +495,20 @@ fn a_left_out_body_is_taken_out_of_everything_that_names_it() {
     let ids: Vec<u64> = rows(&doc, "features")
         .filter_map(|feature| feature["id"].as_u64())
         .collect();
-    assert_eq!(ids, [3, 4]);
+    assert_eq!(ids, [3, 4, 8]);
+    // Only a join goes on without one of its bodies.
+    assert_eq!(doc["features"][2]["target"], "Gap");
     assert_eq!(doc["features"][0]["body_names"], json!(["Cube", "Shim"]));
     assert_eq!(doc["features"][1]["target"], "Cube");
     assert_eq!(doc["features"][1]["tools"], json!(["Shim"]));
     assert_eq!(doc["timeline_groups"], json!([]));
     assert_eq!(doc["appearances"]["bodies"], json!({"Cube": "red"}));
     assert_eq!(doc["appearances"]["faces"], json!([{"body": "Cube"}]));
-    assert_eq!(doc["visibility"]["hidden_bodies"], json!(["Cube"]));
+    // Another placement's entry names nothing now, and does no harm.
+    assert_eq!(
+        doc["visibility"]["hidden_bodies"],
+        json!(["Lid (Cover:2)", "Cube"])
+    );
     assert_eq!(coded(&report, "geometry/empty-body-left-out").len(), 2);
 }
 
@@ -579,4 +587,66 @@ fn a_body_is_recorded_though_another_part_already_is() {
     filled.record_missing(&mut report);
     filled.record_missing(&mut report);
     assert_eq!(report.missing_geometry().count(), 2);
+}
+
+#[test]
+fn a_good_body_keeps_its_look_when_an_unnamed_one_is_left_out() {
+    // Neither solid is named, so both go by the import's name.
+    let text = "ISO-10303-21;\nDATA;\n#1 = CLOSED_SHELL('',());\n\
+#2 = MANIFOLD_SOLID_BREP('',#1);\n#3 = ADVANCED_FACE('',(),#9,.T.);\n\
+#4 = CLOSED_SHELL('',(#3));\n#5 = MANIFOLD_SOLID_BREP('',#4);\n\
+ENDSEC;\nEND-ISO-10303-21;\n";
+    let container = Container::new(text.as_bytes()).unwrap();
+    let blob = container.step_blob().to_owned();
+    let design = container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "box", "units": "mm", "next_id": 2,
+            "params": [], "features": [{"id": 1, "type": "import", "name": "box",
+            "file": "box.step", "step": "", "step_blob": blob, "suppressed": false}],
+            "appearances": {"bodies": {"box": "red"}, "faces": [{"body": "box"}]},
+            "visibility": {"hidden_bodies": ["box"]}}),
+        )
+        .unwrap();
+    let (written, report) = without_solidcraft(&design);
+    let (doc, items) = design_of(&written.unwrap());
+    assert_eq!(items.len(), 1);
+    assert_eq!(doc["appearances"]["bodies"], json!({"box": "red"}));
+    assert_eq!(doc["appearances"]["faces"], json!([{"body": "box"}]));
+    assert_eq!(doc["visibility"]["hidden_bodies"], json!(["box"]));
+    assert_eq!(coded(&report, "geometry/empty-body-left-out").len(), 1);
+}
+
+/// SolidCraft, but opening an import alone takes too long.
+#[derive(Debug)]
+struct SlowProbes(Stub);
+
+impl SolidCraftEvaluator for SlowProbes {
+    fn evaluate(&self, design: &[u8], limit: Duration, label: &str) -> Result<Value, String> {
+        if label == "empty-body" {
+            return Err("SolidCraft timed out".to_owned());
+        }
+        self.0.evaluate(design, limit, label)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        limit: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.0.run(design, commands, limit, label)
+    }
+}
+
+#[test]
+fn a_probe_that_times_out_counts_as_a_search_stopped_early() {
+    let slow = SlowProbes(empty_solids(Shape::Shows));
+    let filled = fill(&slow, Duration::from_secs(60), &imported_cube(true)).unwrap();
+    let mut report = Report::default();
+    filled.report(&mut report);
+    assert_eq!(
+        coded(&report, "geometry/empty-body-search-stopped").len(),
+        1
+    );
 }

@@ -144,6 +144,8 @@ pub(crate) fn any_suspect(result: &Value) -> bool {
 /// A STEP item that was rewritten or left out.
 struct Body {
     name: String,
+    /// The design lists the name among its import's body names; otherwise it is a guess.
+    listed: bool,
     /// The faces its STEP item holds.
     faces: u64,
     /// The faces SolidCraft lists of its surfaces, when it says; unused for one left out.
@@ -394,6 +396,7 @@ fn probe(
     timeout: Duration,
     doc: &Value,
     text: &str,
+    timed_out: &mut bool,
 ) -> Option<Probe> {
     let mut container = Container::empty();
     let blob = container.add_step(text.as_bytes()).ok()?;
@@ -408,7 +411,11 @@ fn probe(
                 "step": "", "step_blob": blob, "suppressed": false}],
         }))
         .ok()?;
-    let result = measure(cli, timeout, &design, "empty-body")?;
+    let result = cli
+        .measure(&design, timeout, "empty-body")
+        .map_err(|why| *timed_out |= why.contains("timed out"))
+        .ok()
+        .filter(|result| result.get("evaluation_failed").is_none())?;
     let mut items: BTreeMap<u64, Seen> = BTreeMap::new();
     let mut other = false;
     for body in rows(&result, "bodies") {
@@ -478,6 +485,13 @@ fn body_names<'a>(feature: &'a Map<String, Value>, items: &[step::Item]) -> Opti
         .get("body_names")
         .and_then(Value::as_array)
         .filter(|names| names.len() == items.len())
+}
+
+/// Whether the import lists a name for the body of item `index`.
+fn is_listed(feature: &Map<String, Value>, items: &[step::Item], index: usize) -> bool {
+    body_names(feature, items)
+        .and_then(|names| names.get(index)?.as_str())
+        .is_some_and(|name| !name.trim().is_empty())
 }
 
 /// What the design calls the body of item `index`.
@@ -561,7 +575,8 @@ fn forget_bodies(doc: &mut Value, bodies: &[Body], removed: &mut BTreeSet<u64>) 
         .collect();
     let gone: Vec<(Option<u64>, &str)> = bodies
         .iter()
-        .filter(|body| body.left_out && !kept.contains(&body.name))
+        // A guessed name may be a good body's, which the design doesn't list either.
+        .filter(|body| body.left_out && body.listed && !kept.contains(&body.name))
         .map(|body| (body.component, body.name.as_str()))
         .collect();
     if gone.is_empty() {
@@ -572,6 +587,14 @@ fn forget_bodies(doc: &mut Value, bodies: &[Body], removed: &mut BTreeSet<u64>) 
     if let Some(features) = doc.get_mut("features").and_then(Value::as_array_mut) {
         features.retain_mut(|feature| {
             if feature.get("type").and_then(Value::as_str) != Some("combine") {
+                return true;
+            }
+            // Only a join, the format's default, can go on without one of its bodies.
+            if feature
+                .get("operation")
+                .and_then(Value::as_str)
+                .is_some_and(|operation| operation != "join")
+            {
                 return true;
             }
             let component = feature.get("component").and_then(Value::as_u64);
@@ -636,12 +659,8 @@ fn forget_bodies(doc: &mut Value, bodies: &[Body], removed: &mut BTreeSet<u64>) 
         .pointer_mut("/visibility/hidden_bodies")
         .and_then(Value::as_array_mut)
     {
-        // An assembly names them by their path of occurrences.
-        hidden.retain(|entry| {
-            !entry.as_str().is_some_and(|entry| {
-                is_gone(entry) || entry.rsplit('/').next().is_some_and(is_gone)
-            })
-        });
+        // Exact names only: "name (A/B)" is another placement, and a name may hold a "/".
+        hidden.retain(|entry| !entry.as_str().is_some_and(is_gone));
     }
 }
 
@@ -739,6 +758,7 @@ pub(crate) fn drop_bare(design: &[u8]) -> Option<Filled> {
             if bare.contains(&item.id) {
                 found.push(Body {
                     name: body_name(feature, &items, index),
+                    listed: is_listed(feature, &items, index),
                     faces: 0,
                     shown: None,
                     left_out: true,
@@ -877,9 +897,11 @@ pub(crate) fn fill(
             continue;
         };
         let none = BTreeSet::new();
+        let mut timed_out = false;
         let Some(first) = step::restate_items(&text, &none, &none, true)
-            .and_then(|marked| probe(cli, left, &doc, &marked))
+            .and_then(|marked| probe(cli, left, &doc, &marked, &mut timed_out))
         else {
+            unsearched = unsearched.saturating_add(usize::from(timed_out));
             continue;
         };
         // A solid is rewritten only when SolidCraft states it has no faces; a surface model
@@ -901,8 +923,9 @@ pub(crate) fn fill(
             None
         } else {
             let Some(second) = step::restate_items(&text, &tried, &none, true)
-                .and_then(|marked| probe(cli, left, &doc, &marked))
+                .and_then(|marked| probe(cli, left, &doc, &marked, &mut timed_out))
             else {
+                unsearched = unsearched.saturating_add(usize::from(timed_out));
                 continue;
             };
             Some(second)
@@ -952,6 +975,7 @@ pub(crate) fn fill(
             }
             found.push(Body {
                 name: body_name(feature, &items, index),
+                listed: is_listed(feature, &items, index),
                 faces: item.faces as u64,
                 shown: shown.get(&item.id).copied().flatten(),
                 left_out: remove.contains(&item.id),

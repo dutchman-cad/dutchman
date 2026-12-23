@@ -228,7 +228,10 @@ pub(crate) fn holds_geometry(text: &str) -> bool {
         if kind.is_empty() {
             return record.text.contains("SHAPE_REPRESENTATION(");
         }
-        if !kind.ends_with("SHAPE_REPRESENTATION") {
+        // A context dependent one places a component: it lists a relationship, no geometry.
+        if !kind.ends_with("SHAPE_REPRESENTATION")
+            || kind == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"
+        {
             return false;
         }
         // The last reference is the context, not an item.
@@ -446,7 +449,7 @@ ENDSEC;END",
     #[test]
     fn tessellated_surface_and_curve_geometry_count_as_geometry() {
         let empty = "DATA;#1=AXIS2_PLACEMENT_3D('',#2,$,$);\
-#3=SHAPE_REPRESENTATION('',(#1),#9);ENDSEC;";
+#3=SHAPE_REPRESENTATION('',(#1),#9);#6=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#7,#8);ENDSEC;";
         assert!(!holds_geometry(empty));
         for other in [
             "#4=TESSELLATED_SOLID('',(#5),$);",
