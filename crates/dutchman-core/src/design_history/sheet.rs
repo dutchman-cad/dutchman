@@ -42,6 +42,8 @@ pub(super) fn project(
     }
     let mut row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
         flange(sheet, feature, plan, binder)?
+    } else if is_fold(sheet) {
+        fold(sheet, feature, plan, sketches, binder)?
     } else {
         operation(sheet, feature, sketches, binder, plan)?
     };
@@ -56,7 +58,8 @@ pub(super) fn project(
         .and_then(Value::as_object_mut)
         .and_then(|fields| fields.get(READ_OPTIONS).cloned())
         .unwrap_or(Value::Null);
-    if unread_options(sheet, &read, plan) || source_settings > 0 {
+    // `fold` refuses every option it doesn't read.
+    if (unread_options(sheet, &read, plan) && !is_fold(sheet)) || source_settings > 0 {
         if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
             fields.insert("unread_sheet_options".into(), json!(true));
             if source_settings > 0 {
@@ -599,7 +602,6 @@ fn operation(
                 "profile":profile,"thickness":binder.number(data.get("thickness").ok_or("its attached-plate thickness is missing")?)?,
                 "side":side,"attachment":attachment}}))
         }
-        Some("bend") if data.get("line").is_some() => fold(data, feature, sketches, binder, plan),
         Some("bend") | Some("attached_bend") => {
             super::ops::refuse_stated(
                 data,
@@ -675,6 +677,41 @@ fn operation(
     }
 }
 
+/// Whether the sheet operation bends a sheet along a line, rather than joining two plates.
+fn is_fold(sheet: &Value) -> bool {
+    sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("bend")
+        && sheet.pointer("/kind/value/line").is_some()
+}
+
+/// The ids of a FreeCAD sketch's profile curves as one chain, traveling the way the first line
+/// drawn runs: FreeCAD judges the side of the thickness by it.
+fn drawn_chain(curves: Vec<Value>) -> Result<Vec<String>, String> {
+    // The design lists entities by id, so the drawn order is their number's.
+    let number = |curve: &Value| {
+        text(curve, "id")
+            .and_then(|id| id.rsplit(':').next())
+            .and_then(|number| number.parse::<u64>().ok())
+    };
+    let kind_of = |curve: &Value| curve.pointer("/geometry/kind").cloned();
+    let mut drawn: Vec<Value> = curves
+        .into_iter()
+        .filter(|curve| {
+            curve.get("construction").and_then(Value::as_bool) != Some(true)
+                && kind_of(curve) != Some(json!("point"))
+        })
+        .collect();
+    if drawn.len() > 1 {
+        if drawn.iter().any(|curve| number(curve).is_none()) {
+            return Err("the order its contour profile was drawn in is not known".into());
+        }
+        drawn.sort_by_key(number);
+        if drawn.first().and_then(kind_of) != Some(json!("line")) {
+            return Err("the first curve of its contour profile is not a line, so the side of its thickness is not known".into());
+        }
+    }
+    chain::ordered(&drawn)
+}
+
 // Use the same complete named selection and input-state membership proof as a flange.
 fn attachment(data: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     let edges = data
@@ -710,12 +747,16 @@ fn contour_flange(
     let mut assumed = Vec::new();
     let mut read = Vec::new();
     // A side code of the source says nothing until its reader states the side it means.
-    let (thickness, side) = one_sided(
-        data.get("thickness")
-            .filter(|v| !v.is_null())
-            .ok_or("its contour thickness is missing: the file doesn't state which side of its profile the sheet is on")?,
-        binder,
-    )?;
+    let stated_thickness = data
+        .get("thickness")
+        .filter(|v| !v.is_null())
+        .ok_or("its contour thickness is missing: the file doesn't state which side of its profile the sheet is on")?;
+    // A flange attached to edges stands on one side of its profile.
+    let (thickness, side) = if attached.is_none() && kind(stated_thickness) == Some("symmetric") {
+        (binder.number(payload(stated_thickness))?, "centered")
+    } else {
+        one_sided(stated_thickness, binder)?
+    };
     let bend = data.get("bend").ok_or("its contour bend is missing")?;
     if attached.is_some() && bend.get("relief").is_some_and(super::ops::stated) {
         super::ops::refuse_stated(bend, &["radius", "radius_side", "relief"], &[])?;
@@ -723,22 +764,37 @@ fn contour_flange(
     } else {
         super::ops::refuse_stated(bend, &["radius", "radius_side"], &[])?;
     }
-    if text(bend, "radius_side") != Some("inside") {
-        return Err("its contour inside radius is not stated".into());
-    }
-    let radius = binder.number(bend.get("radius").ok_or("its contour radius is missing")?)?;
+    let stated = binder.number(bend.get("radius").ok_or("its contour radius is missing")?)?;
     let (sketch, entities) = contour_profile(
+        feature,
         data.get("profile")
             .ok_or("its contour profile is missing")?,
         sketches,
     )?;
+    let radius = match text(bend, "radius_side") {
+        Some("inside") => Some(stated),
+        Some("outside") if attached.is_none() => {
+            Some(Some(stated - thickness).filter(|radius| *radius > 0.0).ok_or(
+                "its contour bend has an outside radius no larger than its thickness; this is not supported yet",
+            )?)
+        }
+        // A profile of one curve has no corner, so the radius bends nothing.
+        None if attached.is_none() && bend.get("radius_side").is_none() && entities.len() == 1 => {
+            None
+        }
+        _ => return Err("its contour inside radius is not stated".into()),
+    };
     let mut construction = json!({
         "profile":{"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}},
-        "thickness":thickness,"inside_radius":radius,"side":side
+        "thickness":thickness,"side":side
     });
     let fields = construction
         .as_object_mut()
         .ok_or("its contour construction is malformed")?;
+    match radius {
+        Some(radius) => fields.insert("inside_radius".into(), json!(radius)),
+        None => fields.insert("unused_bend_radius".into(), json!(stated)),
+    };
     let own_factor = native_option(sheet, "neutral_factor");
     if let Some(edges) = attached {
         if data.get("extent").is_some_and(super::ops::stated) {
@@ -789,7 +845,10 @@ fn contour_flange(
         }
         fields.insert("extent".into(), extent);
         fields.insert("direction".into(), super::json::xyz(direction));
-        let mut operands = json!({"thickness":thickness,"bend_radius":radius});
+        let mut operands = json!({"thickness":thickness});
+        if let (Some(radius), Some(fields)) = (radius, operands.as_object_mut()) {
+            fields.insert("bend_radius".into(), json!(radius));
+        }
         assumed.extend(rule(data, feature, &mut operands, plan, binder)?);
         if let Some(factor) = operands.get("neutral_factor") {
             fields.insert("neutral_factor".into(), factor.clone());
@@ -850,6 +909,7 @@ fn native_option<'a>(sheet: &'a Value, name: &str) -> Option<(&'a str, &'a Value
 /// The sketch and the ordered curves of a contour profile: the curves the source lists, or
 /// every curve of the one whole sketch it names.
 fn contour_profile(
+    feature: &str,
     selection: &Value,
     sketches: &Sketches<'_>,
 ) -> Result<(String, Vec<String>), String> {
@@ -875,7 +935,11 @@ fn contour_profile(
             .as_str()
             .ok_or("its contour sketch identity is missing")?;
         let (_, rows, _) = sketches.build(sketch)?;
-        let entities = chain::ordered(&rows)?;
+        let entities = if feature.starts_with("fcstd:") {
+            drawn_chain(rows)?
+        } else {
+            chain::ordered(&rows)?
+        };
         return solved_contour(sketch, entities, sketches);
     }
     let mut sketch = None;
@@ -1288,6 +1352,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
                 "material_outside" => "material_outside",
                 "at_edge" => "at_edge",
                 "tangent_to_side" => "tangent_to_side",
+                "outer_radius_inside" => "outer_radius_inside",
                 _ => return Err("its flange bend position is not supported yet".into()),
             }),
         );
@@ -1361,12 +1426,16 @@ fn fold_missing(data: &Value) -> Vec<&'static str> {
 
 // The row keeps CADIR's words; the writer turns them into directions from the base sheet.
 fn fold(
-    data: &Value,
+    sheet: &Value,
     feature: &str,
+    plan: &Plan,
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
-    plan: &Plan,
 ) -> Result<Value, String> {
+    super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
+    let data = sheet
+        .pointer("/kind/value")
+        .ok_or("its fold operands are missing")?;
     let missing = fold_missing(data);
     if !missing.is_empty() {
         return Err(format!(
@@ -1435,8 +1504,42 @@ fn fold(
     let sketch = sketches
         .sketch_of(entity)
         .ok_or("its fold line is not in a sketch of this design")?;
+    if !super::sketch::unsolved_entities(sketches, sketch).is_empty() {
+        return Err(
+            "its fold line sketch has curves without solved geometry; this is not supported yet"
+                .into(),
+        );
+    }
+    let (_, curves, _) = sketches.build(sketch)?;
+    if !curves.iter().any(|curve| {
+        text(curve, "id") == Some(entity)
+            && curve.pointer("/geometry/kind").and_then(Value::as_str) == Some("line")
+    }) {
+        return Err("a fold along anything but a sketch line is not supported yet".into());
+    }
+    // Every setting of a bend can move it, so an option that isn't read refuses it.
+    let options = sheet.get("native_options").and_then(Value::as_object);
+    if let Some(unread) = options
+        .into_iter()
+        .flat_map(|options| options.keys())
+        .find(|key| *key != "fcstd:kfactor")
+    {
+        return Err(format!(
+            "its fold setting {unread} is not supported yet; it could change the bend"
+        ));
+    }
+    let mut stated = json!({});
+    freecad_wall_options(sheet, &mut stated, binder)?;
     let mut operands = json!({});
+    if let (Some(factor), Some(fields)) = (stated.get("neutral_factor"), operands.as_object_mut()) {
+        fields.insert("neutral_factor".into(), factor.clone());
+    }
     rule(data, feature, &mut operands, plan, binder)?;
+    if operands.get("neutral_factor").is_none() {
+        return Err(
+            "its fold states no K-factor, so how long the bend is flat is not known".into(),
+        );
+    }
     let angle = binder.number(data.get("angle").ok_or("its fold angle is missing")?)?;
     let (radius, radius_side) = match data.get("radius").filter(|v| !v.is_null()) {
         Some(radius) => (

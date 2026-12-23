@@ -78,6 +78,7 @@ pub(super) fn typed(
                 Some("material_outside") => "material_outside",
                 Some("at_edge") => "at_edge",
                 Some("tangent_to_side") => "tangent_to_side",
+                Some("outer_radius_inside") => "outer_radius_inside",
                 _ => return Err("its flange bend position is not supported yet".into()),
             };
             fields.insert("bend_position".into(), json!(position));
@@ -223,6 +224,7 @@ pub(super) fn contour_flange(
     definition: &Value,
     ctx: &mut Context,
     preceding: &[Value],
+    report: &mut Report,
 ) -> Result<Value, String> {
     let definition = definition
         .get("construction")
@@ -259,6 +261,8 @@ pub(super) fn contour_flange(
     }
     let chain = open_chain(sketch, entities)?;
 
+    // SolidCraft 0.60 is the oldest release these settings were measured on.
+    let measured = ctx.target_version >= crate::SolidCraftVersion::V0_60_0;
     let extent = definition.get("extent").ok_or("its extent is not given")?;
     let (low, high) = travel(extent)?;
     // SolidCraft measures a symmetric width from the sketch plane to each side.
@@ -283,6 +287,7 @@ pub(super) fn contour_flange(
         // SolidCraft puts the sheet to the right of the chain's travel by default.
         Some("right") => false,
         Some("left") => true,
+        Some("centered") if measured => false,
         Some("centered") => {
             return Err(
                 "a contour flange centered on its profile is not supported yet; SolidCraft puts the sheet on one side"
@@ -294,10 +299,23 @@ pub(super) fn contour_flange(
     let thickness = number(definition.get("thickness"))
         .filter(|t| *t > 0.0)
         .ok_or("its thickness is not given")?;
-    let radius = number(definition.get("inside_radius"))
-        .filter(|r| *r >= 0.0)
-        .ok_or("its inside bend radius is not given")?;
+    let radius = number(definition.get("inside_radius")).filter(|r| *r >= 0.0);
+    // Only a profile of one curve has no corner to bend at.
+    let unused = number(definition.get("unused_bend_radius")).filter(|_| entities.len() == 1);
+    if radius.is_none() && unused.is_none() {
+        return Err("its inside bend radius is not given".to_owned());
+    }
     let k_factor = number(definition.get("neutral_factor"));
+    if let (None, Some(unused)) = (radius, unused) {
+        report.push(
+            Severity::Info,
+            super::describe(feature),
+            format!(
+                "its bend radius of {} mm was left out: its profile has no corner, so nothing bends",
+                super::helpers::clean(unused)
+            ),
+        );
+    }
     // SolidCraft sweeps two different widths only from one end, so such a flange starts from a
     // copy of the profile on the plane where the width begins.
     let copied = if low == 0.0 {
@@ -318,7 +336,7 @@ pub(super) fn contour_flange(
         ctx.extra.push(copy);
         ctx.topological_replay_required = true;
     }
-    let rule = ctx.sheet_rule_of(thickness, Some(radius), k_factor);
+    let rule = ctx.sheet_rule_of(thickness, radius, k_factor);
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
@@ -335,11 +353,14 @@ pub(super) fn contour_flange(
         if flip {
             fields.insert("flip".to_owned(), Value::Bool(true));
         }
+        if symmetric {
+            fields.insert("symmetric".to_owned(), Value::Bool(true));
+        }
         if reverse {
             fields.insert("reverse".to_owned(), Value::Bool(true));
         }
-        if symmetric {
-            fields.insert("symmetric".to_owned(), Value::Bool(true));
+        if definition.get("side").and_then(Value::as_str) == Some("centered") {
+            fields.insert("orientation".to_owned(), json!("center"));
         }
     }
     Ok(out)
@@ -860,7 +881,7 @@ fn walked_chain<'a>(
 ///
 /// CADIR states the direction and the stationary side from the face that holds the line, so
 /// that face is proved first: the line must lie on one of the two faces of the base sheet.
-pub(super) fn fold(
+fn fold_on(
     feature: &Value,
     definition: &Value,
     ctx: &mut Context,
@@ -903,9 +924,8 @@ pub(super) fn fold(
         );
     }
     // SolidCraft's default K-factor is what `rule` writes where the source gives none.
-    if number(definition.get("neutral_factor"))
-        .is_some_and(|k| (k - rule.k_factor.unwrap_or(0.44)).abs() > TOL)
-    {
+    let factor = number(definition.get("neutral_factor")).ok_or("its K-factor is not given")?;
+    if (factor - rule.k_factor.unwrap_or(DEFAULT_K_FACTOR)).abs() > TOL {
         return Err(
             "its fold rule K-factor differs from the base sheet; this is not supported yet"
                 .to_owned(),
@@ -1085,10 +1105,22 @@ pub(super) fn edge_candidates(
     Ok(candidates)
 }
 
-/// A flange on a proven perimeter edge of the sole rectangular base sheet, or of a FreeCAD pad
-/// that is such a sheet, or on the free end of a right-angle flange already on it. Only earlier
-/// flanges and blends may have changed the sheet. Selection reads only this feature's input
-/// state, or is a candidate the inference measures. The final B-rep is never consulted.
+/// What a wall stands on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Under {
+    /// A base sheet of the source.
+    Sheet,
+    /// A FreeCAD pad written as a base sheet, whose rule is the wall's own.
+    Pad,
+    /// A FreeCAD base wall, written as a contour flange.
+    Contour,
+}
+
+/// A flange on a proven perimeter edge of the sole rectangular base sheet, of a FreeCAD pad that
+/// is such a sheet, or of a FreeCAD base wall, or on the free end of a right-angle flange already
+/// on it. Only earlier flanges and blends may have changed the sheet. Selection reads only this
+/// feature's input state, or is a candidate the inference measures. The final B-rep is never
+/// consulted.
 pub(super) fn edge_flange(
     feature: &Value,
     definition: &Value,
@@ -1097,25 +1129,38 @@ pub(super) fn edge_flange(
     report: &mut Report,
 ) -> Result<Value, String> {
     let rules = ctx.sheet_rules.len();
-    let Some((index, sheet)) = pad_sheet(definition, ctx, preceding) else {
-        return wall(feature, definition, ctx, preceding, false, report);
-    };
+    let (index, sheet, under) =
+        if let Some((index, sheet)) = pad_sheet(definition, ctx, preceding, false) {
+            (index, sheet, Under::Pad)
+        } else if let Some((index, sheet)) = contour_sheet(definition, ctx, preceding) {
+            (index, sheet, Under::Contour)
+        } else {
+            return wall(feature, definition, ctx, preceding, Under::Sheet, report);
+        };
     let mut converted = preceding.to_vec();
     if let Some(slot) = converted.get_mut(index) {
         *slot = sheet.clone();
     }
-    match wall(feature, definition, ctx, &converted, true, report) {
+    match wall(feature, definition, ctx, &converted, under, report) {
         Ok(flange) => {
-            // The pad becomes a sheet only now that the wall on it is proven.
+            ctx.topological_replay_required = true;
+            // The feature below changes only now that the wall on it is proven.
+            let mut note = None;
             if let Some(slot) = preceding.get_mut(index) {
+                if under == Under::Pad {
+                    note = Some("the pad under this wall was written as a base flange with the same profile and thickness, because SolidCraft bends walls only from a sheet; the wall's K-factor and any relief it cuts are set in that sheet's rule as fixed numbers");
+                } else if *slot != sheet {
+                    // The contour flange was the only sheet, so nothing else uses its old rule.
+                    let old = slot.get("rule").and_then(Value::as_str).map(str::to_owned);
+                    ctx.sheet_rules
+                        .retain(|rule| Some(rule.name.as_str()) != old.as_deref());
+                    note = Some("the wall's K-factor was set in the rule of the contour flange it stands on, because SolidCraft bends a wall with the K-factor of its sheet; it is a fixed number");
+                }
                 *slot = sheet;
             }
-            ctx.topological_replay_required = true;
-            report.push(
-                Severity::Info,
-                super::describe(feature),
-                "the pad under this wall was written as a base flange with the same profile and thickness, because SolidCraft bends walls only from a sheet; the wall's K-factor and any relief it cuts are set in that sheet's rule as fixed numbers",
-            );
+            if let Some(note) = note {
+                report.push(Severity::Info, super::describe(feature), note);
+            }
             Ok(flange)
         }
         Err(reason) => {
@@ -1125,10 +1170,53 @@ pub(super) fn edge_flange(
     }
 }
 
+/// The contour flange under a FreeCAD wall, with its place in `preceding`, when it is the only
+/// feature that built anything. A base wall states no K-factor, as its own bends need none for
+/// their shape, so it takes the wall's.
+fn contour_sheet(
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Option<(usize, Value)> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0
+        || definition.get("rule").is_some()
+        || definition.get("thickness").is_some()
+    {
+        return None;
+    }
+    let mut builders = preceding
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.get("type").and_then(Value::as_str) != Some("sketch"));
+    let (index, contour) = builders.next()?;
+    if builders.next().is_some()
+        || contour.get("type").and_then(Value::as_str) != Some("sheet_contour")
+    {
+        return None;
+    }
+    let mut sheet = contour.clone();
+    let rule = contour.get("rule").and_then(Value::as_str)?;
+    let rule = ctx.sheet_rules.iter().find(|known| known.name == rule)?;
+    if let (None, Some(factor)) = (rule.k_factor, number(definition.get("neutral_factor"))) {
+        let (thickness, radius) = (rule.thickness, rule.radius);
+        let name = ctx.sheet_rule_of(thickness, radius, Some(factor));
+        sheet
+            .as_object_mut()?
+            .insert("rule".to_owned(), json!(name));
+    }
+    Some((index, sheet))
+}
+
 /// The first body-building feature as a base sheet, with its place in `preceding`, when it is a
 /// plain blind pad and the wall states neither a rule nor a thickness: the pad's depth is then
 /// the thickness of a wall on an edge between its cap and its side. `wall` proves that edge.
-fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Option<(usize, Value)> {
+/// For a `fold`, the pad keeps its own profile selection, and later steps may have changed it.
+fn pad_sheet(
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+    fold: bool,
+) -> Option<(usize, Value)> {
     if ctx.target_version < crate::SolidCraftVersion::V0_60_0
         || definition.get("rule").is_some()
         || definition.get("thickness").is_some()
@@ -1140,7 +1228,7 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
         .enumerate()
         .filter(|(_, f)| f.get("type").and_then(Value::as_str) != Some("sketch"));
     let (index, pad) = builders.next()?;
-    if builders.next().is_some() {
+    if !fold && builders.next().is_some() {
         return None;
     }
     let fields = pad.as_object()?;
@@ -1198,7 +1286,13 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
     let mut rule = SheetRule {
         thickness: depth,
         thickness_expression: expression,
-        radius: bendable(number(definition.get("bend_radius"))),
+        // A bend along a line names its radius `radius`, and it is an inside one here or the
+        // pad's rule keeps SolidCraft's own.
+        radius: bendable(number(definition.get(if fold {
+            "radius"
+        } else {
+            "bend_radius"
+        }))),
         k_factor: number(definition.get("neutral_factor")),
         relief_width: relief("width"),
         relief_depth: relief("depth"),
@@ -1218,7 +1312,11 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
         "suppressed": false,
         "sketch": fields.get("sketch")?,
         // `wall` proves the sketch is one rectangle, so this is the pad's own profile.
-        "profiles": {"type": "all"},
+        "profiles": fields
+            .get("profiles")
+            .filter(|_| fold)
+            .cloned()
+            .unwrap_or_else(|| json!({"type": "all"})),
         "rule": rule.name,
     });
     if let Some(out) = sheet.as_object_mut() {
@@ -1233,16 +1331,16 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
     Some((index, sheet))
 }
 
-/// The edge flange of `definition` on the base sheet in `preceding`; `pad` when that sheet was a
-/// pad, whose rule is then this wall's own.
+/// The edge flange of `definition` on the sheet in `preceding`, which is `under` it.
 fn wall(
     feature: &Value,
     definition: &Value,
     ctx: &mut Context,
     preceding: &[Value],
-    pad: bool,
+    under: Under,
     report: &mut Report,
 ) -> Result<Value, String> {
+    let pad = under == Under::Pad;
     let selection = definition
         .get("edges")
         .ok_or("its edge selection is missing")?;
@@ -1315,13 +1413,29 @@ fn wall(
     if radius == 0.0 {
         return Err("its flange has a sharp bend (radius 0); this is not supported yet".to_owned());
     }
+    let measured = ctx.target_version >= crate::SolidCraftVersion::V0_60_0;
+    let right = std::f64::consts::FRAC_PI_2;
     let position = match definition.get("bend_position").and_then(Value::as_str) {
         // A tangent bend was measured only for a wall on a pad, and below 90 degrees the source
         // does not state where it lies.
-        Some("tangent_to_side") if pad && angle >= std::f64::consts::FRAC_PI_2 - 1e-9 => "tangent",
+        Some("tangent_to_side") if pad && angle >= right - 1e-9 => "tangent",
+        // The bend starts one inside radius and one thickness inside the edge, at any angle.
+        // SolidCraft's "inside" starts there only at 90 degrees; at others an offset states it.
+        Some("outer_radius_inside") if measured && (angle - right).abs() <= 1e-9 => "inside",
+        Some("outer_radius_inside") if measured => "outside",
+        Some("outer_radius_inside") => {
+            return Err("a wall whose bend starts its outer radius inside the edge is not supported yet before SolidCraft 0.60".to_owned())
+        }
         position => solidcraft_position(position, ctx.target_version)?,
     };
-    let base = base_edges(ctx, preceding, false)?;
+    let set_in = position == "outside"
+        && definition.get("bend_position").and_then(Value::as_str) == Some("outer_radius_inside");
+    let bases = if under == Under::Contour {
+        contour_edges(ctx, preceding)?
+    } else {
+        vec![base_edges(ctx, preceding, false)?]
+    };
+    let base = bases.first().ok_or("its sheet has no edges")?;
     if number(definition.get("thickness")).is_some_and(|t| (t - base.thickness).abs() > 1e-6) {
         return Err(
             "its flange rule thickness differs from the base sheet; this is not supported yet"
@@ -1347,7 +1461,11 @@ fn wall(
     let miter = definition.get("miter_gap").is_some();
     let (picks, points) = match (input, candidate) {
         (Some((state, selected)), _) => {
-            let picks = prove_picks(&ctx.whole(state), selected, &base)?;
+            let picks = if under == Under::Contour {
+                contour_picks(&ctx.whole(state), selected, &bases)?
+            } else {
+                prove_picks(&ctx.whole(state), selected, base)?
+            };
             let points: Vec<V3> = picks.iter().map(|pick| pick.point).collect();
             (picks, points)
         }
@@ -1363,6 +1481,11 @@ fn wall(
             (Vec::new(), vec![middle])
         }
     };
+    if under == Under::Contour && corners(&picks) {
+        return Err(
+            "walls that meet at a corner of a contour flange are not supported yet".to_owned(),
+        );
+    }
     if pad || miter {
         check_corners(&picks, miter && pad, angle, position)?;
     }
@@ -1393,7 +1516,16 @@ fn wall(
         if inner && pad {
             fields.insert("height_from".to_owned(), json!("inner"));
         }
-        if let Some((start, end)) = setbacks_along(setbacks, &picks, relief, &base)? {
+        if set_in {
+            let offset = super::helpers::clean(-(radius + base.thickness));
+            fields.insert("offset".to_owned(), json!(format!("{offset} mm")));
+            report.push(
+                Severity::Info,
+                super::describe(feature),
+                "the place its bend starts, one inside radius and one thickness inside the edge, was written as an offset; it is a fixed number and does not follow the radius or thickness",
+            );
+        }
+        if let Some((start, end)) = setbacks_along(setbacks, &picks, relief, base)? {
             for (key, value) in [("start_setback", start), ("end_setback", end)] {
                 if value > 0.0 {
                     fields.insert(key.to_owned(), json!(length(value)));
@@ -1422,7 +1554,7 @@ fn wall(
             height: outer_height,
             angle,
             radius,
-            outside: position == "outside",
+            outside: position == "outside" && !set_in,
         },
     );
     if let Some(fields) = out.as_object_mut() {
@@ -2030,6 +2162,203 @@ fn face_over(
     (vertices >= 3).then_some((height, toward))
 }
 
+/// The free edges of the contour flange in `preceding` a wall may stand on: those at the two
+/// ends of its profile, and for a straight profile those at the ends of its travel too. Each
+/// entry is one flat panel, its sketch face the one its profile is drawn on.
+///
+/// A wall on the travel's end beside a bend is not among them: SolidCraft notches the next panel
+/// there.
+fn contour_edges(ctx: &Context, preceding: &[Value]) -> Result<Vec<Base>, String> {
+    const REASON: &str =
+        "a wall on a contour flange that is not made of straight lines is not supported yet";
+    let contour = preceding
+        .iter()
+        .find(|f| f.get("type").and_then(Value::as_str) == Some("sheet_contour"))
+        .ok_or(REASON)?;
+    let sketch = ctx
+        .sketches
+        .values()
+        .find(|sketch| Some(sketch.feature) == contour.get("sketch").and_then(Value::as_u64))
+        .ok_or(REASON)?;
+    let rule = contour.get("rule").and_then(Value::as_str).ok_or(REASON)?;
+    let rule = ctx
+        .sheet_rules
+        .iter()
+        .find(|known| known.name == rule)
+        .ok_or(REASON)?;
+    let distance = millimetres(contour.get("distance"))
+        .filter(|distance| *distance > 0.0)
+        .ok_or(REASON)?;
+    let set = |key: &str| contour.get(key).and_then(Value::as_bool) == Some(true);
+    let (low, high) = match (set("symmetric"), set("reverse")) {
+        (true, _) => (-distance, distance),
+        (false, true) => (-distance, 0.0),
+        (false, false) => (0.0, distance),
+    };
+    let mut lines = Vec::new();
+    for id in contour
+        .get("curves")
+        .and_then(Value::as_array)
+        .ok_or(REASON)?
+    {
+        let line = sketch
+            .shapes
+            .values()
+            .find_map(|shape| match shape {
+                Shape::Curve(curve) if Some(curve.id.as_str()) == id.as_str() => Some(curve),
+                _ => None,
+            })
+            .filter(|curve| curve.kind == "line" && curve.pieces.is_empty())
+            .ok_or(REASON)?;
+        let end = |index: Option<usize>| Some(sketch.world(sketch.points.get(index?)?.1));
+        lines.push((end(line.start).ok_or(REASON)?, end(line.end).ok_or(REASON)?));
+    }
+    let (first, last) = lines.first().zip(lines.last()).ok_or(REASON)?;
+    let straight = lines.len() == 1;
+    // The profile is one open chain, so each end of it is the end of a line no other line has.
+    let open_end = |line: &(V3, V3), next: Option<&(V3, V3)>| match next {
+        Some((c, d)) if near(line.0, *c) || near(line.0, *d) => (line.0, line.1),
+        _ => (line.1, line.0),
+    };
+    let (start_inner, start) = if straight {
+        (first.1, first.0)
+    } else {
+        open_end(first, lines.get(1))
+    };
+    let (end_inner, end) = if straight {
+        (last.0, last.1)
+    } else {
+        open_end(last, lines.len().checked_sub(2).and_then(|i| lines.get(i)))
+    };
+    let normal = sketch.normal;
+    let centered = contour.get("orientation").and_then(Value::as_str) == Some("center");
+    // `inner` to `outer` is the way out of the sheet along its profile, `travel` the profile's.
+    let panel = |inner: V3, outer: V3, backwards: bool| -> Result<Base, String> {
+        let along = difference(outer, inner);
+        let length = dot(along, along).sqrt();
+        if length < 1e-9 {
+            return Err(REASON.to_owned());
+        }
+        let out = scale(along, 1.0 / length);
+        let travel = if backwards { scale(out, -1.0) } else { out };
+        // SolidCraft puts the sheet to the right of the profile's travel, or left when flipped.
+        let side = if set("flip") { -1.0 } else { 1.0 };
+        let growth = scale(cross(travel, normal), side);
+        let near_face = if centered { -rule.thickness / 2.0 } else { 0.0 };
+        let at = |p: V3, z: f64, depth: f64| -> V3 {
+            let [x, y, w] = p;
+            let [nx, ny, nz] = normal;
+            let [gx, gy, gz] = growth;
+            [
+                x + z * nx + depth * gx,
+                y + z * ny + depth * gy,
+                w + z * nz + depth * gz,
+            ]
+        };
+        let mut ring = vec![((outer, low), (outer, high))];
+        let mut outward = vec![out];
+        if straight {
+            ring.push(((outer, high), (inner, high)));
+            ring.push(((inner, high), (inner, low)));
+            ring.push(((inner, low), (outer, low)));
+            outward.push(normal);
+            outward.push(scale(out, -1.0));
+            outward.push(scale(normal, -1.0));
+        }
+        let mut edges = Vec::new();
+        for depth in [near_face, near_face + rule.thickness] {
+            for ((a, low), (b, high)) in &ring {
+                edges.push((at(*a, *low, depth), at(*b, *high, depth)));
+            }
+        }
+        for ((a, z), _) in &ring {
+            edges.push((
+                at(*a, *z, near_face),
+                at(*a, *z, near_face + rule.thickness),
+            ));
+        }
+        Ok(Base {
+            edges,
+            thickness: rule.thickness,
+            k_factor: rule.k_factor.unwrap_or(DEFAULT_K_FACTOR),
+            growth,
+            origin: at(outer, low, near_face),
+            perimeter: ring.len(),
+            outward,
+            modified: false,
+            tips: Vec::new(),
+            flanged: Vec::new(),
+        })
+    };
+    let mut panels = vec![panel(end_inner, end, false)?];
+    if !straight {
+        panels.push(panel(start_inner, start, true)?);
+    }
+    Ok(panels)
+}
+
+/// Proves each selected input edge is one free edge of one panel of a contour flange.
+fn contour_picks(state: &Value, selected: &[Value], panels: &[Base]) -> Result<Vec<Pick>, String> {
+    let mut picks = Vec::new();
+    for (index, edge) in selected.iter().enumerate() {
+        if selected.iter().take(index).any(|earlier| earlier == edge) {
+            return Err("its input edges repeat a pick".to_owned());
+        }
+        let one = std::slice::from_ref(edge);
+        let mut found = panels
+            .iter()
+            .filter_map(|panel| prove_picks(state, one, panel).ok())
+            .flatten();
+        let pick = found.next().ok_or(
+            "a wall on this edge of a contour flange is not supported yet: it is at neither end of the profile, or is not the edge the profile builds",
+        )?;
+        if found.next().is_some() {
+            return Err("its input edge does not identify exactly one rebuilt edge".to_owned());
+        }
+        picks.push(pick);
+    }
+    Ok(picks)
+}
+
+/// A bend of the sheet along one line of a sketch on its base: SolidCraft's Fold. A FreeCAD pad
+/// under it is written as a base sheet.
+pub(super) fn fold(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &mut [Value],
+    report: &mut Report,
+) -> Result<Value, String> {
+    let rules = ctx.sheet_rules.len();
+    let pad = pad_sheet(definition, ctx, preceding, true);
+    let mut sheets = preceding.to_vec();
+    if let Some((index, sheet)) = &pad {
+        if let Some(slot) = sheets.get_mut(*index) {
+            *slot = sheet.clone();
+        }
+    }
+    match fold_on(feature, definition, ctx, &sheets) {
+        Ok(fold) => {
+            ctx.topological_replay_required = true;
+            if let Some((index, sheet)) = pad {
+                if let Some(slot) = preceding.get_mut(index) {
+                    *slot = sheet;
+                }
+                report.push(
+                    Severity::Info,
+                    super::describe(feature),
+                    "the pad under this bend was written as a base flange with the same profile and thickness, because SolidCraft bends only a sheet; the bend's K-factor is set in that sheet's rule as a fixed number",
+                );
+            }
+            Ok(fold)
+        }
+        Err(reason) => {
+            ctx.sheet_rules.truncate(rules);
+            Err(reason)
+        }
+    }
+}
+
 /// The free ends of the edge flanges earlier mapped features built, where a next flange may
 /// attach when the source history stacks flanges, and the sides of the base they grew from.
 /// Only a right-angle flange's end is placed; an edge on another matches nothing and is refused.
@@ -2082,7 +2411,7 @@ fn tip_edges(
                     flange.get("position").and_then(Value::as_str),
                     Some("material_outside" | "tangent")
                 )
-                || ["start_setback", "end_setback"]
+                || ["start_setback", "end_setback", "offset"]
                     .iter()
                     .any(|key| flange.get(*key).is_some())
             {
@@ -2704,12 +3033,9 @@ mod tests {
         let model = json!({});
         let mut ctx = Context::new(&model);
         ctx.sketches.insert("s".to_owned(), sketch());
-        let out = contour_flange(
-            &json!({"name": "Contour"}),
-            &definition(change),
-            &mut ctx,
-            &[],
-        )?;
+        let mut report = Report::default();
+        let feature = json!({"name": "Contour"});
+        let out = contour_flange(&feature, &definition(change), &mut ctx, &[], &mut report)?;
         Ok((out, ctx.sheet_rules.iter().map(SheetRule::value).collect()))
     }
 
@@ -2753,12 +3079,7 @@ mod tests {
 
     #[test]
     fn a_contour_flange_solidcraft_cannot_hold_is_refused_with_its_reason() {
-        let blind = json!({"termination": {"kind": "blind", "length": 10.0}});
         for (change, reason) in [
-            (
-                json!({"side": "centered"}),
-                "a contour flange centered on its profile is not supported yet",
-            ),
             (
                 json!({"extent": {"kind": "two_sided", "first": blind, "second":
                     {"termination": {"kind": "through_all"}}}}),
@@ -2838,6 +3159,7 @@ mod tests {
                 &definition(change),
                 &mut ctx,
                 std::slice::from_ref(&written),
+                &mut Report::default(),
             )
             .unwrap();
             let [copy] = ctx.extra.as_slice() else {
@@ -2875,11 +3197,15 @@ mod tests {
         let mut ctx = Context::new(&model);
         ctx.target_version = crate::SolidCraftVersion::V0_52_0;
         ctx.sketches.insert("s".to_owned(), sketch());
-        assert!(
-            contour_flange(&json!({}), &definition(extent), &mut ctx, &[])
-                .unwrap_err()
-                .contains("choose SolidCraft 0.60.0 or newer")
-        );
+        assert!(contour_flange(
+            &json!({}),
+            &definition(extent),
+            &mut ctx,
+            &[],
+            &mut Report::default()
+        )
+        .unwrap_err()
+        .contains("choose SolidCraft 0.60.0 or newer"));
     }
 
     fn close(a: f64, b: f64) -> bool {
@@ -2994,6 +3320,160 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn a_contour_flange_about_its_profile_needs_a_measured_solidcraft() {
+        let both = json!({"side": "centered", "extent": {"kind": "symmetric",
+            "side": {"termination": {"kind": "blind", "length": 10.0}}}});
+        let flange = mapped(both).unwrap().0;
+        assert_eq!(flange["orientation"], "center");
+        assert_eq!(flange["symmetric"], true);
+        // The source states the whole length, SolidCraft the length to each side.
+        assert_eq!(flange["distance"], "5 mm");
+        assert!(flange.get("flip").is_none() && flange.get("reverse").is_none());
+
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+        ctx.sketches.insert("s".to_owned(), sketch());
+        for (change, reason) in [
+            (
+                json!({"side": "centered"}),
+                "a contour flange centered on its profile is not supported yet",
+            ),
+            (
+                json!({"extent": {"kind": "symmetric",
+                    "side": {"termination": {"kind": "blind", "length": 10.0}}}}),
+                "a symmetric contour flange is not supported yet",
+            ),
+        ] {
+            let mut report = Report::default();
+            let error = contour_flange(&json!({}), &definition(change), &mut ctx, &[], &mut report)
+                .unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_straight_contour_flange_leaves_out_a_radius_that_bends_nothing() {
+        let unused = |entities: &[&str]| {
+            json!({"profile": chain(entities), "inside_radius": null,
+                "unused_bend_radius": 3.0, "neutral_factor": null})
+        };
+        let (flange, rules) = mapped(unused(&["e1"])).unwrap();
+        assert_eq!(flange["curves"], json!(["l1"]));
+        assert_eq!(rules[0]["bend_radius"], "Thickness");
+        assert!(mapped(unused(&["e1", "e2"]))
+            .unwrap_err()
+            .contains("inside bend radius is not given"));
+    }
+
+    /// The contour flange of `change`, mapped, and the panels a wall can stand on.
+    fn panels(change: Value) -> Vec<Base> {
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        ctx.sketches.insert("s".to_owned(), sketch());
+        let mut report = Report::default();
+        let contour =
+            contour_flange(&json!({}), &definition(change), &mut ctx, &[], &mut report).unwrap();
+        contour_edges(&ctx, &[contour]).unwrap()
+    }
+
+    fn edge_row(a: V3, b: V3) -> Value {
+        let xyz = |v: V3| json!({"x": v[0], "y": v[1], "z": v[2]});
+        let along = difference(b, a);
+        let length = dot(along, along).sqrt();
+        json!({"edges": ["e"], "edge_geometry": [{"edge": "e", "start": xyz(a), "end": xyz(b),
+            "interior": xyz(scale([a[0] + b[0], a[1] + b[1], a[2] + b[2]], 0.5)),
+            "tangent": xyz(scale(along, 1.0 / length))}]})
+    }
+
+    #[test]
+    fn a_wall_stands_on_either_end_of_a_bent_contour_flange() {
+        // Two millimetres to the right of (0,0) - (20,0) - (20,15), from z = 0 to 10.
+        let panels = panels(json!({}));
+        assert_eq!(panels.len(), 2);
+        let pick = |a: V3, b: V3| contour_picks(&edge_row(a, b), &[json!("e")], &panels);
+        for (a, b, rise, outward) in [
+            // The start of the profile: its drawn face and its far one.
+            (
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 10.0],
+                [0.0, 1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+            ),
+            (
+                [0.0, -2.0, 10.0],
+                [0.0, -2.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+            ),
+            // The end of the profile.
+            (
+                [20.0, 15.0, 0.0],
+                [20.0, 15.0, 10.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ),
+            (
+                [22.0, 15.0, 0.0],
+                [22.0, 15.0, 10.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ),
+        ] {
+            let picks = pick(a, b).unwrap();
+            assert_eq!(picks.len(), 1);
+            assert!(near(picks[0].rise, rise), "{a:?}: {:?}", picks[0].rise);
+            assert!(near(picks[0].outward, outward), "{a:?}");
+        }
+        // Beside the bend SolidCraft would notch the other panel.
+        for (a, b) in [
+            ([0.0, 0.0, 10.0], [18.0, 0.0, 10.0]),
+            ([0.0, 0.0, 0.0], [0.0, -2.0, 0.0]),
+        ] {
+            let why = pick(a, b).err().unwrap();
+            assert!(why.contains("not supported yet"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_straight_contour_flange_offers_all_four_sides_of_both_faces() {
+        let panels = panels(json!({"profile": chain(&["e1"]), "side": "centered",
+            "extent": {"kind": "symmetric",
+                "side": {"termination": {"kind": "blind", "length": 10.0}}}}));
+        assert_eq!(panels.len(), 1);
+        for (a, b, rise, outward) in [
+            (
+                [0.0, 1.0, 5.0],
+                [20.0, 1.0, 5.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ),
+            (
+                [0.0, -1.0, -5.0],
+                [20.0, -1.0, -5.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 0.0, -1.0],
+            ),
+            (
+                [0.0, 1.0, -5.0],
+                [0.0, 1.0, 5.0],
+                [0.0, 1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+            ),
+            (
+                [20.0, -1.0, -5.0],
+                [20.0, -1.0, 5.0],
+                [0.0, -1.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ),
+        ] {
+            let picks = contour_picks(&edge_row(a, b), &[json!("e")], &panels).unwrap();
+            assert!(near(picks[0].rise, rise), "{a:?}: {:?}", picks[0].rise);
+            assert!(near(picks[0].outward, outward), "{a:?}");
+        }
+    }
+
     fn contour_flanges_of_one_bend_share_a_rule() {
         let model = json!({});
         let mut ctx = Context::new(&model);
@@ -3005,7 +3485,8 @@ mod tests {
             json!({"inside_radius": 3.0}),
             json!({"neutral_factor": 0.5}),
         ] {
-            contour_flange(&json!({}), &definition(change), &mut ctx, &[]).unwrap();
+            let mut report = Report::default();
+            contour_flange(&json!({}), &definition(change), &mut ctx, &[], &mut report).unwrap();
         }
         assert_eq!(ctx.sheet_rules.len(), 4);
         assert_eq!(ctx.sheet_rule(2.0), default);
@@ -3197,7 +3678,7 @@ mod fold_tests {
             "line": {"sketch": "line", "entity": "e1"},
             "angle": 1.0, "radius": 3.0, "radius_side": "inside",
             "zone": "centered", "line_face": "inner", "fixed_side": "left",
-            "thickness": 2.0,
+            "thickness": 2.0, "neutral_factor": 0.44,
         });
         for (key, value) in change.as_object().unwrap() {
             full[key] = value.clone();
@@ -3225,7 +3706,7 @@ mod fold_tests {
         }
         let mut preceding = vec![json!({"type": "sketch"}), base, json!({"type": "sketch"})];
         preceding.extend_from_slice(after);
-        fold(
+        fold_on(
             &json!({"name": "Fold"}),
             &definition(change),
             &mut ctx,

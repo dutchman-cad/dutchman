@@ -36,6 +36,8 @@ pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
             None => steps.push(left_out(source, id)),
         }
     }
+    let past_the_end = plan.order.left_out.iter();
+    steps.extend(past_the_end.map(|id| left_out(source, id)));
     steps
 }
 
@@ -59,7 +61,9 @@ fn left_out(source: &Source<'_>, id: &str) -> Value {
     );
     step.insert(
         "rolled_back".into(),
-        json!(source.plan.order.rolled_back.contains(id)),
+        json!(
+            source.plan.order.rolled_back.contains(id) || source.plan.order.left_out.contains(id)
+        ),
     );
     step.insert("operation".into(), no_shape(operation));
     Value::Object(step)

@@ -6816,13 +6816,13 @@ fn map_feature(
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
         }
         Some("sheet_metal_contour_flange") => {
-            sheet::contour_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
+            sheet::contour_flange(feature, definition, ctx, preceding, report).map(Mapped::Feature)
         }
         Some("sheet_metal_edge_flange") => {
             sheet::edge_flange(feature, definition, ctx, preceding, report).map(Mapped::Feature)
         }
         Some("sheet_fold") => {
-            sheet::fold(feature, definition, ctx, preceding).map(Mapped::Feature)
+            sheet::fold(feature, definition, ctx, preceding, report).map(Mapped::Feature)
         }
         Some("sheet_metal_hem") => Err(sheet::hem_refusal(definition)),
         Some("sheet_metal_attached_plate") => {
@@ -7951,6 +7951,19 @@ mod tests {
         assert_eq!(history.features[0]["id"], 13);
         assert_eq!(history.features[1]["points"]["sketch"], 13);
         assert_eq!(history.features[1]["points"]["ids"], json!(["p1"]));
+    }
+
+    #[test]
+    fn the_points_sketch_of_a_kept_hole_is_not_folded_away() {
+        let history = History {
+            features: vec![
+                json!({"id":3,"type":"sketch"}),
+                json!({"id":4,"type":"hole","points":{"sketch":3,"ids":["p1"]}}),
+                json!({"id":5,"type":"sketch"}),
+            ],
+            ..History::default()
+        };
+        assert_eq!(history.folded_sketches(), [5]);
     }
 
     #[test]

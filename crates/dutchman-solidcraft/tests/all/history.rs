@@ -14077,7 +14077,6 @@ fn contour_flanges_keep_arc_entities_in_source_order() {
 fn contour_flanges_report_unexpressible_sections_and_keep_the_source_geometry() {
     let _integration_test = crate::parallel_test();
     for (change, reason) in [
-        (json!({"side": "centered"}), "centered on its profile"),
         (
             json!({"direction": {"x": 1.0, "y": 0.0, "z": 1.0}}),
             "kept hidden beside the original, which stays the visible model",
@@ -14121,6 +14120,47 @@ fn contour_flanges_report_unexpressible_sections_and_keep_the_source_geometry() 
             .unwrap()
             .iter()
             .any(|feature| feature["type"] == "import" && feature["suppressed"] == false));
+    }
+}
+
+#[test]
+fn a_contour_flange_about_its_profile_and_plane_is_written_centered_and_symmetric() {
+    let _integration_test = crate::parallel_test();
+    let model = contour_flange_model(json!({"side": "centered", "extent": {"kind": "symmetric",
+        "side": {"termination": {"kind": "blind", "length": 10.0}}}}));
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
+    );
+    let flange = &document["features"][1];
+    assert_eq!(flange["type"], "sheet_contour", "{}", history_line(&report));
+    assert_eq!(flange["orientation"], "center");
+    assert_eq!(flange["symmetric"], true);
+    assert_eq!(flange["distance"], "5 mm");
+    assert_eq!(document["sheet"]["rules"][0]["bend_radius"], "2 mm");
+}
+
+#[test]
+fn solidcraft_builds_a_contour_flange_about_its_profile_and_plane() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
+    let model = contour_flange_model(json!({"side": "centered", "extent": {"kind": "symmetric",
+        "side": {"termination": {"kind": "blind", "length": 10.0}}}}));
+    let dir = tempfile::tempdir().unwrap();
+    let design = dir.path().join("centered.sc");
+    std::fs::write(&design, written(&model).0).unwrap();
+    let built = sheet_measurements(&cli, &design, &dir.path().join("centered.json"));
+    for (corner, expected) in [("min", [0.0, -1.0, -5.0]), ("max", [21.0, 15.0, 5.0])] {
+        for (axis, at) in expected.into_iter().enumerate() {
+            assert!(
+                (built["bbox"][corner][axis].as_f64().unwrap() - at).abs() < 1e-6,
+                "{built}"
+            );
+        }
     }
 }
 
@@ -14668,7 +14708,26 @@ const BACK_EDGE: usize = 2;
 /// A plain 10 x 10 pad 1 mm deep, then a wall on its top `edges` as the FreeCAD reader states
 /// one: no rule and no thickness, a relief and a K-factor. `edit` changes the stated flange.
 fn pad_wall(edges: &[usize], edit: impl FnOnce(&mut Value)) -> Model {
-    let mut model = cube_with_history(1.0, first_profile(), None);
+    let ends = [
+        [[0.0, 0.0, 1.0], [10.0, 0.0, 1.0]],
+        [[10.0, 0.0, 1.0], [10.0, 10.0, 1.0]],
+        [[10.0, 10.0, 1.0], [0.0, 10.0, 1.0]],
+    ];
+    wall_on(
+        cube_with_history(1.0, first_profile(), None),
+        &ends,
+        edges,
+        edit,
+    )
+}
+
+/// `model` and the wall of [`pad_wall`] on `edges` of the 10 mm edges between `ends`.
+fn wall_on(
+    mut model: Model,
+    ends: &[[[f64; 3]; 2]],
+    edges: &[usize],
+    edit: impl FnOnce(&mut Value),
+) -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let state = "test:sheet:feature-input#wall";
     let id = |edge: usize| format!("test:sheet:historical-edge#{edge}");
@@ -14676,20 +14735,15 @@ fn pad_wall(edges: &[usize], edit: impl FnOnce(&mut Value)) -> Model {
         "test:sheet:historical-face#top",
         "test:sheet:historical-face#rim",
     ];
-    let point = |[x, y]: [f64; 2], z: f64| json!({"x": x, "y": y, "z": z});
-    let ends = [
-        [[0.0, 0.0], [10.0, 0.0]],
-        [[10.0, 0.0], [10.0, 10.0]],
-        [[10.0, 10.0], [0.0, 10.0]],
-    ];
+    let point = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
     let geometry: Vec<Value> = ends
         .iter()
         .enumerate()
         .map(|(edge, [a, b])| {
             json!({
-                "edge": id(edge), "start": point(*a, 1.0), "end": point(*b, 1.0),
-                "interior": point([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], 1.0),
-                "tangent": point([(b[0] - a[0]) / 10.0, (b[1] - a[1]) / 10.0], 0.0),
+                "edge": id(edge), "start": point(*a), "end": point(*b),
+                "interior": point([0, 1, 2].map(|i| (a[i] + b[i]) / 2.0)),
+                "tangent": point([0, 1, 2].map(|i| (b[i] - a[i]) / 10.0)),
                 "supports": [], "faces": faces,
             })
         })
@@ -14818,6 +14872,207 @@ fn a_wall_keeps_its_height_datum_and_bend_position() {
         assert_eq!(wall["position"], written, "{}", history_line(&report));
         assert_eq!(wall["height_from"], "inner");
     }
+}
+
+/// [`pad_wall`]'s plain pad, without its wall, then a bend of `degrees` along y = 6 on its top,
+/// toward the top, that leaves the side of y = 0 in place. `edit` changes the stated bend.
+fn pad_fold(wall: bool, degrees: f64, edit: impl FnOnce(&mut Value)) -> Model {
+    let mut model = if wall {
+        pad_wall(&[FRONT], |_| {})
+    } else {
+        cube_with_history(1.0, first_profile(), None)
+    };
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let design = &mut wire["design"];
+    let sketch = "test:design:sketch#line";
+    let owner = "test:design:feature#line";
+    let entity = "test:design:sketch-entity#line";
+    let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    let push = |design: &mut Value, arena: &str, row: Value| {
+        if design[arena].is_null() {
+            design[arena] = json!([]);
+        }
+        design[arena].as_array_mut().unwrap().push(row);
+    };
+    push(
+        design,
+        "sketches",
+        json!({"id": sketch, "owner": owner,
+            "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {}, "resolved": {
+                "origin": xyz(0.0, 0.0, 1.0), "x_axis": xyz(1.0, 0.0, 0.0),
+                "y_axis": xyz(0.0, 1.0, 0.0), "z_axis": xyz(0.0, 0.0, 1.0)}},
+            "solve": {"status": "current"}, "loops": [], "native_options": {},
+            "source_settings": {}}),
+    );
+    push(
+        design,
+        "sketch_entities",
+        json!({"id": entity, "sketch": sketch, "construction": false,
+            "definition": {"kind": "free", "value": {"kind": "line", "value": {
+                "start": {"u": 0.0, "v": 6.0}, "end": {"u": 10.0, "v": 6.0}}}},
+            "roles": [], "native_options": {}, "source_settings": {}}),
+    );
+    let mut bend = json!({
+        "kind": {"kind": "bend", "value": {
+            "line": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                {"target": {"kind": "sketch_entity", "value": entity}}]}},
+            "angle": literal(degrees.to_radians()), "radius": literal(0.5),
+            "radius_side": "inside", "zone": "moving_side", "line_face": "inner",
+            // Of a line along x on a face that looks up, the source calls y = 0's side the left.
+            "fixed_side": "left"}},
+        "native_options": {"fcstd:kfactor": {"kind": "real", "value": literal(0.4)}},
+        "source_settings": {},
+    });
+    edit(&mut bend);
+    for (id, name, operation) in [
+        (
+            owner,
+            "Bend line",
+            json!({"kind": "sketch", "value": sketch}),
+        ),
+        (
+            "test:design:feature#bend",
+            "Bend",
+            json!({"kind": "sheet_metal", "value": bend}),
+        ),
+    ] {
+        push(
+            design,
+            "features",
+            json!({"id": id, "name": name, "definition": {"operation": operation}}),
+        );
+        let root = design["scopes"][0]["roots"][0].clone();
+        let timeline = design["containers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["value"]["id"] == root)
+            .unwrap();
+        timeline["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "feature", "value": id}));
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_bend_along_a_sketched_line_is_a_fold_of_the_pad() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+    for (wall, steps) in [(false, 4)] {
+        let (document, report) = convert(&pad_fold(wall, 90.0, |_| {}), &writer);
+        assert!(
+            history_line(&report).starts_with(&format!("{steps} of {steps} features rebuilt")),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(document["features"][1]["type"], "sheet_base");
+        assert_eq!(document["sheet"]["rules"].as_array().unwrap().len(), 1);
+        assert_eq!(document["sheet"]["rules"][0]["k_factor"], "0.4");
+        let line = &document["features"][steps - 2];
+        let fold = &document["features"][steps - 1];
+        assert_eq!(fold["type"], "sheet_fold");
+        assert_eq!(fold["sketch"], line["id"]);
+        assert_eq!(fold["curve"], "l1");
+        assert_eq!(fold["a"], json!([0.0, 6.0, 1.0]));
+        assert_eq!(fold["b"], json!([10.0, 6.0, 1.0]));
+        assert_eq!(fold["angle"], "90 deg");
+        assert_eq!(fold["radius"], "0.5 mm");
+        assert_eq!(fold["position"], "start");
+        assert_eq!(fold["stays"], "right");
+        assert!(fold.get("flip").is_none());
+    }
+}
+
+#[test]
+fn a_bend_solidcraft_cannot_hold_keeps_the_pad_and_says_why() {
+    let _integration_test = crate::parallel_test();
+    let new = dutchman_solidcraft::SolidCraftVersion::V0_60_0;
+    // The wall before the bend changed the sheet the bend would fold.
+    for (model, target, reason) in [(
+        pad_fold(true, 90.0, |_| {}),
+        new,
+        "a fold of a base sheet that earlier features changed is not supported yet",
+    )] {
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(target));
+        let (document, report) = convert(&model, &writer);
+        assert!(
+            history_line(&report).contains(reason),
+            "{reason}: {}",
+            history_line(&report)
+        );
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "sheet_fold"));
+    }
+}
+
+#[test]
+fn solidcraft_folds_a_pad_with_the_expected_shape() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let design = dir.path().join("fold.sc");
+    std::fs::write(&design, written(&pad_fold(false, 90.0, |_| {})).0).unwrap();
+    let built = sheet_measurements(&cli, &design, &dir.path().join("fold.json"));
+    // Plate 1 mm thick, inside radius 0.5, K-factor 0.4: the bend takes a quarter turn at
+    // radius 0.9 from the 4 mm past the line, and its section is a quarter ring.
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let rest = 4.0 - quarter * 0.9;
+    let expected = 10.0 * (6.0 + quarter / 2.0 * (1.5 * 1.5 - 0.5 * 0.5) + rest);
+    let volume = built["volume_mm3"].as_f64().unwrap();
+    assert!(
+        (volume - expected).abs() < 1e-6 * expected,
+        "{volume} != {expected}"
+    );
+    // The bend starts at the line, and the panel past it stands up.
+    for (corner, at) in [("min", [0.0, 0.0, 0.0]), ("max", [10.0, 7.5, 1.5 + rest])] {
+        for (axis, at) in at.into_iter().enumerate() {
+            assert!(
+                (built["bbox"][corner][axis].as_f64().unwrap() - at).abs() < 1e-6,
+                "{built}"
+            );
+        }
+    }
+}
+
+/// A straight FreeCAD base wall, 20 x 2 x 10 mm, then a wall on the edge at the end of its
+/// profile as the FreeCAD reader states one.
+fn wall_on_a_base_wall() -> Model {
+    let base = contour_flange_model(json!({"profile": {"kind": "sketch_entities", "value": {
+        "sketch": SKETCH, "entities": ["f3d:model:sketch-entity#1"]}}}));
+    wall_on(base, &[[[20.0, 0.0, 0.0], [20.0, 0.0, 10.0]]], &[0], |_| {})
+}
+
+#[test]
+fn a_wall_finds_the_base_wall_under_it() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+    let (document, report) = convert(&wall_on_a_base_wall(), &writer);
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][1]["type"], "sheet_contour");
+    let wall = &document["features"][2];
+    assert_eq!(wall["type"], "sheet_flange");
+    assert_eq!(wall["edges"], json!([[20.0, 0.0, 5.0]]));
+    let rules = document["sheet"]["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(document["features"][1]["rule"], rules[0]["name"]);
 }
 
 #[test]
@@ -39567,6 +39822,58 @@ fn rolled_back_history(bar: Option<&str>, suppress: &[&str]) -> Model {
     Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..base
+    }
+}
+
+/// The same history as one body, as FreeCAD states a Body and its last active step.
+fn as_one_body(model: Model) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    let body = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap();
+    body["value"]["kind"] = json!("body");
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_bodys_steps_after_its_last_active_one_are_left_out_of_the_design() {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (whole, _) = convert(&cube_with_history(10.0, first_profile(), None), &writer);
+    // A step no design can hold among them must not stop the steps before it.
+    let mut model = as_one_body(rolled_back_history(Some("Boss A"), &[]));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let step = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == "Boss A")
+        .unwrap();
+    step["definition"]["operation"] = json!({"kind": "native", "value": {
+        "kind": "test:FlatPattern", "native_options": {}, "source_settings": {}}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (document, report) = convert(&model, &writer);
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(timeline_names(&document), timeline_names(&whole));
+    assert_eq!(document["features"][0], whole["features"][0]);
+    assert!(document.get("marker").is_none());
+    for name in ["Boss A", "Boss B"] {
+        assert!(
+            report.losses().iter().any(|loss| {
+                loss.subject == name && loss.code.as_deref() == Some("design-history/rolled-back")
+            }),
+            "{name}: {report:?}"
+        );
     }
 }
 

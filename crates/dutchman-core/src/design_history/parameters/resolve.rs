@@ -50,7 +50,9 @@ pub(super) fn resolve_expressions(design: &Value) -> BTreeMap<String, Evaluation
     for feature in super::super::json::rows(design, "features") {
         let unavailable = text(feature, "id").is_some_and(|id| {
             order.as_ref().is_some_and(|order| {
-                order.rolled_back.contains(id) || order.refusals.contains_key(id)
+                order.rolled_back.contains(id)
+                    || order.left_out.contains(id)
+                    || order.refusals.contains_key(id)
             })
         });
         if unavailable
