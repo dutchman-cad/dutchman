@@ -1327,9 +1327,41 @@ pub(crate) struct Context<'a> {
     /// The selection's label when it was chosen by measuring every candidate.
     /// A final shape that differs suspects it first.
     measured: Option<&'static str>,
+    /// What the design states about each feature with an operand that was not read, by feature
+    /// id. Reported, and asked what the feature does to a body; never a step's operands.
+    stated: BTreeMap<String, dutchman_core::design_history::StatedFeature>,
 }
 
 impl<'a> Context<'a> {
+    /// The kind the design states for a feature whose row stayed `native` because an operand
+    /// was not read.
+    fn refused_kind(&self, feature: &Value) -> Option<&str> {
+        let id = feature.get("id").and_then(Value::as_str)?;
+        let stated = self.stated.get(id)?;
+        (stated.reason.is_some() && operation_kind(feature) == Some("native"))
+            .then_some(stated.kind.as_str())
+    }
+
+    /// Whether a refused feature's stated kind alone says it builds nothing.
+    fn refused_reference(&self, feature: &Value) -> bool {
+        matches!(
+            self.refused_kind(feature),
+            Some("sketch" | "spatial_sketch" | "datum")
+        )
+    }
+
+    /// [`growth_of`], for a refused feature too when its stated kind alone settles it. An
+    /// extrude or a sweep can add or remove material, so its effect stays unknown.
+    fn growth_of(&self, feature: &Value) -> Growth {
+        match growth_of(feature) {
+            Growth::Builds if self.refused_reference(feature) => Growth::Inert,
+            Growth::Builds if matches!(self.refused_kind(feature), Some("fillet" | "chamfer")) => {
+                Growth::Rounds
+            }
+            growth => growth,
+        }
+    }
+
     fn set_source(&mut self, source: &'a Model) {
         self.source = Some(source);
         self.source_parameters = Default::default();
@@ -1401,6 +1433,7 @@ impl<'a> Context<'a> {
             reapplied: BTreeSet::new(),
             final_body: false,
             inferred: None,
+            stated: BTreeMap::new(),
             measured: None,
         }
     }
@@ -2151,7 +2184,9 @@ fn map_into(
         .map_err(|err| format!("cannot read the model: {err}"))?;
     // The JSON history view projects with a temporary report. Keep source-option
     // diagnostics in the conversion report as well as the projected operands.
-    let _ = dutchman_core::design_history::project(&model.ir, report);
+    let stated = dutchman_core::design_history::project(&model.ir, report)
+        .map(|(_, projected)| projected.stated)
+        .unwrap_or_default();
     check_version(&document)?;
     restore_sketch_feature_profiles(&mut document, &model.ir);
     let source_ir = &model.ir;
@@ -2174,6 +2209,7 @@ fn map_into(
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;
     ctx.params = param_names;
+    ctx.stated = stated;
     let modern_spatial = target_version >= crate::SolidCraftVersion::V0_44_0;
     let is_sketch = |feature: &Value| {
         kind(feature) == "sketch"
@@ -2192,7 +2228,8 @@ fn map_into(
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
                 || is_assembly_feature(feature)
-                || helpers::is_helper(feature))
+                || helpers::is_helper(feature)
+                || ctx.refused_reference(feature))
         })
         .count()
         == 1;
@@ -2217,7 +2254,8 @@ fn map_into(
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
                 || is_assembly_feature(feature)
-                || helpers::is_helper(feature))
+                || helpers::is_helper(feature)
+                || ctx.refused_reference(feature))
     });
     let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
@@ -2254,7 +2292,7 @@ fn map_into(
         .enumerate()
         .map(|(position, feature)| {
             if position < live {
-                growth_of(feature)
+                ctx.growth_of(feature)
             } else {
                 // Past the bar: it builds nothing in the body the source stores.
                 Growth::Inert
@@ -2272,6 +2310,11 @@ fn map_into(
             return Err("planning time budget reached".to_owned());
         }
         let blend_diagnostics = blend::diagnostics(feature, &ctx);
+        let stated = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.stated.get(id))
+            .cloned();
         let outcome = |status, reason: Option<String>| FeatureOutcome {
             source_id: feature.get("id").and_then(Value::as_str).map(str::to_owned),
             selected_face_ids: Vec::new(),
@@ -2301,6 +2344,7 @@ fn map_into(
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: stated.clone().filter(|_| status == FeatureStatus::Blocked),
         };
         if source_losses.iter().any(|loss| {
             loss.code.as_deref() == Some("history/omitted-solid")
@@ -5215,6 +5259,86 @@ mod tests {
         assert_eq!(growth_of(&suppressed), Growth::Inert);
     }
 
+    /// A row the projection left `native`, and what the design states of it beside the row.
+    fn refused(kind: &str) -> (Value, dutchman_core::design_history::StatedFeature) {
+        let row = json!({"id": kind, "name": kind, "outputs": ["body#1"], "definition": {
+            "kind": "operation", "value": {"kind": "native", "value": {"kind": kind,
+                "parameters": {}, "projection_reason": "its picks are not resolved"}}}});
+        let stated = dutchman_core::design_history::StatedFeature {
+            kind: kind.to_owned(),
+            reason: Some("its picks are not resolved".to_owned()),
+            values: BTreeMap::from([("output.boolean.op".to_owned(), json!("cut"))]),
+            truncated: false,
+        };
+        (row, stated)
+    }
+
+    #[test]
+    fn a_refused_feature_is_classed_only_when_its_kind_alone_settles_it() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        for (kind, growth) in [
+            ("sketch", Growth::Inert),
+            ("spatial_sketch", Growth::Inert),
+            ("datum", Growth::Inert),
+            ("fillet", Growth::Rounds),
+            ("chamfer", Growth::Rounds),
+            // These can add or remove material: the stated Boolean settles nothing here.
+            ("extrude", Growth::Builds),
+            ("revolve", Growth::Builds),
+            ("sweep", Growth::Builds),
+            ("loft", Growth::Builds),
+            ("hole", Growth::Builds),
+            ("shell", Growth::Builds),
+            ("draft", Growth::Builds),
+            ("pattern", Growth::Builds),
+            ("combine", Growth::Builds),
+        ] {
+            let (row, stated) = refused(kind);
+            // With nothing stated the effect is unknown.
+            assert_eq!(ctx.growth_of(&row), Growth::Builds, "{kind}");
+            ctx.stated.insert(kind.to_owned(), stated);
+            assert_eq!(ctx.growth_of(&row), growth, "{kind}");
+            assert_eq!(ctx.refused_reference(&row), growth == Growth::Inert);
+        }
+    }
+
+    #[test]
+    fn a_feature_with_a_projection_reason_is_never_mapped() {
+        let model = json!({});
+        for kind in [
+            "extrude",
+            "revolve",
+            "fillet",
+            "chamfer",
+            "hole",
+            "shell",
+            "draft",
+            "pattern",
+            "combine",
+            "sweep",
+            "loft",
+            "sketch",
+            "spatial_sketch",
+            "datum",
+        ] {
+            let mut ctx = Context::testing(&model);
+            let (row, stated) = refused(kind);
+            ctx.stated.insert(kind.to_owned(), stated);
+            let mut built = Vec::new();
+            let mapped = map_feature(&row, &mut ctx, &mut Report::default(), &mut built);
+            assert_eq!(
+                mapped.err().as_deref(),
+                Some("its picks are not resolved"),
+                "{kind}"
+            );
+            assert!(
+                built.is_empty() && ctx.extra.is_empty() && !ctx.builds,
+                "{kind}"
+            );
+        }
+    }
+
     #[test]
     fn split_blends_keep_source_state_and_expand_later_feature_seeds() {
         let mut history = History {
@@ -5274,6 +5398,7 @@ mod tests {
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             })
             .collect();
         crate::output_links::history(&mut rows, &history, 10);
@@ -5318,6 +5443,7 @@ mod tests {
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: None,
         };
         let kinds = ["sketch", "extrude", "fillet", "extrude"];
         let mut mapping = Mapping {
@@ -6782,6 +6908,7 @@ mod tests {
             reapplied: false,
             final_body,
             inferred: None,
+            stated: None,
         };
         assert_eq!(
             compared_state(&outcome(false), &feature).map(|c| c.len()),

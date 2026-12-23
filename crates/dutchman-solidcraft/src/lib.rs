@@ -2661,7 +2661,8 @@ pub(crate) fn design_history_to_rebuild(model: &Model) -> bool {
 
 /// Why nothing of a design's history is rebuilt, when cadmpeg decodes none of its features:
 /// every one it keeps (suppressed ones and those SolidCraft needs none for aside) is in its
-/// native form. The design converts as geometry, and the history is reported `flattened` with
+/// native form. A feature whose kind is stated but one of whose picks was not read is decoded:
+/// its own reason says why it stops. The design converts as geometry, and the history is reported `flattened` with
 /// this reason: the source has one, so it is a stop, not a design without history.
 fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
     let kept: Vec<&FeatureOutcome> = features
@@ -2670,7 +2671,7 @@ fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
         .collect();
     let native = kept
         .iter()
-        .all(|f| f.status == FeatureStatus::Blocked && f.kind == "native");
+        .all(|f| f.status == FeatureStatus::Blocked && f.kind == "native" && f.stated.is_none());
     (!kept.is_empty() && native).then(|| {
         format!(
             "no feature history cadmpeg decodes: {}",

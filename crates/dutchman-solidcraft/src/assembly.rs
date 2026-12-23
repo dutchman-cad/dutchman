@@ -2225,6 +2225,7 @@ fn independent_sketch_outcomes(
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             })
         })
         .collect()
