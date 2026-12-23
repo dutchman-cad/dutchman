@@ -1709,6 +1709,12 @@ where needed; without a replay the history stops at the hole. A Solid Edge hole 
 to both sides without a counterbore or countersink is one hole from the start the reader states,
 with the whole length. A thread on it keeps no stated thread length.
 
+A hole at sketch points that ends at a stated point, on one side or both, reaches that point on
+one side only, and SolidCraft refuses it on the other ("the hole's To object is not ahead of the
+hole"). Dutchman turns such a hole on the replay and keeps the turn only where SolidCraft then
+accepts it. A hole that SolidCraft refuses both ways stops the history with that reason. Without
+a replay the hole stays as written.
+
 Planar solid cuts with a stated left or right open profile material side use extensions
 and helper boundary lines to close one chain of lines, arcs, and splines. A
 profile with separate lines or chains becomes one cut for each of them: every chain cuts

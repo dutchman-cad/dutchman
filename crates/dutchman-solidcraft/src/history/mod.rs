@@ -4518,7 +4518,9 @@ pub(crate) fn prove_blends(
     // proofs, paired with the exact emitted result checkpoint.
     let checks = take_result_samples(mapping);
     let mut pending = placed_start::take(mapping);
-    let mut refused = placed_start::settle(mapping, &mut pending, &mut replay);
+    // An end point shows the side of its hole, so those turn before any side is judged.
+    let mut refused = hole_sides::settle_ends(mapping, &mut replay);
+    refused.extend(placed_start::settle(mapping, &mut pending, &mut replay));
     let boxes = open_evidence::take(mapping);
     let mut stop = hole_sides::settle(mapping, &mut replay);
     prove_inputs(
@@ -4530,6 +4532,7 @@ pub(crate) fn prove_blends(
         checkpoint,
     );
     // An earlier step may have had no edges to replay with until its proof.
+    refused.extend(hole_sides::settle_ends(mapping, &mut replay));
     stop = stop
         .or_else(|| hole_sides::settle(mapping, &mut replay))
         .or_else(|| hole_sides::unsettled(mapping));
