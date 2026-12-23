@@ -212,7 +212,7 @@ fn an_unmatched_name_is_judged_against_the_largest_body() {
 
 #[test]
 fn a_cut_list_is_read_again_from_the_step_import() {
-    let mut design = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+    let design = crate::container::Container::new(b"ISO-10303-21;").unwrap();
     let blob = design.step_blob().to_owned();
     let design = design
         .finish(&json!({"features": [{"id": 1, "type": "import", "step_blob": blob}]}))
