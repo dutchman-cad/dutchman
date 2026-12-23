@@ -324,11 +324,30 @@ fn a_joint_to_the_assembly_it_is_named_from_holds_that_assembly() {
     let twice = json!([{"id":"a","prototype":"part"},{"id":"b"},{"id":"c","prototype":"part"}]);
     assert_eq!(
         read_side("part", twice),
-        "it joins the origin of a component placed more than once, and the design does not say which copy"
+        "it joins the origin of a component placed more than once, which is not supported yet"
     );
     assert_eq!(
         read_side("part", plain),
         "it joins a component the design does not place"
+    );
+}
+
+#[test]
+fn a_joint_to_a_component_without_one_place_is_not_blamed_on_another_design() {
+    let read = |occurrences: Value| {
+        let mut value = frame("a");
+        value["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"] =
+            json!({"kind":"definition","value":{"definition":"part"}});
+        let rows = index(occurrences.as_array().unwrap()).unwrap();
+        connector_impl(&value, "assembly", &rows, true).unwrap_err()
+    };
+    assert_eq!(
+        read(json!([{"id":"a"}])),
+        "left out: it joins a component the design does not place"
+    );
+    assert_eq!(
+        read(json!([{"id":"a","prototype":"part"},{"id":"b","prototype":"part"}])),
+        "left out: it joins a component placed more than once, and the design does not say which copy"
     );
 }
 
@@ -887,6 +906,14 @@ fn a_connector_without_its_frame_is_left_out_with_a_readable_reason() {
     let result = connector_impl(&connector, "assembly", &BTreeMap::new(), true);
     assert_eq!(
         result.unwrap_err(),
+        "where it connects its parts can't be read yet"
+    );
+    connector["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
+    assert_eq!(
+        connector_impl(&connector, "assembly", &BTreeMap::new(), true).unwrap_err(),
         "which parts it connects can't be read yet"
     );
 }

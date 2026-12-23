@@ -1452,19 +1452,7 @@ fn local_components_in_document(
     let worlds = world_placements(&occurrences)?;
     let inserted = inserted_designs(&occurrences);
     let aliases = native_joint_aliases(&document);
-    let mut frame_paths = tree.paths.clone();
-    let mut frame_worlds = worlds.clone();
-    for (alias, actual) in &aliases {
-        if alias.rsplit('#').next() == actual.rsplit(['#', ':']).next() {
-            continue;
-        }
-        if let Some(located) = tree.paths.get(actual.as_str()) {
-            frame_paths.insert(alias.as_str(), located.clone());
-            if let Some(world) = worlds.get(actual.as_str()).copied() {
-                frame_worlds.insert(alias.as_str(), world);
-            }
-        }
-    }
+    let (frame_paths, frame_worlds) = with_joint_aliases(&aliases, &tree.paths, &worlds);
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
     let member_joints = per_instance_member_joints(&source_joints, &occurrences);
@@ -1678,6 +1666,27 @@ fn native_joint_aliases(document: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `paths` and `worlds` with the native names in `aliases` beside the occurrences' own ids.
+fn with_joint_aliases<'a>(
+    aliases: &'a [(String, String)],
+    paths: &BTreeMap<&'a str, Located>,
+    worlds: &BTreeMap<&'a str, Placement3x4>,
+) -> (BTreeMap<&'a str, Located>, BTreeMap<&'a str, Placement3x4>) {
+    let (mut frame_paths, mut frame_worlds) = (paths.clone(), worlds.clone());
+    for (alias, actual) in aliases {
+        if alias.rsplit('#').next() == actual.rsplit(['#', ':']).next() {
+            continue;
+        }
+        if let Some(located) = paths.get(actual.as_str()) {
+            frame_paths.insert(alias.as_str(), located.clone());
+            if let Some(world) = worlds.get(actual.as_str()).copied() {
+                frame_worlds.insert(alias.as_str(), world);
+            }
+        }
+    }
+    (frame_paths, frame_worlds)
+}
+
 /// The v11 Fusion legacy projection states nested connector frames in the referenced
 /// occurrence, while the assembly builder consumes them in the explicitly named container.
 /// Rebase only when decoded UUID bindings identify that occurrence in this insertion.
@@ -1691,6 +1700,7 @@ fn joint_container_frames(
     let mut normalized = joints.to_vec();
     for joint in &mut normalized {
         let mut unresolved = false;
+        let mut unplaced = false;
         if let Some(connectors) = joint
             .pointer_mut("/operands/value/connectors")
             .and_then(Value::as_array_mut)
@@ -1709,6 +1719,9 @@ fn joint_container_frames(
                         .iter()
                         .any(|(alias, _)| alias.rsplit('#').next() == Some(key))
                 {
+                    // An occurrence's own id, unlike a native key, says which part is meant. One
+                    // the design does not place must not stand for the component around it.
+                    unplaced |= key.contains('#');
                     continue;
                 }
                 let frame = connector.get("frame").and_then(matrix);
@@ -1738,10 +1751,15 @@ fn joint_container_frames(
                 }
             }
         }
-        if unresolved {
-            if let Some(fields) = joint.as_object_mut() {
-                fields.insert("frame_projection_error".to_owned(),Value::String("a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements".to_owned()));
-            }
+        let reason = if unplaced {
+            "it joins a component the design does not place"
+        } else if unresolved {
+            "a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements"
+        } else {
+            continue;
+        };
+        if let Some(fields) = joint.as_object_mut() {
+            fields.insert("frame_projection_error".to_owned(), Value::from(reason));
         }
     }
     normalized
@@ -5024,6 +5042,69 @@ mod tests {
             &compose(&container, &matrix(&connector["frame"]).unwrap()),
             &compose(&child, &at([3.0, 0.0, 0.0], 0.0))
         ));
+    }
+
+    #[test]
+    fn a_nested_joint_to_a_part_that_is_not_placed_is_not_put_on_its_holder() {
+        let paths = BTreeMap::from([(
+            "assembly#parent",
+            Located {
+                path: vec![0],
+                own: vec![0],
+                shared: None,
+            },
+        )]);
+        let worlds = BTreeMap::from([("assembly#parent", IDENTITY)]);
+        let rows = vec![json!({"operands":{"kind":"pair","value":{"connectors":[{
+            "operand":{"container":{"kind":"occurrence","occurrence":"assembly#parent","occurrence_path":["assembly#child"]}},
+            "frame":IDENTITY
+        }]}}})];
+        let framed = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        assert_eq!(
+            joint(&framed[0], &paths, &worlds, &BTreeMap::new()).unwrap_err(),
+            "it joins a component the design does not place"
+        );
+    }
+
+    #[test]
+    fn a_joint_between_nested_parts_that_closes_moves_nothing_in_the_trial() {
+        // The inner part sits at x = 110 in a holder at x = 100, and its connector 3 mm further:
+        // where the other part's connector is. The connector is stated in the inner part's space,
+        // not in the holder's.
+        let row = |id: &str, ordinal: u32, parent: Value| {
+            json!({"id": id, "ordinal": ordinal, "parent": parent,
+                "prototype": {"kind": "local", "definition": "part"}})
+        };
+        let connector = |container: Value, frame: Placement3x4| json!({"operand": {"container": container, "subelements": []}, "frame": frame});
+        let document = json!({"model": {
+            "occurrences": [
+                row("a#holder", 0, json!({"kind": "root"})),
+                row("a#inner", 1, json!({"kind": "occurrence", "occurrence": "a#holder"})),
+                row("a#other", 2, json!({"kind": "root"}))
+            ],
+            "assembly_joints": [{"id": "j", "operands": {"kind": "pair", "value": {
+                "kind": {"kind": "fixed", "angle": 0.0, "translation_offset": [0.0, 0.0, 0.0]},
+                "frame_sense": "aligned",
+                "connectors": [
+                    connector(json!({"kind": "occurrence", "occurrence": "a#holder",
+                        "occurrence_path": ["a#inner"]}), at([3.0, 0.0, 0.0], 0.0)),
+                    connector(json!({"kind": "occurrence", "occurrence": "a#other",
+                        "occurrence_path": []}), IDENTITY)
+                ]}}}]
+        }});
+        let worlds = BTreeMap::from([
+            ("a#holder".to_owned(), at([100.0, 0.0, 0.0], 0.0)),
+            ("a#inner".to_owned(), at([110.0, 0.0, 0.0], 0.0)),
+            ("a#other".to_owned(), at([113.0, 0.0, 0.0], 0.0)),
+        ]);
+        let mut trial = position_skeleton::Skeleton::build(&document, &worlds).unwrap();
+        assert_eq!(trial.assembly.joints.len(), 1);
+        trial.solve(&BTreeSet::new());
+        let after = trial.worlds();
+        for (id, world) in &worlds {
+            assert!(near(&after[id], world), "{id}: {:?}", after[id]);
+        }
+        assert!(!trial.assembly.joints[0].suppressed);
     }
 
     #[test]
@@ -9740,6 +9821,73 @@ mod tests {
             applied[3].pointer("/operands/value/connectors/1/operand/container/occurrence_path"),
             Some(&json!(["part"]))
         );
+    }
+
+    #[test]
+    fn a_joint_named_by_way_of_an_assembly_places_the_same_parts() {
+        /// Names every joint pick by way of `assembly`, and counts them.
+        fn by_way_of(assembly: &str, value: &mut Value) -> usize {
+            match value {
+                Value::Array(rows) => rows.iter_mut().map(|row| by_way_of(assembly, row)).sum(),
+                Value::Object(fields) => {
+                    let mut count = 0;
+                    if let Some(context) = fields.get_mut("context") {
+                        if context["kind"] == "occurrence" {
+                            *context = json!({"kind": "in_context", "value": {
+                                "assembly": {"definition": assembly},
+                                "target": context["value"].take()}});
+                            count += 1;
+                        }
+                    }
+                    count
+                        + fields
+                            .values_mut()
+                            .map(|row| by_way_of(assembly, row))
+                            .sum::<usize>()
+                }
+                _ => 0,
+            }
+        }
+        // Block 2 is turned in its holder, so its frame differs in the two spaces.
+        let mut turned = placed(2, "block", inside(0), 30.0);
+        turned["transform"] = json!(at([30.0, 0.0, 0.0], 0.5));
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 100.0),
+                placed(1, "block", inside(0), 0.0),
+                turned
+            ])),
+        );
+        let plain = with_joints(
+            model,
+            json!([joint(
+                1,
+                json!({"kind": "fixed"}),
+                connector_at(2, &[], at([4.0, 0.0, 0.0], 0.0)),
+                connector_at(1, &[], facing(at([10.0, 0.0, 0.0], 0.0)))
+            )]),
+        );
+        let mut wire = crate::ir_wire::to_value(&plain.ir).unwrap();
+        let named = by_way_of("f3d:model:component#frame", &mut wire["design"]["features"]);
+        assert_eq!(named, 2);
+        let in_context = Model {
+            ir: serde_json::from_value(wire).unwrap(),
+            ..plain.clone()
+        };
+        for mode in [
+            crate::PartPositions::Smart,
+            crate::PartPositions::FirstPlaced,
+        ] {
+            let read = |model: &Model| {
+                let assembly = local_assembly_with_positions(model, mode).unwrap().unwrap();
+                assert_eq!(assembly.joints.len(), 1);
+                world_at(&assembly, &[0, 1]).unwrap()
+            };
+            let (first, second) = (read(&plain), read(&in_context));
+            assert!(near(&first, &second), "{first:?} {second:?}");
+            assert!((second[0][3] - 130.0).abs() > 1.0, "the joint moves it");
+        }
     }
 
     #[test]

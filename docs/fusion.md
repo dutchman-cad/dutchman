@@ -960,8 +960,8 @@ transform, and each component as a product definition.
   alone, is found inside that component. A component empty in its source becomes an empty
   SolidCraft component, so the joints to it are kept. A joint is left out, and reported as
   Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
-  another design, joins the origin of a component placed more than once when the file does not say
-  which copy, or grounds a part inside a component placed more than once (grounding it would
+  another design, joins a component placed more than once when the file does not say which copy
+  (or joins such a component's origin), or grounds a part inside a component placed more than once (grounding it would
   ground every copy).
 
 ### Upstream gaps

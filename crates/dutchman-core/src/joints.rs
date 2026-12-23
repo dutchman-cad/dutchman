@@ -839,9 +839,16 @@ fn connector_impl(
     if !export && value.get("after").is_some_and(nonempty) {
         return Err("joint connector evaluation dependencies are not supported yet".to_owned());
     }
-    let resolved = value
-        .get("resolved")
-        .ok_or("which parts it connects can't be read yet")?;
+    let resolved = value.get("resolved").ok_or_else(|| {
+        let names_a_part = value
+            .pointer("/inputs/0/reference/value/picks/value/0/context")
+            .is_some_and(|context| !context.is_null());
+        if names_a_part {
+            "where it connects its parts can't be read yet"
+        } else {
+            "which parts it connects can't be read yet"
+        }
+    })?;
     let mut matrix = [[0.0; 4]; 3];
     for (column, name) in ["x_axis", "y_axis", "z_axis", "origin"].iter().enumerate() {
         let vector = field(resolved, name)?;
@@ -928,7 +935,7 @@ fn connector_impl(
                     }
                     Holders::Several => {
                         return Err(format!(
-                            "{LEFT_OUT}it joins the origin of a component placed more than once, and the design does not say which copy"
+                            "{LEFT_OUT}it joins the origin of a component placed more than once, which is not supported yet"
                         ))
                     }
                 };
@@ -936,6 +943,14 @@ fn connector_impl(
                     "subelements":[]}}));
             }
             path
+        }
+        // A component of this design that has no one place in it.
+        "definition" => {
+            let definition = text(field(context, "value")?, "definition")?;
+            return Err(match holders(definition, occurrences) {
+                Holders::None => format!("{LEFT_OUT}it joins a component the design does not place"),
+                _ => format!("{LEFT_OUT}it joins a component placed more than once, and the design does not say which copy"),
+            });
         }
         _ => return Err(format!("{LEFT_OUT}it joins a component of another design")),
     };
