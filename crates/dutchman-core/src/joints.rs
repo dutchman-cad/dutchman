@@ -928,6 +928,7 @@ fn export_joint(
     let native = joint.get("native_options").and_then(Value::as_object);
     let mut native_range = false;
     let mut rest = false;
+    let mut driven = false;
     if let Some(options) = native {
         for key in options.keys() {
             match key.as_str() {
@@ -941,6 +942,7 @@ fn export_joint(
                 | "f3d:zero_lane_limit_maximum"
                 | "f3d:scope_limit_minimum"
                 | "f3d:scope_limit_maximum" => native_range = true,
+                key if is_driven_value(key) => driven = true,
                 _ => return Err("part of the joint's native settings can't be read yet".into()),
             }
         }
@@ -1069,6 +1071,11 @@ fn export_joint(
         if rest {
             written_notes.push("it is written, but its rest position is not carried over");
         }
+        if driven {
+            written_notes.push(
+                "it is written, but the expression that sets its position is not carried over, so it can move",
+            );
+        }
     }
     for (key, range) in bounds {
         let mut out = json!({});
@@ -1115,6 +1122,14 @@ fn export_joint(
         *slot(&mut row, "written_notes")? = json!(written_notes);
     }
     Ok(row)
+}
+
+/// Whether `key` holds the value an expression drives one freedom of a Fusion joint to:
+/// `f3d:freedom_N_driven_value`, with the number of the freedom.
+fn is_driven_value(key: &str) -> bool {
+    key.strip_prefix("f3d:freedom_")
+        .and_then(|key| key.strip_suffix("_driven_value"))
+        .is_some_and(|code| !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// The value under `key` in a JSON object, inserted as null when absent.

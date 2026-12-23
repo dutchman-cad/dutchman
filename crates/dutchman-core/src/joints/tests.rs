@@ -743,6 +743,10 @@ fn export_classifies_native_options_without_losing_normal_limits() {
         "f3d:scope_limit_minimum",
         "f3d:scope_limit_maximum",
         "dutchman:legacy_tangent_contact",
+        "f3d:freedom_2_driven_value",
+        "f3d:freedom_2_unknown",
+        "f3d:freedom__driven_value",
+        "f3d:freedom_x_driven_value",
         "f3d:unknown",
     ] {
         let mut source = joint(json!({"kind":"revolute","value":{"axis":"z"}}));
@@ -758,7 +762,7 @@ fn export_classifies_native_options_without_losing_normal_limits() {
         assert!(exported.rows[1].get("frame_projection_error").is_none());
         assert_ne!(read(&view, "assembly").source, Source::Design);
         let row = &exported.rows[0];
-        if key == "f3d:unknown" {
+        if key.contains("unknown") || key.contains("__") || key.contains("_x_") {
             assert!(row["frame_projection_error"]
                 .as_str()
                 .unwrap()
@@ -768,6 +772,7 @@ fn export_classifies_native_options_without_losing_normal_limits() {
             let notes = row["written_notes"].to_string();
             assert_eq!(notes.contains("second range"), key.contains("limit"));
             assert_eq!(notes.contains("rest position"), key.contains("rest"));
+            assert_eq!(notes.contains("expression"), key.contains("driven"));
             assert!(!notes.contains("can move further"));
             assert_eq!(
                 row["operands"]["value"]["kind"]["angular_limits"]["minimum"],
@@ -864,7 +869,11 @@ fn a_rest_position_never_leaves_a_joint_out_and_is_reported() {
     assert_eq!(notes, "null");
     let (_, notes) = read(
         json!([]),
-        &["f3d:scope_limit_maximum", "f3d:rest_value"],
+        &[
+            "f3d:scope_limit_maximum",
+            "f3d:rest_value",
+            "f3d:freedom_2_driven_value",
+        ],
         &[],
         json!({"kind":"rigid"}),
     );

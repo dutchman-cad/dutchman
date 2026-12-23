@@ -585,8 +585,8 @@ on an unchanged rectangular base sheet. An edge flange needs its own CADIR input
 with edge midpoint, tangent, and end vertices; each midpoint must identify exactly one edge
 of the rebuilt base sheet. Fixed outer-face heights, angles between zero and 180 degrees,
 inside/outside bend placement, and positive bend radii map. Inner-face heights, partial widths,
-object-ended heights, adjacent/tangent bend placement, and picks on already modified sheets
-keep the geometry and report the reason. Final-body edges alone never select a flange.
+object-ended heights, adjacent/tangent bend placement, flanges flipped to the other side of the
+sheet, and picks on already modified sheets keep the geometry and report the reason. Final-body edges alone never select a flange.
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
 stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's
