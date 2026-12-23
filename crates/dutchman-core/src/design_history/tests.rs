@@ -6166,6 +6166,28 @@ fn solidworks_imported_uses_ordinal_state_or_safe_final_body() {
     }
 }
 
+/// The reader states some imports as a stored solid that names no body.
+#[test]
+fn solidworks_unbound_import_takes_the_final_body_unless_it_is_off() {
+    let stored = json!({"kind":"stored","value":{
+        "tessellations":[], "origin":{"kind":"imported"},
+        "native_options":{}, "source_settings":{}}});
+    let mut ir = design_only(vec![feature(1, "Imported", stored)], vec![], None);
+    let id = "sldprt:design:feature#1".to_owned();
+    let renamed = serde_json::to_string(&ir.design)
+        .unwrap()
+        .replace(&format!("\"{}\"", feature_id(1)), &format!("\"{id}\""));
+    let mut design: Value = serde_json::from_str(&renamed).unwrap();
+    ir.design = serde_json::from_value(design.clone()).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
+    super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
+    assert_eq!(plan.imported[&id].as_ref().unwrap()["kind"], "base_feature");
+    design["features"][0]["suppressed"] = json!({"kind":"literal","value":true});
+    let mut plan = super::Plan::new(&design).unwrap();
+    super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
+    assert!(plan.imported.is_empty());
+}
+
 #[test]
 fn solidworks_imported_refuses_a_changed_final_body() {
     let ir = design_only(

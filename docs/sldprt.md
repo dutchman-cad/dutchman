@@ -544,7 +544,7 @@ body whose identity and later independent outputs prove it survives. Historical
 imports require the complete new-body inventory: a mixed result containing a
 historical body and an unchanged final body is not supported yet, rather than
 silently importing only one of them. Missing or ambiguous evidence keeps the
-original geometry and a named reason.
+original geometry and a named reason. The same applies to an imported solid that names no body. A step that is off or rolled back claims none, and a body the design says no step made is not the import's.
 
 Sheet-metal rule applications validate thickness, inside bend radius, and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal. Options the applying step keeps unread, or the rule itself, make the sheet step it governs wait for the check against the source. A rule applied in another component is refused.
 
