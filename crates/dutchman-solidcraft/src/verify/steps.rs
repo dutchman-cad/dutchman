@@ -8,6 +8,9 @@ use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_measure::value::{BoxKind, Quantity};
 use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection, WorkProfile};
 
+mod unchanged;
+pub(crate) use unchanged::unchanged_steps;
+
 /// The most faces a stored state may have to be measured: a larger one is not compared, so
 /// one step cannot take over the conversion's time.
 const FACE_LIMIT: usize = 20_000;

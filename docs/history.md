@@ -689,6 +689,14 @@ the measures of both. Each row says how it compared in `shape_check` (see [json.
 A feature with no stored solid, or one that cannot be measured, is `not_compared`: that is not a
 fault and stops nothing.
 
+A cut, join, or hole given the wrong body often changes nothing. Where a cut, join, or hole leaves
+the rebuilt bodies as they were, and the solids stored before and after it differ, the history
+stops at that feature (`differs`), and the reason says that it changed nothing here but did in the
+source. The stored solids are compared with each other far more tightly than a rebuilt solid with
+a stored one, so this also finds a change too small for that comparison. A cut that also removes
+nothing in the source goes on. Without a stored solid both before and after the feature, this adds
+nothing.
+
 ## Stored body fallback
 
 When a new-body extrude, revolve, sweep, or loft cannot map, Dutchman can keep its

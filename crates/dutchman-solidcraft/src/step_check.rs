@@ -130,11 +130,16 @@ impl SolidCraftWriter {
             return false;
         };
         let rebuilt = steps::rolled_back(cli.as_ref(), self.timeout, &design, &ids);
+        let mut unchanged = steps::unchanged_steps(history, &rows, &stored, &rebuilt);
         for (row, id, solids) in stored {
             let Some(inspected) = rebuilt.get(&id) else {
                 continue;
             };
-            match steps::compare(&solids, inspected) {
+            // Asked first: a small change is within what the comparison allows.
+            let shape = unchanged
+                .remove(&row)
+                .map_or_else(|| steps::compare(&solids, inspected), StepShape::Differs);
+            match shape {
                 StepShape::Equal => {
                     if let Some(feature) = mapping.features.get_mut(row) {
                         feature.shape_check = Some(ShapeCheck::Equal);
