@@ -33518,3 +33518,202 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         history_line(&report)
     );
 }
+
+/// A primitive of the design layer, in the frame `placement` gives.
+fn design_primitive(shape: Value, placement: Option<Value>, boolean: Value) -> Value {
+    let mut value = json!({"shape": shape,
+        "output": {"body": {"kind": "solid"}, "boolean": boolean},
+        "native_options": {}, "source_settings": {}});
+    if let Some(frame) = placement {
+        value["placement"] =
+            json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": frame});
+    }
+    json!({"kind": "primitive", "value": value})
+}
+
+/// A 10 mm sphere, or a torus of 10 mm and 2 mm, between `latitudes` and turned by `longitude`
+/// (degrees).
+fn design_piece(kind: &str, latitudes: [f64; 2], longitude: f64) -> Value {
+    let length = |v: f64| json!({"kind": "radius", "value": {"kind": "literal", "value": v}});
+    let angle = |v: f64| json!({"kind": "literal", "value": v.to_radians()});
+    let mut value = json!({"latitudes": latitudes.map(angle), "longitude": angle(longitude)});
+    if kind == "sphere" {
+        value["radius"] = length(10.0);
+    } else {
+        value["radii"] = json!([length(10.0), length(2.0)]);
+    }
+    json!({"kind": kind, "value": value})
+}
+
+#[test]
+fn pieces_of_spheres_and_tori_are_rebuilt_as_revolves() {
+    let _integration_test = crate::parallel_test();
+    let pi = std::f64::consts::PI;
+    let half = 2.0 / 3.0 * pi * 1000.0;
+    let axis = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    // Moved, with its axis along x and its turn starting at y.
+    let turned = json!({"origin": axis(1.0, 2.0, 3.0), "x_axis": axis(0.0, 1.0, 0.0),
+        "y_axis": axis(0.0, 0.0, 1.0), "z_axis": axis(1.0, 0.0, 0.0)});
+    // Each with its volume and the box it fills in its own frame.
+    for (shape, volume, low, high) in [
+        (
+            design_piece("sphere", [0.0, 90.0], 360.0),
+            half,
+            [-10.0, -10.0, 0.0],
+            [10.0, 10.0, 10.0],
+        ),
+        (
+            design_piece("sphere", [-90.0, 90.0], 90.0),
+            half / 2.0,
+            [0.0, 0.0, -10.0],
+            [10.0, 10.0, 10.0],
+        ),
+        (
+            design_piece("sphere", [-30.0, 90.0], 90.0),
+            pi * (10.5 * 100.0 + 4.5 * 100.0 - (1000.0 + 125.0) / 3.0) / 4.0,
+            [0.0, 0.0, -5.0],
+            [10.0, 10.0, 10.0],
+        ),
+        (
+            design_piece("torus", [-180.0, 180.0], 90.0),
+            20.0 * pi * pi,
+            [0.0, 0.0, -2.0],
+            [12.0, 12.0, 2.0],
+        ),
+        (
+            design_piece("torus", [0.0, 90.0], 180.0),
+            pi * pi * (10.0 + 8.0 / (3.0 * pi)),
+            [-12.0, 0.0, 0.0],
+            [12.0, 12.0, 2.0],
+        ),
+    ] {
+        for placement in [None, Some(turned.clone())] {
+            let model = design_cube(
+                vec![design_feature(
+                    1,
+                    "Piece",
+                    design_primitive(
+                        shape.clone(),
+                        placement.clone(),
+                        json!({"kind": "new_body"}),
+                    ),
+                )],
+                &[],
+                None,
+            );
+            let (document, report) = projected(model.clone());
+            assert!(
+                history_line(&report).starts_with("2 of 2 features rebuilt"),
+                "{}: {shape}",
+                history_line(&report)
+            );
+            assert_eq!(document["features"][0]["name"], "Piece profile");
+            assert_eq!(document["features"][1]["type"], "revolve");
+            assert_eq!(document["features"][1]["name"], "Piece");
+            let Some(cli) = solidcraft() else { continue };
+            let result = evaluated(&cli, &written_projection(&model));
+            let bodies = result["bodies"].as_array().unwrap();
+            assert_eq!(bodies.len(), 1, "{bodies:?}");
+            let got = bodies[0]["volume_mm3"].as_f64().unwrap();
+            assert!(
+                (got - volume).abs() / volume < 1e-3,
+                "{got} vs {volume}: {shape}"
+            );
+            for (corner, wanted) in [("min", low), ("max", high)] {
+                let wanted = if placement.is_some() {
+                    [wanted[2] + 1.0, wanted[0] + 2.0, wanted[1] + 3.0]
+                } else {
+                    wanted
+                };
+                for (axis, wanted) in wanted.into_iter().enumerate() {
+                    let got = bodies[0]["bbox"][corner][axis].as_f64().unwrap();
+                    // SolidCraft measures a curved face's extent from its mesh.
+                    assert!(
+                        (got - wanted).abs() < 1e-2,
+                        "{corner} {got} vs {wanted}: {shape}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The design the projected history of `model` is written as.
+fn written_projection(model: &Model) -> Vec<u8> {
+    dutchman_core::design_history::project(&model.ir, &mut Report::default());
+    written(model).0
+}
+
+#[test]
+fn a_piece_of_a_sphere_is_cut_from_a_block() {
+    let _integration_test = crate::parallel_test();
+    let size = json!({"kind": "literal", "value": 20.0});
+    let model = design_cube(
+        vec![
+            design_feature(
+                1,
+                "Block",
+                design_primitive(
+                    json!({"kind": "box", "value": {"size": [size, size, size]}}),
+                    None,
+                    json!({"kind": "new_body"}),
+                ),
+            ),
+            // An eighth of a ball, inside the block at its corner.
+            design_feature(
+                2,
+                "Bite",
+                design_primitive(
+                    design_piece("sphere", [0.0, 90.0], 90.0),
+                    None,
+                    json!({"kind": "apply", "op": {"kind": "cut"}}),
+                ),
+            ),
+        ],
+        &[],
+        None,
+    );
+    let (document, report) = projected(model.clone());
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["type"], "revolve");
+    assert_eq!(document["features"][2]["operation"], "cut");
+    let Some(cli) = solidcraft() else { return };
+    let result = evaluated(&cli, &written_projection(&model));
+    let bodies = result["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let got = bodies[0]["volume_mm3"].as_f64().unwrap();
+    let expected = 8000.0 - std::f64::consts::PI * 1000.0 / 6.0;
+    assert!(
+        (got - expected).abs() / expected < 1e-3,
+        "{got} vs {expected}"
+    );
+}
+
+#[test]
+fn a_piece_that_makes_no_solid_stops_the_history_with_its_reason() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = projected(design_cube(
+        vec![design_feature(
+            1,
+            "Nothing",
+            design_primitive(
+                design_piece("sphere", [30.0, 30.0], 360.0),
+                None,
+                json!({"kind": "new_body"}),
+            ),
+        )],
+        &[],
+        None,
+    ));
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| format!("{loss:?}").contains("enclose no solid")),
+        "{report:?}"
+    );
+}
