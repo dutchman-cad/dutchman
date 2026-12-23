@@ -690,6 +690,11 @@ remain editable; a guide rail requires the default orientation without twist or 
 A sweep whose section keeps its angle to the path tangent is written with the default
 orientation when the path is drawn in one plane sketch; on any other path it is not mapped
 yet.
+A sweep value given by a parameter is used at the parameter's stored value. A twist angle keeps
+following the parameter when the history writes it. The part of the path that is covered, a taper, and a
+scale don't, and a loss (`design-history/sweep-value-resolved`) says which; a parameter with no stored
+value stops the sweep.
+
 An Onshape sweep that twists its profile, trims its ends, extends along the full path, or keeps
 its profile's orientation through the older setting keeps the original geometry and names the
 setting, also when it cuts or scales.
