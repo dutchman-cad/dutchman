@@ -608,7 +608,7 @@ const SAME_OFFSET: f64 = 1e-6;
 /// other's origin. Any other surface must be stated identically.
 fn same_surface(first: &Value, second: &Value) -> bool {
     if kind(first) != Some("plane") || kind(second) != Some("plane") {
-        return first == second;
+        return crate::state_parts::same_surface(first, second);
     }
     let read = |surface: &Value, key: &str| surface.get(key).and_then(vector);
     let (Some(origin), Some(normal), Some(other_origin), Some(other_normal)) = (

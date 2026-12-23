@@ -1048,7 +1048,10 @@ fn input_faces_in<'a>(
             }
             let mut matches = geometry
                 .iter()
-                .filter(|row| row.get("surface") == Some(surface))
+                .filter(|row| {
+                    row.get("surface")
+                        .is_some_and(|held| crate::state_parts::same_surface(held, surface))
+                })
                 .filter_map(|row| row.get("face").and_then(Value::as_str))
                 .filter(|id| members.contains(id));
             let id = matches.next().ok_or("its extent face witness does not match the input geometry; this is not supported yet")?;

@@ -353,7 +353,7 @@ fn face_agrees(witness: &Value, surface: &Value) -> Option<bool> {
     let Some(stated) = only_surface(witness) else {
         return placed_on(witness, surface);
     };
-    if stated == surface {
+    if crate::state_parts::same_surface(stated, surface) {
         return Some(true);
     }
     if kind(stated) != Some("plane") || kind(surface) != Some("plane") {
@@ -478,7 +478,10 @@ pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Op
         {
             let candidates: Vec<_> = rows
                 .iter()
-                .filter(|row| row.get("surface") == Some(surface))
+                .filter(|row| {
+                    row.get("surface")
+                        .is_some_and(|held| crate::state_parts::same_surface(held, surface))
+                })
                 .filter_map(|row| row.get("face"))
                 .filter(|id| {
                     members.is_some_and(|members| {
@@ -660,6 +663,32 @@ mod ownership_tests {
         assert!(resolve(&pick, &state, Some("body")).is_none());
         state["face_owners"] = json!([{"face":"face","body":"other"}]);
         assert!(resolve(&pick, &state, Some("body")).is_none());
+    }
+
+    #[test]
+    fn a_spline_witness_finds_the_face_whose_poles_a_sample_holds_as_text() {
+        let spline = |height: f64| {
+            json!({"kind":"nurbs","u_degree":1,"v_degree":1,"poles":{"kind":"polynomial","rows":[
+                [{"x":0.0,"y":0.0,"z":0.0},{"x":0.0,"y":1.0,"z":0.0}],
+                [{"x":1.0,"y":0.0,"z":0.0},{"x":1.0,"y":1.0,"z":height}]]}})
+        };
+        let held = |height: f64| {
+            let mut surface = spline(height);
+            crate::state_parts::pack_poles(&mut surface);
+            surface
+        };
+        let pick = json!({"target":{"kind":"native"},"witness":{"surface":spline(2.0)}});
+        let mut state = json!({"id":"input","input_of":"f","faces":["low","high"],
+            "face_geometry":[{"face":"low","surface":held(1.0)},{"face":"high","surface":held(2.0)}]});
+        assert_eq!(
+            resolve(&pick, &state, Some("face")),
+            Some(json!({"kind":"face","value":"high"}))
+        );
+        // A face that could not be sampled and has the same poles still makes it ambiguous.
+        state["unsampled_faces"] = json!([{"face":"other","surface":held(2.0)}]);
+        assert!(resolve(&pick, &state, Some("face")).is_none());
+        state["unsampled_faces"] = json!([{"face":"other","surface":held(3.0)}]);
+        assert!(resolve(&pick, &state, Some("face")).is_some());
     }
 
     #[test]

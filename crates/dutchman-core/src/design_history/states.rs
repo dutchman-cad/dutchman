@@ -3485,6 +3485,10 @@ fn sample_input(state: &StoredState) -> Option<Value> {
             .and_then(|id| surfaces.get(id))
             .and_then(|surface| serde_json::to_value(surface).ok())
             .and_then(|mut surface| surface.pointer_mut("/geometry/value").map(Value::take))
+            .map(|mut surface| {
+                crate::state_parts::pack_poles(&mut surface);
+                surface
+            })
         else {
             continue;
         };

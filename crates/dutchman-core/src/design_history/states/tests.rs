@@ -1953,6 +1953,34 @@ fn work() -> super::StateWork {
 }
 
 #[test]
+fn a_sampled_spline_face_holds_its_poles_as_text() {
+    let spline = json!({"kind":"nurbs","u_degree":1,"v_degree":1,
+        "u_knots":[0.0,0.0,1.0,1.0],"v_knots":[0.0,0.0,1.0,1.0],
+        "u_periodic":false,"v_periodic":false,"normal_reversed":false,
+        "poles":{"kind":"polynomial","rows":[
+            [{"x":0.0,"y":0.0,"z":0.0},{"x":0.0,"y":10.0,"z":0.0}],
+            [{"x":10.0,"y":0.0,"z":0.0},{"x":10.0,"y":10.0,"z":0.0}]]}});
+    let ir = history(|earlier, nothing| {
+        let mut earlier = earlier.clone();
+        earlier["surfaces"][0]["geometry"]["value"] = spline.clone();
+        vec![state(1, 1, &earlier), state(2, 2, nothing)]
+    });
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    let held: Vec<&Value> = ["face_geometry", "unsampled_faces"]
+        .iter()
+        .flat_map(|key| input[key].as_array().unwrap())
+        .map(|row| &row["surface"])
+        .filter(|surface| surface["kind"] == "nurbs")
+        .collect();
+    let [held] = held.as_slice() else {
+        panic!("{input}");
+    };
+    let poles: Value = serde_json::from_str(held["poles"].as_str().unwrap()).unwrap();
+    assert_eq!(poles, spline["poles"]);
+    assert!(crate::state_parts::same_surface(held, &spline));
+}
+
+#[test]
 fn a_sample_is_found_again_by_the_state_it_was_made_for() {
     let mut ir = history(|earlier, _| (1..=70).map(|n| state(n, 1, earlier)).collect());
     // The last evaluation changes nothing in the first one, and shares its state.

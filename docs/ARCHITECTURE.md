@@ -38,7 +38,7 @@ part of the default `formats` set. See [Onshape](onshape.md).
 
 The history view states the sampled faces and edges of the state before each step that can
 pick one. Each distinct entry of the large lists (`edge_geometry`, `face_geometry`,
-`face_owners`, `entity_names`) is held once, in `model.input_topology_parts`, and a row's
+`face_owners`, `entity_names`, `unsampled_faces`) is held once, in `model.input_topology_parts`, and a row's
 list names its entries. A reader of those lists takes the row whole with
 `dutchman_core::state_parts::whole`, one row at a time.
 
