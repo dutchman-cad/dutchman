@@ -16,14 +16,14 @@ pub(crate) fn roll_commands(id: u64) -> [Value; 2] {
 }
 
 /// The command SolidCraft was given for the stored feature `feature` that it refused with
-/// `why`: `solid.<type>` with the feature's fields as its parameters (its edges already
-/// resolved), and a `note` naming the refusal, which `solidcraft-cli run` ignores.
+/// `why`: `solid.<type>` (`face.delete` for a face deletion) with the feature's fields as its
+/// parameters (its edges already resolved), and a `note` naming the refusal, which `solidcraft-cli run` ignores.
 pub(crate) fn refused_command(feature: &Value, why: &str) -> Value {
     let kind = feature
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or("feature");
-    let params: serde_json::Map<String, Value> = feature
+    let mut params: serde_json::Map<String, Value> = feature
         .as_object()
         .map(|fields| {
             fields
@@ -36,8 +36,16 @@ pub(crate) fn refused_command(feature: &Value, why: &str) -> Value {
                 .collect()
         })
         .unwrap_or_default();
+    // SolidCraft names this command apart, and grows a pick by default that a stored feature
+    // without the field does not.
+    let command = if kind == "delete_face" {
+        params.insert("grow".to_owned(), json!(false));
+        "face.delete".to_owned()
+    } else {
+        format!("solid.{kind}")
+    };
     json!({
-        "command": format!("solid.{kind}"),
+        "command": command,
         "params": params,
         "note": format!("refused by SolidCraft: {}", dutchman_core::clean_refusal(why)),
     })
@@ -107,6 +115,20 @@ mod tests {
         assert_eq!(
             command["note"],
             "refused by SolidCraft: SolidCraft refused feature \"Fillet1\": the blend is larger than the neighboring faces"
+        );
+    }
+
+    #[test]
+    fn a_refused_face_deletion_names_its_own_command_and_does_not_grow() {
+        let command = refused_command(
+            &json!({"id": 3, "name": "Remove face", "type": "delete_face", "suppressed": false,
+                "faces": [[1.0, 2.0, 3.0]], "heal": true}),
+            "feature \"Remove face\" failed: no",
+        );
+        assert_eq!(command["command"], "face.delete");
+        assert_eq!(
+            command["params"],
+            json!({"faces": [[1.0, 2.0, 3.0]], "heal": true, "grow": false})
         );
     }
 

@@ -1207,6 +1207,7 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            remedies: Default::default(),
         };
         Ok(measuring.extent_fit(
             prefix.as_ref().unwrap_or(history),
@@ -3281,20 +3282,63 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            remedies: Default::default(),
         };
-        let Some((mut built, mut rejected)) =
-            self.build_history_once(&mut host, None, losses, part, evaluator)?
-        else {
+        let Some(mut built) = self.build_measured(&mut host, losses, part, evaluator)? else {
             return Err(Error::Encode("the history was not built".to_owned()));
+        };
+        // A step SolidCraft refused is written another way the stored states prove, and the
+        // history is built again. Without a way that holds, the first result stands.
+        let mut tried = std::collections::BTreeSet::new();
+        for _ in 0..history::remedy::MAX_REMEDIES {
+            let Some((row, feature, remedy)) =
+                history::remedy::next(model, &built.mapping.features, &tried, part)
+            else {
+                break;
+            };
+            tried.insert((feature.clone(), remedy.clone()));
+            let earlier = host.remedies.insert(feature.clone(), remedy.clone());
+            let again = self.build_measured(&mut host, losses, part, evaluator)?;
+            match again {
+                Some(again)
+                    if again.mapping.result.is_ok()
+                        && history::remedy::holds(&again.mapping.features, row, &remedy) =>
+                {
+                    built = again;
+                }
+                _ => {
+                    match earlier {
+                        Some(earlier) => host.remedies.insert(feature, earlier),
+                        None => host.remedies.remove(&feature),
+                    };
+                }
+            }
+        }
+        Ok(built)
+    }
+
+    /// The history as [`Self::build_history_once`] builds it, built again with measured profiles
+    /// for each whole sketch its check rejects.
+    fn build_measured(
+        &self,
+        host: &mut Measuring<'_, '_>,
+        losses: &[dutchman_core::Loss],
+        part: bool,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) -> Result<Option<BuiltHistory>, Error> {
+        let Some((mut built, mut rejected)) =
+            self.build_history_once(host, None, losses, part, evaluator)?
+        else {
+            return Ok(None);
         };
         for _ in 0..MAX_MEASURED_SKETCHES {
             let Some(step) = rejected.take() else { break };
-            if history::infer::Host::sketch_time(&mut host).is_zero() {
+            if history::infer::Host::sketch_time(host).is_zero() {
                 break;
             }
             let row = step.row;
             let Some((again, next)) =
-                self.build_history_once(&mut host, Some(step), losses, part, evaluator)?
+                self.build_history_once(host, Some(step), losses, part, evaluator)?
             else {
                 break;
             };
@@ -3311,7 +3355,7 @@ impl SolidCraftWriter {
             }
             (built, rejected) = (again, next);
         }
-        Ok(built)
+        Ok(Some(built))
     }
 
     /// One pass of [`Self::build_history`], with the step whose whole sketch was rejected in it,
@@ -3652,6 +3696,8 @@ pub(crate) struct Measuring<'a, 'p> {
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
     clock: history::infer::whole_sketch::Clock,
+    /// What is written for the steps SolidCraft refused in an earlier pass.
+    remedies: history::remedy::Remedies,
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
@@ -3664,6 +3710,10 @@ impl history::infer::Host for Measuring<'_, '_> {
             .as_ref()
             .filter(|step| step.feature == feature)
             .map(|step| Retry::Measure(Box::new(step.before.clone())))
+    }
+
+    fn remedies(&self) -> history::remedy::Remedies {
+        self.remedies.clone()
     }
 
     fn sketch_time(&mut self) -> Duration {

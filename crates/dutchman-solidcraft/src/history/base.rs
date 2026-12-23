@@ -1088,12 +1088,17 @@ pub(super) fn custom_result(feature: &Value, ctx: &Context) -> Result<CustomResu
     if !added && (ctx.unnamed() || !ctx.generated_bodies.is_empty()) {
         return Err("a body built before it has no name to replace it by".to_owned());
     }
+    let text = whole_solid(name(feature).unwrap_or(CUSTOM), &body, ctx)?;
+    Ok(CustomResult { body, text, added })
+}
+
+/// The STEP text of `body`, a body stored right after the step `title`, as one whole solid.
+fn whole_solid(title: &str, body: &StoredBody, ctx: &Context) -> Result<String, String> {
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let incomplete =
         |why: String| format!("the body state stored right after it is incomplete: {why}");
-    let title = name(feature).unwrap_or(CUSTOM);
-    let part = nested_model(model, &body, title, ctx)?;
+    let part = nested_model(model, body, title, ctx)?;
     let mut part = dutchman_core::with_bodies(&part, &[body.id.as_str()], title.to_owned())
         .map_err(incomplete)?;
     dutchman_core::design_history::states::solid::prove(&mut part.ir.geometry, &body.id)
@@ -1105,7 +1110,69 @@ pub(super) fn custom_result(feature: &Value, ctx: &Context) -> Result<CustomResu
             "it does not write as one whole solid".to_owned(),
         ));
     }
-    Ok(CustomResult { body, text, added })
+    Ok(text)
+}
+
+/// [`freeze`] for a step SolidCraft refused in an earlier pass: the one body the step changed, as
+/// the source stores it right after the step. The finished part may have several bodies, and so
+/// may the state: only the changed body gives way, under the name it keeps, and the others stay
+/// as the history builds them. Returns the Import and that name.
+pub(super) fn freeze_changed(
+    feature: &Value,
+    ctx: &mut Context,
+) -> Result<(Value, String), String> {
+    let id = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("the step has no identity to look its result up by")?;
+    let states = ctx.states().ok_or("its source geometry is not available")?;
+    let body = states.changed_body(id).map_err(|gap| gap.reason())?;
+    let alone = states
+        .result_bodies(id)
+        .is_some_and(|bodies| bodies.len() == 1);
+    let known = ctx
+        .named_bodies
+        .iter()
+        .find(|(known, _)| *known == body.id)
+        .map(|(_, name)| name.clone());
+    let kept = match known {
+        Some(name) if !ctx.body_name_shared(&body.id, &name) => name,
+        // The state holds one body, and so does the history: they are the same one.
+        _ if alone && !ctx.unnamed() && ctx.generated_bodies.is_empty() => {
+            let names: BTreeSet<&String> = ctx.named_bodies.iter().map(|(_, name)| name).collect();
+            match (names.len(), names.first()) {
+                (1, Some(name)) => (*name).clone(),
+                _ => return Err("the body it changes has no name to replace it by".to_owned()),
+            }
+        }
+        _ => return Err("the body it changes has no name to replace it by".to_owned()),
+    };
+    let title = name(feature).unwrap_or("Frozen shape").to_owned();
+    let text = whole_solid(&title, &body, ctx)?;
+    let removal = ctx.id();
+    ctx.extra.push(json!({
+        "id": removal,
+        "name": format!("{title} (replaced body)"),
+        "type": "remove",
+        "suppressed": false,
+        "bodies": [kept],
+    }));
+    if !ctx.named_bodies.iter().any(|(known, _)| *known == body.id) {
+        ctx.body_aliases.insert(body.id.clone());
+        ctx.named_bodies.push((body.id, kept.clone()));
+    }
+    ctx.builds = true;
+    let import = json!({
+        "id": ctx.id(),
+        "name": title,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{title}.step"),
+        "step": "",
+        STEP: text,
+        "body_names": [kept],
+    });
+    Ok((import, kept))
 }
 
 /// The name of a custom feature the source leaves unnamed.
@@ -1807,6 +1874,74 @@ mod tests {
         assert_eq!(mapped["type"], "import");
         assert!(mapped["_step"].as_str().unwrap().contains("ISO-10303-21"));
         assert_eq!(ctx.named_bodies.len(), 1);
+    }
+
+    /// Two bodies stand on both sides of a step that changed the first. Only that one is replaced.
+    #[test]
+    fn a_refused_step_replaces_the_changed_body_and_no_other() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Blocks", native_operation()),
+                design_feature(2, "Remove floor", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let named = |prefix: &str| -> Value {
+            serde_json::from_str(
+                &wire["geometry"]
+                    .to_string()
+                    .replace("synthetic:cube:", prefix),
+            )
+            .unwrap()
+        };
+        let mut before = named("synthetic:first:");
+        for (arena, rows) in named("synthetic:second:").as_object().unwrap() {
+            if let (Some(rows), Some(held)) = (rows.as_array(), before[arena].as_array_mut()) {
+                held.extend(rows.iter().cloned());
+            }
+        }
+        let mut after = before.clone();
+        after["bodies"][0]["name"] = json!("Changed");
+        wire["design"]["evaluations"] = json!([(1, before), (2, after)].map(|(n, records)| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let row = json!({"id": "test:design:feature#2", "name": "Remove floor"});
+        let model = json!({});
+        let start = |bodies: &[(&str, &str)]| {
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            for (id, name) in bodies {
+                ctx.named_bodies
+                    .push((format!("synthetic:{id}:body#0"), (*name).to_owned()));
+            }
+            ctx
+        };
+
+        let mut ctx = start(&[("first", "Lower"), ("second", "Upper")]);
+        let (import, body) = freeze_changed(&row, &mut ctx).unwrap();
+        assert_eq!(body, "Lower");
+        assert_eq!(import["type"], "import");
+        assert_eq!(import["name"], "Remove floor");
+        assert_eq!(import["body_names"], json!(["Lower"]));
+        assert_eq!(ctx.extra.len(), 1);
+        assert_eq!(ctx.extra[0]["type"], "remove");
+        assert_eq!(ctx.extra[0]["bodies"], json!(["Lower"]));
+        assert_eq!(ctx.named_bodies.len(), 2);
+
+        // With no name bound to the changed body, nothing says which one to replace.
+        let mut ctx = start(&[("second", "Upper")]);
+        assert!(freeze_changed(&row, &mut ctx)
+            .unwrap_err()
+            .contains("has no name to replace it by"));
+        assert!(ctx.extra.is_empty());
     }
 
     fn base(ordinal: u64) -> Value {

@@ -103,7 +103,9 @@ subset is imported.
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
   - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces and
     cylindrical faces, each written as a point inside the face, with the heal setting kept. A
-    delete-face selection cadmpeg leaves native is reported as such and stops the history there;
+    delete-face selection cadmpeg leaves native is reported as such and stops the history there.
+    When SolidCraft refuses to close the gap the picked faces leave, the step is
+    [written another way](#a-face-deletion-solidcraft-refuses) where the source stores enough;
   - body translations and axis-angle rotations on SolidCraft 0.45 or newer, including
     explicit pivots, when selected bodies have proven earlier names. A move that makes one
     copy of one body keeps the original and names the copy, so later features can use it.
@@ -1013,8 +1015,28 @@ All of these must hold, and otherwise the history stops at the step as described
 - Every later step maps, and its edges, faces, and profiles are proven against that body.
 - SolidCraft replays the whole history and it matches the original.
 
-Only one step per part is frozen. The part counts as partly converted: the frozen step is not
-counted as rebuilt.
+Only one step per part is frozen, apart from the two kinds below. The part counts as partly
+converted: the frozen step is not counted as rebuilt.
+
+### A face deletion SolidCraft refuses
+
+A source can take more faces off a body than were picked. When SolidCraft refuses the picked
+faces alone, and the source stores the bodies before and after the step, Dutchman tries these in
+order:
+
+1. The deletion with every face the step removed, when it removed more than the picked ones and
+   added none. It is kept only when the rebuilt body matches the one stored after the
+   step, or the finished part matches the original, and then counts as rebuilt.
+2. The body stored right after the step, as a frozen shape. Only the body the step changed is
+   replaced; other bodies stay as they are built. The `history/frozen-step` loss gives SolidCraft's
+   reason, names the body, and says that the steps building it before the deletion are cut off.
+
+Several deletions of a part can be kept this way, and the finished part may have several bodies. A
+later step that can't be rebuilt stops the history there, and the steps up to it are kept. Without
+a complete stored body right after the deletion, or in a part of an assembly, the history stops at
+the deletion as before when the first way fails.
+
+### A custom Onshape feature
 
 A custom Onshape feature follows wider rules, because the file never says how one is built:
 

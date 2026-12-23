@@ -46307,6 +46307,239 @@ fn a_step_stays_blocked_when_its_frozen_shape_is_not_proven() {
     }
 }
 
+/// [`MeasuringEvaluator`] for a SolidCraft that heals a face deletion only when it names at
+/// least `heals_from` faces, and otherwise refuses the step.
+#[derive(Debug)]
+struct HealingEvaluator {
+    measured: MeasuringEvaluator,
+    heals_from: usize,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for HealingEvaluator {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut result = self.measured.evaluate(design, timeout, label)?;
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let refused = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| {
+                step["type"] == "delete_face"
+                    && step.get("suppressed").and_then(Value::as_bool) != Some(true)
+                    && step["faces"].as_array().unwrap().len() < self.heals_from
+            })
+            .map(|step| {
+                json!({"name": step["name"], "error":
+                    "invalid input: Delete Face: the neighbouring faces do not close the gap"})
+            })
+            .collect::<Vec<_>>();
+        result["timeline"] = json!(refused);
+        Ok(result)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.measured.run(design, commands, timeout, label)
+    }
+}
+
+/// `records` with `count` more square faces on its shell, each with edges of its own.
+fn with_extra_faces(records: &Value, count: usize) -> Value {
+    let mut grown = records.clone();
+    // The added faces close no volume, so the body is not measured as a solid.
+    grown["bodies"][0]["kind"] = json!("general");
+    for n in 0..count {
+        let own = format!("synthetic:extra{n}:");
+        let copy: Value =
+            serde_json::from_str(&records.to_string().replace("synthetic:stored:", &own)).unwrap();
+        let rows = |arena: &str, keep: &dyn Fn(&Value) -> bool| -> Vec<Value> {
+            let rows = copy[arena].as_array().unwrap();
+            rows.iter().filter(|row| keep(row)).cloned().collect()
+        };
+        let face = json!(format!("{own}face#top"));
+        let mut faces = rows("faces", &|row| row["id"] == face);
+        assert_eq!(faces.len(), 1);
+        faces[0]["shell"] = records["shells"][0]["id"].clone();
+        let loops = rows("loops", &|row| row["face"] == face);
+        let mut coedges = rows("coedges", &|row| {
+            loops.iter().any(|held| held["id"] == row["owner_loop"])
+        });
+        for coedge in &mut coedges {
+            coedge["radial_next"] = coedge["id"].clone();
+        }
+        let edges = rows("edges", &|row| {
+            coedges.iter().any(|coedge| coedge["edge"] == row["id"])
+        });
+        let mut add = |arena: &str, added: Vec<Value>| {
+            grown[arena].as_array_mut().unwrap().extend(added);
+        };
+        add("faces", faces);
+        add("loops", loops);
+        add("coedges", coedges);
+        add("edges", edges);
+        for arena in ["vertices", "points", "surfaces", "curves"] {
+            add(arena, rows(arena, &|_| true));
+        }
+    }
+    grown
+}
+
+/// A synthetic cube, a deletion of one face picked out of the `removed` faces the step took off
+/// it, then an extrude that joins the same square. `stored` says whether the source stores the
+/// body right after the deletion.
+fn face_deletion(removed: usize, stored: bool) -> Model {
+    let square = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0]}});
+    let mut model = blocked_between_two_extrudes(Some(2), square);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let design = &mut wire["design"];
+    let mut block = Value::Null;
+    for feature in design["features"].as_array_mut().unwrap() {
+        if feature["name"] == "Block" {
+            block = feature["id"].clone();
+        }
+        if feature["name"] == "Unsupported step" {
+            feature["name"] = json!("Remove face");
+            feature["definition"]["operation"] = json!({"kind": "delete_faces", "value": {
+                "faces": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {}},
+                    "native": {"codec": "f3d",
+                        "value": {"kind": "integers", "value": [3]}},
+                    "resolved": [{"kind": "face", "value": "synthetic:extra0:face#top"}],
+                }]}},
+                "heal": {"kind": "extend"}, "native_options": {}, "source_settings": {},
+            }});
+        }
+    }
+    assert!(block.is_string());
+    let after = design["evaluations"][0].clone();
+    let mut before = after.clone();
+    before["id"] = json!("synthetic:history:evaluation#before");
+    before["of"]["value"]["value"]["value"] = block;
+    let records = with_extra_faces(&after["content"]["delta"]["records"], removed);
+    before["content"]["delta"]["records"] = records;
+    design["evaluations"] = if stored {
+        json!([before, after])
+    } else {
+        json!([before])
+    };
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+fn convert_healing(model: &Model, heals_from: usize) -> (Value, Report) {
+    convert(
+        model,
+        &SolidCraftWriter::new().evaluator(std::sync::Arc::new(HealingEvaluator {
+            measured: MeasuringEvaluator::default(),
+            heals_from,
+        })),
+    )
+}
+
+/// The faces a document's Delete Face picks, when it has one.
+fn deleted_faces(document: &Value) -> Option<usize> {
+    let step = document["features"]
+        .as_array()?
+        .iter()
+        .find(|step| step["type"] == "delete_face")?;
+    Some(step["faces"].as_array()?.len())
+}
+
+#[test]
+fn a_deletion_solidcraft_heals_stays_a_face_deletion() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::Mapped;
+    // Three faces went, and SolidCraft heals the picked one: the pick is written as it is.
+    // Where it refuses that, all three are picked.
+    for (removed, heals_from, picked) in [(1, 1, 1), (3, 1, 1), (3, 3, 3)] {
+        let (document, report) = convert_healing(&face_deletion(removed, true), heals_from);
+        let statuses: Vec<_> = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .map(|row| row.status)
+            .collect();
+        assert_eq!(statuses, [Mapped; 4], "{report:?}");
+        assert_eq!(deleted_faces(&document), Some(picked), "{document}");
+        assert!(losses_coded(&report, "history/frozen-step").is_empty());
+    }
+}
+
+#[test]
+fn a_deletion_solidcraft_refuses_keeps_its_stored_body_and_the_steps_on_it() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{Frozen, Mapped};
+    // One face went, or three that SolidCraft can't close over either.
+    for removed in [1, 3] {
+        let (document, report) = convert_healing(&face_deletion(removed, true), 9);
+        let outcome = report.outcome().unwrap();
+        assert_eq!(outcome.mode, Mode::PartialHistory, "{report:?}");
+        let statuses: Vec<_> = outcome.features.iter().map(|row| row.status).collect();
+        assert_eq!(statuses, [Mapped, Mapped, Frozen, Mapped], "{report:?}");
+        assert_eq!(
+            steps_of(&document),
+            [
+                ("sketch", "Base sketch"),
+                ("extrude", "Block"),
+                ("remove", "Remove face (replaced body)"),
+                ("import", "Remove face"),
+                ("extrude", "Join"),
+            ]
+        );
+        let frozen = losses_coded(&report, "history/frozen-step");
+        assert_eq!(frozen.len(), 1, "{report:?}");
+        assert_eq!(frozen[0].subject, "feature \"Remove face\"");
+        for said in ["not rebuilt", "do not close the gap", "are cut off"] {
+            assert!(frozen[0].detail.contains(said), "{}", frozen[0].detail);
+        }
+        assert!(
+            history_line(&report).contains("3 of 4 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn a_refused_deletion_without_a_stored_body_stops_the_history() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert_healing(&face_deletion(3, false), 9);
+    let row = &report.outcome().unwrap().features[2];
+    assert_eq!(
+        row.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    assert!(
+        row.reason
+            .as_deref()
+            .unwrap()
+            .contains("do not close the gap"),
+        "{:?}",
+        row.reason
+    );
+    assert!(losses_coded(&report, "history/frozen-step").is_empty());
+    assert!(
+        steps_of(&document)
+            .iter()
+            .all(|(_, name)| !matches!(*name, "Remove face" | "Join")),
+        "{document}"
+    );
+}
+
 /// The 12 edges of the 10 mm cube at the origin, as `model.edges` lists them. A face is named
 /// by its axis and its position on it.
 fn cube_edges() -> Vec<Value> {
