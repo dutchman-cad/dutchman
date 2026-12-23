@@ -1701,18 +1701,7 @@ fn planar_point_with_clearance(
             .fold(f64::INFINITY, f64::min)
     };
     let mut best: Option<([f64; 2], f64)> = None;
-    let chord_error = face.edges.iter().fold(0.0_f64, |error, edge| {
-        let sagitta = match edge {
-            Edge::Line { .. } => 0.0,
-            Edge::Arc { radius, .. } => {
-                radius * (1.0 - (edge_sweep(edge).abs() / f64::from(ARC_STEPS) / 2.0).cos())
-            }
-            Edge::Circle { radius, .. } => {
-                radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
-            }
-        };
-        error.max(sagitta)
-    });
+    let chord_error = chord_error(&face.edges);
     for ring in &rings {
         let n = ring.len();
         for i in 0..n {
@@ -1753,6 +1742,38 @@ fn planar_point_with_clearance(
     }
     let ([u, v], _) = best.ok_or("its face has no resolved planar interior point")?;
     Ok(add(origin, add(scale(x, u), scale(y, v))))
+}
+
+/// The most that the polygons of [`planar_rings`] lie inside the curves of `edges`.
+pub(super) fn chord_error(edges: &[Edge]) -> f64 {
+    edges.iter().fold(0.0_f64, |error, edge| {
+        let sagitta = match edge {
+            Edge::Line { .. } => 0.0,
+            Edge::Arc { radius, .. } => {
+                radius * (1.0 - (edge_sweep(edge).abs() / f64::from(ARC_STEPS) / 2.0).cos())
+            }
+            Edge::Circle { radius, .. } => {
+                radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
+            }
+        };
+        error.max(sagitta)
+    })
+}
+
+/// The outlines `edges` make as polygons in the frame `x`, `y` at `origin`.
+pub(super) fn outline_rings(
+    edges: Vec<Edge>,
+    origin: V3,
+    normal: V3,
+    x: V3,
+    y: V3,
+) -> Result<Vec<Vec<[f64; 2]>>, String> {
+    let face = Boundary {
+        source_id: None,
+        edges,
+        area: 0.0,
+    };
+    planar_rings(&face, origin, normal, x, y)
 }
 
 /// Bounded inscribed polygons used for interior candidates. Circular placement
@@ -1810,7 +1831,7 @@ fn planar_rings(
 }
 
 /// Midpoints of the widest scan intervals, with fixed work and candidate limits.
-fn scan_candidates(rings: &[Vec<[f64; 2]>]) -> Vec<[f64; 2]> {
+pub(super) fn scan_candidates(rings: &[Vec<[f64; 2]>]) -> Vec<[f64; 2]> {
     let mut candidates = Vec::new();
     for swapped in [false, true] {
         let orient = |[u, v]: [f64; 2]| if swapped { [v, u] } else { [u, v] };
@@ -1854,7 +1875,7 @@ fn scan_candidates(rings: &[Vec<[f64; 2]>]) -> Vec<[f64; 2]> {
 }
 
 /// How far `p` is from the segment `a`-`b`.
-fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+pub(super) fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let length = dx * dx + dy * dy;
     let t = if length > 0.0 {
@@ -2931,7 +2952,7 @@ fn close(a: V3, b: V3) -> bool {
 }
 
 /// Whether `p` is inside the polygon (even-odd).
-fn inside(polygon: &[[f64; 2]], p: [f64; 2]) -> bool {
+pub(super) fn inside(polygon: &[[f64; 2]], p: [f64; 2]) -> bool {
     let mut inside = false;
     let n = polygon.len();
     for i in 0..n {
@@ -3290,7 +3311,7 @@ pub(crate) struct Cap {
 /// feature starts from.
 const END_MM: f64 = 1e-3;
 
-fn moved(edge: &Edge, by: V3) -> Edge {
+pub(super) fn moved(edge: &Edge, by: V3) -> Edge {
     match edge {
         Edge::Line { start, end } => Edge::Line {
             start: add(*start, by),

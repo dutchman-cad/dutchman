@@ -32,7 +32,24 @@ Offset Face picks that carry the name are still refused. The
 rule is not only Fusion's: cadmpeg's SolidWorks and FreeCAD readers also state picks this way.
 A pick with no resolved identity, or whose cached surface differs from the face's, stays a named
 loss, and so does a step whose pick cadmpeg reports as assumed. An extrude of a face of an
-imported base is the exception: it is kept when its result matches the source's.
+imported base is one exception: it is kept when its result matches the source's.
+
+An extrude of faces is the other. cadmpeg's note about an assumed face names no step, so
+Dutchman first leaves out what cannot be meant: a note about the order of a profile's faces (the
+end faces the extrude left already show which faces they are, and the order changes nothing), and
+a note about a face an extrude starts or ends at when this extrude states a start and ends
+without one. For the rest, the models the file keeps right before and right after the step must
+prove the pick of a straight, one-sided extrude over a stated length. Either shows it:
+
+- The end face the extrude left. The step added it itself, with every line, arc, and circle of
+  the picked face moved by exactly that length, facing out of the added material or into the
+  removed space, and no second face lies where the picked one does.
+- A place on the picked face that is gone from the model, and that no other flat face could have
+  swept over that length. A cut into a face, or a join on one, leaves nothing of the face it
+  starts from, so in a model of one body a face that is partly still there is ruled out.
+
+Every picked face needs one of the two. Otherwise the step stays a named loss that says so.
+
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved

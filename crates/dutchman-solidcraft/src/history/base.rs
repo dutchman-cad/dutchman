@@ -188,12 +188,65 @@ const ASSUMED_FACE_PICKS: [&str; 5] = [
     "/feature.extrude-profile-face-order-assumed",
 ];
 
+/// Whether an assumed face pick can be one an extrude's profile is made of, by the ending of the
+/// decoder's loss.
+///
+/// - The order of a profile's faces is assumed only after the end faces the extrude left have
+///   shown which faces they are, and the order changes nothing about what they sweep.
+/// - A Delete Face pick is never an extrude's.
+/// - A face told apart by its names, or whose design reference is taken for stale, is where an
+///   extrude starts or ends, never its profile, so an extrude that states neither has none.
+fn concerns_extrude(suffix: &str, operation: &Value) -> bool {
+    match suffix {
+        "/feature.extrude-profile-face-order-assumed"
+        | "/feature.surface-delete-face-first-operand-assumed" => false,
+        "/feature.extrude-face-recipe-every-name-assumed"
+        | "/feature.face-recipe-design-reference-stale-assumed" => {
+            !starts_and_ends_without_a_face(operation)
+        }
+        _ => true,
+    }
+}
+
+/// Whether an extrude states its start and both its limits, and none of them is geometry picked
+/// in the model.
+fn starts_and_ends_without_a_face(operation: &Value) -> bool {
+    let kind = |value: Option<&Value>| {
+        value
+            .and_then(|value| value.get("kind"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let free = |limit: Option<&Value>| {
+        matches!(
+            kind(limit).as_deref(),
+            Some("at_origin" | "amount" | "through_all" | "next" | "last")
+        )
+    };
+    let extrude = operation.get("value").unwrap_or(&Value::Null);
+    let span = extrude.get("span");
+    let part = |key: &str| span.and_then(|span| span.get(key));
+    matches!(
+        kind(extrude.get("origin")).as_deref(),
+        Some("profile_plane" | "offset")
+    ) && match kind(span).as_deref() {
+        Some("between") => free(part("start")) && free(part("end")),
+        Some("symmetric") => match part("limit") {
+            Some(limit) => free(Some(limit)),
+            None => part("amount").is_some(),
+        },
+        _ => false,
+    }
+}
+
 /// Why a step bound by the source's name for a pick is refused when the decoder assumed such a
-/// pick. No check is sure to compare the step with the source, so it cannot be kept on trust.
+/// pick. No check is sure to compare the step with the source, so it cannot be kept on trust,
+/// except for an extrude whose faces the models stored around it show: `swept` tells that.
 pub(super) fn assumed_pick(
     feature: &Value,
     design: &Value,
     losses: &[dutchman_core::Loss],
+    swept: impl FnOnce() -> bool,
 ) -> Option<String> {
     let id = feature.get("id").and_then(Value::as_str)?;
     let operation = design
@@ -223,12 +276,22 @@ pub(super) fn assumed_pick(
     // The replaced and replacement faces can be exchanged. A split's face operand can be
     // framed wrongly; its loss names the source's record of the split, not the feature.
     let face = named_operands(operation, "face")
-        && (ASSUMED_FACE_PICKS.iter().any(|suffix| lost(suffix))
-            || (step == Some("replace_faces")
-                && named_loss(feature, losses, "/feature.replace-face-frame-assumed"))
+        && (ASSUMED_FACE_PICKS.iter().any(|suffix| {
+            lost(suffix) && (step != Some("extrude") || concerns_extrude(suffix, operation))
+        }) || (step == Some("replace_faces")
+            && named_loss(feature, losses, "/feature.replace-face-frame-assumed"))
             || (step == Some("split") && lost("/feature.split-face-indexed-operand-assumed")));
-    (body || face).then(|| {
-        "the decoder assumed which face or body it picks, which is not supported yet".to_owned()
+    let extrude = step == Some("extrude");
+    (body || (face && !(extrude && swept()))).then(|| {
+        let mut reason =
+            "the decoder assumed which face or body it picks, which is not supported yet"
+                .to_owned();
+        if extrude {
+            reason.push_str(
+                "; the models the file keeps before and after it don't show that it extrudes that face",
+            );
+        }
+        reason
     })
 }
 
@@ -1982,32 +2045,86 @@ mod tests {
             "f3d/feature.body-tail-slot-assumed",
             "feature synthetic:feature#1: a body node is assumed to name the body.",
         );
-        assert!(assumed_pick(&row(1), &design, body.losses()).is_some());
-        assert!(assumed_pick(&row(2), &design, body.losses()).is_none());
+        assert!(assumed_pick(&row(1), &design, body.losses(), || false).is_some());
+        assert!(assumed_pick(&row(2), &design, body.losses(), || false).is_none());
         let face = losses(
             "f3d/feature.extrude-face-recipe-every-name-assumed",
             "Face operand synthetic:operand#9 selects preceding face 4.",
         );
-        assert!(assumed_pick(&row(2), &design, face.losses()).is_some());
-        assert!(assumed_pick(&row(1), &design, face.losses()).is_none());
-        assert!(assumed_pick(&row(3), &design, face.losses()).is_none());
-        assert!(assumed_pick(&row(2), &design, Report::default().losses()).is_none());
-        assert!(assumed_pick(&row(2), &design, face.losses())
+        assert!(assumed_pick(&row(2), &design, face.losses(), || false).is_some());
+        assert!(assumed_pick(&row(1), &design, face.losses(), || false).is_none());
+        assert!(assumed_pick(&row(3), &design, face.losses(), || false).is_none());
+        assert!(assumed_pick(&row(2), &design, Report::default().losses(), || false).is_none());
+        assert!(assumed_pick(&row(2), &design, face.losses(), || false)
             .is_some_and(|reason| reason.contains("assumed which face or body")));
         // The targets of a Boolean bound by identity before, so a face loss leaves them.
-        assert!(assumed_pick(&row(4), &design, face.losses()).is_none());
+        assert!(assumed_pick(&row(4), &design, face.losses(), || false).is_none());
         let frame = losses(
             "f3d/feature.replace-face-frame-assumed",
             "feature synthetic:feature#5: the replaced faces are assumed.",
         );
-        assert!(assumed_pick(&row(5), &design, frame.losses()).is_some());
-        assert!(assumed_pick(&row(2), &design, frame.losses()).is_none());
+        assert!(assumed_pick(&row(5), &design, frame.losses(), || false).is_some());
+        assert!(assumed_pick(&row(2), &design, frame.losses(), || false).is_none());
         let split = losses(
             "f3d/feature.split-face-indexed-operand-assumed",
             "SplitFace scope synthetic:scope#1 assumes a face operand.",
         );
-        assert!(assumed_pick(&row(6), &design, split.losses()).is_some());
-        assert!(assumed_pick(&row(2), &design, split.losses()).is_none());
+        assert!(assumed_pick(&row(6), &design, split.losses(), || false).is_some());
+        assert!(assumed_pick(&row(2), &design, split.losses(), || false).is_none());
+    }
+
+    #[test]
+    fn an_assumed_face_stops_only_the_extrudes_it_can_belong_to() {
+        let design = |origin: Value, span: Value| {
+            json!({"features": [{"id": "synthetic:feature#1", "definition": {"operation": {
+                "kind": "extrude", "value": {"origin": origin, "span": span,
+                    "profile": {"picks": {"kind": "named", "value": [{
+                        "target": {"kind": "native", "value": {}},
+                        "native": {"codec": "f3d", "value": {"kind": "integers", "value": [3]}},
+                        "resolved": [{"kind": "face", "value": "synthetic:face#1"}]}]}}}}}}]})
+        };
+        let at = |start: &str, end: &str| json!({"kind": "between", "start": {"kind": start}, "end": {"kind": end}});
+        let plane = || json!({"kind": "profile_plane"});
+        let row = json!({"id": "synthetic:feature#1"});
+        let refused = |design: &Value, ending: &str, swept: bool| {
+            let mut report = Report::default();
+            report.push_coded(
+                Severity::Degraded,
+                "source",
+                &format!("f3d/feature.{ending}"),
+                "Face operand synthetic:operand#9 selects preceding face 4.",
+            );
+            assumed_pick(&row, design, report.losses(), || swept)
+        };
+        let blind = design(plane(), at("at_origin", "amount"));
+        let order = "extrude-profile-face-order-assumed";
+        let deleted = "surface-delete-face-first-operand-assumed";
+        let named = "extrude-face-recipe-every-name-assumed";
+        let stale = "face-recipe-design-reference-stale-assumed";
+        let prior = "face-recipe-prior-feature-assumed";
+        for ending in [order, deleted, named, stale] {
+            assert!(refused(&blind, ending, false).is_none(), "{ending}");
+        }
+        assert!(refused(&blind, prior, true).is_none());
+        assert!(refused(&blind, prior, false)
+            .is_some_and(|reason| reason.contains("before and after it don't show")));
+
+        // A start or an end on a picked face, or one the source leaves open, can be the assumed one.
+        for design in [
+            design(json!({"kind": "faces"}), at("at_origin", "amount")),
+            design(plane(), at("at_origin", "to_geometry")),
+            design(plane(), at("to_plane", "amount")),
+            design(plane(), at("at_origin", "unread")),
+            design(plane(), json!({"kind": "symmetric"})),
+            design(Value::Null, at("at_origin", "amount")),
+            design(plane(), Value::Null),
+        ] {
+            for ending in [named, stale] {
+                assert!(refused(&design, ending, false).is_some(), "{design}");
+                assert!(refused(&design, ending, true).is_none(), "{design}");
+            }
+            assert!(refused(&design, order, false).is_none(), "{design}");
+        }
     }
 
     #[test]
