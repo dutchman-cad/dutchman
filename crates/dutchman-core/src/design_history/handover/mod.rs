@@ -175,8 +175,8 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
 /// The most notes handed over.
 const MAX_NOTES: usize = 10_000;
 
-/// What was assumed, approximated, or left out on the way here. A note belongs to the steps whose
-/// ids its message names, as whole words, or to the one step it is reported about by name.
+/// What was assumed, approximated, or left out on the way here. A note belongs to the one step it
+/// is reported about by name, and to the steps whose ids its message names, as whole words.
 fn notes(steps: &[Value], reports: &[&Report]) -> Value {
     let mut owners: BTreeMap<&str, Option<&str>> = BTreeMap::new();
     for step in steps {
@@ -200,11 +200,12 @@ fn notes(steps: &[Value], reports: &[&Report]) -> Value {
     let mut said = std::collections::BTreeSet::new();
     for loss in reports.iter().flat_map(|report| report.losses()) {
         // Said by the document itself: where the history came from, why a step is unread, and
-        // which curves have no stated role. Part positions are about assemblies.
+        // which curves have no stated role. The count of part positions is about assemblies; a
+        // warning about them can also concern the components of one part.
         if matches!(
             loss.code.as_deref(),
             Some(super::CODE_PROJECTED | super::CODE_FEATURE | super::CODE_CONSTRUCTION)
-        ) || loss.subject == "part positions"
+        ) || (loss.subject == "part positions" && matches!(loss.severity, Severity::Info))
         {
             continue;
         }
@@ -220,15 +221,17 @@ fn notes(steps: &[Value], reports: &[&Report]) -> Value {
             if let Some(code) = &loss.code {
                 fields.insert("code".into(), json!(code));
             }
-            let mut named: Vec<&str> = Vec::new();
+            let mut named: Vec<&str> = owners
+                .get(loss.subject.as_str())
+                .copied()
+                .flatten()
+                .into_iter()
+                .collect();
             for word in loss.detail.split_whitespace() {
                 let word = word.trim_matches(|c: char| ".,;:!?()[]{}\"'`".contains(c));
                 if let Some(id) = ids.get(word).filter(|id| !named.contains(*id)) {
                     named.push(id);
                 }
-            }
-            if named.is_empty() {
-                named.extend(owners.get(loss.subject.as_str()).copied().flatten());
             }
             if !named.is_empty() {
                 fields.insert("steps".into(), json!(named));
@@ -452,5 +455,54 @@ mod tests {
             said("left out", "f3d:design:sketch#7"),
             json!(["f3d:design:feature#3"])
         );
+    }
+
+    #[test]
+    fn a_note_about_a_step_keeps_it_when_the_message_names_another() {
+        assert_eq!(
+            said("needs f3d:design:feature#3, which is not read", "Cut"),
+            json!(["f3d:design:feature#2", "f3d:design:feature#3"])
+        );
+        assert_eq!(
+            said("f3d:design:feature#2 is left out", "Cut"),
+            json!(["f3d:design:feature#2"])
+        );
+    }
+
+    #[test]
+    fn notes_the_document_already_says_are_left_out_and_warnings_stay() {
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Info,
+            "Outline",
+            super::super::CODE_CONSTRUCTION,
+            "not stated",
+        );
+        report.push(Severity::Info, "part positions", "2 parts placed");
+        report.push(Severity::Degraded, "part positions", "1 part at the origin");
+        let notes = notes(&[], &[&report]);
+        assert_eq!(notes.as_array().unwrap().len(), 1);
+        assert_eq!(notes[0]["message"], json!("1 part at the origin"));
+        assert_eq!(notes[0]["about"], json!("part positions"));
+    }
+
+    #[test]
+    fn a_curve_keeps_a_stated_role_and_an_unstated_one_stays_open() {
+        let design = json!({"sketch_entities": [
+            {"id": "a", "construction": true},
+            {"id": "b", "construction": false},
+            {"id": "c"},
+        ]});
+        let row = |id: &str| {
+            json!({"id": id, "sketch": "s", "construction": false,
+                "geometry": {"kind": "point", "position": {"u": 0.0, "v": 0.0}}})
+        };
+        let rows_ = json!({"sketches": [{"id": "s"}],
+            "sketch_entities": [row("a"), row("b"), row("c")]});
+        let out = sketch_rows(&BTreeMap::new(), &design, &BTreeMap::new(), &rows_);
+        let roles: Vec<_> = rows(&out[0], "curves")
+            .map(|curve| curve["construction"].clone())
+            .collect();
+        assert_eq!(roles, [json!(true), json!(false), Value::Null]);
     }
 }
