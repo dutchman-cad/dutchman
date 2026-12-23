@@ -2209,6 +2209,25 @@ fn assembly_missing_studio_keeps_the_other_instances_and_reports_loss() {
 }
 
 #[test]
+fn an_assembly_whose_parts_are_all_missing_stays_an_assembly_and_names_them() {
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path == "assemblies/assembly/definition.json" {
+            for instance in value["rootAssembly"]["instances"].as_array_mut().unwrap() {
+                instance["documentId"] = json!("not-captured-document");
+            }
+        }
+    });
+    let (model, report) = read(&bytes).unwrap();
+    let assembly = model.assembly.as_ref().unwrap();
+    assert!(assembly.placements.is_empty(), "{:?}", report.losses());
+    assert_eq!(assembly.left_out.len(), 3);
+    assert!(assembly
+        .left_out
+        .iter()
+        .all(|part| part.reason.contains("does not hold the part")));
+}
+
+#[test]
 fn assembly_unavailable_external_document_keeps_captured_instances() {
     let bytes = changed(&assembly_bundle(false), |path, value| {
         if path == "assemblies/assembly/definition.json" {
