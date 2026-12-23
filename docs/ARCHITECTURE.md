@@ -363,7 +363,7 @@ the writer signs the angle to preserve the source's right-hand sweep. Unproven s
 unequal partial two-sided revolves remain blockers;
 lofts through two to fifty profile or terminal point sections (a section may be one face of
 the model as it was earlier, rebuilt as a sketch of its boundary and proven on the replay),
-open, smooth (or ruled through two sections without rails), solid or surface (a surface loft
+open, smooth (or ruled without rails; a solid ruled loft through more than two sections becomes\none loft per pair of neighbors), solid or surface (a surface loft
 becomes a new surface body, without point ends), guided by up to two rails of sketch curves or
 one-curve whole sketches (sections can select separate regions of one sketch; resolved point and
 vertex ends become sketch points; closed, centerline, and degree-limited lofts and rails of

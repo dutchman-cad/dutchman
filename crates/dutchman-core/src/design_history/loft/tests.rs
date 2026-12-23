@@ -56,6 +56,24 @@ fn projects_source_operands_and_refuses_unknown_settings() {
 }
 
 #[test]
+fn a_solid_section_naming_one_sketch_edge_is_that_sketchs_outline() {
+    let mut doc = document();
+    let edge = json!({"kind":"profile","at":{"kind":"input"},"native":["test:property#Sections"],"picks":{"kind":"named","value":[
+        {"target":{"kind":"native","value":{"within":{"kind":"feature","value":"a"}}},
+         "native":{"codec":"fcstd","value":{"kind":"text","value":"Edge5"}}}]}});
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][1]["form"] = edge;
+    let row = operand(&doc).unwrap();
+    assert_eq!(
+        row["sections"][1],
+        json!({"kind":"profile","value":{"kind":"sketch","value":"test:design:sketch#1"}})
+    );
+    // A surface loft can run through the edge itself, so it keeps the stated selection.
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"]["kind"] =
+        json!("sheet");
+    assert!(operand(&doc).is_err());
+}
+
+#[test]
 fn unread_topological_edge_rails_keep_the_named_refusal() {
     let mut doc = document();
     let path =
