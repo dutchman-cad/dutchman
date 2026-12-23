@@ -357,6 +357,13 @@ fn end(
     if stop.get("offset_side").is_some() {
         return Err("the side its end offset runs to is not stated".to_owned());
     }
+    only(side, &["termination", "draft"])?;
+    let mut known = TERMINATION.to_vec();
+    // How an offset is measured says nothing when there is none.
+    if number(stop, "offset").is_none_or(|by| by == 0.0) {
+        known.push("offset_kind");
+    }
+    only(stop, &known)?;
     let amount = stated
         .filter(|limit| kind(limit) == Some("amount"))
         .map(payload);
@@ -398,6 +405,10 @@ fn end(
 
 fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
     let raw = payload(raw);
+    only(row, EXTRUDE)?;
+    if text(row, "inner_wire_taper") == Some("unstated") {
+        return Err("whether its holes taper with its outside is not stated".to_owned());
+    }
     let outside = row.get("outside").filter(|outside| !outside.is_null());
     if outside.is_some_and(|outside| super::super::json::literal(outside) != Some(&json!(false))) {
         return Err(
@@ -427,6 +438,7 @@ fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
     out.insert("start".into(), start(source, id, row, raw)?);
 
     let extent = row.get("extent").ok_or("how far it goes is not stated")?;
+    only(extent, EXTENT)?;
     let span = raw.get("span").unwrap_or(&Value::Null);
     let taper = |key: &str| raw.get("draft").and_then(|draft| draft.get(key));
     let side = |key: &str| {
@@ -517,7 +529,8 @@ fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
 
 /// Where an extrusion starts.
 fn start(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
-    let from = row.get("start").unwrap_or(&Value::Null);
+    let from = row.get("start").ok_or("where it starts is not stated")?;
+    only(from, START)?;
     match kind(from) {
         Some("profile_plane") => Ok(json!({"kind": "profile"})),
         Some("offset_profile_plane") => {
@@ -542,9 +555,16 @@ fn start(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Valu
 
 fn revolve(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
     let raw = payload(raw);
+    only(row, REVOLVE)?;
     let built = row
         .pointer("/construction/value")
         .ok_or("its construction is not stated")?;
+    let mut known = REVOLVED.to_vec();
+    // The areas between nested boundaries, as we hand them over.
+    if text(built, "face_maker_class") == Some("Part::FaceMakerBullseye") {
+        known.push("face_maker_class");
+    }
+    only(built, &known)?;
     let section = profile(
         source,
         id,
@@ -618,6 +638,65 @@ fn revolve(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
     );
     Ok(Value::Object(out))
 }
+
+/// What the row of an extrusion states that we hand over, read, or can leave out: which limits
+/// were settled by a stored point or plane, notes, and the lists its writer needs.
+const EXTRUDE: &[&str] = &[
+    "profile",
+    "direction",
+    "start",
+    "extent",
+    "op",
+    "targets",
+    "solid",
+    "outside",
+    "inner_wire_taper",
+    "every_input_body",
+    "source_vertex_limit",
+    "source_plane_limit",
+    "construction_notes",
+];
+const EXTENT: &[&str] = &["kind", "side", "first", "second"];
+/// `native` and `source` say where an end plane was read.
+const TERMINATION: &[&str] = &[
+    "kind", "length", "plane", "vertex", "face", "target", "offset", "native", "source",
+];
+const START: &[&str] = &[
+    "kind",
+    "offset",
+    "face",
+    "plane",
+    "parameter",
+    "parameter_negated",
+];
+const REVOLVE: &[&str] = &["construction", "op", "targets", "every_input_body"];
+/// The fuse order and the policy for several faces don't change the result.
+const REVOLVED: &[&str] = &[
+    "kind",
+    "profile",
+    "axis",
+    "extent",
+    "solid",
+    "fuse_order",
+    "allow_multi_profile_faces",
+];
+/// The `infer_` and `prove_` fields say what the writer still has to find, such as the body it
+/// cuts. The step's `effect` says itself what the source states about that.
+const HOLE: &[&str] = &[
+    "direction",
+    "placements",
+    "profile",
+    "profile_filter",
+    "face",
+    "shape",
+    "extent",
+    "bottom",
+    "targets",
+    "infer_target_body",
+    "infer_target_face",
+    "prove_design_entry",
+];
+const SHELL: &[&str] = &["removed_faces", "thickness", "outward", "join"];
 
 /// Refuses anything `value` states beyond `known`: leaving it out silently would hand over a
 /// different step.
@@ -784,6 +863,10 @@ fn hole(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value
                 .to_owned(),
         );
     }
+    if row.get("direction_assumed").is_some() {
+        return Err("which way it is drilled is not stated".to_owned());
+    }
+    only(row, HOLE)?;
     let mut out = Map::new();
     out.insert("kind".into(), json!("hole"));
     let drill = field3(row, "direction");
@@ -949,6 +1032,7 @@ fn shell(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Valu
                 .to_owned(),
         );
     }
+    only(row, SHELL)?;
     let thickness = number(row, "thickness")
         .ok_or("its thickness has no description in dutchman.history/1 yet")?;
     let outward = row
@@ -1297,7 +1381,190 @@ fn acted_on(value: &Value, on: &mut Vec<Value>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::Plan;
     use super::*;
+
+    /// Hands over one step whose row is `row`, in a design without sketches.
+    fn handed(family: &str, row: &Value) -> Value {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let values = BTreeMap::new();
+        let unmoved = |_: &str, _: &str| false;
+        let source = Source {
+            design: &design,
+            plan: &plan,
+            unmoved: &unmoved,
+            sketches: BTreeMap::new(),
+            curves: BTreeMap::new(),
+            values: &values,
+        };
+        let raw = json!({"kind": family, "value": {}});
+        operation(&source, "f1", &json!({"kind": family, "value": row}), &raw)
+    }
+
+    fn extrusion() -> Value {
+        json!({"profile": {"kind": "faces", "value": {}}, "op": "new_body",
+            "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+            "extent": {"kind": "one_sided",
+                "side": {"termination": {"kind": "blind", "length": 3.0}}}})
+    }
+
+    fn turned() -> Value {
+        json!({"op": "new_body", "construction": {"kind": "resolved", "value": {
+            "profile": {"kind": "faces", "value": {}}, "fuse_order": "base_first",
+            "axis": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": 1.0}},
+            "extent": {"kind": "one_sided", "termination": {"kind": "angle", "angle": 1.0}}}}})
+    }
+
+    fn drilled() -> Value {
+        json!({"placements": [{"kind": "directed", "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": -1.0}}],
+            "shape": {"diameter": 4.0}, "extent": {"kind": "blind", "length": 5.0},
+            "infer_target_body": true})
+    }
+
+    fn hollowed() -> Value {
+        json!({"thickness": 1.0, "outward": false,
+            "removed_faces": {"kind": "faces", "value": {}}})
+    }
+
+    /// `row` is handed over as it is, and is unread for `word` once `at` states `value`.
+    fn unread_with(family: &str, row: &Value, at: &str, key: &str, value: Value, word: &str) {
+        let plain = handed(family, row);
+        assert_eq!(plain["kind"], family, "{plain}");
+        let mut row = row.clone();
+        row.pointer_mut(at).unwrap()[key] = value;
+        let out = handed(family, &row);
+        assert_eq!(out["kind"], "unread", "{key}: {out}");
+        assert!(out["reason"].as_str().unwrap().contains(word), "{out}");
+    }
+
+    #[test]
+    fn an_open_profile_is_unread() {
+        let word = "open_side";
+        unread_with("extrude", &extrusion(), "", word, json!("left"), word);
+        unread_with("revolve", &turned(), "", word, json!("left"), word);
+    }
+
+    #[test]
+    fn a_draft_left_to_be_proven_is_unread() {
+        let word = "draft_proof";
+        unread_with(
+            "extrude",
+            &extrusion(),
+            "",
+            word,
+            json!("stored_result"),
+            word,
+        );
+    }
+
+    #[test]
+    fn a_step_that_sweeps_several_sketches_is_unread() {
+        let word = "additional_sweeps";
+        let more = |family: &str, row: Value| json!([{"kind": family, "value": row}]);
+        let row = extrusion();
+        unread_with(
+            "extrude",
+            &row,
+            "",
+            word,
+            more("extrude", row.clone()),
+            word,
+        );
+        let row = turned();
+        unread_with(
+            "revolve",
+            &row,
+            "",
+            word,
+            more("revolve", row.clone()),
+            word,
+        );
+    }
+
+    #[test]
+    fn a_taper_that_may_leave_the_holes_out_is_unread() {
+        let (key, value) = ("inner_wire_taper", json!("unstated"));
+        unread_with("extrude", &extrusion(), "", key, value, "holes taper");
+    }
+
+    #[test]
+    fn an_end_offset_measured_square_to_its_face_is_unread() {
+        let mut row = extrusion();
+        row["extent"]["side"]["termination"] =
+            json!({"kind": "to_face", "face": {"kind": "faces", "value": {}}, "offset": 1.0});
+        let at = "/extent/side/termination";
+        unread_with(
+            "extrude",
+            &row,
+            at,
+            "offset_kind",
+            json!("distance"),
+            "offset_kind",
+        );
+        // Without an offset there is nothing to measure.
+        row["extent"]["side"]["termination"]["offset"] = json!(0.0);
+        row["extent"]["side"]["termination"]["offset_kind"] = json!("distance");
+        assert_eq!(handed("extrude", &row)["kind"], "extrude");
+    }
+
+    #[test]
+    fn an_end_past_the_edges_of_its_face_is_unread() {
+        let mut row = extrusion();
+        row["extent"]["side"]["termination"] =
+            json!({"kind": "to_face", "face": {"kind": "faces", "value": {}}});
+        let at = "/extent/side/termination";
+        unread_with("extrude", &row, at, "extend", json!(true), "extend");
+    }
+
+    #[test]
+    fn a_revolve_of_other_profile_areas_is_unread() {
+        let mut row = turned();
+        let at = "/construction/value";
+        let key = "face_maker_class";
+        row.pointer_mut(at).unwrap()[key] = json!("Part::FaceMakerBullseye");
+        unread_with(
+            "revolve",
+            &row,
+            at,
+            key,
+            json!("Part::FaceMakerSimple"),
+            key,
+        );
+    }
+
+    #[test]
+    fn a_hole_drilled_an_assumed_way_is_unread() {
+        let key = "direction_assumed";
+        unread_with("hole", &drilled(), "", key, json!(true), "which way");
+    }
+
+    #[test]
+    fn a_hole_to_both_sides_is_unread() {
+        let key = "both_sides";
+        unread_with("hole", &drilled(), "", key, json!(true), key);
+    }
+
+    #[test]
+    fn a_hole_that_starts_apart_from_its_sketch_is_unread() {
+        let plane = json!({"kind": "from_plane"});
+        unread_with("hole", &drilled(), "", "start", plane, "\"start\"");
+    }
+
+    #[test]
+    fn a_field_nobody_told_the_export_about_makes_its_step_unread() {
+        for (family, row) in [
+            ("extrude", extrusion()),
+            ("revolve", turned()),
+            ("hole", drilled()),
+            ("shell", hollowed()),
+        ] {
+            unread_with(family, &row, "", "added_later", json!("x"), "added_later");
+        }
+    }
 
     fn stop(normal: [f64; 3], offset: Option<f64>) -> Value {
         let [x, y, z] = normal;
