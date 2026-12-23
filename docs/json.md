@@ -3444,7 +3444,7 @@ even when everything we read is there: we didn't notice a body in the file. The 
 are set only when nothing else says what is missing. The preview follows curves with short
 straight lines, so it is never clearly larger than a whole part. We leave the comparison out when
 the preview may show something else: another configuration, hidden or surface bodies, a whole
-assembly, or a part that is turned or moved against it. An area or volume saved in the file can be
+assembly, a part that is turned or moved against it, or an older state of the part. An area or volume saved in the file can be
 older than the part, so by itself it never makes this comparison fail.
 
 Faces and edges that we couldn't read always give a loss with their count, with the code
