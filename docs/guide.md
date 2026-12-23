@@ -309,7 +309,7 @@ step that can't be rebuilt stay editable. From that step on the part comes in as
 and the report gives the step's reason, which names the release it needs; the steps after it say
 they follow it. A step the file stores a body for can instead be kept as a
 [frozen shape](history.md#a-step-kept-as-a-frozen-shape), and later steps go on. A design with
-several independent bodies of work keeps none of them editable below 0.69.
+several modeling timelines, of which 0.69 keeps the first editable, keeps none of them below 0.69.
 
 ## Your first conversion
 
