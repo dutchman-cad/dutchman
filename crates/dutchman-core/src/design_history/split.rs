@@ -9,6 +9,7 @@ use super::json::{kind, literal, payload, text, vector, xyz};
 use super::ops::{refuse_stated, stated};
 use super::{sketch::Sketches, Plan};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 
 type Projection = Result<(Value, Vec<String>), String>;
 type V = [f64; 3];
@@ -73,6 +74,7 @@ pub(super) fn project(
     }
     refuse_stated(mode, &["kind", "targets", "tools", "method", "kept"], &[])?;
     let state = input_state(feature, plan)?;
+    let state = state.as_deref();
     if cuts_faces(mode, state) {
         if consumed {
             return Err("splitting faces by a surface it uses up is not supported yet".into());
@@ -184,8 +186,12 @@ fn kept(value: Option<&Value>, form: &str) -> Result<Option<bool>, String> {
     }
 }
 
-/// The stored shape just before the split, when the source has exactly one.
-fn input_state<'a>(feature: &str, plan: &'a Plan) -> Result<Option<&'a Value>, String> {
+/// The stored shape just before a step, with every list in place, when the source has exactly
+/// one.
+pub(super) fn input_state<'a>(
+    feature: &str,
+    plan: &'a Plan,
+) -> Result<Option<Cow<'a, Value>>, String> {
     let mut states = plan
         .input_topologies
         .iter()
@@ -194,7 +200,7 @@ fn input_state<'a>(feature: &str, plan: &'a Plan) -> Result<Option<&'a Value>, S
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
-    Ok(state)
+    Ok(state.map(|state| plan.whole(state)))
 }
 
 /// The one pick of a selection in the state before the split.
@@ -220,7 +226,7 @@ fn one_pick<'a>(
 
 /// The body or face of the stored state that a pick names, by its resolved identity or by the
 /// source's own id for it.
-fn held<'a>(pick: &'a Value, state: &'a Value, what: &str) -> Option<&'a str> {
+pub(super) fn held<'a>(pick: &'a Value, state: &'a Value, what: &str) -> Option<&'a str> {
     if let Some(resolved) = pick.get("resolved").and_then(Value::as_array) {
         let [entity] = resolved.as_slice() else {
             return None;
@@ -395,25 +401,31 @@ fn constructed_plane(
         .and_then(frame)
 }
 
-/// The datum or origin plane a pick names, `None` when it names something else.
-fn plane_pick(pick: &Value, feature: &str, plan: &Plan) -> Result<Option<Tool>, String> {
-    let target = pick.get("target").unwrap_or(&Value::Null);
-    let id = match kind(target) {
-        Some("datum") => {
-            if payload(target).get("part").is_some_and(stated) {
-                return Err("splitting by one part of a datum is not supported yet".into());
-            }
-            text(payload(target), "feature")
-        }
-        Some("feature" | "feature_result") => payload(target).as_str(),
-        Some("native") => target
+/// The step a pick's target names, which can be a datum.
+pub(super) fn named_datum(target: &Value) -> Option<&str> {
+    match kind(target)? {
+        "datum" => text(payload(target), "feature"),
+        "feature" | "feature_result" => payload(target).as_str(),
+        "native" => target
             .pointer("/value/within")
             .filter(|within| kind(within) == Some("feature"))
             .and_then(|within| payload(within).as_str()),
-        Some("principal") => return principal(payload(target)).map(Some),
         _ => None,
-    };
-    let Some((id, row)) = id.and_then(|id| Some((id, plan.features.get(id)?))) else {
+    }
+}
+
+/// The datum or origin plane a pick names, `None` when it names something else.
+fn plane_pick(pick: &Value, feature: &str, plan: &Plan) -> Result<Option<Tool>, String> {
+    let target = pick.get("target").unwrap_or(&Value::Null);
+    match kind(target) {
+        Some("datum") if payload(target).get("part").is_some_and(stated) => {
+            return Err("splitting by one part of a datum is not supported yet".into());
+        }
+        Some("principal") => return principal(payload(target)).map(Some),
+        _ => {}
+    }
+    let Some((id, row)) = named_datum(target).and_then(|id| Some((id, plan.features.get(id)?)))
+    else {
         return Ok(None);
     };
     if row

@@ -21,6 +21,8 @@ type Projection = Result<(Value, Vec<String>), String>;
 const MAX_INSTANCES: u64 = 10_000;
 /// How far a derived count may be from a whole number.
 const COUNT_TOLERANCE: f64 = 1e-9;
+/// Smallest cosine between two statements of one line's direction.
+const SAME_LINE: f64 = 1.0 - 1e-9;
 
 const KEYS: &[&str] = &[
     "seeds",
@@ -91,11 +93,6 @@ pub(crate) fn restates_note(detail: &str, feature: &Value) -> bool {
             .and_then(Value::as_str)
             == Some("pattern")
         && feature.get("unstated").is_none()
-        // The pinned reader states the direction of the selected reference for a reversed
-        // run or axis, so such a step keeps the note.
-        && !feature
-            .pointer("/definition/operation/value/layout")
-            .is_some_and(reverses)
 }
 
 fn reverses(value: &Value) -> bool {
@@ -520,8 +517,8 @@ fn layout(
         );
     }
     match kind(layout) {
-        Some("linear") => linear(body, omitted, binder),
-        Some("circular") => circular(body, binder),
+        Some("linear") => linear(body, omitted, feature, plan, binder),
+        Some("circular") => circular(body, feature, plan, binder),
         Some("path") => path(body, feature, plan, sketches, binder),
         Some("mirror") => mirror(body, feature, plan),
         Some("composite") => {
@@ -529,8 +526,8 @@ fn layout(
             let mut rows = Vec::with_capacity(stages.len());
             for stage in stages {
                 let pattern = match kind(stage) {
-                    Some("linear") => linear(payload(stage), Vec::new(), binder)?,
-                    Some("circular") => circular(payload(stage), binder)?,
+                    Some("linear") => linear(payload(stage), Vec::new(), feature, plan, binder)?,
+                    Some("circular") => circular(payload(stage), feature, plan, binder)?,
                     Some("mirror") => mirror(payload(stage), feature, plan)?,
                     Some("scale") => json!({"kind": "scale"}),
                     _ => json!({"kind": "native"}),
@@ -809,7 +806,118 @@ fn difference(start: &Value, end: &Value) -> Option<[f64; 3]> {
     Some([x - a, y - b, z - c])
 }
 
-fn linear(layout: &Value, omitted: Vec<Value>, binder: &Binder<'_>) -> Result<Value, String> {
+/// Whether `operation` is an Onshape pattern with a run or an axis that goes against the
+/// reference picked for it. Its direction is proven on that reference in the input state.
+pub(super) fn reverses_a_pick(operation: &Value, feature: &str) -> bool {
+    feature.starts_with("onshape:")
+        && kind(operation) == Some("pattern")
+        && operation.pointer("/value/layout").is_some_and(reverses)
+}
+
+/// The way a run or an axis goes, from the direction its construction stores.
+///
+/// Onshape's opposite flag turns the step against the picked reference. A reader can store the
+/// direction of the reference itself or the turned one, so the two are compared: a stored
+/// direction along the reference still has to turn.
+fn turned(
+    construction: Option<&Value>,
+    stored: [f64; 3],
+    feature: &str,
+    plan: &Plan,
+) -> Result<[f64; 3], String> {
+    const UNPROVEN: &str = "it goes against the direction picked for it, and the direction of what is picked is not stored in the shape before it, which is not supported yet";
+    let Some(construction) = construction.filter(|value| reverses(value)) else {
+        return Ok(stored);
+    };
+    if !feature.starts_with("onshape:") {
+        return Ok(stored);
+    }
+    let input = match construction.get("inputs").and_then(Value::as_array) {
+        Some(inputs) if !construction.get("after").is_some_and(super::ops::stated) => {
+            match inputs.as_slice() {
+                [input] => input,
+                _ => return Err(UNPROVEN.to_owned()),
+            }
+        }
+        _ => return Err(UNPROVEN.to_owned()),
+    };
+    let picked = picked_direction(input, feature, plan).ok_or(UNPROVEN)?;
+    let length = |v: [f64; 3]| v.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let along = picked.iter().zip(stored).map(|(a, b)| a * b).sum::<f64>()
+        / (length(picked) * length(stored));
+    if along >= SAME_LINE {
+        Ok(stored.map(|c| -c))
+    } else if along <= -SAME_LINE {
+        Ok(stored)
+    } else {
+        Err(
+            "its stored direction is not along what is picked for it, which is not supported yet"
+                .to_owned(),
+        )
+    }
+}
+
+/// The direction the picked straight edge, cylindrical face or flat face has in the shape
+/// before the step.
+fn picked_direction(input: &Value, feature: &str, plan: &Plan) -> Option<[f64; 3]> {
+    let reference = input.get("reference")?;
+    let selection = payload(reference);
+    if kind(reference) != Some("picks")
+        || selection.get("at").and_then(kind) != Some("input")
+        || selection.get("picks").and_then(kind) != Some("named")
+    {
+        return None;
+    }
+    let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|state| super::implicit_input_of(state, feature));
+    let state = plan.whole(states.next().filter(|_| states.next().is_none())?);
+    let state = state.as_ref();
+    let entity = match pick.get("resolved").filter(|rows| !rows.is_null()) {
+        Some(rows) => match rows.as_array()?.as_slice() {
+            [entity] => entity,
+            _ => return None,
+        },
+        None => {
+            let native = pick.get("native").filter(|name| !name.is_null())?;
+            native_picks::member_row(state, "entity_names", "native", native)?.get("entity")?
+        }
+    };
+    match kind(entity)? {
+        "edge" => {
+            let edge = native_picks::member_row(state, "edge_geometry", "edge", payload(entity))?;
+            let curve = edge.pointer("/carrier/curve")?;
+            (kind(curve) == Some("line"))
+                .then(|| curve.get("direction").and_then(vector))
+                .flatten()
+        }
+        "face" => {
+            let face = native_picks::member_row(state, "face_geometry", "face", payload(entity))?;
+            let surface = face.get("surface")?;
+            match kind(surface)? {
+                "cylinder" => surface.get("axis").and_then(vector),
+                // Of a face that looks against its plane, either direction could be meant.
+                "plane" if face.get("reversed").and_then(Value::as_bool) == Some(false) => {
+                    surface.get("normal").and_then(vector)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn linear(
+    layout: &Value,
+    omitted: Vec<Value>,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
     refuse_stated(layout, &["first", "second", "seed_only", "native"], &[])?;
     if let Some(flag) = layout.get("seed_only").filter(|flag| !flag.is_null()) {
         if super::json::literal(flag).and_then(Value::as_bool) != Some(false) {
@@ -818,7 +926,12 @@ fn linear(layout: &Value, omitted: Vec<Value>, binder: &Binder<'_>) -> Result<Va
             );
         }
     }
-    let first = linear_run(layout.get("first").ok_or("it states no first run")?, binder)?;
+    let first = linear_run(
+        layout.get("first").ok_or("it states no first run")?,
+        feature,
+        plan,
+        binder,
+    )?;
     let mut out = match first {
         Run::Regular {
             direction,
@@ -850,7 +963,7 @@ fn linear(layout: &Value, omitted: Vec<Value>, binder: &Binder<'_>) -> Result<Va
             count,
             spacing,
             symmetric,
-        } = linear_run(second, binder)?
+        } = linear_run(second, feature, plan, binder)?
         else {
             return Err("an irregular second run is not projected yet".to_owned());
         };
@@ -885,21 +998,25 @@ enum Run {
     },
 }
 
-fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
+fn linear_run(
+    run_value: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Run, String> {
     refuse_stated(run_value, &["direction", "run", "native"], &[])?;
-    let direction = resolved(run_value.get("direction"), "", "direction").or_else(|reason| {
-        run_value
-            .get("direction")
-            .and_then(stated_direction)
-            .ok_or_else(|| {
-                run_value.get("direction").map_or(reason, |c| {
-                    format!(
-                        "it states no resolved direction: {}",
-                        super::plane::unresolved_reason(c)
-                    )
-                })
+    let construction = run_value.get("direction");
+    let direction = match resolved(construction, "", "direction") {
+        Ok(stored) => turned(construction, stored, feature, plan)?,
+        Err(reason) => construction.and_then(stated_direction).ok_or_else(|| {
+            construction.map_or(reason, |c| {
+                format!(
+                    "it states no resolved direction: {}",
+                    super::plane::unresolved_reason(c)
+                )
             })
-    })?;
+        })?,
+    };
     let placed = run(
         run_value.get("run").ok_or("it states no run")?,
         binder,
@@ -935,7 +1052,12 @@ fn full_turn(run: &Value, binder: &Binder<'_>) -> bool {
             .is_some_and(|span| (span.abs() - TAU).abs() <= 1e-9)
 }
 
-fn circular(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+fn circular(
+    layout: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
     refuse_stated(
         layout,
         &["axis", "angular", "radial", "orientation", "native"],
@@ -969,6 +1091,11 @@ fn circular(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
             ..
         } if full_turn(angular, binder) => Placed::Fit(count),
         placed => placed,
+    };
+    // Instances that divide a whole turn lie at the same places either way round.
+    let direction = match placed {
+        Placed::Fit(_) => direction,
+        _ => turned(axis, direction, feature, plan)?,
     };
     let mut out = Map::new();
     out.insert("axis_origin".into(), xyz(origin));
@@ -1362,7 +1489,7 @@ mod tests {
         let mut reversed = feature.clone();
         reversed["definition"]["operation"]["value"] =
             json!({"layout": {"value": {"axis": {"inputs": [{"reversed": true}]}}}});
-        assert!(!super::restates_note(note, &reversed));
+        assert!(super::restates_note(note, &reversed));
     }
 
     #[test]
@@ -1896,5 +2023,143 @@ mod native_reason_tests {
                 super::super::json::kind_reason("its spacing is not established", Some(label))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod reversed_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    const PATTERN: &str = "onshape:model:feature#2";
+
+    fn native(name: &str) -> Value {
+        json!({"codec": "onshape", "value": {"kind": "text", "value": name}})
+    }
+
+    /// A construction as the Onshape reader writes it: one pick by the source's id, the
+    /// opposite flag, and the direction or axis it stores.
+    fn picked(name: &str, reversed: bool, resolved: Value) -> Value {
+        json!({"inputs": [{"reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [
+                {"target": {"kind": "native", "value": {}}, "native": native(name)}]}}},
+            "reversed": reversed}],
+            "after": [], "resolved": resolved, "resolved_in": {}})
+    }
+
+    fn lit(value: f64) -> Value {
+        json!({"kind": "literal", "value": value})
+    }
+
+    fn pitch(count: u32, pitch: f64) -> Value {
+        json!({"spacing": {"kind": "pitch", "value": {
+            "count": {"kind": "literal", "value": count}, "pitch": lit(pitch)}},
+            "sides": {"kind": "one"}, "increments": []})
+    }
+
+    fn along(name: &str, reversed: bool, stored: [f64; 3]) -> Value {
+        json!({"direction": picked(name, reversed, xyz(stored)), "run": pitch(3, 12.0)})
+    }
+
+    /// A pattern after a body with an edge along +x, an edge along +y, an arc, and a round
+    /// face about +z.
+    fn project(kind: &str, value: Value) -> Result<Value, String> {
+        let design = json!({
+            "scopes": [{"definition": "part", "roots": ["root"]}],
+            "containers": [{"kind": "ordered", "value":
+                {"id": "root", "kind": "timeline", "members": []}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        let line = |edge: &str, direction: [f64; 3]| {
+            json!({"edge": edge, "curve_kind": "line",
+            "carrier": {"curve": {"kind": "line", "origin": xyz([0.0; 3]),
+                "direction": xyz(direction)}, "range": [0.0, 40.0]}})
+        };
+        let entity = |kind: &str, id: &str, name: &str| json!({"entity": {"kind": kind, "value": id}, "native": native(name)});
+        plan.input_topologies = vec![json!({"id": "before", "input_of": PATTERN,
+            "bodies": ["block"], "edges": ["x", "y", "arc"], "faces": ["round"],
+            "edge_geometry": [line("x", [1.0, 0.0, 0.0]), line("y", [0.0, 1.0, 0.0]),
+                {"edge": "arc", "curve_kind": "circle", "carrier": {"curve": {"kind": "circle"}}}],
+            "face_geometry": [{"face": "round", "reversed": true, "surface": {
+                "kind": "cylinder", "origin": xyz([5.0, 5.0, 0.0]),
+                "axis": xyz([0.0, 0.0, 1.0]), "radius": 2.0}}],
+            "entity_names": [entity("edge", "x", "X"), entity("edge", "y", "Y"),
+                entity("edge", "arc", "ARC"), entity("face", "round", "ROUND")]})];
+        let design = json!({});
+        let binder = Binder::new(&design);
+        match kind {
+            "linear" => linear(&value, Vec::new(), PATTERN, &plan, &binder),
+            _ => circular(&value, PATTERN, &plan, &binder),
+        }
+    }
+
+    #[test]
+    fn a_reversed_run_goes_against_the_picked_edge_whichever_way_the_reader_stores() {
+        // The file picks the +x edge and says opposite, so the copies go to -x.
+        for stored in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]] {
+            let row = project("linear", json!({"first": along("X", true, stored)})).unwrap();
+            assert_eq!(vector(&row["direction"]), Some([-1.0, 0.0, 0.0]));
+            assert_eq!((&row["count"], &row["spacing"]), (&json!(3), &json!(12.0)));
+        }
+    }
+
+    #[test]
+    fn each_of_two_runs_turns_on_its_own() {
+        let layout = json!({"first": along("X", false, [1.0, 0.0, 0.0]),
+            "second": along("Y", true, [0.0, 1.0, 0.0])});
+        let row = project("linear", layout).unwrap();
+        assert_eq!(vector(&row["direction"]), Some([1.0, 0.0, 0.0]));
+        assert_eq!(vector(&row["second"]["direction"]), Some([0.0, -1.0, 0.0]));
+    }
+
+    #[test]
+    fn a_reversed_axis_turns_the_other_way_round() {
+        let axis = |name: &str| {
+            let axis = json!({"origin": xyz([5.0, 5.0, 0.0]), "direction": xyz([0.0, 0.0, 1.0])});
+            picked(name, true, axis)
+        };
+        let layout = json!({"axis": axis("ROUND"), "angular": pitch(3, 0.5)});
+        let row = project("circular", layout).unwrap();
+        assert_eq!(vector(&row["axis_dir"]), Some([0.0, 0.0, -1.0]));
+        assert_eq!(row["angles"], json!([0.0, 0.5, 1.0]));
+        // Copies around a whole turn need no direction.
+        let whole = json!({"axis": axis("GONE"), "angular": {"spacing": {"kind": "fit",
+            "value": {"count": {"kind": "literal", "value": 6}}}, "increments": []}});
+        assert_eq!(project("circular", whole).unwrap()["count"], 6);
+    }
+
+    #[test]
+    fn a_reversed_run_without_proof_of_its_direction_is_refused() {
+        for name in ["GONE", "ARC"] {
+            let why = project(
+                "linear",
+                json!({"first": along(name, true, [1.0, 0.0, 0.0])}),
+            );
+            assert!(why
+                .unwrap_err()
+                .contains("not stored in the shape before it"));
+        }
+        let skew = project(
+            "linear",
+            json!({"first": along("X", true, [0.0, 1.0, 0.0])}),
+        );
+        assert!(skew.unwrap_err().contains("not along what is picked"));
+        // A run that is not reversed needs no proof.
+        assert!(project(
+            "linear",
+            json!({"first": along("GONE", false, [1.0, 0.0, 0.0])})
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn only_a_reversed_onshape_pattern_reads_the_shape_before_it() {
+        let pattern = |reversed: bool| {
+            json!({"kind": "pattern", "value": {"layout": {
+            "kind": "linear", "value": {"first": along("X", reversed, [1.0, 0.0, 0.0])}}}})
+        };
+        assert!(reverses_a_pick(&pattern(true), PATTERN));
+        assert!(!reverses_a_pick(&pattern(false), PATTERN));
+        assert!(!reverses_a_pick(&pattern(true), "test:design:feature#2"));
     }
 }

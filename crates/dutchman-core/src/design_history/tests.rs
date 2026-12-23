@@ -1340,6 +1340,79 @@ fn an_extrude_to_a_constructed_plane_ends_at_its_stored_position_with_a_note() {
     }
 }
 
+/// A plane stated only by the datum of feature `n` that it lies on.
+fn on_datum(n: u32) -> Value {
+    json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+        "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named",
+            "value":[{"target":{"kind":"datum","value":{"feature":feature_id(n)}}}]}}}}],
+        "after":[],"resolved_in":{}})
+}
+
+/// Two planes parallel to the sketch, 3 and 8 mm above it, and an extrude of the sketch.
+fn between_datums(change: impl FnOnce(&mut Value)) -> CadIr {
+    let plane = |z: f64| {
+        construction(
+            json!({"origin": xyz([4.0, 5.0, z]), "normal": xyz([0.0, 0.0, -1.0]),
+            "x_axis": xyz([1.0, 0.0, 0.0])}),
+        )
+    };
+    let mut block = extrude(1, Some(blind(5.0)), new_body());
+    change(&mut block["value"]);
+    design_only(
+        vec![
+            datum(1, "Low", "plane", plane(3.0)),
+            datum(2, "High", "plane", plane(8.0)),
+            feature(3, "Block", block),
+        ],
+        vec![square_sketch(1, 3)],
+        None,
+    )
+}
+
+fn block_row(ir: &CadIr) -> Value {
+    let rows = rows(ir);
+    let row = rows.iter().find(|row| operation(row)["kind"] == "extrude");
+    operation(row.unwrap())["value"].clone()
+}
+
+#[test]
+fn an_extrude_to_an_earlier_datum_plane_ends_where_the_plane_lies() {
+    let mut ir = between_datums(|value| {
+        value["span"]["end"] = json!({"kind":"to_plane","value":on_datum(2)});
+    });
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+    let row = block_row(&ir);
+    let termination = &row["extent"]["side"]["termination"];
+    assert_eq!(termination["kind"], "to_plane");
+    assert_eq!(termination["plane"]["origin"]["z"], 8.0);
+    assert!(codes(&report).contains(&CODE_PLANE_LIMIT_FIXED.to_owned()));
+}
+
+#[test]
+fn an_extrude_from_an_earlier_datum_plane_starts_where_the_plane_lies() {
+    let mut ir = between_datums(|value| {
+        value["origin"] = json!({"kind":"plane","value":on_datum(1)});
+        value["span"]["end"] = json!({"kind":"to_plane","value":on_datum(2)});
+    });
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+    let row = block_row(&ir);
+    assert_eq!(row["start"]["kind"], "from_plane");
+    assert_eq!(row["start"]["plane"]["origin"]["z"], 3.0);
+    assert_eq!(
+        row["extent"]["side"]["termination"]["plane"]["origin"]["z"],
+        8.0
+    );
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(CODE_PLANE_LIMIT_FIXED))
+        .collect();
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().any(|note| note.detail.contains("starts at")));
+}
+
 /// An end at a plane parallel to the sketch, at height `z`.
 fn to_plane(z: f64) -> Value {
     json!({"kind":"to_plane","value":{"inputs":[],"after":[],"resolved_in":{},

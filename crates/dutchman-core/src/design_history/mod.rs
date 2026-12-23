@@ -636,9 +636,13 @@ fn project_planned<'a>(
                     .get(id)
                     .and_then(|f| f.pointer("/definition/operation"));
                 if operation.and_then(kind) == Some("pattern") {
-                    // Only a mirror whose plane is a picked face reads that face's surface.
+                    // Only a mirror whose plane is a picked face, and a run or axis against its
+                    // picked reference, read the shape of what is picked.
                     operation
-                        .filter(|operation| pattern::mirrors_across_a_pick(operation))
+                        .filter(|operation| {
+                            pattern::mirrors_across_a_pick(operation)
+                                || pattern::reverses_a_pick(operation, id)
+                        })
                         .and_then(|_| outputs_index.input_topology(id))
                         .or_else(|| outputs_index.input_bodies(id))
                 } else {
@@ -2242,6 +2246,18 @@ impl<'a> Plan<'a> {
                     &header.name,
                     CODE_PLANE_LIMIT_FIXED,
                     "the plane it ends at keeps its stored position; the link to what the plane was made from isn't kept",
+                );
+            }
+            if kind(operation) == Some("extrude")
+                && operation
+                    .pointer("/value/origin")
+                    .is_some_and(extent::starts_at_a_constructed_plane)
+            {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_PLANE_LIMIT_FIXED,
+                    "the plane it starts at keeps its stored position; the link to what the plane was made from isn't kept",
                 );
             }
             for name in evaluated {

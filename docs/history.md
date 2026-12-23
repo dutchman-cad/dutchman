@@ -27,6 +27,9 @@ no stored body between the steps. Dutchman follows those bodies through the time
   and so do open profile and outside cuts.
 - A body that a later step joined to another one is followed to the joined body. Choosing the
   joined body beside a third one is not supported yet.
+- When the stored shape before the step holds several bodies, each picked body is named by the one
+  earlier step whose stored result lists it and that did not have it before. With no such step, or
+  with more than one, the history stops.
 - Copies that a pattern or mirror made of the only body count as that body, and the Info code
   `design-history/target-with-copies` says so.
 - When the design does not state what an earlier step does to the bodies, the history stops at
@@ -1372,8 +1375,12 @@ extrusion can run to the next face on one side or on both.
 An extrusion that ends at a plane made from other geometry or placement steps uses the
 plane's stored position. The report then carries the Info code
 `design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.
-A plane whose position depends on the configuration still stops the history, and so does a
-plane with no stored position.
+When the source stores no position but names one earlier plane, or one flat face of the shape
+before the step, Dutchman takes the position from there. An Onshape end can also name a vertex:
+the plane then runs through it, parallel to the sketch. A positive Onshape offset lies farther
+along the extrusion's travel, whichever way the plane or face looks. An extrusion can start at
+such a plane too, without an offset. A plane whose position depends on the configuration still
+stops the history, and so does a plane that nothing places.
 
 The two ends of an extrusion can be planes parallel to the sketch, vertices, or lengths, in
 any pair. When both are on the same side of the sketch, the extrusion becomes the slab between

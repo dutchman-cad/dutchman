@@ -3271,7 +3271,7 @@ could have split the body. Where only holes could have split it, Dutchman assume
 hole removes one of the pieces completely.
 
 The Info code `design-history/plane-limit-fixed`, with the feature name as subject, says
-that an extrude ends at a plane made from other geometry or placement steps. The plane
+that an extrude starts or ends at a plane made from other geometry or placement steps. The plane
 keeps its stored position; the link to what it was made from is not kept.
 
 The Info code `history/next-end-as-all`, with the feature name as subject, says that a cut
