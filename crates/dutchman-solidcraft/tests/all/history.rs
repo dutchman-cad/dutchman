@@ -32373,6 +32373,210 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
 
+/// [`drilled_cube`] with holes of diameter 3 down to the first face, and a slot cut into the cube
+/// before the holes, or after them with `slot_last`. The slot takes x = 5 to 10 and z = 4 to 6
+/// over the whole width. `walls` are the bore walls of the finished body: a point with the
+/// heights where its wall starts and ends.
+fn first_face_cube(
+    points: &[[f64; 2]],
+    walls: &[([f64; 2], [f64; 2])],
+    slot_last: bool,
+    change: impl FnOnce(&mut Value),
+) -> Model {
+    let base = drilled_cube(points, [0.0, 0.0, -1.0]);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let model = &mut wire["model"];
+    let features = model["features"].as_array_mut().unwrap();
+    for feature in features.iter_mut() {
+        let hole = feature["id"] == "f3d:model:feature#8";
+        if hole {
+            let definition = &mut feature["definition"]["value"]["value"];
+            definition["extent"] = json!({"kind": "to_first"});
+            definition["bottom"] = json!({"kind": "flat"});
+        }
+        let ordinal = feature["ordinal"].as_u64().unwrap();
+        if ordinal >= 2 && !slot_last {
+            feature["ordinal"] = json!(ordinal + 2);
+        }
+    }
+    let hole = features
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#8")
+        .unwrap();
+    change(&mut hole["definition"]["value"]["value"]);
+    let first = if slot_last { 4 } else { 2 };
+    let sketch = "f3d:model:sketch#40";
+    let lines = [
+        ([5.0, 4.0], [10.0, 4.0]),
+        ([10.0, 4.0], [10.0, 6.0]),
+        ([10.0, 6.0], [5.0, 6.0]),
+        ([5.0, 6.0], [5.0, 4.0]),
+    ];
+    let ids: Vec<String> = (50..54)
+        .map(|key| format!("f3d:model:sketch-entity#{key}"))
+        .collect();
+    let profile: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"entity": id, "reversed": false}))
+        .collect();
+    features.push(json!({"id": "f3d:model:feature#20", "ordinal": first, "name": "Slot sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    // The sketch's normal is -Y, so the cut runs against it, into the cube.
+    features.push(json!({"id": "f3d:model:feature#21", "ordinal": first + 1, "name": "Slot", "suppressed": false, "dependencies": ["f3d:model:feature#20"], "outputs": ["synthetic:cube:body#0"], "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+        "profile": {"kind": "planar", "value": {"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": [0]}}},
+        "direction": {"kind": "reversed_profile_normal"}, "start": {"kind": "profile_plane"},
+        "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 10.0}}},
+        "op": "cut"}}}, "source_properties": {}, "source_content": []}));
+    features.sort_by_key(|feature| feature["ordinal"].as_u64());
+    model["sketches"].as_array_mut().unwrap().push(json!({
+        "id": sketch, "name": "Slot sketch", "placement": {"kind": "resolved", "frame": {
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 0.0, "y": -1.0, "z": 0.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}},
+        "profiles": [profile]}));
+    for (key, (start, end)) in (50..54).zip(lines) {
+        let mut row = line(key, start, end);
+        row["sketch"] = json!(sketch);
+        model["sketch_entities"].as_array_mut().unwrap().push(row);
+    }
+    add_bore_walls(&mut wire["geometry"], walls);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// Adds whole cylindrical walls of diameter 3 along Z to the stored body, each with its two rims.
+fn add_bore_walls(g: &mut Value, walls: &[([f64; 2], [f64; 2])]) {
+    let shell = g["shells"][0]["id"].clone();
+    let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    let mut add = |arena: &str, row: Value| g[arena].as_array_mut().unwrap().push(row);
+    for (index, ([x, y], heights)) in walls.iter().enumerate() {
+        let id = |kind: &str, n: usize| format!("synthetic:bore:{kind}#{}", index * 2 + n);
+        let frame = |geometry: &mut Value| {
+            geometry["axis"] = xyz(0.0, 0.0, 1.0);
+            geometry["ref_direction"] = xyz(1.0, 0.0, 0.0);
+            geometry["radius"] = json!(1.5);
+        };
+        let mut cylinder = json!({"kind": "cylinder", "origin": xyz(*x, *y, 0.0)});
+        frame(&mut cylinder);
+        add(
+            "surfaces",
+            json!({"id": id("surface", 0), "geometry": {"kind": "solved", "value": cylinder}}),
+        );
+        add(
+            "faces",
+            json!({"id": id("face", 0), "shell": shell, "surface": id("surface", 0), "sense": "reversed",
+                "loops": {"kind": "unspecified", "loops": [id("loop", 0), id("loop", 1)]}}),
+        );
+        for (n, z) in heights.iter().enumerate() {
+            let mut circle = json!({"kind": "circle", "center": xyz(*x, *y, *z)});
+            frame(&mut circle);
+            add(
+                "curves",
+                json!({"id": id("curve", n), "geometry": {"kind": "solved", "value": circle}}),
+            );
+            add(
+                "points",
+                json!({"id": id("point", n), "position": xyz(x + 1.5, *y, *z)}),
+            );
+            add(
+                "vertices",
+                json!({"id": id("vertex", n), "point": id("point", n)}),
+            );
+            add(
+                "edges",
+                json!({"id": id("edge", n), "carrier": {"curve": id("curve", n),
+                    "param_range": [0.0, std::f64::consts::TAU]},
+                    "ends": {"start": id("vertex", n), "end": id("vertex", n)}}),
+            );
+            add(
+                "coedges",
+                json!({"id": id("coedge", n), "edge": id("edge", n), "owner_loop": id("loop", n),
+                    "radial_next": id("coedge", n), "sense": if n == 0 {"reversed"} else {"forward"},
+                    "pcurves": []}),
+            );
+            add(
+                "loops",
+                json!({"id": id("loop", n), "face": id("face", 0),
+                    "boundary": {"kind": "ring", "coedges": [id("coedge", n)], "vertex_uses": []}}),
+            );
+        }
+    }
+}
+
+#[test]
+fn solidcraft_ends_holes_at_sketch_points_at_the_first_face() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let pi = std::f64::consts::PI;
+    // The slot takes 5 x 10 x 2 = 100 mm3 of the 1000 mm3 cube.
+    let body = 1000.0 - 100.0;
+    let area = pi * 1.5 * 1.5;
+    let over_slot = [[7.5, 2.5], [7.5, 7.5]];
+    let mixed = [[2.5, 5.0], [7.5, 5.0]];
+    for (name, points, walls, counterbore, want) in [
+        (
+            // Both holes end at the top of the slot, 4 mm down.
+            "two points, one depth",
+            over_slot.as_slice(),
+            vec![(over_slot[0], [6.0, 10.0]), (over_slot[1], [6.0, 10.0])],
+            false,
+            body - 2.0 * area * 4.0,
+        ),
+        (
+            // One hole beside the slot runs 10 mm to the bottom, the other 4 mm to the slot.
+            "two depths",
+            mixed.as_slice(),
+            vec![(mixed[0], [0.0, 10.0]), (mixed[1], [6.0, 10.0])],
+            false,
+            body - area * (10.0 + 4.0),
+        ),
+        (
+            // A ring from radius 1.5 to 2 and 1 mm deep around the top of a 4 mm bore.
+            "counterbore",
+            &over_slot[..1],
+            vec![(over_slot[0], [6.0, 9.0])],
+            true,
+            body - area * 4.0 - pi * (2.0 * 2.0 - 1.5 * 1.5),
+        ),
+    ] {
+        let model = first_face_cube(points, &walls, false, |hole| {
+            if counterbore {
+                hole["shape"]["construction"]["value"]["kind"] =
+                    json!({"kind": "counterbore", "diameter": 4.0, "depth": 1.0});
+            }
+        });
+        let (bytes, report) = written(&model);
+        assert!(
+            history_line(&report).starts_with("6 of 6 features rebuilt"),
+            "{name}: {}",
+            history_line(&report)
+        );
+        let got = volumes(&cli, &bytes);
+        assert_eq!(got.len(), 1, "{name}: {got:?}");
+        assert!(
+            (got[0] - want).abs() / want < 1e-3,
+            "{name}: {got:?} vs {want}"
+        );
+    }
+}
+
+#[test]
+fn a_first_face_hole_without_its_stored_wall_keeps_the_original_shape() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let points = [[7.5, 2.5], [7.5, 7.5]];
+    // The stored cube has no bore wall at either point.
+    let (_, report) = convert(&first_face_cube(&points, &[], false, |_| {}), &writer);
+    let line = history_line(&report);
+    assert!(line.contains("without such a wall: 2 of 2"), "{line}");
+    assert!(!line.contains("later feature changes"), "{line}");
+    // The slot comes after the hole here, and no wall is left.
+    let (_, report) = convert(&first_face_cube(&points[..1], &[], true, |_| {}), &writer);
+    let line = history_line(&report);
+    assert!(line.contains("may have removed the wall"), "{line}");
+}
+
 /// The example cube with a hole to both sides of a sketch at `height`, and copies of the hole
 /// `spacing` mm along X when it is given; `change` edits the hole.
 fn two_sided_cube(height: f64, spacing: Option<f64>, change: impl FnOnce(&mut Value)) -> Model {

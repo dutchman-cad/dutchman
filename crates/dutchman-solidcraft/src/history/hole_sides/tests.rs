@@ -10,7 +10,7 @@ use dutchman_core::FeatureOutcome;
 const TWO: [[f64; 2]; 2] = [[3.0, 4.0], [7.0, 6.0]];
 
 /// Sketch `s` (feature 7) parallel to XY at `height`, with a point at each of `points`.
-fn with_sketch(ctx: &mut Context, height: f64, points: &[[f64; 2]]) {
+pub(in super::super) fn with_sketch(ctx: &mut Context, height: f64, points: &[[f64; 2]]) {
     let entities: Vec<Value> = points
         .iter()
         .enumerate()
@@ -166,7 +166,7 @@ fn what_both_sides_cannot_state_is_refused_with_a_reason() {
 
 /// One solid with a whole cylindrical wall of radius 2 at each point of `walls`, from its first
 /// height to its second. A wall marked `open` has only half of its upper rim.
-fn bored(walls: &[([f64; 2], [f64; 2], bool)]) -> Value {
+pub(in super::super) fn bored(walls: &[([f64; 2], [f64; 2], bool)]) -> Value {
     let vector = |[x, y]: [f64; 2], z: f64| json!({"x": x, "y": y, "z": z});
     let mut model = json!({"bodies": [{"id": "body", "kind": "solid"}],
         "regions": [{"id": "region", "body": "body"}],
