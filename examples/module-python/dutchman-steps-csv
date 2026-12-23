@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""dutchman-steps-csv: an example Dutchman module in Python, standard library only.
+
+A module is a program named dutchman-<name>. Dutchman asks it two things:
+
+  dutchman-steps-csv info --json
+      Says who it is and which files it writes.
+  dutchman-steps-csv write FOLDER --out FILE --json
+      Reads the folder Dutchman made from a design (`dutchman module export` makes the same
+      folder) and writes FILE, here a CSV with one row for each step and the sizes it has.
+
+Copy this file to start a module of your own: change NAME, EXTENSION, and write_file().
+"""
+
+import csv
+import json
+import os
+import sys
+
+# The name must be the one in the program's file name: dutchman-steps-csv.
+NAME = "steps-csv"
+VERSION = "0.1.0"
+# The extension of the file this module writes.
+EXTENSION = "csv"
+# The schemas this module reads and speaks. A file that says another one gets "update".
+INFO_SCHEMA = "dutchman.module-info/1"
+HANDOVER_SCHEMA = "dutchman.handover/1"
+HISTORY_SCHEMA = "dutchman.history/1"
+WRITTEN_SCHEMA = "dutchman.module-written/1"
+
+# The step kinds this module knows. Any other kind, including one a newer Dutchman adds, is
+# treated like `unread`: the row is written, and the step is reported as dropped with a reason.
+KNOWN_KINDS = {
+    "sketch", "extrude", "revolve", "fillet", "chamfer", "hole", "shell",
+    "box", "cylinder", "cone", "sphere", "torus",
+    "plane", "axis", "point", "stored_shape", "no_shape",
+}
+
+# Dutchman shows a reason of at most 500 characters.
+MAX_REASON = 500
+COLUMNS = ["number", "id", "name", "kind", "suppressed", "rolled_back", "outcome", "sizes", "reason"]
+
+
+class Failure(Exception):
+    """Something the person can fix. Its text is shown to them as it is."""
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else ""
+    try:
+        if command == "info":
+            reply = info()
+        elif command == "write":
+            reply = write(argv[2:])
+        else:
+            raise Failure("use `info --json` or `write FOLDER --out FILE --json`")
+    except Failure as failure:
+        # Dutchman reads one JSON object from standard output and shows `message` when `ok` is false.
+        print(json.dumps({"ok": False, "message": str(failure)}))
+        return 1
+    print(json.dumps(reply))
+    return 0
+
+
+def info():
+    """Who this module is. `name` must be the one in the program's file name."""
+    return {
+        "schema": INFO_SCHEMA,
+        "name": NAME,
+        "display_name": "Steps CSV",
+        "version": VERSION,
+        "interface": 1,
+        "extensions": [],
+        "writes": [EXTENSION],
+    }
+
+
+def write(args):
+    """Reads the folder, writes the file, and returns the reply Dutchman reads."""
+    folder = args[0] if args and not args[0].startswith("--") else None
+    if folder is None:
+        raise Failure("name the folder to read")
+    if "--out" not in args or args.index("--out") + 1 >= len(args):
+        raise Failure("name the file to write with --out")
+    out = args[args.index("--out") + 1]
+
+    manifest = read_json(os.path.join(folder, "manifest.json"), HANDOVER_SCHEMA)
+    # The manifest names the other files. Take a plain file name, never a path.
+    history = read_json(os.path.join(folder, plain_name(manifest, "history")), HISTORY_SCHEMA)
+    notes = [shape_note(folder, manifest)]
+    if history.get("state") == "partial":
+        notes.append(note("Degraded", "Some steps could not be read, so the CSV lists them without sizes."))
+    elif history.get("state") == "none":
+        reason = history.get("reason") or "no reason given"
+        notes.append(note("Info", "This design has no step list: " + str(reason)))
+
+    steps = [step for step in as_list(history.get("steps")) if isinstance(step, dict)]
+    rows, outcomes = [], []
+    for number, step in enumerate(steps, start=1):
+        row, outcome = describe(number, step)
+        rows.append(row)
+        outcomes.append(outcome)
+
+    # Write only the file Dutchman asked for. It checks the folder and moves the file into place.
+    try:
+        with open(out, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(COLUMNS)
+            writer.writerows([[row[name] for name in COLUMNS] for row in rows])
+    except OSError as error:
+        raise Failure("{}: {}".format(out, error))
+
+    dropped = sum(1 for outcome in outcomes if outcome["outcome"] == "dropped")
+    if not steps:
+        kept = "none"
+    elif dropped:
+        kept = "partly"
+    else:
+        kept = "kept"
+    return {
+        "schema": WRITTEN_SCHEMA,
+        "ok": True,
+        # `kept` when every step is in the file, `partly` when some are, `none` for the shape only.
+        "history": kept,
+        "steps": outcomes,
+        "notes": notes,
+    }
+
+
+def describe(number, step):
+    """One CSV row for a step, and the outcome Dutchman is told about it."""
+    step_id = text(step.get("id"))
+    operation = step.get("operation")
+    kind = operation.get("kind") if isinstance(operation, dict) else None
+    if kind in KNOWN_KINDS:
+        outcome = {"id": step_id, "outcome": "mapped"}
+        sizes = "; ".join(find_sizes(operation, ""))
+    else:
+        # `unread`, no operation, or a kind we have never seen: say so, and say why.
+        if kind == "unread":
+            reason = text(operation.get("reason")) or "Dutchman could not read this step."
+        elif kind is None:
+            reason = "The step says nothing about what it does."
+        else:
+            reason = "This module does not know the step kind {!r}.".format(text(kind))
+        outcome = {"id": step_id, "outcome": "dropped", "reason": reason[:MAX_REASON]}
+        sizes = ""
+    row = {
+        "number": number,
+        "id": step_id,
+        "name": text(step.get("name")),
+        "kind": text(kind) if kind is not None else "unknown",
+        # A missing field is not "no": say "not_stated", as Dutchman does.
+        "suppressed": flag(step.get("suppressed")),
+        "rolled_back": flag(step.get("rolled_back")),
+        "outcome": outcome["outcome"],
+        "sizes": sizes,
+        "reason": outcome.get("reason", ""),
+    }
+    return row, outcome
+
+
+def find_sizes(value, path):
+    """Every size under `value`: an object with a number in `value` and a `unit`."""
+    found = []
+    if isinstance(value, dict):
+        number = value.get("value")
+        if isinstance(number, (int, float)) and not isinstance(number, bool) and "unit" in value:
+            entry = "{}={} {}".format(path or "size", number, text(value.get("unit")))
+            if value.get("parameter"):
+                entry += " [{}]".format(text(value.get("parameter")))
+            found.append(entry)
+        else:
+            for key in sorted(value):
+                found += find_sizes(value[key], path + "." + key if path else key)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found += find_sizes(item, "{}[{}]".format(path, index))
+    return found
+
+
+def shape_note(folder, manifest):
+    """Says what the folder holds for the final shape. This module does not use it."""
+    shape = manifest.get("shape")
+    if shape is None:
+        why = manifest.get("shape_missing") or "no reason given"
+        return note("Info", "This design has no final shape: " + text(why))
+    path = os.path.join(folder, plain_name(manifest, "shape"))
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        # The CSV does not need it, so a missing file is a note, not a failure.
+        return note("Degraded", "The manifest names {} but it is not in the folder.".format(shape))
+    return note("Info", "A CSV holds no geometry; the final shape ({} bytes) is not in it.".format(size))
+
+
+def read_json(path, schema):
+    """Reads a JSON file and checks the schema it says it has."""
+    try:
+        with open(path, "rb") as handle:
+            value = json.loads(handle.read().decode("utf-8"))
+    except OSError as error:
+        raise Failure("{}: {}".format(path, error))
+    except ValueError as error:
+        raise Failure("{}: not JSON: {}".format(path, error))
+    found = value.get("schema") if isinstance(value, dict) else None
+    if found != schema:
+        raise Failure(
+            "{} says it is {!r}, and this module reads {}. Update this module or Dutchman.".format(
+                path, found, schema
+            )
+        )
+    return value
+
+
+def plain_name(manifest, key):
+    """The file name the manifest gives for `key`, which must not be a path."""
+    name = manifest.get(key)
+    if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise Failure("the folder's manifest does not name a {} file".format(key))
+    return name
+
+
+def note(severity, message):
+    """`severity` is Info, Degraded, or Dropped."""
+    return {"severity": severity, "message": message[:1000]}
+
+
+def flag(value):
+    return "not_stated" if value is None else ("yes" if value is True else "no")
+
+
+def text(value):
+    return value if isinstance(value, str) else ("" if value is None else str(value))
+
+
+def as_list(value):
+    return value if isinstance(value, list) else []
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

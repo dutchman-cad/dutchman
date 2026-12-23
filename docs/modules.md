@@ -381,7 +381,9 @@ dutchman module write part.FCStd --with ./target/debug/dutchman-summary --out pa
 
 `--with` takes a module's name, or a path (anything with a `/` or `\` in it) for an author
 trying a build. [`examples/module-summary`](../examples/module-summary/README.md) is a small module
-that writes a text summary, made to be copied.
+that writes a text summary, made to be copied. If you don't write Rust,
+[`examples/module-python`](../examples/module-python/README.md) is the same idea in one Python file
+that needs nothing but Python 3.
 
 ### Names and where Dutchman looks
 
