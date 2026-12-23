@@ -672,6 +672,14 @@ surface comparisons confirm the unique replacement. Unknown measurements and
 ties keep a named blocker. This code identifies the inferred start; it adds no
 report fields and does not use the profile/edge `inferred` object.
 
+`history/parameter-expression-kept-as-value` has level `Degraded` and names the parameter in
+`subject`. The parameter's expression failed cadmpeg's checks, so the parameter keeps its stored
+value without it. The rest of the design's history is kept.
+
+`history/component-slice-refused` has level `Degraded` and subject `components`. It says how many
+components have their geometry written alone because their history could not be separated from the
+design, names up to three of them, and gives the first reason.
+
 `history/body-scope-confirmed` has level `Info`, names the extrude in `subject`,
 and says that the source body check confirmed its selected target bodies. It is
 emitted only for SolidCraft targets from 0.44, at the final body-building feature
