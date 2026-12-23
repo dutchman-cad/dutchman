@@ -1643,6 +1643,9 @@ fn decode_native(
     let mut ir = crate::ModelIr::from(ir);
     ir.set_unstated_faces(unstated_faces(&decode_report.losses));
     ir.set_construction_bodies(report.body_roles.construction.clone());
+    ir.doubt(std::sync::Arc::new(
+        crate::design_history::states::Doubts::read(report.losses()),
+    ));
     ir.keep_history().tell(report);
 
     let source_step = (format == Format::Step)

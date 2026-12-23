@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use super::strings;
 use crate::design_history::states::measures::only_occurrences;
+use crate::design_history::states::Doubts;
 use crate::ir_retain;
 
 /// The records of a whole document by the bodies they belong to, in every state that holds them.
@@ -243,7 +244,13 @@ impl Index {
         }
     }
 
+    #[cfg(test)]
     pub fn new(ir: &CadIr) -> Result<Self, String> {
+        Self::doubting(ir, &Doubts::default())
+    }
+
+    /// [`Index::new`], with what the reader reported as assumed in the states.
+    pub fn doubting(ir: &CadIr, doubts: &Doubts) -> Result<Self, String> {
         let mut index = Self {
             ids: HashMap::new(),
             feature_bodies: BTreeMap::new(),
@@ -317,7 +324,7 @@ impl Index {
         }
         index.reaches(&held)?;
         index.current_extents(ir);
-        index.attribute_features(ir);
+        index.attribute_features(ir, doubts);
         Ok(index)
     }
 
@@ -360,7 +367,7 @@ impl Index {
     /// A stored difference proves ownership only when exactly one shape step lies between
     /// its endpoints. Shared record identities follow historical bodies to final bodies;
     /// carrier geometry shared by adjacent bodies never establishes that relationship.
-    fn attribute_features(&mut self, ir: &CadIr) {
+    fn attribute_features(&mut self, ir: &CadIr, doubts: &Doubts) {
         let Some(histories) = crate::design_history::histories(&ir.design) else {
             return;
         };
@@ -390,7 +397,8 @@ impl Index {
             })
             .map(|f| f.id.as_str())
             .collect();
-        let stored = crate::design_history::states::StateIndex::new(ir);
+        let mut stored = crate::design_history::states::StateIndex::new(ir);
+        stored.doubt(doubts.clone());
         // The bodies by their number, for the questions only a design with left-out bodies asks.
         let named: Option<HashMap<usize, String>> =
             (!crate::design_history::omitted::OmittedBodies::of(ir).is_empty()).then(|| {
@@ -625,7 +633,7 @@ impl Index {
                             .map_or_else(|| stored.complete(base), |state| state.complete)
                     }),
                 };
-                if state.complete && from_complete {
+                if state.complete && from_complete && !stored.rests_on_assumed(feature) {
                     self.settled.insert(feature.to_owned());
                 }
                 let mut changed = BTreeSet::new();

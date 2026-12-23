@@ -131,6 +131,7 @@ const KEPT_RECORDS: usize = 600_000;
 const FEWEST_KEPT_STATES: usize = 4;
 
 pub(super) use hole_change::{HoleChange, NoChange};
+pub(crate) use qualified::Doubts;
 
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -673,6 +674,10 @@ pub struct StateIndex<'a> {
     omitted: OmittedBodies,
     /// What the states of the whole design prove of this part of it, by step.
     born: BTreeMap<String, String>,
+    /// What the reader only assumed of the bodies in the stored states.
+    doubts: Doubts,
+    /// The records of each body of the current geometry, read when a doubt asks.
+    ends: OnceCell<Option<BTreeMap<String, BTreeMap<String, Value>>>>,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
     /// The resolved states read last, at most [`KEPT_STATES`] of them and, past
@@ -794,6 +799,8 @@ impl<'a> StateIndex<'a> {
             ir,
             omitted: OmittedBodies::of(ir),
             born: super::omitted::born(ir),
+            doubts: Doubts::default(),
+            ends: OnceCell::new(),
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
@@ -1885,6 +1892,39 @@ impl<'a> StateIndex<'a> {
         same() == Some(true)
     }
 
+    /// Takes what the reader reported as assumed, for [`Self::rests_on_assumed`].
+    pub(crate) fn doubt(&mut self, doubts: Doubts) {
+        self.doubts = doubts;
+    }
+
+    /// Whether a comparison of the stored shapes on both sides of `feature` rests on a body the
+    /// reader only assumed there. A body that both sides state in a shape of its own counts.
+    pub(crate) fn rests_on_assumed(&self, feature: &str) -> bool {
+        if self.doubts.is_empty() {
+            return false;
+        }
+        if self.doubts.unread() {
+            return true;
+        }
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let Some(ends) = self.ends.get_or_init(|| body_records(&self.ir.geometry)) else {
+            return true;
+        };
+        [false, true].into_iter().any(|after| {
+            // The current geometry itself is no assumption, and a side that is not stored
+            // gives no comparison.
+            let Ok((state, true)) = self.step_state_from(place, after) else {
+                return false;
+            };
+            body_records(state.records()).is_none_or(|held| {
+                held.iter()
+                    .any(|(body, records)| self.doubts.hides(body, records, ends.get(body)))
+            })
+        })
+    }
+
     /// What a step did to the bodies of its input, read from the stored states on each side.
     pub(super) fn touched_bodies(&self, feature: &str) -> Result<Touched, String> {
         let missing = "its input or output state is missing";
@@ -1941,6 +1981,16 @@ impl<'a> StateIndex<'a> {
     /// The state just before a step, or just after it. Only steps that never change a body
     /// may lie between the step and the state read.
     fn step_state(&self, place: &Place<'a>, after: bool) -> Result<Rc<ResolvedState>, String> {
+        self.step_state_from(place, after).map(|(state, _)| state)
+    }
+
+    /// [`Self::step_state`], with whether a stored evaluation gives it. Otherwise it is the
+    /// current geometry.
+    fn step_state_from(
+        &self,
+        place: &Place<'a>,
+        after: bool,
+    ) -> Result<(Rc<ResolvedState>, bool), String> {
         let missing = || "its input or output state is missing".to_owned();
         let side = if after { "output" } else { "input" };
         let scope = place.scope;
@@ -1952,7 +2002,7 @@ impl<'a> StateIndex<'a> {
             if self.evaluations.at(scope, at).is_some() {
                 return self
                     .sole_current_state(scope, at, side)
-                    .map(|stored| stored.state.clone());
+                    .map(|stored| (stored.state.clone(), true));
             }
             if let [current] = scope.current.as_slice() {
                 if after && current.at == *at && current.status == EvaluationStatus::Current {
@@ -1966,7 +2016,7 @@ impl<'a> StateIndex<'a> {
                     {
                         return Err(format!("its {side} state leaves bodies out"));
                     }
-                    return Ok(Rc::new(state));
+                    return Ok((Rc::new(state), false));
                 }
             }
             let (_, neighbour) = self

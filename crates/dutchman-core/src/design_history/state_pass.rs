@@ -250,7 +250,8 @@ pub(super) fn read(
                 }
             }
             Read::BlendResult(at) => {
-                if let Some(mut result) = members.get(at).and_then(|id| index.blend_result(id)) {
+                let proven = members.get(at).filter(|id| !index.rests_on_assumed(id));
+                if let Some(mut result) = proven.and_then(|id| index.blend_result(id)) {
                     parts.share(&mut result);
                     blend_results.insert(at, result);
                 }
@@ -267,7 +268,10 @@ pub(super) fn read(
             Read::Flats(at) => {
                 let Some(id) = members.get(at) else { continue };
                 let flats = if operation(plan, id).is_some_and(loft::joins) {
-                    index.joined_flats(id)
+                    // New faces are told from old ones by comparing the two sides.
+                    (!index.rests_on_assumed(id))
+                        .then(|| index.joined_flats(id))
+                        .flatten()
                 } else {
                     index.new_solid_flats(id)
                 };
@@ -336,7 +340,14 @@ pub(super) fn read(
                 }
                 if let Some(operation) = operation(plan, id) {
                     if super::body::reads_touched_bodies(operation) {
-                        let mut touched = index.touched_bodies(id);
+                        let mut touched = if index.rests_on_assumed(id) {
+                            Err(
+                                "a body in the stored states around it is only assumed there"
+                                    .into(),
+                            )
+                        } else {
+                            index.touched_bodies(id)
+                        };
                         if let Ok(touched) = &mut touched {
                             if super::body::measures_shapes(operation) {
                                 index.measure_touched(id, touched);
