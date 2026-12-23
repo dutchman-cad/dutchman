@@ -492,8 +492,10 @@ cannot tell apart (or, at a full circle, are not such a plane and cylinder), and
 cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
 offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
 the faces, unless the faces meet at a right angle. It maps with equal or unequal distances where
-the right angle is proven as for a 45-degree chamfer above, and is refused otherwise, as is such
-a chamfer with an angle other than 45 degrees. Any other stated measure is refused.
+the right angle is proven as for a 45-degree chamfer above, and is refused otherwise. That holds
+with an angle too: the face that takes the distance has that setback along it, and the chamfer face
+makes the angle with it, so the other setback is the distance times the angle's tangent. Any other
+stated measure is refused.
 Inventor and Solid Edge chamfers
 that state a reference face map when both faces of each picked edge are planes the stored input
 topology proves and the reference face is exactly one of them: the first distance goes on the
