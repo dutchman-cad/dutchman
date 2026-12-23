@@ -505,8 +505,13 @@ impl Index {
                             .map_or_else(|| stored.complete(base), |state| state.complete)
                     }),
                 };
-                // The states at both ends can stand beside a step that builds nothing.
-                let assumed = between.iter().any(|id| stored.rests_on_assumed(id));
+                // The states at both ends can stand beside a step that builds nothing, also one
+                // that takes no share of a difference, such as a grounding.
+                let ends = [a.min(b).saturating_add(1), a.max(b)];
+                let assumed = ranks
+                    .iter()
+                    .filter(|(id, r)| ends.contains(*r) || between.contains(*id))
+                    .any(|(id, _)| stored.rests_on_assumed(id));
                 if state.complete && from_complete && !assumed {
                     self.settled.insert(feature.to_owned());
                 }

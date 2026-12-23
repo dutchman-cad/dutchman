@@ -10252,19 +10252,23 @@ mod tests {
         (index, body)
     }
 
-    /// The states that show a step's change can stand beyond a joint. A body the reader only
-    /// assumed in the one there shows nothing of the step, though the step's own side is sound.
+    /// The states that show a step's change can stand beyond a joint or a grounding. A body the
+    /// reader only assumed in the one there shows nothing of the step, though the step's own side
+    /// is sound.
     #[test]
-    fn a_body_assumed_beyond_a_joint_isolates_no_step() {
+    fn a_body_assumed_beyond_a_step_that_builds_nothing_isolates_no_step() {
         use crate::design_history::tests as design;
         let joint = json!({"kind": "unresolved",
             "value": {"family": "joint", "native_options": {}, "source_settings": {}}});
         let shape = design::native("test:Shape");
         let step = design::feature_id(4);
-        // The assumed body is the one held as the design ends, always on the joint's far side.
+        let ground = design::native("f3d:Ground");
+        // The assumed body is the one held as the design ends, always on the far side.
         for (rest, ends_before) in [
             ([(5, &joint), (4, &shape)], true),
             ([(4, &shape), (5, &joint)], false),
+            ([(5, &ground), (4, &shape)], true),
+            ([(4, &shape), (5, &ground)], false),
         ] {
             let read = |given: &str| {
                 let text = format!("the states after its timeline items hold the current bodies {given} as the current geometry does, also before the item that makes them.");
