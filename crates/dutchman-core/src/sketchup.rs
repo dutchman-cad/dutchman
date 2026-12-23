@@ -236,7 +236,7 @@ fn unit_symbol(unit: dutchman_skp::Unit) -> UnitSymbol {
 }
 
 /// One note for the bodies that stay surfaces: how many, why, and where to look in the first.
-/// Each component counts once, however often it is placed.
+/// Each component counts once for each size it is placed at, as a scaled copy is a part of its own.
 fn report_open(document: &dutchman_skp::Document, report: &mut Report) {
     use dutchman_skp::OpenReason;
 
@@ -473,16 +473,16 @@ impl Definitions {
             Severity::Dropped,
             "faces",
             FACE_DEGENERATE,
-            "face left out: too thin to have a plane",
-            "faces left out: too thin to have a plane",
+            "face left out, counting each copy written: too thin to have a plane",
+            "faces left out, counting each copy written: too thin to have a plane",
         );
         say(
             ir.model.presentation_layers.len(),
             Severity::Degraded,
             "tags",
             TAGS_NOT_WRITTEN,
-            "SketchUp tag is not in a SolidCraft design, which has no tags; what it hides stays hidden",
-            "SketchUp tags are not in a SolidCraft design, which has no tags; what they hide stays hidden",
+            "SketchUp tag is not in a SolidCraft design, which has no tags; a body it hides stays hidden when all its faces are",
+            "SketchUp tags are not in a SolidCraft design, which has no tags; a body they hide stays hidden when all its faces are",
         );
         say(
             unnamed_tags,
@@ -1316,7 +1316,7 @@ mod tests {
         );
         assert_eq!(
             details(&report, FACE_DEGENERATE),
-            ["2 faces left out: too thin to have a plane"]
+            ["2 faces left out, counting each copy written: too thin to have a plane"]
         );
     }
 

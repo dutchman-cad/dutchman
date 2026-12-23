@@ -3332,9 +3332,9 @@ A build with the `import-skp` feature reports these for SketchUp files:
 |---|---|
 | `sketchup/color-limit` | A component placement shows the color of an earlier copy, as its own would take too many faces. |
 | `sketchup/copied-for-color` | A component placed in more than one color is written once per color. |
-| `sketchup/face-degenerate` | A face too thin to have a plane is left out. |
+| `sketchup/face-degenerate` | A face too thin to have a plane is left out. Each copy written counts, such as one for another size or color. |
 | `sketchup/face-faults` | Faces the reader found a fault in, counted by kind, once per component: too thin to have a plane and not counted by `sketchup/face-degenerate`, corners out of one plane, and outlines that cross or touch or have a hole outside. Faces it could not check for such outlines are counted too. A face can be in more than one count. |
 | `sketchup/left-out` | What the file holds that is not read, counted by kind: edges that no face uses, guides, dimensions, texts, section planes, pictures, textures, scenes, and components placed nowhere. A textured material keeps only its color. |
-| `sketchup/open-bodies` | Bodies whose faces do not close stay surfaces. The message gives the count, the reasons (among them a face too thin to have a plane or not flat, and an edge that is too short), and a place to look in the first one. |
+| `sketchup/open-bodies` | Bodies whose faces do not close stay surfaces. The message gives the count (a component counts once for each size it is placed at), the reasons (among them a face too thin to have a plane or not flat, and an edge that is too short), and a place to look in the first one. |
 | `sketchup/tag-unnamed` | A face has a tag the file does not name, so it is untagged and shown. |
-| `sketchup/tags-not-written` | SketchUp tags have no place in a SolidCraft design; what they hide stays hidden. |
+| `sketchup/tags-not-written` | SketchUp tags have no place in a SolidCraft design. A placement they hide stays hidden, and so does a body when all its faces are hidden. |
