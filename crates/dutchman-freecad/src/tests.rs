@@ -34,6 +34,10 @@ fn model(kind: &str) -> Model {
     if kind == "revolve" {
         arena["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "revolve", "value": {"op": "new_body", "construction": {"kind": "resolved", "value": {"profile": {"kind": "sketch", "value": "synthetic:test:sketch#1"}, "axis": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "direction": {"x": 0.0, "y": 1.0, "z": 0.0}}, "extent": {"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}}}}}});
     }
+    if kind == "quarter" {
+        // A quarter turn about +Y of a circle at +X: its axis has to be flipped.
+        arena["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "revolve", "value": {"op": "new_body", "construction": {"kind": "resolved", "value": {"profile": {"kind": "sketch", "value": "synthetic:test:sketch#1"}, "axis": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "direction": {"x": 0.0, "y": 1.0, "z": 0.0}}, "extent": {"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2}}}}}}});
+    }
     if kind == "pattern" {
         arena["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:feature#3", "ordinal": 2, "name": "Copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "synthetic:test:feature#2"}], "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 3, "omitted_instances": [], "symmetric": false}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     }
@@ -44,6 +48,7 @@ fn model(kind: &str) -> Model {
         source_file: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: None,
@@ -92,6 +97,7 @@ fn two_bodies(second: &str) -> Model {
         source_file: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: None,
@@ -150,6 +156,35 @@ fn with_unmapped_suffix(mut model: Model) -> Model {
         .push(json!({"id": "synthetic:test:feature#3", "ordinal": 2, "name": "Unmapped", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported feature", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
+}
+
+/// The revolve row of `model("quarter")` as written: the axis reversed, the angle kept.
+fn turns_toward_the_sketch_normal(script: &str) {
+    let row = script
+        .lines()
+        .find(|line| line.contains("\\\"type\\\":\\\"revolve\\\""))
+        .unwrap();
+    assert!(
+        row.contains("\\\"dir\\\":[0.00000000000000000e0,-1.00000000000000000e0,"),
+        "{row}"
+    );
+    assert!(row.contains("-90 deg"), "{row}");
+}
+
+#[test]
+fn a_partial_revolve_is_aimed_in_a_whole_history() {
+    let (script, report) = written(&model("quarter"), FreeCadWriter::new());
+    assert_eq!(report.outcome().unwrap().mode, Mode::History);
+    turns_toward_the_sketch_normal(&script);
+}
+
+#[test]
+fn a_partial_revolve_is_aimed_in_a_partial_history() {
+    let model = with_unmapped_suffix(model("quarter"));
+    let (script, report) = written(&model, FreeCadWriter::new());
+    assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
+    assert!(script.contains("selected = partial_history("));
+    turns_toward_the_sketch_normal(&script);
 }
 
 #[test]
@@ -599,7 +634,7 @@ fn assembly_occurrences_keep_nested_placements_and_independent_bodies() {
     let assembly = Model {
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![placement.clone(), placement],
             joints: Vec::new(),
             left_out: Vec::new(),
@@ -669,7 +704,7 @@ fn joint_model() -> Model {
         name: "Hinge".to_owned(),
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![
                 dutchman_core::Placement {
                     unproven: false,
@@ -1321,7 +1356,7 @@ fn nested_model() -> Model {
         name: "Arm".to_owned(),
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![
                 placement("Lower", 0, at(10.0)),
                 placement("Upper", 0, at(20.0)),
@@ -1340,7 +1375,7 @@ fn nested_model() -> Model {
         name: "Nested".to_owned(),
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone(), sub],
+            parts: vec![part.clone(), sub].into(),
             placements: vec![
                 placement("Base", 0, IDENTITY),
                 placement("Arm", 1, IDENTITY),
@@ -1518,4 +1553,27 @@ fn a_join_after_several_bodies_is_placed_by_the_macro() {
 fn single_body_macros_do_not_carry_the_multi_body_helpers() {
     let (script, _) = written(&model("pad"), FreeCadWriter::new());
     assert!(!script.contains("rebuild_bodies"));
+}
+
+#[test]
+fn an_unreadable_quantity_stops_the_partial_history_there() {
+    let model = model("pad");
+    let mut mapped = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
+    let mut rows = mapped.features.unwrap();
+    rows[1]["extent"]["distance"] = json!("abs(Missing)");
+    let prefix = super::prefix::recover(
+        &model,
+        Some(rows),
+        mapped.sketches,
+        &mapped.parameter_values,
+        &mut mapped.outcomes,
+    );
+    assert!(prefix.is_some());
+    assert_eq!(mapped.outcomes[0].status, FeatureStatus::Mapped);
+    assert_eq!(mapped.outcomes[1].status, FeatureStatus::Blocked);
+    let reason = mapped.outcomes[1].reason.as_deref().unwrap();
+    assert!(
+        reason.contains("the quantity \"abs(Missing)\" is not supported yet"),
+        "{reason}"
+    );
 }

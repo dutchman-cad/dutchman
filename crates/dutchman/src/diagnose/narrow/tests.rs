@@ -399,7 +399,7 @@ fn assembly(names: &[&str]) -> Model {
         .collect();
     model.assembly = Some(Assembly {
         own_part: None,
-        parts,
+        parts: parts.into(),
         definitions: Vec::new(),
         identities: Vec::new(),
         placements,

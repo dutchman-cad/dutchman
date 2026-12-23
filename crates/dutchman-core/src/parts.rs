@@ -13,13 +13,16 @@
 //! A part's history can be cut short too: [`stop_at_feature`] keeps its first N features and
 //! leaves its stored shape alone, so writing it again tries the history up to feature N. N
 //! counts the features in timeline order, leaving out those the source suppresses
-//! ([`history_length`] says how many there are).
+//! ([`history_length`] says how many there are). A later spreadsheet stays too when a kept
+//! dimension reads one of its cells: it shapes nothing.
 //!
 //! Part names are private. [`PartInfo::name`] is for the key that stays on the user's
 //! machine, never for anything shared.
 
+use cadmpeg_ir::design::edit::EditError;
 use cadmpeg_ir::design::evaluation::{StateBase, StateContent, StateDelta};
-use cadmpeg_ir::design::refs::Member;
+use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
 use cadmpeg_ir::report::strictness::Strictness;
 use serde_json::Value;
 
@@ -291,6 +294,7 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
     };
     let mut ir = model.ir.clone();
     let mut doomed = Vec::new();
+    let mut sheets = Vec::new();
     for id in order.iter().skip(last.saturating_add(1)) {
         let Some(feature) = ir
             .design
@@ -302,19 +306,52 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
                 "the timeline names {id}, which is not stated"
             )));
         };
-        doomed.push(Member::Feature(feature.id.clone()));
+        let member = Member::Feature(feature.id.clone());
+        if matches!(
+            feature.definition.operation,
+            FeatureOperation::Spreadsheet(_)
+        ) {
+            sheets.push(member.clone());
+        }
+        doomed.push(member);
     }
     release_finished_shape(&mut ir, &definition).map_err(&refuse)?;
+    drop_colors_of_removed_shapes(&mut ir, &doomed).map_err(&refuse)?;
     let mut editor = ir
         .edit(&Strictness::default())
         .map_err(|why| refuse(why.to_string()))?;
-    for member in doomed.iter().rev() {
-        editor
-            .remove_member(member)
-            .map_err(|why| refuse(why.to_string()))?;
+    // A spreadsheet shapes nothing, and a kept dimension may read a cell of one that comes later
+    // in the timeline, so such a sheet stays. What reads a sheet may itself be on its way out:
+    // try again until every sheet left is one that something kept reads.
+    let mut pending: Vec<Member> = doomed.into_iter().rev().collect();
+    loop {
+        let before = pending.len();
+        let mut read = Vec::new();
+        for member in pending {
+            match editor.remove_member(&member) {
+                Ok(()) => {}
+                Err(EditError::Referenced(_)) if sheets.contains(&member) => read.push(member),
+                Err(why) => return Err(refuse(edit_refusal(&why))),
+            }
+        }
+        pending = read;
+        if pending.is_empty() || pending.len() == before {
+            break;
+        }
     }
     model.ir = ir;
     Ok(())
+}
+
+/// Why cadmpeg refused an edit, with the first problem named where it only counts them.
+fn edit_refusal(why: &EditError) -> String {
+    match why {
+        EditError::Invalid(findings) => match findings.first() {
+            Some(first) => format!("{why}; the first is: {}", first.message),
+            None => why.to_string(),
+        },
+        _ => why.to_string(),
+    }
 }
 
 /// States that no feature of the scope `definition` makes the finished shape, so features can
@@ -382,6 +419,83 @@ fn release_finished_shape(ir: &mut cadmpeg_ir::CadIr, definition: &str) -> Resul
         }
     }
     Ok(())
+}
+
+/// Drops each color of a shape that only a feature in `doomed` made. A FreeCAD file colors the
+/// shape after each feature. A cut takes the later shapes away, and a color left behind would name
+/// nothing, which cadmpeg refuses.
+fn drop_colors_of_removed_shapes(
+    ir: &mut cadmpeg_ir::CadIr,
+    doomed: &[Member],
+) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let goes = |of: &Evaluated| match of {
+        Evaluated::State(Position::After(member)) => doomed.contains(member),
+        Evaluated::Tool(id) => doomed.contains(&Member::Feature(id.clone())),
+        Evaluated::State(_) => false,
+    };
+    let mut gone = BTreeSet::new();
+    for evaluation in &ir.design.evaluations {
+        if let (true, Some(content)) = (goes(&evaluation.of), &evaluation.content) {
+            gone.extend(record_ids(&content.delta.records).map(str::to_owned));
+        }
+    }
+    for id in record_ids(&ir.geometry) {
+        gone.remove(id);
+    }
+    let colored =
+        ir.model.appearance_bindings.iter().any(|binding| {
+            colored_record(&binding.target.entity).is_some_and(|id| gone.contains(id))
+        });
+    if !colored {
+        return Ok(());
+    }
+    // A state that stays may take records from one that goes: those stay too.
+    let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let mut resolver = ir.evaluation_resolver();
+    for evaluation in &ir.design.evaluations {
+        if goes(&evaluation.of) || evaluation.content.is_none() {
+            continue;
+        }
+        let state = resolver
+            .resolve(&evaluation.id, &limits)
+            .map_err(|why| why.to_string())?;
+        for id in record_ids(state.records()) {
+            gone.remove(id);
+        }
+    }
+    drop(resolver);
+    ir.model.appearance_bindings.retain(|binding| {
+        colored_record(&binding.target.entity).is_none_or(|id| !gone.contains(id))
+    });
+    Ok(())
+}
+
+/// The ids of the records of `shape` that a color can name.
+fn record_ids(shape: &cadmpeg_ir::document::Topology) -> impl Iterator<Item = &str> {
+    let bodies = shape.bodies.iter().map(|record| record.id.as_str());
+    bodies
+        .chain(shape.faces.iter().map(|record| record.id.as_str()))
+        .chain(shape.edges.iter().map(|record| record.id.as_str()))
+        .chain(shape.vertices.iter().map(|record| record.id.as_str()))
+        .chain(shape.surfaces.iter().map(|record| record.id.as_str()))
+        .chain(shape.curves.iter().map(|record| record.id.as_str()))
+        .chain(shape.points.iter().map(|record| record.id.as_str()))
+}
+
+/// The id of the shape record a color is for, if it is for one.
+fn colored_record(target: &cadmpeg_ir::appearance::AppearanceTarget) -> Option<&str> {
+    use cadmpeg_ir::appearance::AppearanceTarget;
+    match target {
+        AppearanceTarget::Body(id) => Some(id.as_str()),
+        AppearanceTarget::Face(id) => Some(id.as_str()),
+        AppearanceTarget::Edge(id) => Some(id.as_str()),
+        AppearanceTarget::Vertex(id) => Some(id.as_str()),
+        AppearanceTarget::Surface(id) => Some(id.as_str()),
+        AppearanceTarget::Curve(id) => Some(id.as_str()),
+        AppearanceTarget::Point(id) => Some(id.as_str()),
+        _ => None,
+    }
 }
 
 /// `map` as entries a state sets.
@@ -565,7 +679,7 @@ pub fn with_neighbours(
         own_part: assembly
             .own_part
             .and_then(|part| moved.get(part).copied().flatten()),
-        parts,
+        parts: parts.into(),
         definitions,
         identities,
         placements,
@@ -651,6 +765,7 @@ mod tests {
             merge_bodies: false,
             openscad: None,
             configuration_geometry: Default::default(),
+            preview: None,
         }
     }
 
@@ -710,7 +825,6 @@ mod tests {
     /// Cuts `part` after each of its features. The finished shape stays, no error is added, and
     /// every kept feature keeps the stored state after it, the last one included.
     fn cuts_everywhere(part: &Model) {
-        use cadmpeg_ir::design::refs::{Evaluated, Position};
         let whole = stored_states(&part.ir);
         let before = errors(&part.ir);
         let total = history_length(part);
@@ -799,6 +913,99 @@ mod tests {
             delta,
         };
         cuts_everywhere(&chained);
+    }
+
+    #[test]
+    #[cfg(feature = "freecad")]
+    fn a_cut_drops_the_colors_of_the_shapes_it_removes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/design_history.FCStd");
+        let model = crate::read(
+            crate::Format::FreeCadDocument,
+            &path,
+            &mut crate::Report::default(),
+        )
+        .unwrap();
+        let mut part = select(&model, 1, false).unwrap();
+        // The file has no colors. Color the finished body, and the body that only Pad makes.
+        let finished = part.ir.geometry.bodies[0].id.as_str().to_owned();
+        let padded = part.ir.design.evaluations[0]
+            .content
+            .as_ref()
+            .unwrap()
+            .delta
+            .records
+            .bodies[0]
+            .id
+            .as_str()
+            .to_owned();
+        assert_ne!(finished, padded);
+        part.ir.model.appearances.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "fcstd:appearance:object#Red",
+                "base_color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0},
+                "properties": {}, "textures": []
+            }))
+            .unwrap(),
+        );
+        for (at, body) in [&finished, &padded].into_iter().enumerate() {
+            part.ir.model.appearance_bindings.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("fcstd:appearance:binding#Red:{at}"),
+                    "target": {"entity": {"kind": "body", "value": body}},
+                    "appearance": "fcstd:appearance:object#Red", "channels": {}
+                }))
+                .unwrap(),
+            );
+        }
+        let before = errors(&part.ir);
+        let order = names(&part);
+        let pad = order.iter().position(|name| name == "Pad").unwrap() + 1;
+        for number in 1..order.len() {
+            let cut =
+                stop_at_feature(&part, number).unwrap_or_else(|why| panic!("cut {number}: {why}"));
+            let colored: Vec<_> = cut
+                .ir
+                .model
+                .appearance_bindings
+                .iter()
+                .filter_map(|binding| colored_record(&binding.target.entity))
+                .collect();
+            let expected: &[&str] = if number < pad {
+                &[finished.as_str()]
+            } else {
+                &[finished.as_str(), padded.as_str()]
+            };
+            assert_eq!(colored, expected, "cut {number}");
+            assert!(errors(&cut.ir) <= before, "cut {number} adds an error");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "freecad")]
+    fn a_cut_keeps_a_later_spreadsheet_that_a_kept_dimension_reads() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/spreadsheet_dimension.FCStd");
+        let model = crate::read(
+            crate::Format::FreeCadDocument,
+            &path,
+            &mut crate::Report::default(),
+        )
+        .unwrap();
+        let part = select(&model, 1, false).unwrap();
+        // The sketch's width is the cell Dimensions.w, and the sheet is last in the timeline.
+        assert_eq!(names(&part), ["Sketch", "Pad", "Dimensions"]);
+        let before = errors(&part.ir);
+        for (number, kept) in [
+            (1, &["Sketch", "Dimensions"][..]),
+            (2, &["Sketch", "Pad", "Dimensions"][..]),
+        ] {
+            let cut =
+                stop_at_feature(&part, number).unwrap_or_else(|why| panic!("cut {number}: {why}"));
+            assert_eq!(names(&cut), kept);
+            assert_eq!(cut.ir.geometry, part.ir.geometry);
+            assert!(errors(&cut.ir) <= before, "cut {number} adds an error");
+        }
     }
 
     #[test]

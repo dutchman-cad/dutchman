@@ -8,6 +8,9 @@ interpolation is ruled. Closed lofts, degree limits, ruled lofts with more than
 two sections, and ruled lofts with rails retain their existing refusal checks.
 No conversion defaults or tolerances change.
 
+Settings aside, the two programs match a circle to a polygon differently. See
+"Lofts from a polygon to a circle" in the [Inventor page](inventor.md).
+
 This audit covers decoded settings. It does not establish the native Inventor
 end tangency or continuity of the files reported in #792. The synthetic CADIR
 controls have no end conditions; absence of such conditions is not evidence

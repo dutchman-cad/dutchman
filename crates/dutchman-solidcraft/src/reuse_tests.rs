@@ -69,6 +69,7 @@ fn part() -> Model {
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
     }
@@ -136,7 +137,7 @@ fn assembly() -> Model {
     let mut model = part.clone();
     model.assembly = Some(dutchman_core::Assembly {
         own_part: None,
-        parts: vec![part],
+        parts: vec![part].into(),
         placements: vec![dutchman_core::Placement {
             unproven: false,
             hidden: false,

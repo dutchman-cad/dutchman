@@ -2,14 +2,19 @@
 //!
 //! The result decides, not the losses on the way: a part is incomplete when it opens with
 //! fewer faces or bodies than the source holds, or when a source solid opens as an open
-//! surface or without a volume. Faces that SolidCraft merges are not missing.
+//! surface or without a volume. Faces that SolidCraft merges are not missing, and neither are
+//! cavities too small to make or to see, which it leaves out.
+
+use std::collections::{HashMap, HashSet};
 
 use cadmpeg_ir::declared_measures::{DeclaredQuantity, DeclaredTarget};
+use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry};
-use cadmpeg_ir::topology::BodyKind;
+use cadmpeg_ir::ids::ShellId;
+use cadmpeg_ir::topology::{BodyKind, Face};
 use dutchman_core::{MissingGeometry, Model, Report, Severity, Stage};
 
-use crate::{verify::Opened, GEOMETRY};
+use crate::{tolerances::NO_CAVITY_MM, verify::Opened, GEOMETRY};
 
 /// What the source holds of one part.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -20,14 +25,15 @@ pub(crate) struct Source {
     unread_edges: u64,
     solids: u64,
     bodies: u64,
-    /// The volume of its solids together, when the source states it.
-    volume: Option<f64>,
+    /// The volume of its solids together, when the source states it, and how far its rounding
+    /// may be from the real one.
+    volume: Option<(f64, f64)>,
 }
 
 impl Source {
     pub(crate) fn of(model: &Model) -> Self {
         let geometry = &model.ir.geometry;
-        let unread_surfaces: std::collections::HashSet<_> = geometry
+        let unread_surfaces: HashSet<_> = geometry
             .surfaces
             .iter()
             .filter(|surface| {
@@ -38,7 +44,7 @@ impl Source {
             })
             .map(|surface| &surface.id)
             .collect();
-        let unread_curves: std::collections::HashSet<_> = geometry
+        let unread_curves: HashSet<_> = geometry
             .curves
             .iter()
             .filter(|curve| {
@@ -52,17 +58,17 @@ impl Source {
         // The source's own bodies. A solid made of several regions may open as one body (built
         // from history) or as one per region (imported); both are whole.
         // A body without faces (a profile) has nothing SolidCraft could open.
-        let shells: std::collections::HashMap<_, _> = geometry
+        let shells: HashMap<_, _> = geometry
             .shells
             .iter()
             .map(|shell| (&shell.id, &shell.region))
             .collect();
-        let regions: std::collections::HashMap<_, _> = geometry
+        let regions: HashMap<_, _> = geometry
             .regions
             .iter()
             .map(|region| (&region.id, &region.body))
             .collect();
-        let with_faces: std::collections::HashSet<_> = geometry
+        let with_faces: HashSet<_> = geometry
             .faces
             .iter()
             .filter_map(|face| {
@@ -84,9 +90,14 @@ impl Source {
                     && with_faces.contains(&&body.id)
             })
             .count();
+        let specks = specks(geometry);
         Self {
             name: model.name.clone(),
-            faces: geometry.faces.len() as u64,
+            faces: geometry
+                .faces
+                .iter()
+                .filter(|face| !specks.contains(&face.shell))
+                .count() as u64,
             unread_faces: geometry
                 .faces
                 .iter()
@@ -118,9 +129,102 @@ impl Source {
     }
 }
 
-/// The volume the source states for all its solids together. Any other statement (of some
-/// bodies, or of an earlier state) is not comparable.
-fn stated_volume(model: &Model) -> Option<f64> {
+/// The shells smaller than [`NO_CAVITY_MM`] in a body that has a larger one: cavities SolidCraft
+/// leaves out. Only a shell of flat faces and straight edges counts, because its corners bound it.
+fn specks(geometry: &Topology) -> HashSet<&ShellId> {
+    let loops: HashMap<_, _> = geometry.loops.iter().map(|row| (&row.id, row)).collect();
+    let coedges: HashMap<_, _> = geometry.coedges.iter().map(|row| (&row.id, row)).collect();
+    let edges: HashMap<_, _> = geometry.edges.iter().map(|row| (&row.id, row)).collect();
+    let vertices: HashMap<_, _> = geometry.vertices.iter().map(|row| (&row.id, row)).collect();
+    let points: HashMap<_, _> = geometry.points.iter().map(|row| (&row.id, row)).collect();
+    let flat: HashSet<_> = geometry
+        .surfaces
+        .iter()
+        .filter(|row| matches!(row.geometry.solved(), Some(SolvedSurfaceGeometry::Plane(_))))
+        .map(|row| &row.id)
+        .collect();
+    let straight: HashSet<_> = geometry
+        .curves
+        .iter()
+        .filter(|row| matches!(row.geometry.solved(), Some(SolvedCurveGeometry::Line(_))))
+        .map(|row| &row.id)
+        .collect();
+    let corners = |face: &Face| -> Option<Vec<[f64; 3]>> {
+        if !flat.contains(&face.surface) {
+            return None;
+        }
+        let mut found = Vec::new();
+        for id in face.loops.stated() {
+            let ring = loops.get(id)?.coedges();
+            if ring.is_empty() {
+                return None;
+            }
+            for coedge in ring {
+                let edge = edges.get(&coedges.get(coedge)?.edge)?;
+                if !edge.curve().is_some_and(|curve| straight.contains(curve)) {
+                    return None;
+                }
+                for end in [edge.start()?, edge.end()?] {
+                    let at = points.get(&vertices.get(end)?.point)?.position().get();
+                    found.push([at.x, at.y, at.z]);
+                }
+            }
+        }
+        (!found.is_empty()).then_some(found)
+    };
+    // The box around each shell's corners; none when something else bounds it.
+    let mut boxes: HashMap<&ShellId, Option<[[f64; 3]; 2]>> = HashMap::new();
+    for face in &geometry.faces {
+        let known = boxes
+            .entry(&face.shell)
+            .or_insert(Some([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]));
+        let (Some([low, high]), Some(found)) = (known.as_mut(), corners(face)) else {
+            *known = None;
+            continue;
+        };
+        for at in found {
+            for ((low, high), at) in low.iter_mut().zip(high.iter_mut()).zip(at) {
+                *low = low.min(at);
+                *high = high.max(at);
+            }
+        }
+    }
+    let small: HashSet<_> = boxes
+        .iter()
+        .filter(|(_, bounds)| {
+            bounds.is_some_and(|[low, high]| {
+                low.iter()
+                    .zip(high)
+                    .all(|(low, high)| high - low < NO_CAVITY_MM)
+            })
+        })
+        .map(|(shell, _)| *shell)
+        .collect();
+    let regions: HashMap<_, _> = geometry
+        .regions
+        .iter()
+        .map(|region| (&region.id, &region.body))
+        .collect();
+    let bodies: HashMap<_, _> = geometry
+        .shells
+        .iter()
+        .filter_map(|shell| Some((&shell.id, *regions.get(&shell.region)?)))
+        .collect();
+    let larger: HashSet<_> = boxes
+        .keys()
+        .filter(|shell| !small.contains(*shell))
+        .filter_map(|shell| bodies.get(*shell))
+        .collect();
+    small
+        .into_iter()
+        .filter(|shell| bodies.get(shell).is_some_and(|body| larger.contains(body)))
+        .collect()
+}
+
+/// The volume the source states for all its solids together, and how far its rounding may be
+/// from the real one. Any other statement (of some bodies, or of an earlier state) is not
+/// comparable.
+fn stated_volume(model: &Model) -> Option<(f64, f64)> {
     let mut volumes = model
         .ir
         .model
@@ -141,10 +245,11 @@ fn stated_volume(model: &Model) -> Option<f64> {
                 DeclaredTarget::Definition { .. } => model.ir.model.product_definitions.len() == 1,
                 _ => false,
             };
-            whole.then(|| value.get())
+            let rounding = measure.precision.map_or(0.0, |precision| precision.get());
+            whole.then(|| (value.get(), rounding))
         });
     let volume = volumes.next()?;
-    (volumes.next().is_none() && volume > 0.0).then_some(volume)
+    (volumes.next().is_none() && volume.0 > 0.0).then_some(volume)
 }
 
 /// Records what is already known to be missing when the part is written: faces whose surface
@@ -199,7 +304,8 @@ pub(crate) fn written(model: &Model, open: usize, report: &mut Report) {
 
 /// Records the part as SolidCraft opens it: what is missing, or that nothing is.
 pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
-    report.record_missing_geometry(judge(&Source::of(model), opened));
+    let found = judge(&Source::of(model), opened);
+    report.record_missing_geometry(crate::preview::compare(model, opened, found));
 }
 
 /// Records that SolidCraft did not open the part, so what was read is all there is to go by.
@@ -238,7 +344,7 @@ pub(crate) fn left_out(part: &Model, report: &mut Report) {
 
 /// Whether an assembly's parts need a look one by one: something is known to be missing, or
 /// the opened design has a body without a volume that is not one of its `sheets`, or fewer
-/// bodies than its distinct `parts` hold.
+/// bodies than its distinct `parts` hold, or a part's display mesh shows more than was read.
 pub(crate) fn parts_in_doubt(
     parts: &[&Model],
     sheets: usize,
@@ -253,6 +359,7 @@ pub(crate) fn parts_in_doubt(
         || opened.omitted
         || opened.bodies.saturating_sub(opened.with_volume) > sheets as u64
         || opened.bodies < bodies
+        || parts.iter().any(|part| crate::preview::in_doubt(part))
 }
 
 fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
@@ -267,8 +374,15 @@ fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
         .faces
         .map_or(0, |faces| source.faces.saturating_sub(faces));
     let solids_whole = bodies_missing == 0 && without_volume == 0;
-    let volume_matches = source.volume.map(|stated| {
-        (opened.volume - stated).abs() <= crate::VOLUME_TOLERANCE * stated.max(opened.volume)
+    let volume_matches = source.volume.and_then(|(stated, rounding)| {
+        let apart = (opened.volume - stated).abs();
+        let allowed = crate::VOLUME_TOLERANCE * stated.max(opened.volume);
+        if apart <= allowed {
+            Some(true)
+        } else {
+            // A coarsely rounded value that the difference stays within proves neither.
+            (apart > allowed + rounding).then_some(false)
+        }
     });
     let complete = solids_whole
         && (volume_matches == Some(true)
@@ -290,6 +404,8 @@ fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{json, Value};
+
     use super::*;
 
     fn source() -> Source {
@@ -309,7 +425,10 @@ mod tests {
             closed_without_volume: 0,
             faces: Some(faces),
             volume: 1000.0,
+            size: None,
+            area: None,
             omitted: false,
+            empty: 0,
         }
     }
 
@@ -384,7 +503,7 @@ mod tests {
         // Even with a face that was not read, when the volume is the one the source states.
         let stated = Source {
             unread_faces: 1,
-            volume: Some(1000.0),
+            volume: Some((1000.0, 0.0)),
             ..source()
         };
         assert_eq!(message(&stated, &solid(26)), None);
@@ -399,10 +518,108 @@ mod tests {
         let expected = Some("2 of 27 faces are missing from \"Cover\".");
         assert_eq!(message(&unread, &solid(25)).as_deref(), expected);
         let stated = Source {
-            volume: Some(1200.0),
+            volume: Some((1200.0, 0.0)),
             ..source()
         };
         assert_eq!(message(&stated, &solid(25)).as_deref(), expected);
+    }
+
+    #[test]
+    fn a_coarsely_rounded_volume_proves_neither() {
+        let rounded = |volume| Source {
+            volume: Some((volume, 50.0)),
+            ..source()
+        };
+        // 1000 is within the rounding of 1040, not of 1200.
+        assert_eq!(message(&rounded(1040.0), &solid(25)), None);
+        let missing = Some("2 of 27 faces are missing from \"Cover\".");
+        assert_eq!(message(&rounded(1200.0), &solid(25)).as_deref(), missing);
+        let omitted = Opened {
+            omitted: true,
+            ..solid(25)
+        };
+        assert_eq!(message(&rounded(1040.0), &omitted).as_deref(), missing);
+        let unread = Source {
+            unread_faces: 2,
+            ..rounded(1040.0)
+        };
+        assert_eq!(message(&unread, &solid(25)).as_deref(), missing);
+    }
+
+    /// The 10 mm cube with a cavity inside it: the same cube, `scale` times as large.
+    fn hollow(scale: f64) -> Model {
+        let mut model = crate::testing::cube();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let geometry = wire["geometry"].as_object_mut().unwrap();
+        let shell = geometry["shells"][0]["id"].as_str().unwrap().to_owned();
+        let region = geometry["regions"][0]["id"].as_str().unwrap().to_owned();
+        let body = geometry["bodies"][0]["id"].as_str().unwrap().to_owned();
+        for (arena, rows) in geometry.iter_mut() {
+            if matches!(arena.as_str(), "bodies" | "regions") {
+                continue;
+            }
+            let Some(rows) = rows.as_array_mut() else {
+                continue;
+            };
+            let kept = |text: &str| text == region || text == body;
+            let mut inside = rows.clone();
+            for row in &mut inside {
+                inner(row, scale, &kept);
+            }
+            rows.append(&mut inside);
+        }
+        geometry["regions"][0]["shells"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("{shell}99")));
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        model
+    }
+
+    /// Renames every record of the copy and shrinks its positions.
+    fn inner(value: &mut Value, scale: f64, kept: &impl Fn(&str) -> bool) {
+        match value {
+            Value::String(text) if text.contains('#') && !kept(text) => text.push_str("99"),
+            Value::Array(items) => items.iter_mut().for_each(|item| inner(item, scale, kept)),
+            Value::Object(fields) => {
+                for (key, item) in fields.iter_mut() {
+                    if matches!(key.as_str(), "position" | "origin") {
+                        for axis in ["x", "y", "z"] {
+                            item[axis] = json!(4.0 + scale * item[axis].as_f64().unwrap());
+                        }
+                    } else {
+                        inner(item, scale, kept);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_cavity_too_small_to_make_is_not_missing() {
+        let speck = Source::of(&hollow(1e-5));
+        assert_eq!((speck.faces, speck.bodies), (6, 1));
+        let omitted = |faces| Opened {
+            omitted: true,
+            ..solid(faces)
+        };
+        assert_eq!(message(&speck, &omitted(6)), None);
+        // One a person can see is.
+        let cavity = Source::of(&hollow(0.1));
+        assert_eq!(cavity.faces, 12);
+        assert!(message(&cavity, &omitted(6)).is_some_and(|found| found.contains("6 of 12 faces")));
+        // So is a tiny body on its own.
+        let mut alone = hollow(1e-5);
+        let mut wire = dutchman_core::ir_wire::to_value(&alone.ir).unwrap();
+        for point in wire["geometry"]["points"].as_array_mut().unwrap() {
+            for axis in ["x", "y", "z"] {
+                let at = point["position"][axis].as_f64().unwrap();
+                point["position"][axis] = json!(at * 1e-5);
+            }
+        }
+        alone.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        assert_eq!(Source::of(&alone).faces, 12);
     }
 
     #[test]

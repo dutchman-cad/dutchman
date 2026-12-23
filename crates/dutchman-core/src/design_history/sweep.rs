@@ -1,6 +1,6 @@
 //! Design operands projected for the existing history mapper.
 use super::json::{kind, number, payload, text, vector, xyz};
-use super::{parameters::Binder, sketch::Sketches, Plan};
+use super::{boolean_scope, parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn project(
@@ -12,13 +12,16 @@ pub(super) fn project(
 ) -> Result<(Value, Vec<String>), String> {
     let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
+    if let Some(result) = super::helix::sweep(operation, feature, plan, _sketches, _binder) {
+        return result;
+    }
     native_options(operation)?;
-    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
-        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+    let sketches_rows: Vec<Value> = super::json::rows(plan.design, "sketches")
+        .chain(super::json::rows(plan.design, "spatial_sketches"))
         .cloned()
         .collect();
-    let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
-        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+    let entity_rows: Vec<Value> = super::json::rows(plan.design, "sketch_entities")
+        .chain(super::json::rows(plan.design, "spatial_sketch_entities"))
         .cloned()
         .collect();
     let sketches = index(&sketches_rows)?;
@@ -37,23 +40,39 @@ pub(super) fn project(
     };
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
-    let mut normalized = operation.clone();
+    let (mut normalized, scope) = scoped(operation, feature, plan)?;
+    if let Some(output) = normalized.get("output").cloned() {
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.insert(
+                "output".into(),
+                super::ops::first_body_output(&output, feature, plan),
+            );
+        }
+    }
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
             .pointer("/section/picks/kind")
             .and_then(Value::as_str)
             == Some("named")
     {
+        // The section states its kind beside the profile's own fields.
+        let mut profile = operation.get("section").cloned();
+        if let Some(fields) = profile.as_mut().and_then(Value::as_object_mut) {
+            fields.remove("kind");
+        }
         let (selected, _) =
-            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches, true)?;
+            super::ops::swept_profile(profile.as_ref(), feature, plan, _sketches, true)?;
         if let Some(map) = normalized.as_object_mut() {
             map.insert("section".into(), json!({"kind":"generated"}));
         }
         Some(json!({"kind":"profile","value":{"kind":"planar","value":selected}}))
+    } else if operation.get("section").and_then(kind) == Some("generated") {
+        Some(generated_section(operation, _binder)?)
     } else {
         None
     };
     let mut row = normalize(&normalized, &selections)?;
+    boolean_scope::insert(&mut row, scope);
     if let Some(section) = section {
         if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
             shape.insert("section".into(), section);
@@ -114,6 +133,40 @@ pub(super) fn project(
         dependencies,
     ))
 }
+/// A target list the sweep's own reader does not take, such as a native reference with a resolved
+/// body, resolves in the sweep's input state instead. Lists that reader takes stay as they are,
+/// and so do those of a sheet, whose row has no Boolean to scope.
+fn scoped(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, Option<Value>), String> {
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    let unread = output
+        .pointer("/boolean/targets")
+        .is_some_and(|list| targets(list).is_err());
+    let stored = plan
+        .input_topologies
+        .iter()
+        .any(|state| super::implicit_input_of(state, feature));
+    if unread && stored && output.get("body").and_then(kind) == Some("solid") {
+        match boolean_scope::named(output, feature, plan) {
+            Ok(Some((_, targets))) => {
+                return Ok((boolean_scope::unscoped_operation(operation), targets));
+            }
+            Ok(None) => {}
+            // What the list reader refuses can still be resolved member by member, in
+            // `Selections::targets`.
+            Err(reason) => {
+                let resolves = output.pointer("/boolean/targets").is_some_and(|list| {
+                    member_targets(list, &plan.input_topologies, feature)
+                        .is_some_and(|bodies| bodies.is_ok())
+                });
+                if !resolves {
+                    return Err(reason);
+                }
+            }
+        }
+    }
+    Ok((operation.clone(), None))
+}
+
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
     for row in rows {
@@ -139,11 +192,41 @@ const MAX_EDGES: usize = 256;
 const MAX_STATES: usize = 10_000;
 
 impl Selections<'_> {
+    fn targets(&self, value: &Value) -> Result<Option<Value>, String> {
+        match member_targets(value, self.topologies, self.consumer) {
+            Some(bodies) => Ok(Some(json!({"kind":"bodies","value":bodies?}))),
+            None => targets(value),
+        }
+    }
+
     /// A path of whole named edges of the sweep's own input state, as the history row states
     /// it: the state and the edges, resolved against nothing else.
     fn input_edges(&self, picks: &[Value]) -> Result<Value, String> {
         if picks.len() > MAX_EDGES {
             return Err("its path names more input edges than are projected".to_owned());
+        }
+        let mut inputs = self
+            .topologies
+            .iter()
+            .filter(|state| super::implicit_input_of(state, self.consumer));
+        let state = inputs.next();
+        if let Some(state) = state.filter(|_| inputs.next().is_none()) {
+            let resolved: Option<Vec<_>> = picks
+                .iter()
+                .map(|pick| super::native_picks::resolve_members(pick, state, Some("edge"), true))
+                .collect();
+            if let Some(resolved) = resolved {
+                let edges: Vec<_> = resolved
+                    .into_iter()
+                    .flatten()
+                    .map(|entity| payload(&entity).clone())
+                    .collect();
+                if edges.len() <= MAX_EDGES {
+                    return Ok(json!({"kind":"historical_edges","value":{
+                        "state":state.get("id").ok_or("its input topology has no id")?,"edges":edges,"native":"design input edges"}}));
+                }
+                return Err("its path names more input edges than are projected".into());
+            }
         }
         let mut edges = Vec::new();
         for pick in picks {
@@ -189,7 +272,7 @@ impl Selections<'_> {
         let mut states = self
             .topologies
             .iter()
-            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(self.consumer));
+            .filter(|state| super::implicit_input_of(state, self.consumer));
         let state = states
             .next()
             .ok_or("its resolved historical input topology is missing")?;
@@ -227,8 +310,7 @@ impl Selections<'_> {
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("its {what} is not resolved"))?;
         if picks.iter().any(|pick| {
-            (pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
-                && pick.pointer("/resolved/0/kind").and_then(Value::as_str) == Some("edge"))
+            pick.pointer("/resolved/0/kind").and_then(Value::as_str) == Some("edge")
                 || pick.get("target").and_then(kind) == Some("edge")
                 || pick
                     .pointer("/target/value/value/kind")
@@ -245,9 +327,13 @@ impl Selections<'_> {
         }
         let mut sketch_id = None;
         let mut curves = Vec::new();
+        // The sketch of each picked curve, for a path that joins the curves of several.
+        let mut owners = Vec::new();
+        let mut several = false;
         let mut spatial = false;
+        let mut any_spatial = false;
         for pick in picks {
-            if pick.as_object().is_none_or(|p| p.len() != 1) {
+            if !super::pick::states_only(pick, super::pick::WITH_RESOLVED) {
                 return Err(format!(
                     "its {what} occurrence or orientation is not supported yet"
                 ));
@@ -265,21 +351,58 @@ impl Selections<'_> {
                 Some("sketch") if picks.len() == 1 => id,
                 Some("sketch_entity" | "spatial_sketch_entity") => {
                     spatial = kind(target) == Some("spatial_sketch_entity");
+                    any_spatial |= spatial;
                     let entity = self
                         .entities
                         .get(id)
                         .ok_or_else(|| format!("its {what} curve is missing"))?;
+                    let sketch = text(entity, "sketch").ok_or("a sweep curve has no sketch")?;
                     curves.push(id);
-                    text(entity, "sketch").ok_or("a sweep curve has no sketch")?
+                    owners.push(sketch);
+                    sketch
                 }
                 _ => return Err(format!("its {what} selection is not supported yet")),
             };
-            if sketch_id.is_some_and(|s| s != sketch) {
-                return Err(format!("its {what} spans several sketches"));
-            }
+            several |= sketch_id.is_some_and(|s| s != sketch);
             sketch_id = Some(sketch);
         }
         let id = sketch_id.ok_or_else(|| format!("its {what} is not resolved"))?;
+        if several {
+            // Only a sweep's path holds a sketch per curve in SolidCraft, and the writer proves
+            // the chain from planar sketch geometry.
+            if what != "path" {
+                return Err(format!(
+                    "its {what} spans several sketches, which is not mapped yet"
+                ));
+            }
+            if any_spatial || owners.len() != picks.len() {
+                return Err(
+                    "its path spans several sketches and is not made of planar sketch curves alone, which is not mapped yet"
+                        .into(),
+                );
+            }
+            for sketch in &owners {
+                self.available(sketch, what)?;
+            }
+            let entries: Vec<Value> = owners
+                .iter()
+                .zip(&curves)
+                .map(|(sketch, curve)| json!({"sketch":sketch,"curve":curve}))
+                .collect();
+            return Ok(json!({"kind":"sketch_chain","value":entries}));
+        }
+        self.available(id, what)?;
+        if curves.is_empty() {
+            return Ok(json!({"kind":"sketch","value":id}));
+        }
+        Ok(
+            json!({"kind":if spatial {"spatial_sketch_curves"} else {"sketch_curves"},
+            "value":{"sketch":id,"curves":curves}}),
+        )
+    }
+
+    /// Refuses a sketch that the sweep cannot see at its input.
+    fn available(&self, id: &str, what: &str) -> Result<(), String> {
         let sketch = self
             .sketches
             .get(id)
@@ -296,14 +419,32 @@ impl Selections<'_> {
         if producer >= consumer {
             return Err(format!("its {what} sketch is not available at input"));
         }
-        if curves.is_empty() {
-            return Ok(json!({"kind":"sketch","value":id}));
-        }
-        Ok(
-            json!({"kind":if spatial {"spatial_sketch_curves"} else {"sketch_curves"},
-            "value":{"sketch":id,"curves":curves}}),
-        )
+        Ok(())
     }
+}
+
+/// A section stated by size: a circle and its diameter. The other shapes are named.
+fn generated_section(operation: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    let shape = operation
+        .pointer("/section/shape")
+        .ok_or("its sweep section is not resolved")?;
+    match kind(shape) {
+        Some("circle") => {}
+        Some("square") => {
+            return Err("sweeps with generated square sections are not mapped yet".into())
+        }
+        Some("triangle") => {
+            return Err("sweeps with generated triangular sections are not mapped yet".into())
+        }
+        _ => return Err("its sweep section is not supported yet".into()),
+    }
+    if payload(shape).get("inner_diameter").is_some() {
+        return Err("sweeps with hollow circular sections are not mapped yet".into());
+    }
+    let diameter = payload(shape)
+        .get("diameter")
+        .ok_or("the diameter of its circular section is not stated")?;
+    Ok(json!({"kind":"generated","value":{"kind":"circle","diameter":binder.number(diameter)?}}))
 }
 
 fn native_options(op: &Value) -> Result<(), String> {
@@ -344,6 +485,44 @@ fn native_options(op: &Value) -> Result<(), String> {
 
 /// Project explicit, unoriented bodies at the feature input. "All" omits the
 /// list because an unscoped SolidCraft sweep acts on every body at that step.
+/// The bodies of a target list with native or entity picks, each resolved member by member in
+/// the consumer's one input state. `None` when that reading does not apply.
+fn member_targets(
+    value: &Value,
+    topologies: &[Value],
+    consumer: &str,
+) -> Option<Result<Vec<String>, String>> {
+    let picks = value.pointer("/picks/value").and_then(Value::as_array)?;
+    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || !picks
+            .iter()
+            .any(|pick| matches!(pick.get("target").and_then(kind), Some("native" | "entity")))
+    {
+        return None;
+    }
+    let mut states = topologies
+        .iter()
+        .filter(|state| super::implicit_input_of(state, consumer));
+    let state = states.next()?;
+    if states.next().is_some() {
+        return None;
+    }
+    let mut bodies = Vec::new();
+    for pick in picks {
+        for entity in super::native_picks::resolve_members(pick, state, Some("body"), true)? {
+            let Some(id) = payload(&entity).as_str() else {
+                return Some(Err(
+                    "its sweep target body identity is not readable".to_owned()
+                ));
+            };
+            if !bodies.iter().any(|body| body == id) {
+                bodies.push(id.to_owned());
+            }
+        }
+    }
+    Some(Ok(bodies))
+}
+
 fn targets(value: &Value) -> Result<Option<Value>, String> {
     let refusal = "its sweep target form is not supported yet";
     if kind(value) == Some("all") {
@@ -448,7 +627,10 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let boolean = output
         .get("boolean")
         .ok_or("its sweep combination is not resolved")?;
-    let targets = boolean.get("targets").map(targets).transpose()?;
+    let targets = boolean
+        .get("targets")
+        .map(|value| selections.targets(value))
+        .transpose()?;
     let boolean = match kind(boolean) {
         Some("new_body") => "new_body",
         Some("apply") => match boolean.get("op").and_then(kind) {
@@ -588,7 +770,7 @@ pub(super) fn dependencies(
             sketches.build(id)?;
             dependencies.insert(carrier.clone());
         } else if let Some(record) =
-            super::json::rows(&plan.design, "spatial_sketches").find(|r| text(r, "id") == Some(id))
+            super::json::rows(plan.design, "spatial_sketches").find(|r| text(r, "id") == Some(id))
         {
             let owner = text(record, "owner").ok_or("a spatial sketch has no owner")?;
             let producer = plan
@@ -602,7 +784,7 @@ pub(super) fn dependencies(
             if producer >= consumer {
                 return Err("its path sketch is not available at input".into());
             }
-            super::spatial::project(&plan.design, id)?;
+            super::spatial::project(plan.design, id)?;
             dependencies.insert(owner.to_owned());
         }
     }

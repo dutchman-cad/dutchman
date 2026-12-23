@@ -1,8 +1,218 @@
 //! Design operands projected for the existing history mapper.
 use super::json::{kind, payload, text, vector, xyz};
-use super::{parameters::Binder, sketch::Sketches, Plan};
+use super::{boolean_scope, parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+/// A standalone path is not a solid coil: never invent a section to make one.
+pub(super) fn curve(operation: &Value) -> Result<(Value, Vec<String>), String> {
+    if operation
+        .pointer("/definition/kind")
+        .and_then(Value::as_str)
+        != Some("helix")
+    {
+        return Err("this curve definition is not supported yet".into());
+    }
+    Ok((json!({"kind":"tree_node","value":{}}), Vec::new()))
+}
+
+fn validate_curve(operation: &Value, binder: &Binder<'_>) -> Result<(), String> {
+    let definition = operation
+        .get("definition")
+        .ok_or("its curve definition is missing")?;
+    if kind(definition) != Some("helix") {
+        return Err("this curve definition is not supported yet".into());
+    }
+    let helix = payload(definition);
+    let frame = helix
+        .pointer("/placement/resolved")
+        .filter(|v| !v.is_null())
+        .ok_or("its helix placement.resolved is missing")?;
+    for key in ["origin", "x_axis", "y_axis", "z_axis"] {
+        if frame
+            .get(key)
+            .and_then(vector)
+            .is_none_or(|v| v.iter().any(|n| !n.is_finite()))
+        {
+            return Err(format!(
+                "its helix placement {key} is missing or not finite"
+            ));
+        }
+    }
+    start_values(helix, binder)?;
+    let law = helix
+        .pointer("/shape/value/law")
+        .ok_or("its helix law values are missing")?;
+    let fields = match kind(law) {
+        Some("pitch_height") => ["pitch", "height"],
+        Some("pitch_turns") => ["pitch", "turns"],
+        Some("height_turns") => ["height", "turns"],
+        _ => return Err("its helix law is not supported yet".into()),
+    };
+    for key in fields {
+        let value = payload(law)
+            .get(key)
+            .ok_or_else(|| format!("its helix {key} is missing"))?;
+        binder
+            .number(value)
+            .map_err(|e| format!("its helix {key} is unresolved: {e}"))?;
+    }
+    Ok(())
+}
+
+/// `HelixStart::Radius` is internally tagged; its radial dimension is adjacently tagged.
+fn start_values(helix: &Value, binder: &Binder<'_>) -> Result<(f64, f64), String> {
+    let start = helix.get("start").ok_or("its helix start is missing")?;
+    if kind(start) != Some("radius") {
+        return Err("its helix start construction is not supported yet".into());
+    }
+    let radial = start.get("radius").ok_or("its helix radius is missing")?;
+    let scale = match kind(radial) {
+        Some("radius") => 1.0,
+        Some("diameter") => 0.5,
+        _ => return Err("its helix radial dimension is not supported yet".into()),
+    };
+    let radius = binder
+        .number(payload(radial))
+        .map_err(|e| format!("its helix radius is unresolved: {e}"))?
+        * scale;
+    if radius <= 0.0 {
+        return Err("its helix radius must be positive".into());
+    }
+    let angle = binder
+        .number(
+            start
+                .get("angle")
+                .ok_or("its helix start angle is missing")?,
+        )
+        .map_err(|e| format!("its helix start angle is unresolved: {e}"))?;
+    Ok((radius, angle))
+}
+
+/// Recognize only a single local whole-feature path, never a partial edge pick.
+pub(super) fn sweep_path<'a>(operation: &Value, plan: &'a Plan) -> Option<(&'a str, &'a Value)> {
+    let path = operation.get("path")?;
+    if path.pointer("/at/kind")?.as_str()? != "input" || path.get("native").is_some() {
+        return None;
+    }
+    let picks = path.pointer("/picks/value")?.as_array()?;
+    let pick = picks.first().filter(|_| picks.len() == 1)?;
+    if pick.as_object()?.len() != 1 || pick.pointer("/target/kind")?.as_str()? != "feature_result" {
+        return None;
+    }
+    let id = pick.pointer("/target/value")?.as_str()?;
+    let (id, feature) = plan.features.get_key_value(id)?;
+    let curve = feature.pointer("/definition/operation")?;
+    (kind(curve) == Some("curve") && curve.pointer("/value/definition/kind")?.as_str()? == "helix")
+        .then_some((id.as_str(), payload(curve)))
+}
+
+type SweepProjection = Option<Result<(Value, Vec<String>), String>>;
+
+pub(super) fn sweep(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> SweepProjection {
+    let (path_id, curve) = sweep_path(operation, plan)?;
+    Some((|| {
+        if plan
+            .positions
+            .get(path_id)
+            .zip(plan.positions.get(feature))
+            .is_none_or(|(a, b)| a >= b)
+            || plan
+                .features
+                .get(path_id)
+                .and_then(|r| r.get("suppressed"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            return Err("its helix path is not available at input".into());
+        }
+        super::ops::refuse_stated(
+            operation,
+            &[
+                "section",
+                "path",
+                "output",
+                "controls",
+                "guides",
+                "placement",
+                "limits",
+                "native_options",
+                "source_settings",
+            ],
+            &[],
+        )?;
+        for field in ["controls", "limits", "native_options", "source_settings"] {
+            if operation
+                .get(field)
+                .and_then(Value::as_object)
+                .is_none_or(|v| !v.is_empty())
+            {
+                return Err(format!("helix sweep {field} (including twist or variable section) are not supported yet"));
+            }
+        }
+        if operation
+            .get("guides")
+            .and_then(Value::as_array)
+            .is_none_or(|v| !v.is_empty())
+        {
+            return Err("helix sweep guide curves are not supported yet".into());
+        }
+        if operation
+            .get("placement")
+            .is_some_and(|v| kind(v) != Some("in_place"))
+        {
+            return Err("helix sweep placement is not supported yet".into());
+        }
+        validate_curve(curve, binder)?;
+        let mut helix = payload(
+            curve
+                .get("definition")
+                .ok_or("its curve definition is missing")?,
+        )
+        .clone();
+        let (radius, start) = start_values(&helix, binder)?;
+        let frame = helix
+            .pointer("/placement/resolved")
+            .ok_or("its helix placement.resolved is missing")?;
+        let origin = frame
+            .get("origin")
+            .and_then(vector)
+            .ok_or("its helix origin is missing")?;
+        let x = frame
+            .get("x_axis")
+            .and_then(vector)
+            .ok_or("its helix x_axis is missing")?;
+        let y = frame
+            .get("y_axis")
+            .and_then(vector)
+            .ok_or("its helix y_axis is missing")?;
+        let center = xyz(std::array::from_fn(|i| {
+            origin.get(i).copied().unwrap_or(0.0)
+                + radius
+                    * (x.get(i).copied().unwrap_or(0.0) * start.cos()
+                        + y.get(i).copied().unwrap_or(0.0) * start.sin())
+        }));
+        if let Some(fields) = helix.as_object_mut() {
+            fields.remove("start");
+        }
+        let combined = json!({"helix":helix,"section":operation.get("section"),"output":operation.get("output"),"native_options":{},"source_settings":{}});
+        let (mut row, mut dependencies) = project(&combined, feature, plan, sketches, binder)?;
+        if let Some(fields) = row
+            .pointer_mut("/value/construction")
+            .and_then(Value::as_object_mut)
+        {
+            fields.insert("require_axis_plane".into(), json!(center));
+        }
+        dependencies.push(path_id.to_owned());
+        Ok((row, dependencies))
+    })())
+}
+
 pub(super) fn project(
     operation: &Value,
     feature: &str,
@@ -14,12 +224,12 @@ pub(super) fn project(
     if operation.get("section").and_then(kind) == Some("generated") {
         return super::coil::project(operation, feature, plan, binder);
     }
-    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
-        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+    let sketches_rows: Vec<Value> = super::json::rows(plan.design, "sketches")
+        .chain(super::json::rows(plan.design, "spatial_sketches"))
         .cloned()
         .collect();
-    let _entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
-        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+    let _entity_rows: Vec<Value> = super::json::rows(plan.design, "sketch_entities")
+        .chain(super::json::rows(plan.design, "spatial_sketch_entities"))
         .cloned()
         .collect();
     let sketches = sketches_rows
@@ -34,7 +244,7 @@ pub(super) fn project(
         .features
         .iter()
         .filter(|(id, _)| plan.positions.get(*id).is_some_and(|p| p < current))
-        .map(|(id, row)| (id.as_str(), row))
+        .map(|(id, row)| (id.as_str(), *row))
         .collect();
     let section = operation
         .get("section")
@@ -67,10 +277,40 @@ pub(super) fn project(
     } else {
         None
     };
-    let row = normalize(operation, &sketches, &earlier, binder, resolved)?;
+    let (unscoped, targets) = scoped(operation, feature, plan)?;
+    let mut row = normalize(&unscoped, &sketches, &earlier, binder, resolved)?;
+    boolean_scope::insert(&mut row, targets);
+    let output = unscoped
+        .get("output")
+        .ok_or("its helix operation is unresolved")?;
+    let op = super::ops::scoped_op(output, feature, plan)?;
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("op".into(), json!(op));
+    }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
 }
+/// The operation without the target list its Boolean states, and that list when it names only some
+/// of the input bodies. A list form that is not read stays in place for `normalize` to refuse.
+fn scoped(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, Option<Value>), String> {
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    if output.pointer("/boolean/targets").is_none() {
+        return Ok((operation.clone(), None));
+    }
+    // The list is part of the public contract too, so it is checked before it is taken out.
+    readable(operation)?;
+    if let Some((_, targets)) = boolean_scope::named(output, feature, plan)? {
+        return Ok((boolean_scope::unscoped_operation(operation), targets));
+    }
+    let every = output.pointer("/boolean/kind").and_then(Value::as_str) == Some("apply")
+        && output.pointer("/boolean/targets").and_then(kind) == Some("all");
+    Ok(if every {
+        (boolean_scope::unscoped_operation(operation), None)
+    } else {
+        (operation.clone(), None)
+    })
+}
+
 fn normalize(
     operation: &Value,
     sketches: &BTreeMap<&str, &Value>,
@@ -79,6 +319,36 @@ fn normalize(
     resolved: Option<&str>,
 ) -> Result<Value, String> {
     readable(operation)?;
+    if let Some(options) = operation.get("native_options").and_then(Value::as_object) {
+        for (key, option) in options {
+            // Only Inventor's end controls have an established meaning.
+            let Some(local) = key.strip_prefix("inventor:") else {
+                continue;
+            };
+            if matches!(local, "flat_start" | "flat_end") {
+                if kind(option) != Some("bool")
+                    || payload(option).get("kind").and_then(Value::as_str) != Some("literal")
+                    || payload(option).get("value").and_then(Value::as_bool) != Some(false)
+                {
+                    return Err(format!(
+                        "helix {local} is on or unread and is not supported yet"
+                    ));
+                }
+            } else if matches!(
+                local,
+                "start_transition_angle"
+                    | "start_flat_angle"
+                    | "end_transition_angle"
+                    | "end_flat_angle"
+            ) {
+                if kind(option) != Some("angle") || binder.number(payload(option)) != Ok(0.0) {
+                    return Err(format!(
+                        "helix {local} is non-zero or unread and is not supported yet"
+                    ));
+                }
+            }
+        }
+    }
     let section = operation
         .get("section")
         .ok_or("its helix section is unresolved")?;
@@ -152,8 +422,23 @@ fn normalize(
         .and_then(vector)
         .ok_or("its helix axis direction is malformed")?;
     let shape = helix.get("shape").ok_or("its helix travel is missing")?;
-    if kind(shape) != Some("helix") || payload(shape).get("taper").is_some() {
-        return Err("conical and spiral helical sweeps are not supported yet: SolidCraft's sketch-profile coil has no radial growth or cone angle".into());
+    let spiral = kind(shape) == Some("spiral");
+    if !matches!(kind(shape), Some("helix" | "spiral")) {
+        return Err("its helix shape kind is not supported yet".into());
+    }
+    if let Some(taper) = payload(shape).get("taper") {
+        if kind(taper) != Some("angle") {
+            return Err(format!(
+                "its helix taper kind {} is not supported yet; an angle is required",
+                kind(taper).unwrap_or("unread")
+            ));
+        }
+        let angle = binder
+            .number(payload(taper))
+            .map_err(|reason| format!("its helix taper angle is unread: {reason}"))?;
+        if angle != 0.0 {
+            return Err("a non-zero helix taper angle is not supported yet: SolidCraft's sketch-profile coil has no cone angle".into());
+        }
     }
     let law = payload(shape)
         .get("law")
@@ -166,6 +451,8 @@ fn normalize(
         )?;
         if n > 0.0 {
             Ok(n)
+        } else if spiral && key == "pitch" && n < 0.0 {
+            Err("a spiral that shrinks toward its axis is not supported yet".into())
         } else {
             Err(format!("its helix {key} is malformed"))
         }
@@ -215,7 +502,7 @@ fn normalize(
         .ok_or("its helix operation is unresolved")?;
     let op = match kind(boolean) {
         Some("new_body") => "new_body",
-        Some("apply") if boolean.get("targets").is_none() => boolean
+        Some("apply") => boolean
             .get("op")
             .and_then(kind)
             .filter(|op| matches!(*op, "join" | "cut" | "intersect"))
@@ -225,7 +512,7 @@ fn normalize(
     Ok(
         json!({"op":op,"construction":{"profile":{"kind":"sketch","value":sketch_id},
         "axis_origin":xyz(origin),"axis_direction":xyz(axis),"law":label,"pitch":pitch,
-        "travel":{"kind":"axial","height":height},"turns":turns,"cone_angle":0.0,
+        "travel":{"kind":if spiral { "radial" } else { "axial" },"height":height},"turns":turns,"cone_angle":0.0,
         "left_handed":hand == "left","reversed":false}}),
     )
 }
