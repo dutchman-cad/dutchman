@@ -1,0 +1,41 @@
+loss rows omitted from items; dropped and degraded losses are listed first.	filas de pérdidas omitidas de la lista; las descartadas y degradadas aparecen primero.
+parts couldn't be placed (their position in the archive couldn't be read).	piezas no se pudieron colocar (no se pudo leer su posición en el archivo).
+Original shape kept without editable history	Forma original conservada sin historial editable
+Convert fewer parts for a smaller report.	Convierta menos piezas para obtener un informe más corto.
+Full loss details remain under Details.	Los detalles completos de las pérdidas siguen en Detalles.
+technical notes from the file reader	notas técnicas del lector de archivos
+Checked against the original shape	Verificado con la forma original
+Full loss details are omitted.	Se omiten los detalles completos de las pérdidas.
+appearance scopes not resolved	ámbitos de apariencia sin resolver
+No editable history to check	No hay historial editable que verificar
+Conversion report shortened	Informe de conversión abreviado
+approximate curve carriers	soportes de curva aproximados
+sketch relations not read	relaciones de croquis no leídas
+The rebuilt shape differs	La forma reconstruida difiere
+Full list under Details.	Lista completa en Detalles.
+Use the Dutchman app	Use la aplicación Dutchman
+No further detail	Sin más detalles
+Partly checked	Verificado en parte
+Not checked	Sin verificar
+Not needed	No es necesario
+Left out	Omitido
+Losses:	Pérdidas:
+omitted	omitido
+file reader	lector de archivos
+plugin limits	límites del plugin
+report	informe
+technical note from the file reader	nota técnica del lector de archivos
+approximate curve carrier	soporte de curva aproximado
+sketch relation not read	relación de croquis no leída
+appearance scope not resolved	ámbito de apariencia sin resolver
+Not checked means this history was written without SolidCraft replaying it and comparing the result with the original shape. It is not a warning that the history is wrong. The plugin cannot run that check; to check it, convert the file with Dutchman Convert with "Check feature history in SolidCraft" turned on, and add a STEP export of the same design.	Sin verificar significa que este historial se escribió sin que SolidCraft lo reprodujera y comparara el resultado con la forma original. No es una advertencia de que el historial esté mal. El plugin no puede hacer esa comprobación; para comprobarlo, convierta el archivo con Dutchman Convert con «Comprobar historial en SolidCraft» activado y añada una exportación STEP del mismo diseño.
+Keep editable history is turned off	«Conservar el historial editable» está desactivado
+a part of the design	una parte del diseño
+Join our Discord server:	Únase a nuestro servidor de Discord:
+DM Dutchy:	Mensaje directo a Dutchy:
+GitHub issue:	Incidencia en GitHub:
+Use the Dutchman app:	Use la aplicación Dutchman:
+The plugin can only open a copy of an Onshape document that was already downloaded (a .onshape-bundle file); it can't download from Onshape or open an Onshape link. The app fetches your Onshape documents, with or without an Onshape API key (CAD Lifeboat, no keys needed).	El plugin solo puede abrir una copia ya descargada de un documento de Onshape (un archivo .onshape-bundle); no puede descargar desde Onshape ni abrir un enlace de Onshape. La aplicación obtiene sus documentos de Onshape, con o sin clave de API de Onshape (CAD Lifeboat, sin claves).
+The plugin can't look for or download the missing parts: it reads only the file you opened and the folder you gave it. The app can read whole folders and zips, follow Fusion and Google Drive links, and export from Fusion.	El plugin no puede buscar ni descargar las piezas que faltan: solo lee el archivo que usted abrió y la carpeta que le indicó. La aplicación puede leer carpetas completas y archivos ZIP, seguir enlaces de Fusion y de Google Drive, y exportar desde Fusion.
+component instance was omitted	instancia de componente omitida
+component instances were omitted	instancias de componente omitidas

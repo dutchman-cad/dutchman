@@ -1,0 +1,41 @@
+loss rows omitted from items; dropped and degraded losses are listed first.	linhas de perdas fora da lista; as descartadas e degradadas aparecem primeiro.
+parts couldn't be placed (their position in the archive couldn't be read).	peças não puderam ser posicionadas (não foi possível ler a posição delas no arquivo).
+Original shape kept without editable history	Forma original mantida sem histórico editável
+Convert fewer parts for a smaller report.	Converta menos peças para obter um relatório menor.
+Full loss details remain under Details.	Os detalhes completos das perdas continuam em Detalhes.
+technical notes from the file reader	notas técnicas do leitor de arquivos
+Checked against the original shape	Verificado em relação à forma original
+Full loss details are omitted.	Os detalhes completos das perdas foram deixados de fora.
+appearance scopes not resolved	escopos de aparência não resolvidos
+No editable history to check	Não há histórico editável para verificar
+Conversion report shortened	Relatório de conversão resumido
+approximate curve carriers	suportes de curva aproximados
+sketch relations not read	relações de esboço não lidas
+The rebuilt shape differs	A forma reconstruída é diferente
+Full list under Details.	Lista completa em Detalhes.
+Use the Dutchman app	Use o aplicativo Dutchman
+No further detail	Sem mais detalhes
+Partly checked	Verificado em parte
+Not checked	Não verificado
+Not needed	Não é necessário
+Left out	Deixado de fora
+Losses:	Perdas:
+omitted	deixado de fora
+file reader	leitor de arquivos
+plugin limits	limites do plugin
+report	relatório
+technical note from the file reader	nota técnica do leitor de arquivos
+approximate curve carrier	suporte de curva aproximado
+sketch relation not read	relação de esboço não lida
+appearance scope not resolved	escopo de aparência não resolvido
+Not checked means this history was written without SolidCraft replaying it and comparing the result with the original shape. It is not a warning that the history is wrong. The plugin cannot run that check; to check it, convert the file with Dutchman Convert with "Check feature history in SolidCraft" turned on, and add a STEP export of the same design.	Não verificado significa que este histórico foi gravado sem que o SolidCraft o reproduzisse e comparasse o resultado com a forma original. Não é um aviso de que o histórico está errado. O plugin não consegue fazer essa verificação; para verificar, converta o arquivo com o Dutchman Convert com “Verificar o histórico de recursos no SolidCraft” ativado e adicione uma exportação STEP do mesmo design.
+Keep editable history is turned off	“Manter o histórico editável” está desativado
+a part of the design	uma parte do design
+Join our Discord server:	Entre no nosso servidor do Discord:
+DM Dutchy:	Mensagem direta para Dutchy:
+GitHub issue:	Issue no GitHub:
+Use the Dutchman app:	Use o aplicativo Dutchman:
+The plugin can only open a copy of an Onshape document that was already downloaded (a .onshape-bundle file); it can't download from Onshape or open an Onshape link. The app fetches your Onshape documents, with or without an Onshape API key (CAD Lifeboat, no keys needed).	O plugin só consegue abrir uma cópia já baixada de um documento do Onshape (um arquivo .onshape-bundle); ele não consegue baixar do Onshape nem abrir um link do Onshape. O aplicativo busca os seus documentos do Onshape, com ou sem chave de API do Onshape (CAD Lifeboat, sem chaves).
+The plugin can't look for or download the missing parts: it reads only the file you opened and the folder you gave it. The app can read whole folders and zips, follow Fusion and Google Drive links, and export from Fusion.	O plugin não consegue procurar nem baixar as peças que faltam: ele lê somente o arquivo que você abriu e a pasta que você indicou. O aplicativo consegue ler pastas inteiras e arquivos ZIP, seguir links do Fusion e do Google Drive e exportar a partir do Fusion.
+component instance was omitted	instância de componente deixada de fora
+component instances were omitted	instâncias de componente deixadas de fora

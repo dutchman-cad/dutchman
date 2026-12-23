@@ -5,6 +5,7 @@
 //! for a format with none, as the form's defaults. Nothing else is stored: the
 //! parts folder is a path the person picks each time, and a stored path would grant nothing.
 use crate::{Options, UpAxis};
+use dutchman_core::NoteLanguage;
 use serde_json::{json, Value};
 
 /// The one settings key. Its value is a JSON object of the three options.
@@ -93,16 +94,18 @@ pub fn field_defaults(stored: Option<&str>, extension: &str) -> String {
 pub fn field_updates(stored: Option<&str>, context: &str) -> String {
     let context: Value = serde_json::from_str(context).unwrap_or(Value::Null);
     let locale = context.get("locale").and_then(Value::as_str);
-    let language = locale.and_then(|tag| tag.split(['-', '_']).next());
-    let catalog = match language {
-        Some(language) if language.eq_ignore_ascii_case("de") => {
-            Some(include_str!("../locales/de.json"))
-        }
-        Some(language) if language.eq_ignore_ascii_case("en") => {
-            Some(include_str!("../locales/en.json"))
-        }
-        _ => None,
-    };
+    let catalog = locale.and_then(|tag| match NoteLanguage::from_tag(tag) {
+        Some(NoteLanguage::De) => Some(include_str!("../locales/de.json")),
+        Some(NoteLanguage::Fr) => Some(include_str!("../locales/fr.json")),
+        Some(NoteLanguage::Es) => Some(include_str!("../locales/es.json")),
+        Some(NoteLanguage::PtBr) => Some(include_str!("../locales/pt-BR.json")),
+        Some(NoteLanguage::ZhCn) => Some(include_str!("../locales/zh-CN.json")),
+        None => tag
+            .split(['-', '_', '.'])
+            .next()
+            .is_some_and(|language| language.eq_ignore_ascii_case("en"))
+            .then_some(include_str!("../locales/en.json")),
+    });
     // Choose saved options by format before applying the requested dialog language.
     let extension = context
         .get("file")

@@ -166,8 +166,8 @@ what the design needs, what the plugin has, and sends you to the Dutchman app.
 ## Options
 
 The dialog shows three options, and a folder field. Its titles, help text, and axis
-choices use German when SolidCraft supplies a German dialog locale, and English for
-an English locale. Hosts that supply no locale keep English. See
+choices follow a German, French, Spanish, Portuguese, Simplified Chinese, or English dialog
+locale when SolidCraft supplies one. Hosts that supply no locale keep English. See
 [Translations](translations.md) for the catalogs.
 
 The options are:

@@ -959,13 +959,30 @@ fn plugin_dialog_catalog_selects_german_without_changing_options() {
         "null",
         "broken",
         r#"{"locale":42}"#,
-        r#"{"locale":"fr-FR"}"#,
+        r#"{"locale":"it-IT"}"#,
+        r#"{"locale":"zh-TW"}"#,
         r#"{"locale":"deutsch"}"#,
     ] {
         assert_eq!(
             field_updates(Some(saved), context),
             crate::settings::field_defaults(Some(saved), "")
         );
+    }
+}
+
+#[test]
+fn plugin_dialog_catalog_selects_each_language() {
+    use crate::settings::field_updates;
+    for (locale, title) in [
+        ("fr-FR", "Axe vertical"),
+        ("es-MX", "Eje vertical"),
+        ("pt", "Eixo vertical"),
+        ("zh-Hans", "向上轴"),
+    ] {
+        let context = serde_json::json!({"locale": locale}).to_string();
+        let patch: Value = serde_json::from_str(&field_updates(None, &context)).unwrap();
+        assert_eq!(patch["fields"]["up_axis"]["title"], title, "{locale}");
+        assert_eq!(patch["fields"]["up_axis"]["oneOf"][0]["const"], "auto");
     }
 }
 
@@ -1008,9 +1025,24 @@ fn translated_dialog_keeps_the_selected_formats_saved_options() {
 fn plugin_catalogs_cover_manifest_text_and_preserve_choice_values() {
     let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
     let english: Value = serde_json::from_str(include_str!("../locales/en.json")).unwrap();
-    let german: Value = serde_json::from_str(include_str!("../locales/de.json")).unwrap();
     assert_eq!(english["description"], manifest["description"]);
-    assert!(german["description"]
+    for translation in [
+        include_str!("../locales/de.json"),
+        include_str!("../locales/fr.json"),
+        include_str!("../locales/es.json"),
+        include_str!("../locales/pt-BR.json"),
+        include_str!("../locales/zh-CN.json"),
+    ] {
+        covers(
+            &manifest,
+            &english,
+            &serde_json::from_str(translation).unwrap(),
+        );
+    }
+}
+
+fn covers(manifest: &Value, english: &Value, translated_catalog: &Value) {
+    assert!(translated_catalog["description"]
         .as_str()
         .is_some_and(|text| !text.is_empty()));
     let fields = &manifest["runtime"]["entries"][0]["input_schema"]["properties"];
@@ -1018,7 +1050,7 @@ fn plugin_catalogs_cover_manifest_text_and_preserve_choice_values() {
         for key in ["title", "description", "oneOf"] {
             if let Some(text) = field.get(key) {
                 assert_eq!(&english["fields"][name][key], text);
-                assert!(german["fields"][name].get(key).is_some());
+                assert!(translated_catalog["fields"][name].get(key).is_some());
             }
         }
     }
@@ -1056,7 +1088,7 @@ fn plugin_catalogs_cover_manifest_text_and_preserve_choice_values() {
             _ => assert_eq!(source, translated, "{path}"),
         }
     }
-    bilingual(&english, &german, "catalog");
+    bilingual(&english, &translated_catalog, "catalog");
 }
 
 #[test]

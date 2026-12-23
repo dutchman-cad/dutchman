@@ -1513,19 +1513,19 @@ impl Locale {
         }
     }
 
-    /// The language of a tag such as `fr`, `es-MX`, `de_AT`, or `pt_PT.UTF-8`; the region does
-    /// not matter, so European Portuguese gets the Brazilian catalog. Chinese is the exception:
-    /// the catalog is Simplified, so a tag for Traditional Chinese selects nothing.
+    /// The language of a tag such as `fr`, `es-MX`, `de_AT`, or `pt_PT.UTF-8`, matched as
+    /// `NoteLanguage::from_tag` does for every front end.
     fn from_tag(tag: &str) -> Option<Locale> {
-        let tag = tag.split(['.', '@']).next()?;
-        let mut subtags = tag.split(['-', '_']);
-        let language = subtags.next()?;
-        if language.eq_ignore_ascii_case("zh") && is_traditional(&subtags.collect::<Vec<_>>()) {
-            return None;
+        let language = tag.split(['.', '@', '-', '_']).next()?;
+        if language.eq_ignore_ascii_case("en") {
+            return Some(Locale::En);
         }
-        Locale::ALL.iter().copied().find(|locale| {
-            let own = locale.tag().split('-').next().unwrap_or_default();
-            own.eq_ignore_ascii_case(language)
+        Some(match dutchman_core::NoteLanguage::from_tag(tag)? {
+            dutchman_core::NoteLanguage::De => Locale::De,
+            dutchman_core::NoteLanguage::Fr => Locale::Fr,
+            dutchman_core::NoteLanguage::Es => Locale::Es,
+            dutchman_core::NoteLanguage::PtBr => Locale::PtBr,
+            dutchman_core::NoteLanguage::ZhCn => Locale::ZhCn,
         })
     }
 
@@ -1537,13 +1537,6 @@ impl Locale {
             Locale::De | Locale::Fr | Locale::Es | Locale::PtBr => ',',
         }
     }
-}
-
-/// Whether the subtags after `zh` mean Traditional Chinese: the script `Hant`, or, with no
-/// script, a region that writes it.
-fn is_traditional(subtags: &[&str]) -> bool {
-    let has = |name: &str| subtags.iter().any(|tag| tag.eq_ignore_ascii_case(name));
-    has("Hant") || (!has("Hans") && (has("TW") || has("HK") || has("MO")))
 }
 
 /// Whether a character is a Chinese one or full-width punctuation, which takes no space beside

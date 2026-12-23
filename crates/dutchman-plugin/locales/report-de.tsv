@@ -76,3 +76,19 @@ technical note from the file reader	technischer Hinweis des Dateilesers
 approximate curve carrier	angenäherter Kurventräger
 sketch relation not read	nicht gelesene Skizzenbeziehung
 appearance scope not resolved	nicht zugeordneter Darstellungsbereich
+Not checked means this history was written without SolidCraft replaying it and comparing the result with the original shape. It is not a warning that the history is wrong. The plugin cannot run that check; to check it, convert the file with Dutchman Convert with "Check feature history in SolidCraft" turned on, and add a STEP export of the same design.	Nicht geprüft bedeutet: Dieser Verlauf wurde geschrieben, ohne dass SolidCraft ihn nachgebaut und das Ergebnis mit der Originalform verglichen hat. Das ist keine Warnung, dass der Verlauf falsch ist. Das Plugin kann diese Prüfung nicht ausführen. Um ihn zu prüfen, konvertieren Sie die Datei mit Dutchman Convert, schalten Sie „Feature-Verlauf in SolidCraft prüfen“ ein und fügen Sie einen STEP-Export desselben Modells hinzu.
+Keep editable history is turned off	„Bearbeitbaren Verlauf beibehalten“ ist ausgeschaltet
+a part of the design	ein Teil des Modells
+Is there a problem? Is something missing?	Gibt es ein Problem? Fehlt etwas?
+Join our Discord server:	Unser Discord-Server:
+DM Dutchy:	Direktnachricht an Dutchy:
+GitHub issue:	GitHub-Issue:
+Use the Dutchman app:	Dutchman-App verwenden:
+The plugin can only open a copy of an Onshape document that was already downloaded (a .onshape-bundle file); it can't download from Onshape or open an Onshape link. The app fetches your Onshape documents, with or without an Onshape API key (CAD Lifeboat, no keys needed).	Das Plugin kann nur eine bereits heruntergeladene Kopie eines Onshape-Dokuments öffnen (eine .onshape-bundle-Datei); es kann weder von Onshape herunterladen noch einen Onshape-Link öffnen. Die App ruft Ihre Onshape-Dokumente ab, mit oder ohne Onshape-API-Schlüssel (CAD Lifeboat, ohne Schlüssel).
+The plugin can't look for or download the missing parts: it reads only the file you opened and the folder you gave it. The app can read whole folders and zips, follow Fusion and Google Drive links, and export from Fusion.	Das Plugin kann die fehlenden Bauteile weder suchen noch herunterladen: Es liest nur die geöffnete Datei und den angegebenen Ordner. Die App kann ganze Ordner und ZIP-Dateien lesen, Fusion- und Google-Drive-Links folgen und aus Fusion exportieren.
+component instance was omitted	Komponenteninstanz wurde ausgelassen
+component instances were omitted	Komponenteninstanzen wurden ausgelassen
+component instance was	Komponenteninstanz wurde
+component instances were	Komponenteninstanzen wurden
+component instance	Komponenteninstanz
+component instances	Komponenteninstanzen

@@ -1,0 +1,41 @@
+loss rows omitted from items; dropped and degraded losses are listed first.	lignes de pertes absentes de la liste ; les éléments omis et dégradés viennent en premier.
+parts couldn't be placed (their position in the archive couldn't be read).	pièces n'ont pas pu être placées (leur position dans l'archive n'a pas pu être lue).
+Original shape kept without editable history	Forme d'origine conservée sans historique modifiable
+Convert fewer parts for a smaller report.	Convertissez moins de pièces pour obtenir un rapport plus court.
+Full loss details remain under Details.	Le détail complet des pertes reste sous Détails.
+technical notes from the file reader	notes techniques du lecteur de fichiers
+Checked against the original shape	Vérifié par rapport à la forme d'origine
+Full loss details are omitted.	Le détail complet des pertes est omis.
+appearance scopes not resolved	portées d'apparence non résolues
+No editable history to check	Aucun historique modifiable à vérifier
+Conversion report shortened	Rapport de conversion raccourci
+approximate curve carriers	supports de courbe approximés
+sketch relations not read	relations d'esquisse non lues
+The rebuilt shape differs	La forme reconstruite diffère
+Full list under Details.	Liste complète sous Détails.
+Use the Dutchman app	Utilisez l'application Dutchman
+No further detail	Aucun autre détail
+Partly checked	Vérifié en partie
+Not checked	Non vérifié
+Not needed	Non nécessaire
+Left out	Omis
+Losses:	Pertes :
+omitted	omis
+file reader	lecteur de fichiers
+plugin limits	limites du plugin
+report	rapport
+technical note from the file reader	note technique du lecteur de fichiers
+approximate curve carrier	support de courbe approximé
+sketch relation not read	relation d'esquisse non lue
+appearance scope not resolved	portée d'apparence non résolue
+Not checked means this history was written without SolidCraft replaying it and comparing the result with the original shape. It is not a warning that the history is wrong. The plugin cannot run that check; to check it, convert the file with Dutchman Convert with "Check feature history in SolidCraft" turned on, and add a STEP export of the same design.	Non vérifié signifie que cet historique a été écrit sans que SolidCraft le rejoue et compare le résultat à la forme d'origine. Ce n'est pas un avertissement indiquant que l'historique est faux. Le plugin ne peut pas effectuer cette vérification ; pour vérifier l'historique, convertissez le fichier avec Dutchman Convert en activant « Vérifier l'historique dans SolidCraft » et ajoutez un export STEP de la même conception.
+Keep editable history is turned off	« Conserver l'historique modifiable » est désactivé
+a part of the design	une partie de la conception
+Join our Discord server:	Rejoignez notre serveur Discord :
+DM Dutchy:	Message privé à Dutchy :
+GitHub issue:	Ticket GitHub :
+Use the Dutchman app:	Utilisez l'application Dutchman :
+The plugin can only open a copy of an Onshape document that was already downloaded (a .onshape-bundle file); it can't download from Onshape or open an Onshape link. The app fetches your Onshape documents, with or without an Onshape API key (CAD Lifeboat, no keys needed).	Le plugin ne peut ouvrir qu'une copie déjà téléchargée d'un document Onshape (un fichier .onshape-bundle) ; il ne peut ni télécharger depuis Onshape ni ouvrir un lien Onshape. L'application récupère vos documents Onshape, avec ou sans clé d'API Onshape (CAD Lifeboat, sans clé).
+The plugin can't look for or download the missing parts: it reads only the file you opened and the folder you gave it. The app can read whole folders and zips, follow Fusion and Google Drive links, and export from Fusion.	Le plugin ne peut ni chercher ni télécharger les pièces manquantes : il lit uniquement le fichier que vous avez ouvert et le dossier que vous lui avez indiqué. L'application peut lire des dossiers entiers et des fichiers ZIP, suivre des liens Fusion et Google Drive, et exporter depuis Fusion.
+component instance was omitted	instance de composant omise
+component instances were omitted	instances de composant omises

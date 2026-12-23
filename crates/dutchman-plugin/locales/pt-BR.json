@@ -1,0 +1,35 @@
+{
+  "description": "Abra arquivos do Fusion, Inventor, SolidWorks, Solid Edge e FreeCAD, e designs exportados do Onshape com o aplicativo Dutchman ou o CAD Lifeboat, em Arquivo > Abrir. Em desenvolvimento ativo, fornecido como está: guarde uma cópia dos seus designs.",
+  "fields": {
+    "editable_history": {
+      "title": "Manter o histórico editável",
+      "description": "Manter os recursos de criação de corpos que tenham correspondência ao lado da geometria original visível. Os esboços de referência são mantidos nos dois modos."
+    },
+    "up_axis": {
+      "title": "Eixo vertical",
+      "oneOf": [
+        {
+          "const": "auto",
+          "title": "Automático (colocar em pé se a origem indicar Y para cima)"
+        },
+        {
+          "const": "as_is",
+          "title": "Como no arquivo"
+        },
+        {
+          "const": "stand_up",
+          "title": "Colocar em pé (Y para cima → Z para cima)"
+        }
+      ],
+      "description": "Automático coloca um design em pé somente quando a origem indica que o eixo Y aponta para cima, e mantém os eixos do arquivo quando é o eixo Z ou nada é indicado. Como no arquivo nunca gira. Colocar em pé sempre muda de Y para cima para Z para cima."
+    },
+    "include_hidden_bodies": {
+      "title": "Incluir corpos ocultos",
+      "description": "Incluir também as formas intermediárias ou consumidas ocultas que a conversão normal deixa de fora."
+    },
+    "parts_folder": {
+      "title": "Pasta das peças",
+      "description": "Opcional. Para uma montagem cujas peças não estão ao lado dela, como uma pasta de exportação do Fusion: escolha a pasta que as contém. O Dutchman lê essa pasta somente para este arquivo e nunca grava nela. Deixe em branco para ler a pasta que contém o arquivo."
+    }
+  }
+}

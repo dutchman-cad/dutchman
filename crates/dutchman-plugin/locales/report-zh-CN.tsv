@@ -1,0 +1,41 @@
+loss rows omitted from items; dropped and degraded losses are listed first.	条损失记录未列出；丢弃和降级的项目排在前面。
+parts couldn't be placed (their position in the archive couldn't be read).	个零件无法放置（无法读取它们在归档中的位置）。
+Original shape kept without editable history	保留原始形状，无可编辑历史
+Convert fewer parts for a smaller report.	减少要转换的零件可得到更短的报告。
+Full loss details remain under Details.	完整的损失详情仍在“详情”中。
+technical notes from the file reader	条来自文件读取器的技术说明
+Checked against the original shape	已对照原始形状验证
+Full loss details are omitted.	已略去完整的损失详情。
+appearance scopes not resolved	处外观作用范围未解析
+No editable history to check	没有可验证的可编辑历史
+Conversion report shortened	转换报告已缩短
+approximate curve carriers	个近似的曲线载体
+sketch relations not read	个草图关系未读取
+The rebuilt shape differs	重建的形状不一致
+Full list under Details.	完整列表见“详情”。
+Use the Dutchman app	使用 Dutchman 应用
+No further detail	没有更多详情
+Partly checked	部分验证
+Not checked	未验证
+Not needed	无需处理
+Left out	已略去
+Losses:	损失项：
+omitted	略去
+file reader	文件读取器
+plugin limits	插件限制
+report	报告
+technical note from the file reader	条来自文件读取器的技术说明
+approximate curve carrier	个近似的曲线载体
+sketch relation not read	个草图关系未读取
+appearance scope not resolved	处外观作用范围未解析
+Not checked means this history was written without SolidCraft replaying it and comparing the result with the original shape. It is not a warning that the history is wrong. The plugin cannot run that check; to check it, convert the file with Dutchman Convert with "Check feature history in SolidCraft" turned on, and add a STEP export of the same design.	未验证表示写入此历史时，SolidCraft 没有重放它，也没有将结果与原始形状进行比较。这并不是说历史有误。插件无法执行该检查；如需检查，请用 Dutchman Convert 转换此文件，开启“在 SolidCraft 中检查特征历史”，并添加同一设计的 STEP 导出文件。
+Keep editable history is turned off	“保留可编辑历史”已关闭
+a part of the design	设计的一部分
+Join our Discord server:	加入我们的 Discord 服务器：
+DM Dutchy:	私信 Dutchy：
+GitHub issue:	GitHub issue：
+Use the Dutchman app:	使用 Dutchman 应用：
+The plugin can only open a copy of an Onshape document that was already downloaded (a .onshape-bundle file); it can't download from Onshape or open an Onshape link. The app fetches your Onshape documents, with or without an Onshape API key (CAD Lifeboat, no keys needed).	插件只能打开已经下载好的 Onshape 文档副本（.onshape-bundle 文件）；它无法从 Onshape 下载，也无法打开 Onshape 链接。应用可以获取您的 Onshape 文档，有没有 Onshape API 密钥都可以（CAD Lifeboat 无需密钥）。
+The plugin can't look for or download the missing parts: it reads only the file you opened and the folder you gave it. The app can read whole folders and zips, follow Fusion and Google Drive links, and export from Fusion.	插件无法查找或下载缺失的零件：它只读取您打开的文件和您指定的文件夹。应用可以读取整个文件夹和 ZIP 文件，跟踪 Fusion 和 Google Drive 链接，并从 Fusion 导出。
+component instance was omitted	个组件实例被略去
+component instances were omitted	个组件实例被略去

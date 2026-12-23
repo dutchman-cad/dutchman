@@ -1,0 +1,35 @@
+{
+  "description": "通过“文件 > 打开”打开 Fusion、Inventor、SolidWorks、Solid Edge 和 FreeCAD 文件，以及用 Dutchman 应用或 CAD Lifeboat 从 Onshape 导出的设计。仍在积极开发中，按原样提供：请保留设计的副本。",
+  "fields": {
+    "editable_history": {
+      "title": "保留可编辑历史",
+      "description": "在可见的原始几何体旁保留可对应的实体构建特征。两种模式下都保留参考草图。"
+    },
+    "up_axis": {
+      "title": "向上轴",
+      "oneOf": [
+        {
+          "const": "auto",
+          "title": "自动（源文件标明 Y 轴向上时立起）"
+        },
+        {
+          "const": "as_is",
+          "title": "按文件原样"
+        },
+        {
+          "const": "stand_up",
+          "title": "立起（Y 轴向上转为 Z 轴向上）"
+        }
+      ],
+      "description": "只有当源文件标明 Y 轴向上时，“自动”才会将设计立起；如果标明 Z 轴向上或未标明，则保留文件的坐标轴。“按文件原样”从不旋转。“立起”总是将 Y 轴向上转为 Z 轴向上。"
+    },
+    "include_hidden_bodies": {
+      "title": "包含隐藏实体",
+      "description": "同时包含正常转换时略去的隐藏中间形状或已被使用的形状。"
+    },
+    "parts_folder": {
+      "title": "零件所在文件夹",
+      "description": "可选。适用于零件不在装配体旁边的情况，例如 Fusion 导出文件夹：请选择存放零件的文件夹。Dutchman 仅为此文件读取该文件夹，从不写入。留空则读取文件所在的文件夹。"
+    }
+  }
+}

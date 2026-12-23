@@ -539,18 +539,29 @@ Circuit board imports are not supported yet by the SolidCraft plugin. Use the de
 
 ### Dialog translations
 
-The plugin carries English and German text in `crates/dutchman-plugin/locales/`.
-Its dialog hook selects German for an explicit top-level `locale` language tag
-(`de`, including regional tags such as `de-DE` or `de_AT`) in the host context.
-Whole loss notes in the German report come from the converter's shared
-[note catalog](translations.md#the-converters-notes), which the desktop app uses too.
+The plugin carries its dialog and import-report text in
+`crates/dutchman-plugin/locales/` in English, German, French, Spanish, Brazilian Portuguese,
+and Simplified Chinese. No native speaker has reviewed the plugin's French, Spanish,
+Portuguese, or Chinese text.
 
-The import-report catalog (`locales/report-de.tsv`) also prepares English and German
-report wording. It accepts an explicit top-level `locale` in import options; the
-single `report_catalog::host_locale` seam defaults to English and never reads the
-environment or saved preferences. This catalog waits on host locale delivery: it
-does not enable German reports in current SolidCraft releases. Reader diagnostics
-without catalog entries retain their original wording.
+Its dialog hook selects a language for an explicit top-level `locale` language tag in the
+host context. Tags are matched as the desktop app matches them (see
+[Choosing a language](translations.md#choosing-a-language)): a region does not matter, `pt`
+and `pt-PT` select Brazilian Portuguese, and `zh`, `zh-Hans`, and `zh-CN` select Simplified
+Chinese. Traditional Chinese tags such as `zh-TW` and `zh-Hant` stay in English.
+
+The import report takes the same `locale` in import options. The single
+`report_catalog::host_locale` seam defaults to English and never reads the environment or
+saved preferences. It waits on host locale delivery: it does not translate reports in
+current SolidCraft releases. Whole loss notes come from the converter's shared
+[note catalog](translations.md#the-converters-notes), and in French, Spanish, Portuguese,
+and Chinese the sentences the desktop app also shows are taken from its catalogs when the
+plugin is built. German keeps the report's own wording. The plugin's own rows are in
+`locales/report-<tag>.tsv`, and `locales/report-en.txt` lists the English they cover.
+
+Reader diagnostics without catalog entries, the orientation and partial-history sentences,
+and the message of a failed import stay in English. Names, codes, and numbers are not
+translated. A translated title longer than the host's limit is cut and ends with "…".
 
 Missing or unsupported languages keep the English manifest text. Translations do
 not change saved options, option values, folder grants or conversion output.

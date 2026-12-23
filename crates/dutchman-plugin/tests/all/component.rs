@@ -24,6 +24,8 @@ pub(crate) mod preflight;
 pub(crate) mod report_catalog;
 #[path = "../../src/stand_up.rs"]
 mod stand_up;
+// The catalog's own tests name the report module as the plugin does.
+pub(crate) use loss_report as report;
 use adapter::host::limits as host_limits;
 use adapter::host::{
     add_to_linker, clock, control, design, evaluate, folders, import_file, log, source, types,

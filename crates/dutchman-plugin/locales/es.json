@@ -1,0 +1,35 @@
+{
+  "description": "Abra archivos de Fusion, Inventor, SolidWorks, Solid Edge y FreeCAD, y diseños exportados de Onshape con la aplicación Dutchman o CAD Lifeboat, con Archivo > Abrir. En desarrollo activo, se ofrece tal cual: conserve una copia de sus diseños.",
+  "fields": {
+    "editable_history": {
+      "title": "Conservar el historial editable",
+      "description": "Conservar las operaciones de creación de cuerpos reconocidas junto a la geometría original visible. Los croquis de referencia se conservan en ambos modos."
+    },
+    "up_axis": {
+      "title": "Eje vertical",
+      "oneOf": [
+        {
+          "const": "auto",
+          "title": "Automático (enderezar si el origen indica eje Y hacia arriba)"
+        },
+        {
+          "const": "as_is",
+          "title": "Como en el archivo"
+        },
+        {
+          "const": "stand_up",
+          "title": "Enderezar (eje Y a eje Z)"
+        }
+      ],
+      "description": "Automático endereza un diseño solo cuando su origen indica que el eje Y apunta hacia arriba, y conserva los ejes del archivo cuando es el eje Z o no se indica nada. Como en el archivo nunca gira. Enderezar siempre cambia de eje Y a eje Z hacia arriba."
+    },
+    "include_hidden_bodies": {
+      "title": "Incluir cuerpos ocultos",
+      "description": "Incluir también las formas intermedias o consumidas ocultas que la conversión normal omite."
+    },
+    "parts_folder": {
+      "title": "Carpeta de las piezas",
+      "description": "Opcional. Para un ensamblaje cuyas piezas no están junto a él, como una carpeta de exportación de Fusion: elija la carpeta que las contiene. Dutchman lee esa carpeta solo para este archivo y nunca escribe en ella. Déjelo vacío para leer la carpeta que contiene el archivo."
+    }
+  }
+}

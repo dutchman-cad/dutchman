@@ -76,3 +76,15 @@ technical note from the file reader
 approximate curve carrier
 sketch relation not read
 appearance scope not resolved
+Not checked means this history was written without SolidCraft replaying it and comparing the result with the original shape. It is not a warning that the history is wrong. The plugin cannot run that check; to check it, convert the file with Dutchman Convert with "Check feature history in SolidCraft" turned on, and add a STEP export of the same design.
+Keep editable history is turned off
+a part of the design
+Is there a problem? Is something missing?
+Join our Discord server:
+DM Dutchy:
+GitHub issue:
+Use the Dutchman app:
+The plugin can only open a copy of an Onshape document that was already downloaded (a .onshape-bundle file); it can't download from Onshape or open an Onshape link. The app fetches your Onshape documents, with or without an Onshape API key (CAD Lifeboat, no keys needed).
+The plugin can't look for or download the missing parts: it reads only the file you opened and the folder you gave it. The app can read whole folders and zips, follow Fusion and Google Drive links, and export from Fusion.
+component instance was omitted
+component instances were omitted

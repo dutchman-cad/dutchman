@@ -26,6 +26,24 @@ impl NoteLanguage {
     /// Every language with a catalog.
     pub const ALL: [NoteLanguage; 5] = [Self::De, Self::Fr, Self::Es, Self::PtBr, Self::ZhCn];
 
+    /// The language of a tag such as `fr`, `es-MX`, `de_AT`, or `pt_PT.UTF-8`; the region does
+    /// not matter, so European Portuguese gets the Brazilian catalog. Chinese is the exception:
+    /// the catalog is Simplified, so a tag for Traditional Chinese selects nothing. English
+    /// and languages without a catalog give `None`.
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        let tag = tag.split(['.', '@']).next()?;
+        let mut subtags = tag.split(['-', '_']);
+        let language = subtags.next()?.to_ascii_lowercase();
+        match language.as_str() {
+            "de" => Some(Self::De),
+            "fr" => Some(Self::Fr),
+            "es" => Some(Self::Es),
+            "pt" => Some(Self::PtBr),
+            "zh" if !is_traditional(&subtags.collect::<Vec<_>>()) => Some(Self::ZhCn),
+            _ => None,
+        }
+    }
+
     /// The colon between a note's subject and its message.
     pub fn colon(self) -> &'static str {
         match self {
@@ -50,6 +68,13 @@ impl NoteLanguage {
         };
         cell.get_or_init(|| load(catalog))
     }
+}
+
+/// Whether the subtags after `zh` mean Traditional Chinese: the script `Hant`, or, with no
+/// script, a region that writes it.
+fn is_traditional(subtags: &[&str]) -> bool {
+    let has = |name: &str| subtags.iter().any(|tag| tag.eq_ignore_ascii_case(name));
+    has("Hant") || (!has("Hans") && (has("TW") || has("HK") || has("MO")))
 }
 
 struct Entry {

@@ -1,0 +1,35 @@
+{
+  "description": "Ouvrez des fichiers Fusion, Inventor, SolidWorks, Solid Edge et FreeCAD, ainsi que des conceptions exportées d'Onshape avec l'application Dutchman ou CAD Lifeboat, via Fichier > Ouvrir. En cours de développement, fourni tel quel : gardez une copie de vos conceptions.",
+  "fields": {
+    "editable_history": {
+      "title": "Conserver l'historique modifiable",
+      "description": "Conserver les fonctions de création de corps reconnues à côté de la géométrie d'origine visible. Les esquisses de référence sont conservées dans les deux modes."
+    },
+    "up_axis": {
+      "title": "Axe vertical",
+      "oneOf": [
+        {
+          "const": "auto",
+          "title": "Automatique (redresser si la source indique l'axe Y vers le haut)"
+        },
+        {
+          "const": "as_is",
+          "title": "Comme dans le fichier"
+        },
+        {
+          "const": "stand_up",
+          "title": "Redresser (axe Y vers axe Z)"
+        }
+      ],
+      "description": "Le mode automatique redresse une conception seulement si sa source indique que l'axe Y est vertical, et conserve les axes du fichier si l'axe Z est vertical ou si rien n'est indiqué. Comme dans le fichier ne fait jamais pivoter. Redresser remplace toujours l'axe Y vertical par l'axe Z."
+    },
+    "include_hidden_bodies": {
+      "title": "Inclure les corps masqués",
+      "description": "Inclure aussi les formes intermédiaires ou consommées masquées, que la conversion normale omet."
+    },
+    "parts_folder": {
+      "title": "Dossier des pièces",
+      "description": "Facultatif. Pour un assemblage dont les pièces ne sont pas à côté de lui, comme un dossier d'export Fusion : choisissez le dossier qui les contient. Dutchman lit ce dossier pour ce fichier seulement et n'y écrit jamais. Laissez vide pour lire le dossier qui contient le fichier."
+    }
+  }
+}

@@ -222,8 +222,8 @@ The converter writes each note about what was kept, changed, or lost as an Engli
 with names and numbers in it. The JSON report, saved logs, exit messages, and problem
 reports keep that English. The desktop result card shows the selected language: loss lines,
 component headings, the assembly line with its causes, parts that are missing or unplaced, errors
-already in the source file, and why a history or a feature was not kept. The plugin's German
-report uses the same sentences.
+already in the source file, and why a history or a feature was not kept. The plugin's
+translated reports use the same sentences.
 
 They are in `crates/dutchman-core/notes`: `en.json` has one English template per sentence,
 and `de.json`, `fr.json`, `es.json`, `pt-BR.json`, and `zh-CN.json` translate them, each entry
@@ -306,11 +306,13 @@ Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
 (**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.
 Decimal commas apply only to numeric estimates; design names and extensions stay unchanged.
 
-The SolidCraft plugin keeps its own dialog catalogs in
-`crates/dutchman-plugin/locales/en.json` and `de.json`. All option titles, help text,
-and axis choices have English and German entries. The dialog uses the host's explicit
-`locale` (`de`, including regional variants, or `en`); switching back to English restores
-the English labels. Hosts that supply no locale keep the English manifest text.
-Product names, file names, and option values stay unchanged. These fields contain no
-formatted decimal numbers. Tests check both catalogs recursively for matching keys,
-nonempty text, and unchanged choice values. The plugin has no screenshot test.
+The SolidCraft plugin keeps its own catalogs in `crates/dutchman-plugin/locales/`: one
+dialog file per language (`en.json`, `de.json`, `fr.json`, `es.json`, `pt-BR.json`, and
+`zh-CN.json`) and one import-report file per translated language (`report-<tag>.tsv`, an
+English sentence or label and its translation). The plugin matches a host's `locale` tag as
+the app does. No native speaker has reviewed its French, Spanish, Portuguese, or Chinese
+text. In those four, a report sentence the app already has is not written again: `build.rs`
+takes it from the app's catalog, so change it there. Tests check that every English report
+sentence exists in every language and that the dialog files have matching keys, nonempty
+text, and unchanged choice values. Product names, file names, and option values stay
+unchanged. The plugin has no screenshot test. See [the plugin page](plugin.md#dialog-translations).
