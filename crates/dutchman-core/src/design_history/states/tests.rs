@@ -3314,3 +3314,109 @@ fn a_window_ends_at_the_next_state_that_resolves() {
         assert_eq!(window.bodies.is_empty(), !unknown, "{at}");
     }
 }
+
+/// The records of `earlier` renamed to `name` and placed `x` along X.
+fn placed_copy(earlier: &Value, name: &str, x: f64) -> Value {
+    let mut copy: Value = serde_json::from_str(
+        &earlier
+            .to_string()
+            .replace("synthetic:earlier:", &format!("synthetic:{name}:")),
+    )
+    .unwrap();
+    copy["bodies"][0]["transform"] = json!([
+        [1.0, 0.0, 0.0, x],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    copy
+}
+
+fn joined(first: &Value, second: &Value) -> Value {
+    let mut all = first.clone();
+    for (arena, rows) in second.as_object().unwrap() {
+        all[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(rows.as_array().unwrap().clone());
+    }
+    all
+}
+
+#[test]
+fn the_pieces_of_a_body_are_what_the_next_state_adds() {
+    let body = "synthetic:earlier:body#0";
+    let pieces = |ir: &CadIr| super::StateIndex::new(ir).pieces_of(&feature_id(2), body);
+    let split = history(|earlier, _| {
+        let after = joined(
+            &placed_copy(earlier, "left", -20.0),
+            &placed_copy(earlier, "right", 20.0),
+        );
+        vec![state(1, 1, earlier), state(2, 2, &after)]
+    });
+    let found = pieces(&split).unwrap();
+    let ids: Vec<&str> = found.iter().map(|piece| piece.id.as_str()).collect();
+    assert_eq!(ids, ["synthetic:left:body#0", "synthetic:right:body#0"]);
+    for piece in &found {
+        assert_eq!(piece.vertices.len(), 8);
+        assert_eq!(piece.flat_faces.len(), 6);
+    }
+    // Each piece is placed by its own transform.
+    assert!(found[0].vertices.iter().all(|at| at[0] < 0.0));
+    assert!(found[1].vertices.iter().all(|at| at[0] > 0.0));
+    assert!(found[1].flat_faces.iter().all(|(at, _)| at[0] > 0.0));
+
+    // Another body that stays as it is does not matter; one that changes does.
+    for (changed, reason) in [(false, None), (true, Some("another body changes"))] {
+        let ir = history(|earlier, _| {
+            let other = placed_copy(earlier, "other", 50.0);
+            let piece = placed_copy(earlier, "left", 0.0);
+            let after = if changed {
+                piece
+            } else {
+                joined(&piece, &other)
+            };
+            vec![state(1, 1, &joined(earlier, &other)), state(2, 2, &after)]
+        });
+        match reason {
+            None => assert_eq!(pieces(&ir).unwrap().len(), 1),
+            Some(reason) => assert!(pieces(&ir).unwrap_err().contains(reason)),
+        }
+    }
+}
+
+#[test]
+fn a_missing_or_unchanged_result_shows_no_pieces() {
+    let body = "synthetic:earlier:body#0";
+    for (case, reason) in [
+        (0, "does not store the bodies"),
+        (1, "still holds the whole body"),
+        (2, "holds no piece"),
+        (3, "does not store the bodies"),
+        (4, "does not store the bodies"),
+    ] {
+        let ir = history(|earlier, nothing| {
+            let before = state(1, 1, earlier);
+            match case {
+                0 => vec![before],
+                1 => vec![before, state(2, 2, earlier)],
+                2 => vec![before, state(2, 2, nothing)],
+                // Two results for one step decide nothing.
+                3 => vec![before, state(2, 2, nothing), state(3, 2, earlier)],
+                _ => {
+                    let mut after = state(2, 2, &placed_copy(earlier, "left", 0.0));
+                    after["status"] = json!("stale");
+                    vec![before, after]
+                }
+            }
+        });
+        let why = super::StateIndex::new(&ir)
+            .pieces_of(&feature_id(2), body)
+            .unwrap_err();
+        assert!(why.contains(reason), "case {case}: {why}");
+    }
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let why = super::StateIndex::new(&ir)
+        .pieces_of(&feature_id(2), "synthetic:absent:body#0")
+        .unwrap_err();
+    assert!(why.contains("not in the state before"), "{why}");
+}

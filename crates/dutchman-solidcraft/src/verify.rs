@@ -816,6 +816,8 @@ pub enum VersionGate {
     /// the source discards removed. SolidCraft has had both features longer; the gate starts at
     /// the default target, which is inside the support window.
     PartSplit,
+    /// Body splits and cuts whose kept pieces are read from the source's stored states.
+    StoredResultSplit,
     /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has had it longer; the
     /// gate starts at the default target, and older targets keep the original geometry.
     SheetFold,
@@ -894,6 +896,7 @@ impl VersionGate {
             | Self::StoredBodyTargets
             | Self::MeasuredSplit
             | Self::PartSplit
+            | Self::StoredResultSplit
             | Self::SheetFold
             | Self::HoleBothSides
             | Self::MirroredPartCopy
@@ -7601,6 +7604,7 @@ mod version_tests {
             VersionGate::StoredBodyTargets,
             VersionGate::MeasuredSplit,
             VersionGate::PartSplit,
+            VersionGate::StoredResultSplit,
             VersionGate::SheetFold,
             VersionGate::HoleBothSides,
             VersionGate::MirroredPartCopy,
