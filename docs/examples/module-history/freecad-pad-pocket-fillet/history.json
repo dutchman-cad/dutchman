@@ -804,6 +804,9 @@
       },
       "rolled_back": false,
       "suppressed": false,
+      "uses": [
+        "fcstd:design:feature#Pocket"
+      ],
       "uses_parameters": [
         "fcstd:design:parameter#Fillet:Radius"
       ]
