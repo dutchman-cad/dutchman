@@ -7,6 +7,7 @@
 //! Nothing is guessed. A step this version cannot describe stays in the list as `unread` with
 //! its reason, and a picked face or edge says how it is known.
 
+mod bodies;
 mod geometry;
 mod loops;
 mod picks;
