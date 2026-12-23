@@ -2,6 +2,7 @@
 mod assembly;
 mod bodies;
 mod generate;
+mod parts;
 mod prefix;
 pub mod run;
 mod saved;

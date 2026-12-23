@@ -60,6 +60,73 @@ pub fn finished(cli: &Path, design: &[u8], timeout: Duration) -> Result<Finished
     Ok(shape)
 }
 
+/// The finished shape of one component alone, in its own coordinates.
+pub fn finished_part(
+    cli: &Path,
+    design: &[u8],
+    component: u64,
+    timeout: Duration,
+) -> Result<Finished, String> {
+    let document = super::container::document(design).map_err(|err| err.to_string())?;
+    let alone = serde_json::to_vec(&isolated(&document, component)?)
+        .map_err(|err| format!("the component could not be staged: {err}"))?;
+    finished(cli, &alone, timeout)
+}
+
+/// `document` with only the steps of `component` (and the sketches they use), as a design
+/// without components. SolidCraft then builds it where the component's own coordinates say,
+/// and fails a step that needs something of another component.
+pub(super) fn isolated(document: &Value, component: u64) -> Result<Value, String> {
+    let features = super::list(document, "features");
+    let history: Vec<(usize, &Value)> = features
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !super::places_components(row))
+        .collect();
+    let rows = super::group(&history)
+        .map_err(|err| err.to_string())?
+        .groups
+        .remove(&component)
+        .ok_or("the component has no steps")?;
+    let marker = document
+        .get("marker")
+        .and_then(Value::as_u64)
+        .map(|marker| usize::try_from(marker).unwrap_or(usize::MAX));
+    let before = marker.map(|marker| rows.iter().filter(|(index, _)| *index < marker).count());
+    let kept: Vec<Value> = rows
+        .into_iter()
+        .map(|(_, row)| {
+            let mut row = row.clone();
+            if let Some(fields) = row.as_object_mut() {
+                for key in ["component", "started_component", "profile_frame"] {
+                    fields.remove(key);
+                }
+            }
+            row
+        })
+        .collect();
+    let mut alone = document.clone();
+    let fields = alone.as_object_mut().ok_or("the design is not an object")?;
+    for key in [
+        "components",
+        "occurrences",
+        "body_offsets",
+        "body_components",
+        "assembly",
+        "cable_routes",
+        "appearances",
+        "configs",
+        "drawings",
+    ] {
+        fields.remove(key);
+    }
+    fields.insert("features".into(), Value::Array(kept));
+    if let Some(before) = before {
+        fields.insert("marker".into(), json!(before));
+    }
+    Ok(alone)
+}
+
 /// Measures the design after each step in one run of the CLI. Never fails the finished shape.
 fn steps(cli: &Path, design: &[u8], timeout: Duration) -> Vec<StepMeasure> {
     let cli = CliEvaluator::new(cli);

@@ -3,6 +3,7 @@
 //! The rows are the design's own `features`, so a writer sees what SolidCraft saved. Older
 //! formats whose rows meant something else are brought up to today's meaning first.
 
+mod components;
 mod container;
 mod expr;
 #[cfg(not(target_family = "wasm"))]
@@ -13,12 +14,14 @@ mod upgrade;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use dutchman_core::placement::{Placement3x4, IDENTITY};
 use dutchman_core::{Error, FeatureOutcome, FeatureOutput, FeatureStatus};
 use serde_json::Value;
 
 use crate::MappedHistory;
+use components::{component_of, places_components, Components, Ownership};
 #[cfg(not(target_family = "wasm"))]
-pub use finished::finished;
+pub use finished::{finished, finished_part};
 use inputs::{InputKind, Role};
 
 /// The newest design format this reader was written against.
@@ -34,7 +37,7 @@ const MAX_SHARED_SKETCHES: usize = 64;
 pub struct SavedDesign {
     pub name: String,
     pub format: u32,
-    /// One per component with features.
+    /// One per component with features, in the order their first feature appears.
     pub parts: Vec<SavedPart>,
     /// What was read but cannot be carried (joints, appearances, ...).
     pub notes: Vec<String>,
@@ -44,9 +47,45 @@ pub struct SavedDesign {
 #[derive(Clone, Debug)]
 pub struct SavedPart {
     pub name: String,
+    /// The history, in the component's own coordinates.
     pub mapping: MappedHistory,
     /// Every parameter of the design, shared between its parts.
     pub parameters: Arc<[SavedParameter]>,
+    /// The component's id in the design; 0 is the design itself.
+    pub component: u64,
+    /// Every place the component stands. Empty when it is not placed, or its placements
+    /// cannot be read.
+    pub placements: Vec<SavedPlacement>,
+}
+
+/// One place a component stands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedPlacement {
+    /// The occurrence names from the design down, joined by `/`; empty for the design itself.
+    pub name: String,
+    /// Takes the part's coordinates to the design's: rows of a rotation and a translation
+    /// in millimeters.
+    pub transform: Placement3x4,
+}
+
+impl SavedPart {
+    /// Whether the part stands once, where its own coordinates say.
+    pub fn stands_in_place(&self) -> bool {
+        matches!(self.placements.as_slice(),
+            [only] if components::same(&only.transform, &IDENTITY))
+    }
+
+    /// Why the rows alone would not land where the finished shape has them.
+    fn elsewhere(&self) -> Option<&'static str> {
+        if self.stands_in_place() {
+            return None;
+        }
+        Some(match self.placements.len() {
+            0 => "components that are not placed are not supported yet",
+            1 => "moved components are not supported yet",
+            _ => "components placed more than once are not supported yet",
+        })
+    }
 }
 
 /// A user parameter, a sketch dimension, or a named feature input.
@@ -93,6 +132,20 @@ pub struct StepMeasure {
     pub bodies: usize,
     pub volume_mm3: f64,
     pub bbox_mm: [[f64; 3]; 2],
+}
+
+/// Whether the parts, each as often as it stands, make up the whole design: the check that
+/// no part holds something that only the others explain.
+pub fn parts_add_up(whole: &Finished, parts: &[(&Finished, usize)]) -> bool {
+    let (mut volume, mut area, mut bodies) = (0.0, 0.0, 0_usize);
+    for (part, times) in parts {
+        let weight = u32::try_from(*times).map_or(f64::INFINITY, f64::from);
+        volume += part.volume_mm3 * weight;
+        area += part.area_mm2 * weight;
+        bodies = bodies.saturating_add(part.bodies.saturating_mul(*times));
+    }
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.abs().max(1.0);
+    bodies == whole.bodies && close(whole.volume_mm3, volume) && close(whole.area_mm2, area)
 }
 
 fn unreadable(why: impl Into<String>) -> Error {
@@ -148,9 +201,10 @@ pub fn read(bytes: &[u8]) -> Result<SavedDesign, Error> {
             "a newer SolidCraft saved this design (format {format}); it was read as format {KNOWN_FORMAT}, so check the result"
         ));
     }
-    let mut blocked = upgrade::apply(&mut document, format, &mut notes);
+    upgrade::apply(&mut document, format, &mut notes);
     check_identities(&document)?;
     let parameters = parameters(&mut document, &mut notes)?;
+    let blocked = upgrade::follow_sides(&mut document, &parameters, &mut notes);
     carried(&document, &mut notes);
 
     let name = text(&document, "name").unwrap_or("Design").to_owned();
@@ -165,12 +219,33 @@ pub fn read(bytes: &[u8]) -> Result<SavedDesign, Error> {
         .iter()
         .filter_map(|c| Some((c.get("id")?.as_u64()?, c)))
         .collect();
-    let placements = Placements::of(&document);
+    let mut history = Vec::new();
+    let mut placing = Vec::new();
+    let mut hidden = HashSet::new();
+    for (index, row) in list(&document, "features").iter().enumerate() {
+        if places_components(row) {
+            if let Some(why) = left_out(row, index, marker) {
+                hidden.extend(list(row, "occurrences").iter().filter_map(Value::as_u64));
+                placing.push((index, row, why));
+            } else {
+                placing.push((
+                    index,
+                    row,
+                    "it places components, whose placements are kept",
+                ));
+            }
+        } else {
+            history.push((index, row));
+        }
+    }
+    let placed = Components::of(&document, hidden);
+    let owned = Ownership::of(list(&document, "features"));
+    let mut moved = components::moved_bodies(&document, &owned);
     let Grouped {
         order,
         mut groups,
         unshared,
-    } = group(list(&document, "features"))?;
+    } = group(&history)?;
 
     let parameters: Arc<[SavedParameter]> = parameters.into();
     let values: BTreeMap<String, String> = parameters.iter().filter_map(quantity).collect();
@@ -186,7 +261,16 @@ pub fn read(bytes: &[u8]) -> Result<SavedDesign, Error> {
         let mut features = Vec::new();
         let mut sketches = Vec::new();
         let mut outcomes = Vec::new();
-        let mut reason = placements.moved(component);
+        let mut reason = moved.remove(&component);
+        let placements = placed.placements(component).unwrap_or_else(|why| {
+            reason.get_or_insert_with(|| why.to_owned());
+            Vec::new()
+        });
+        if placements.is_empty() && reason.is_none() {
+            notes.push(format!(
+                "component {part_name:?} is not placed in the design"
+            ));
+        }
         if unshared.contains(&component) {
             reason.get_or_insert_with(|| {
                 "sketches shared by this many components are not supported yet".to_owned()
@@ -199,48 +283,28 @@ pub fn read(bytes: &[u8]) -> Result<SavedDesign, Error> {
         };
         for (index, row) in rows {
             let kind = text(row, "type").unwrap_or("unknown");
-            let suppressed = row.get("suppressed").and_then(Value::as_bool) == Some(true);
-            let left_out = if marker.is_some_and(|marker| index >= marker) {
-                Some("rolled back in the timeline")
-            } else if suppressed {
-                Some("suppressed in the design")
-            } else {
-                None
-            };
+            let left_out = left_out(row, index, marker);
             let id = row.get("id").and_then(Value::as_u64);
             if left_out.is_none() {
-                if let Some(why) = id.and_then(|id| blocked.remove(&id)) {
-                    reason.get_or_insert(format!(
-                        "feature {:?}: {why}",
-                        text(row, "name").unwrap_or(kind)
-                    ));
+                let why = id
+                    .and_then(|id| blocked.get(&id).map(|why| (*why).to_owned()))
+                    .or_else(|| {
+                        owned
+                            .shared()
+                            .then(|| owned.outside(row, component, &placed))
+                            .flatten()
+                    });
+                if let Some(why) = why {
+                    reason.get_or_insert_with(|| {
+                        format!("feature {:?}: {why}", text(row, "name").unwrap_or(kind))
+                    });
                 }
                 if kind == "sketch" {
                     sketches.push(row.clone());
                 }
                 features.push(row.clone());
             }
-            outcomes.push(FeatureOutcome {
-                source_id: id.map(|id| id.to_string()),
-                selected_face_ids: Vec::new(),
-                fillet_order_evidence: None,
-                blend_diagnostics: Vec::new(),
-                output: FeatureOutput::default(),
-                name: text(row, "name").map(str::to_owned),
-                kind: kind.to_owned(),
-                status: if left_out.is_some() {
-                    FeatureStatus::LeftOut
-                } else {
-                    FeatureStatus::Mapped
-                },
-                reason: left_out.map(str::to_owned),
-                ordinal: u64::try_from(index).ok(),
-                variant: None,
-                profile_unverified: false,
-                reapplied: false,
-                final_body: false,
-                inferred: None,
-            });
+            outcomes.push(outcome(row, index, left_out));
         }
         parts.push(SavedPart {
             name: part_name,
@@ -254,7 +318,19 @@ pub fn read(bytes: &[u8]) -> Result<SavedDesign, Error> {
                 parameter_values,
             },
             parameters: Arc::clone(&parameters),
+            component,
+            placements,
         });
+    }
+    if let Some(first) = parts.first_mut() {
+        let steps = placing
+            .into_iter()
+            .map(|(index, row, why)| outcome(row, index, Some(why)));
+        first.mapping.outcomes.extend(steps);
+        first
+            .mapping
+            .outcomes
+            .sort_by_key(|outcome| outcome.ordinal);
     }
     Ok(SavedDesign {
         name,
@@ -264,13 +340,91 @@ pub fn read(bytes: &[u8]) -> Result<SavedDesign, Error> {
     })
 }
 
+/// Why a step is not part of the shape, when it is not.
+fn left_out(row: &Value, index: usize, marker: Option<usize>) -> Option<&'static str> {
+    if marker.is_some_and(|marker| index >= marker) {
+        Some("rolled back in the timeline")
+    } else if row.get("suppressed").and_then(Value::as_bool) == Some(true) {
+        Some("suppressed in the design")
+    } else {
+        None
+    }
+}
+
+fn outcome(row: &Value, index: usize, left_out: Option<&str>) -> FeatureOutcome {
+    FeatureOutcome {
+        source_id: row
+            .get("id")
+            .and_then(Value::as_u64)
+            .map(|id| id.to_string()),
+        selected_face_ids: Vec::new(),
+        fillet_order_evidence: None,
+        blend_diagnostics: Vec::new(),
+        output: FeatureOutput::default(),
+        name: text(row, "name").map(str::to_owned),
+        kind: text(row, "type").unwrap_or("unknown").to_owned(),
+        status: if left_out.is_some() {
+            FeatureStatus::LeftOut
+        } else {
+            FeatureStatus::Mapped
+        },
+        reason: left_out.map(str::to_owned),
+        ordinal: u64::try_from(index).ok(),
+        variant: None,
+        profile_unverified: false,
+        reapplied: false,
+        final_body: false,
+        inferred: None,
+    }
+}
+
 impl SavedDesign {
+    /// The part that `wanted` names: a component's name, or a number from 1.
+    pub fn part_number(&self, wanted: &str) -> Result<usize, String> {
+        let named: Vec<usize> = (1..)
+            .zip(&self.parts)
+            .filter(|(_, part)| part.name == wanted)
+            .map(|(number, _)| number)
+            .collect();
+        let total = self.parts.len();
+        match named.as_slice() {
+            [number] => Ok(*number),
+            [] => match wanted.parse::<usize>() {
+                Ok(number) if (1..=total).contains(&number) => Ok(number),
+                _ => Err(self.no_part(wanted)),
+            },
+            several => Err(format!(
+                "{} parts are named {wanted:?}; choose one by its number, from 1 to {total}",
+                several.len()
+            )),
+        }
+    }
+
+    /// The refusal for a part the design does not have.
+    pub fn no_part(&self, wanted: &str) -> String {
+        let total = self.parts.len();
+        if total == 0 {
+            return format!("there is no part {wanted}: this design has no parts");
+        }
+        format!(
+            "there is no part {wanted}: this design has {total} {} (numbered 1 to {total}, in the order of their first features)",
+            if total == 1 { "part" } else { "parts" }
+        )
+    }
+
     /// The whole design as one history, for a writer that writes one part. Features in several
-    /// components cannot be rebuilt yet, so that history holds only the reason.
+    /// components, or in a component that stands elsewhere, cannot be one history, so it holds
+    /// only the reason.
     pub fn history(&self) -> Option<(MappedHistory, Arc<[SavedParameter]>)> {
         let first = self.parts.first()?;
         if self.parts.len() == 1 {
-            return Some((first.mapping.clone(), Arc::clone(&first.parameters)));
+            let mut mapping = first.mapping.clone();
+            if let Some(why) = first.elsewhere() {
+                if mapping.features.is_ok() {
+                    mapping.features = Err(why.to_owned());
+                }
+            }
+            return Some((mapping, Arc::clone(&first.parameters)));
         }
         let mut sketches = Vec::new();
         let mut outcomes = Vec::new();
@@ -357,13 +511,12 @@ fn sketches_of(row: &Value) -> impl Iterator<Item = u64> + '_ {
 /// it: New Component puts the feature (`component`, `started_component`) in the new component
 /// and leaves its sketch behind. A component left with nothing but sketches that others took is
 /// not a part of its own.
-fn group(features: &[Value]) -> Result<Grouped<'_>, Error> {
-    let component_of = |row: &Value| row.get("component").and_then(Value::as_u64).unwrap_or(0);
+fn group<'a>(features: &[(usize, &'a Value)]) -> Result<Grouped<'a>, Error> {
     let is_sketch = |row: &Value| text(row, "type") == Some("sketch");
     let mut solid = HashSet::new();
     let mut users: HashMap<u64, BTreeSet<u64>> = HashMap::new();
     let mut seen = HashSet::new();
-    for row in features {
+    for (_, row) in features {
         let component = component_of(row);
         seen.insert(component);
         if seen.len() > MAX_COMPONENTS {
@@ -382,7 +535,7 @@ fn group(features: &[Value]) -> Result<Grouped<'_>, Error> {
         unshared: HashSet::new(),
     };
     let mut shared = 0;
-    for (index, row) in features.iter().enumerate() {
+    for &(index, row) in features {
         let own = component_of(row);
         let mut others: Vec<u64> = row
             .get("id")
@@ -434,84 +587,6 @@ fn read_by(
         }
     }
     read
-}
-
-/// Where the components of a design stand.
-struct Placements {
-    parent_of: HashMap<u64, u64>,
-    /// For each component, how often it is placed and whether any placement moves it.
-    placed: HashMap<u64, (usize, bool)>,
-    bodies_moved: bool,
-}
-
-impl Placements {
-    fn of(document: &Value) -> Placements {
-        let parent_of = list(document, "components")
-            .iter()
-            .filter_map(|c| {
-                Some((
-                    c.get("id")?.as_u64()?,
-                    c.get("parent").and_then(Value::as_u64).unwrap_or(0),
-                ))
-            })
-            .collect();
-        let mut placed: HashMap<u64, (usize, bool)> = HashMap::new();
-        for occurrence in list(document, "occurrences") {
-            let Some(component) = occurrence.get("component").and_then(Value::as_u64) else {
-                continue;
-            };
-            let entry = placed.entry(component).or_default();
-            entry.0 += 1;
-            entry.1 |= occurrence
-                .get("transform")
-                .is_some_and(|transform| !identity(transform));
-        }
-        Placements {
-            parent_of,
-            placed,
-            bodies_moved: document
-                .get("body_offsets")
-                .and_then(Value::as_object)
-                .is_some_and(|offsets| !offsets.is_empty()),
-        }
-    }
-
-    /// Why the rows of `component` would not land where the finished shape has them.
-    fn moved(&self, component: u64) -> Option<String> {
-        if self.bodies_moved {
-            return Some("bodies moved between components are not supported yet".to_owned());
-        }
-        let mut current = component;
-        // A chain longer than the list is a cycle.
-        for _ in 0..=self.parent_of.len() {
-            if current == 0 {
-                return None;
-            }
-            let (times, moved) = self.placed.get(&current).copied().unwrap_or_default();
-            if times > 1 {
-                return Some("components placed more than once are not supported yet".to_owned());
-            }
-            if moved {
-                return Some("moved components are not supported yet".to_owned());
-            }
-            current = self.parent_of.get(&current).copied().unwrap_or(0);
-        }
-        Some("the components of this design contain each other".to_owned())
-    }
-}
-
-fn identity(transform: &Value) -> bool {
-    let Some(rows) = transform.as_array() else {
-        return false;
-    };
-    rows.iter().enumerate().all(|(i, row)| {
-        row.as_array().is_some_and(|row| {
-            row.iter().enumerate().all(|(j, v)| {
-                let want = if i == j { 1.0 } else { 0.0 };
-                v.as_f64().is_some_and(|v| (v - want).abs() < 1e-9)
-            })
-        })
-    })
 }
 
 /// Notes for what the design holds that a rebuild script does not carry.

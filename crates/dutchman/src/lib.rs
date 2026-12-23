@@ -39,6 +39,7 @@ pub mod report_send;
 pub mod repro;
 pub mod saved_report;
 mod sc_input;
+pub use sc_input::{part_arg, part_number};
 pub(crate) mod schedule;
 pub mod share_links;
 pub mod shutdown;

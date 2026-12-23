@@ -297,7 +297,14 @@ fn older_formats_keep_what_their_rows_meant() {
         mapping.sketches[0]["plane"]["plane"]["y_dir"],
         json!([0, 0, 1])
     );
-    assert!(mapping.features.as_ref().unwrap_err().contains("Extrude3"));
+    // The second side followed a negative first distance; today's rows say that by the
+    // direction, and SolidCraft's two extents stay where they were.
+    let rows = mapping.features.as_ref().unwrap();
+    assert_eq!(rows[1]["extent"]["direction"], "positive");
+    assert_eq!(rows[2]["extent"]["distance"], "1");
+    assert_eq!(rows[2]["extent"]["distance2"], "2");
+    assert_eq!(rows[2]["extent"]["direction"], "negative");
+    assert!(rows[2]["extent"].get("second_follows_first").is_none());
 
     document["format"] = json!("solidcraft/98");
     let current = read_value(&document);
@@ -326,10 +333,21 @@ fn several_components_and_moved_ones_are_named() {
     assert!(mapping.features.unwrap_err().contains("several components"));
     assert_eq!(mapping.outcomes[1].name.as_deref(), Some("Lid: B"));
 
-    document["occurrences"][0]["transform"][0][3] = json!(10);
+    // Saved matrices are columns: the translation is the last one.
+    document["occurrences"][0]["transform"][3][0] = json!(10);
     let moved = read_value(&document);
-    let why = moved.parts[1].mapping.features.as_ref().unwrap_err();
-    assert!(why.contains("moved components"));
+    assert!(moved.parts[1].mapping.features.is_ok());
+    assert_eq!(moved.parts[1].placements[0].transform[0][3], 10.0);
+    assert!(!moved.parts[1].stands_in_place());
+
+    document["features"] = json!([{"id": 2, "name": "B", "type": "box", "component": 5}]);
+    let (mapping, _) = read_value(&document).history().unwrap();
+    assert!(mapping.features.unwrap_err().contains("moved components"));
+
+    document["occurrences"][0]["transform"][0][0] = json!(2);
+    let scaled = read_value(&document);
+    let why = scaled.parts[0].mapping.features.as_ref().unwrap_err();
+    assert!(why.contains("scale or a mirror"));
 }
 
 #[test]
@@ -496,4 +514,168 @@ fn full_width_forms_read_as_ascii() {
     assert!(expr::is_literal("\u{ff12}\u{3000}mm"));
     assert!(!expr::is_literal("\u{ff11} \u{ff0b} \u{ff12}"));
     assert_eq!(length("\u{ff11} \u{ff0b} \u{ff12} mm"), Ok(3.0));
+}
+
+fn at(x: f64, y: f64, z: f64) -> Value {
+    json!([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [x, y, z, 1]])
+}
+
+fn nested() -> Value {
+    let mut document = design(json!([
+        {"id": 1, "name": "Base", "type": "box", "body_names": ["Body1"]},
+        {"id": 2, "name": "Plate", "type": "box", "component": 10, "body_names": ["Body2"]},
+        {"id": 3, "name": "Pin", "type": "box", "component": 11, "body_names": ["Body3"]},
+        {"id": 4, "name": "Copies", "type": "pattern", "components": [10], "features": [],
+         "occurrences": [22]},
+        {"id": 5, "name": "More", "type": "pattern", "components": [10], "features": [],
+         "occurrences": [23], "suppressed": true}
+    ]));
+    document["components"] = json!([
+        {"id": 10, "name": "Lid", "parent": 0}, {"id": 11, "name": "Pin", "parent": 10}
+    ]);
+    document["occurrences"] = json!([
+        {"id": 20, "component": 10, "parent": 0, "name": "Lid:1", "transform": at(5.0, 0.0, 0.0)},
+        {"id": 21, "component": 11, "parent": 10, "name": "Pin:1", "transform": at(0.0, 2.0, 0.0)},
+        {"id": 22, "component": 10, "parent": 0, "name": "Lid:2", "transform": at(9.0, 0.0, 0.0)},
+        {"id": 23, "component": 10, "parent": 0, "name": "Lid:3", "transform": at(7.0, 0.0, 0.0)}
+    ]);
+    document
+}
+
+#[test]
+fn each_component_is_a_part_with_its_places() {
+    let design = read_value(&nested());
+    let parts = &design.parts;
+    assert_eq!(parts.len(), 3);
+    assert!(parts[0].stands_in_place());
+    assert!(parts.iter().all(|part| part.mapping.features.is_ok()));
+    let places = |index: usize| -> Vec<(&str, [f64; 2])> {
+        parts[index]
+            .placements
+            .iter()
+            .map(|p| (p.name.as_str(), [p.transform[0][3], p.transform[1][3]]))
+            .collect()
+    };
+    assert_eq!(places(1), [("Lid:1", [5.0, 0.0]), ("Lid:2", [9.0, 0.0])]);
+    assert_eq!(
+        places(2),
+        [("Lid:1/Pin:1", [5.0, 2.0]), ("Lid:2/Pin:1", [9.0, 2.0])]
+    );
+    // The component patterns are steps, but no part's history.
+    assert_eq!(parts[0].mapping.features.as_ref().unwrap().len(), 1);
+    let statuses: Vec<_> = parts[0].mapping.outcomes.iter().map(|o| o.status).collect();
+    assert_eq!(
+        statuses,
+        [
+            FeatureStatus::Mapped,
+            FeatureStatus::LeftOut,
+            FeatureStatus::LeftOut
+        ]
+    );
+    assert_eq!(design.part_number("Lid"), Ok(2));
+    assert_eq!(design.part_number("3"), Ok(3));
+    assert!(design
+        .part_number("4")
+        .unwrap_err()
+        .contains("there is no part 4: this design has 3 parts"));
+    let mut twice = nested();
+    twice["components"][1]["name"] = json!("Lid");
+    assert!(read_value(&twice)
+        .part_number("Lid")
+        .unwrap_err()
+        .contains("2 parts are named"));
+}
+
+#[test]
+fn a_step_that_reaches_into_another_component_is_named() {
+    let why = |step: Value| {
+        let mut document = nested();
+        let mut step = step;
+        step["id"] = json!(9);
+        step["name"] = json!("Reach");
+        step["component"] = json!(10);
+        document["features"].as_array_mut().unwrap().push(step);
+        let design = read_value(&document);
+        design.parts[1].mapping.features.clone().err()
+    };
+    assert_eq!(why(json!({"type": "fillet", "body": "Body2"})), None);
+    for step in [
+        json!({"type": "fillet", "body": "Body1"}),
+        json!({"type": "combine", "operation": "join", "target": "Body2", "tools": ["Body3"]}),
+        json!({"type": "hole", "participants": ["Body1"]}),
+        json!({"type": "cylinder", "operation": "cut", "participants": ["*"]}),
+        json!({"type": "pattern", "features": [1]}),
+    ] {
+        let why = why(step.clone()).unwrap_or_default();
+        assert!(why.starts_with("feature \"Reach\": it "), "{step}: {why}");
+    }
+}
+
+#[test]
+fn a_shared_sketch_must_stand_where_the_feature_reads_it() {
+    let document = |frame: Option<Value>| {
+        let mut extrude = json!({"id": 2, "name": "E", "type": "extrude", "sketch": 1,
+            "component": 10, "extent": {"distance": "5"}});
+        if let Some(frame) = frame {
+            extrude["profile_frame"] = frame;
+        }
+        let mut document = design(json!([{"id": 1, "name": "S", "type": "sketch"}, extrude]));
+        document["components"] = json!([{"id": 10, "name": "Lid", "parent": 0}]);
+        document["occurrences"] =
+            json!([{"id": 20, "component": 10, "name": "Lid:1", "transform": at(50.0, 0.0, 0.0)}]);
+        read_value(&document)
+    };
+    // Made before the component moved: the shape moved with it.
+    assert!(document(Some(at(0.0, 0.0, 0.0))).parts[0]
+        .mapping
+        .features
+        .is_ok());
+    let apart = document(None);
+    let why = apart.parts[0].mapping.features.as_ref().unwrap_err();
+    assert!(why.contains("stands elsewhere"), "{why}");
+}
+
+#[test]
+fn a_body_moved_between_components_is_refused_by_name() {
+    let mut document = nested();
+    document["features"].as_array_mut().unwrap().push(
+        json!({"id": 9, "name": "Transfer", "type": "body_transfer", "bodies": ["Body1"],
+            "from": 0, "to": 10, "component": 10}),
+    );
+    let design = read_value(&document);
+    for part in &design.parts[..2] {
+        let why = part.mapping.features.as_ref().unwrap_err();
+        assert!(why.contains("body \"Body1\" was moved"), "{why}");
+    }
+    assert!(design.parts[2].mapping.features.is_ok());
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn a_component_alone_is_a_design_without_components() {
+    let mut document = nested();
+    document["marker"] = json!(2);
+    let alone = super::finished::isolated(&document, 11).unwrap();
+    assert!(alone.get("components").is_none() && alone.get("occurrences").is_none());
+    assert_eq!(alone["features"].as_array().unwrap().len(), 1);
+    assert!(alone["features"][0].get("component").is_none());
+    // The pin comes after the marker, so the design alone is rolled back before it too.
+    assert_eq!(alone["marker"], 0);
+}
+
+#[test]
+fn parts_add_up_to_the_whole_as_often_as_they_stand() {
+    let shape = |volume: f64, bodies: usize| Finished {
+        step: String::new(),
+        volume_mm3: volume,
+        area_mm2: volume * 6.0,
+        bbox_mm: [[0.0; 3]; 2],
+        center_mm: [0.0; 3],
+        bodies,
+        faces: 6 * bodies,
+        steps: Vec::new(),
+    };
+    let (one, whole) = (shape(2.0, 1), shape(6.0, 3));
+    assert!(parts_add_up(&whole, &[(&one, 3)]));
+    assert!(!parts_add_up(&whole, &[(&one, 2)]));
 }
