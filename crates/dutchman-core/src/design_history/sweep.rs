@@ -31,11 +31,23 @@ pub(super) fn project(
         .iter()
         .map(|(k, v)| (k.as_str(), *v))
         .collect();
+    let curves: BTreeSet<&str> = plan
+        .constructions
+        .iter()
+        .filter(|step| {
+            plan.features
+                .get(*step)
+                .and_then(|feature| feature.pointer("/definition/operation"))
+                .is_some_and(|operation| kind(operation) == Some("curve"))
+        })
+        .map(String::as_str)
+        .collect();
     let inputs = plan.whole_inputs(feature);
     let selections = Selections {
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
+        curves: &curves,
         consumer: feature,
         topologies: &inputs,
     };
@@ -183,6 +195,8 @@ struct Selections<'a> {
     sketches: &'a BTreeMap<&'a str, &'a Value>,
     entities: &'a BTreeMap<&'a str, &'a Value>,
     positions: &'a BTreeMap<&'a str, usize>,
+    /// The construction steps that make a curve.
+    curves: &'a BTreeSet<&'a str>,
     consumer: &'a str,
     /// The input states of the design's features, for a path picked among input edges.
     topologies: &'a [Value],
@@ -295,6 +309,28 @@ impl Selections<'_> {
             "edges":edges,"native":"design input edges"}}))
     }
 
+    /// A path of edges within the step `owner`: of an earlier construction curve, stated by
+    /// the edges' own geometry.
+    fn wire_edges(&self, selection: &Value, owner: &str, what: &str) -> Result<Value, String> {
+        if what != "path" {
+            return Err(format!(
+                "its {what} is edges within a feature, which is not mapped yet"
+            ));
+        }
+        let earlier = self
+            .positions
+            .get(owner)
+            .zip(self.positions.get(self.consumer))
+            .is_some_and(|(producer, consumer)| producer < consumer);
+        if !earlier || !self.curves.contains(owner) {
+            return Err(
+                "its path is edges within a feature that is not an earlier construction curve"
+                    .to_owned(),
+            );
+        }
+        super::wire_path::edges(selection)
+    }
+
     fn read(&self, selection: &Value, what: &str) -> Result<Value, String> {
         if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
             || selection.get("native").is_some()
@@ -310,6 +346,9 @@ impl Selections<'_> {
         }
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("its {what} is not resolved"))?;
+        if let Some(owner) = super::wire_path::owner(selection) {
+            return self.wire_edges(selection, owner, what);
+        }
         if picks.iter().any(|pick| {
             pick.pointer("/resolved/0/kind").and_then(Value::as_str) == Some("edge")
                 || pick.get("target").and_then(kind) == Some("edge")
@@ -818,7 +857,9 @@ mod native_edge_regressions {
             "edges":["test:geometry:edge#1","test:geometry:edge#2"]})];
         let rows = BTreeMap::new();
         let positions = BTreeMap::new();
+        let curves = BTreeSet::new();
         let selections = Selections {
+            curves: &curves,
             sketches: &rows,
             entities: &rows,
             positions: &positions,
@@ -843,6 +884,7 @@ mod native_edge_regressions {
             .unwrap_err()
             .contains("native selection"));
         let absent = Selections {
+            curves: &curves,
             sketches: &rows,
             entities: &rows,
             positions: &positions,
@@ -855,6 +897,7 @@ mod native_edge_regressions {
             .contains("missing"));
         let ambiguous = vec![states[0].clone(), states[0].clone()];
         let ambiguous = Selections {
+            curves: &curves,
             sketches: &rows,
             entities: &rows,
             positions: &positions,

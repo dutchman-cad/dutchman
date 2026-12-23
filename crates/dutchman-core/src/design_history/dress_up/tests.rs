@@ -907,3 +907,18 @@ fn a_native_face_pick_without_one_proven_face_is_refused() {
         .unwrap_err()
         .contains("neither a resolved input face"));
 }
+
+#[test]
+fn a_shell_that_leaves_out_an_open_face_is_refused() {
+    let shell = |target: &str| {
+        json!({"id": "f", "unstated": "members", "definition": {"operation": {"kind": "shell",
+            "value": {"removed": {"at": {"kind": "input"}, "picks": {"kind": "named",
+                "value": [{"target": {"kind": target, "value": {}}}]}}}}}})
+    };
+    let reason = super::super::unsupported_envelope(&shell("native")).unwrap();
+    assert!(reason.contains("open faces"), "{reason}");
+    assert!(super::super::unsupported_envelope(&shell("entity")).is_none());
+    let mut whole = shell("native");
+    whole.as_object_mut().unwrap().remove("unstated");
+    assert!(super::super::unsupported_envelope(&whole).is_none());
+}

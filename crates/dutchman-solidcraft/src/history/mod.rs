@@ -32,6 +32,7 @@ mod helpers;
 mod hole;
 mod hole_sides;
 pub(crate) mod infer;
+mod late_join;
 mod loft;
 mod modify;
 mod move_body;
@@ -62,11 +63,12 @@ mod thin_loft;
 mod thread;
 mod wire;
 
+pub(crate) use blend::blend_listed_edges;
 pub(crate) use extrude::{
     is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
     OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
 };
-pub(crate) use next_end::{group_differs, MAX_GROUP, NEXT_RESULT};
+pub(crate) use next_end::{end_at_next, group_differs, material_differs, MAX_GROUP, NEXT_RESULT};
 pub(crate) use open_region::{second_parts, Stop};
 pub(crate) use revolve::open::{
     contains as revolved_region_contains, is_region as is_revolved_region,
@@ -159,6 +161,9 @@ pub(crate) struct History {
     /// The cuts of each such step over several sketches, by the id of its last cut, which is
     /// the one in `next_ends`. They are proven as one step.
     pub(crate) next_groups: BTreeMap<u64, Vec<u64>>,
+    /// Open profile joins with no stored body of their own, by feature id, with the source
+    /// feature as the report names it. A later comparison proves them ([`late_join`]).
+    pub(crate) late_joins: BTreeMap<u64, String>,
     /// Holes to both sides of their sketch plane: the id of the hole on the other side, with
     /// the id of the hole on the stated side ([`hole_sides`]).
     pub(crate) hole_sides: BTreeMap<u64, u64>,
@@ -2732,6 +2737,7 @@ fn map_into(
     if let Some(model) = document.get_mut("model") {
         blocks::expand(model);
     }
+    crossing::state_nested_loops(&mut document);
     for name in crossing::restore_rectangles(&mut document) {
         report.push(
             Severity::Info,
@@ -3086,6 +3092,8 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        let split = several_sketches::one_sweep_per_chain(feature, &ctx);
+        let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
             .or_else(|| base::assumed_pick(feature, ctx.design, source_losses))
@@ -4161,12 +4169,13 @@ pub(crate) fn prove_blends(
         .or_else(|| hole_sides::unsettled(mapping));
     hole_sides::stop_at(mapping, stop);
     next_end::prove(mapping, &mut result);
+    late_join::prove(mapping, &mut result);
 }
 
 /// What the result of one step is compared for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ResultCheck {
-    /// The shape after a reduced to-shape sweep.
+    /// The shape after a reduced to-shape sweep, or after a step that follows an open join.
     Shape,
     /// That an outside cut leaves nothing beyond its region.
     Outside,
@@ -4174,6 +4183,8 @@ pub(crate) enum ResultCheck {
     NextCut,
     /// That each cut of [`History::next_groups`] meets a wall that no other cut of it removes.
     NextGroup,
+    /// That the same cut, ended at the next face, leaves the body the cut through everything does.
+    NextWitness,
 }
 
 /// Removes the private result samples from the rows of a history and returns them by row id.
@@ -4715,7 +4726,20 @@ fn prove_blend_inputs(
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(extrude::BASE_FACE_LENGTH);
         }
-        if admitted {
+        // A join in mid-history can have no stored body of its own: a later one proves it.
+        let waits =
+            admitted && outside && shape_result == Some(false) && late_join::waits(history, at);
+        if waits {
+            if let Some(id) = history
+                .features
+                .get(at)
+                .and_then(|f| f.get("id"))
+                .and_then(Value::as_u64)
+            {
+                history.late_joins.insert(id, pending.subject.clone());
+            }
+        }
+        if admitted && !waits {
             if let Some(final_state) = shape_result.or(hole_result) {
                 let id = history
                     .features

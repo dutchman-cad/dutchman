@@ -929,6 +929,9 @@ impl SolidCraftWriter {
                 if check == history::ResultCheck::NextGroup {
                     return self.next_group(model, history, id, step);
                 }
+                if check == history::ResultCheck::NextWitness {
+                    return self.next_witness(model, history, id, step);
+                }
                 if next_cut && final_state {
                     return self.finished_fit(model, history, step, progress);
                 }
@@ -1346,6 +1349,65 @@ impl SolidCraftWriter {
         })
     }
 
+    /// Whether the cuts of the step whose last cut is `id`, ended at the next face, leave the
+    /// bodies they leave when they run through everything. Both are replayed from the bodies
+    /// rebuilt before the step, so no later step is needed.
+    fn next_witness(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let cuts = history
+            .next_groups
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| vec![id]);
+        let through = through_last(history, &[id]).unwrap_or_else(|| history.clone());
+        let mut next = through.clone();
+        if !history::end_at_next(&mut next, &cuts) {
+            return Ok(Fit::Unknown);
+        }
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        // The volume of each body, or the step that fails.
+        let volumes = |prefix: &history::History| -> Result<Result<Vec<f64>, String>, String> {
+            let design = self
+                .history_design(model, prefix, step, Live::History, false)
+                .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+            let (outcome, bodies) = verify::replay(evaluator.as_ref(), self.timeout, &design);
+            match outcome {
+                verify::Outcome::Matches => bodies
+                    .and_then(|bodies| {
+                        bodies
+                            .iter()
+                            .map(|body| body.volume)
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .map(Ok)
+                    .ok_or_else(|| "a body has no measured volume at this step".to_owned()),
+                verify::Outcome::Differs(why) => Ok(Err(why)),
+                verify::Outcome::Unverified(why) => Err(why),
+            }
+        };
+        // SolidCraft refuses To Next where part of the profile has no next face.
+        let ended = match volumes(&next)? {
+            Ok(ended) => ended,
+            Err(why) => return Ok(Fit::Differs(why)),
+        };
+        let whole = volumes(&through)??;
+        Ok(match history::material_differs(&whole, &ended) {
+            Some(why) => Fit::Differs(why),
+            None => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            }),
+        })
+    }
+
     /// Proves an estimated outside-cut region without a recorded result: the bodies before the
     /// cut, measured on SolidCraft's replay, lie inside the region, so nothing is left outside it.
     fn outside_contained(
@@ -1689,7 +1751,8 @@ impl SolidCraftWriter {
                 .strip_prefix("replay differs (")
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(&why);
-            let identified = self.stop_replay(mapping, error, report);
+            let identified = self.retry_listed_only(model, mapping, error, report)
+                || self.stop_replay(mapping, error, report);
             // An unverified pattern is represented as a replay difference so its
             // original stays visible; it is not a measured geometry mismatch.
             let measured = why.starts_with("replay differs (")
@@ -2049,7 +2112,9 @@ impl SolidCraftWriter {
                 }
                 verify::Outcome::Differs(why) => {
                     finished = None;
-                    if !self.stop_replay(mapping, &why, report) {
+                    if !self.retry_listed_only(model, mapping, &why, report)
+                        && !self.stop_replay(mapping, &why, report)
+                    {
                         mapping.result = Err(format!("cannot replay retained history: {why}"));
                         break;
                     }
@@ -2599,6 +2664,39 @@ impl SolidCraftWriter {
         }
     }
 
+    /// Keeps a blend that SolidCraft refused only for the tangent chains it added to the source's
+    /// edges, blending the listed edges alone. The next replay checks it as any other step.
+    fn retry_listed_only(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        why: &str,
+        report: &mut Report,
+    ) -> bool {
+        let Ok(history) = &mut mapping.result else {
+            return false;
+        };
+        let Some(name) = self.blend_listed_only(model, &mut history.features, why) else {
+            return false;
+        };
+        if let Some(changed) = history
+            .features
+            .iter()
+            .find(|feature| feature.get("name").and_then(Value::as_str) == Some(name.as_str()))
+        {
+            if let Some(reference) = mapping
+                .references
+                .features
+                .iter_mut()
+                .find(|feature| feature.get("id") == changed.get("id"))
+            {
+                *reference = changed.clone();
+            }
+        }
+        note_listed_only(report, &name);
+        true
+    }
+
     fn stop_replay(&self, mapping: &mut history::Mapping, why: &str, report: &mut Report) -> bool {
         let Ok(history) = &mut mapping.result else {
             return false;
@@ -2853,8 +2951,54 @@ impl SolidCraftWriter {
                 }
             }
         }
+        if let verify::Outcome::Differs(why) = &outcome {
+            let mut why = why.clone();
+            let mut listed = history.clone();
+            let mut notes = Vec::new();
+            while let Some(name) = self.blend_listed_only(model, &mut listed.features, &why) {
+                let written = self.history_design(model, &listed, step, Live::History, false)?;
+                let mut second = Report::default();
+                match self.check(model, &listed, step, &written, progress, &mut second)? {
+                    verify::Outcome::Matches => {
+                        notes.push(name);
+                        *history = listed;
+                        report.append(second);
+                        for name in &notes {
+                            note_listed_only(report, name);
+                        }
+                        return Ok(verify::Outcome::Matches);
+                    }
+                    verify::Outcome::Differs(next) => {
+                        notes.push(name);
+                        why = next;
+                    }
+                    verify::Outcome::Unverified(_) => break,
+                }
+            }
+        }
         report.append(first);
         Ok(outcome)
+    }
+
+    /// [`history::blend_listed_edges`] for a Solid Edge design, which stores every edge a blend
+    /// takes: the name of the blend it changed.
+    fn blend_listed_only(
+        &self,
+        model: &Model,
+        features: &mut [Value],
+        why: &str,
+    ) -> Option<String> {
+        let solid_edge = model
+            .ir
+            .source
+            .as_ref()
+            .is_some_and(|source| source.format() == "solidedge");
+        if !solid_edge || self.resolved_version() < SolidCraftVersion::V0_60_0 {
+            return None;
+        }
+        let at = history::blend_listed_edges(features, why)?;
+        let name = features.get(at)?.get("name")?.as_str()?;
+        Some(name.to_owned())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3375,6 +3519,16 @@ fn unsided_stop(mapping: &mut history::Mapping, replayed: Option<&[verify::Place
     };
     history::shorten(mapping, source, why);
     true
+}
+
+fn note_listed_only(report: &mut Report, name: &str) {
+    report.push_coded(
+        Severity::Degraded,
+        name,
+        "history/blend-listed-edges",
+        "SolidCraft could not run this blend on along the tangent edges past the ones the \
+         source lists, so it blends the listed edges only",
+    );
 }
 
 fn partial_summary(history: &history::History) -> String {

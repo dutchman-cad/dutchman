@@ -589,8 +589,8 @@ not taken as the outward side, as it belongs to the surface.
 This keeps Offset Face, Delete Face, Move Face, and Shell editable, and extrudes whose profile is
 one flat body face: the profile is that whole face with its holes, and the extrude runs along its
 outward side. The target must be SolidCraft 0.60 or newer. The step stops, with the reason, when no rebuilt face lies on the plane, when more
-than one does, when the face looks the other way or has another boundary, when two picks find the
-same face, or when the faces of one step belong to several bodies. The nearest or largest face is
+faces do than there are picks that state them, when the face looks the other way or has another
+boundary, when there are more picks of the same faces than faces, or when the faces of one step belong to several bodies. The nearest or largest face is
 never chosen instead. Offset Face, Move Face, and Shell name the body the face was found on. Delete
 Face cannot name one yet, so it stops when faces of several bodies share the plane.
 
@@ -779,7 +779,8 @@ sketches is not projected yet, and the design keeps its final geometry with a na
 A Fusion sketch starts at the model origin projected onto its plane. When the decoder gives a
 sketch on a construction plane that plane's own anchor point as its origin, it is written at the
 projected origin instead, so a cut sketched on it removes material where Fusion does. A sketch moved
-in Fusion keeps its own origin.
+in Fusion keeps its own origin. This rule is for Fusion only: a sketch of any other source keeps the
+origin that the source states.
 
 ## A design whose timeline did not decode
 

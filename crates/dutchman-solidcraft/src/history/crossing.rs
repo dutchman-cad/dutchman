@@ -1438,6 +1438,8 @@ const MAX_SELECTION_DEPTH: usize = 64;
 const MAX_EDGES: usize = 16_384;
 const MAX_POINTS: usize = 2048;
 const EPS: f64 = 1e-8;
+/// The largest distance between two curve ends of one ring, in the sketch's unit (mm).
+const RING_JOIN: f64 = 1e-6;
 
 /// How far from both of its ends, as a share of its length, a line must be met to be crossed
 /// there: nearer, the two only touch.
@@ -1674,6 +1676,96 @@ pub(super) fn restore_rectangles(document: &mut Value) -> Vec<String> {
         names.push(found.name);
     }
     names
+}
+
+/// States the loops of a sketch that states none, where its curves are closed rings of lines,
+/// arcs and circles and one ring lies inside another. A feature that takes the whole sketch then
+/// names its holes, which the selector `all` would fill.
+pub(super) fn state_nested_loops(document: &mut Value) {
+    let Some(model) = document.get_mut("model") else {
+        return;
+    };
+    let found: Vec<(String, Vec<Value>)> = rows(model, "sketches")
+        .filter(|sketch| {
+            sketch
+                .get("profiles")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+        .filter_map(|sketch| {
+            let id = sketch.get("id")?.as_str()?;
+            let entities: Vec<&Value> = rows(model, "sketch_entities")
+                .filter(|entity| {
+                    entity.get("sketch").and_then(Value::as_str) == Some(id)
+                        && entity.get("construction").and_then(Value::as_bool) != Some(true)
+                })
+                .collect();
+            let rings = closed_rings(&entities)?;
+            let wanted: Vec<usize> = (0..rings.len()).collect();
+            nesting(&json!({ "profiles": &rings }), &entities, &wanted)?;
+            Some((id.to_owned(), rings))
+        })
+        .collect();
+    for (id, rings) in found {
+        if let Some(sketch) = row_mut(model, "sketches", &id) {
+            sketch.insert("profiles".to_owned(), Value::Array(rings));
+        }
+    }
+}
+
+/// The closed rings of the curves, or `None` where a curve is of another kind, an end is open, or
+/// more than two curves meet in one point.
+fn closed_rings(entities: &[&Value]) -> Option<Vec<Value>> {
+    let near = |a: P2, b: P2| (a[0] - b[0]).hypot(a[1] - b[1]) <= RING_JOIN;
+    let mut rings = Vec::new();
+    let mut open: BTreeMap<&str, [P2; 2]> = BTreeMap::new();
+    for entity in entities {
+        let geometry = entity.get("geometry")?;
+        let id = entity.get("id")?.as_str()?;
+        match geometry.get("kind")?.as_str()? {
+            "point" | "reference_line" => {}
+            "circle" => rings.push(json!([{"entity": id, "reversed": false}])),
+            "line" => {
+                let start = super::sketch::p2(geometry.get("start"))?;
+                let end = super::sketch::p2(geometry.get("end"))?;
+                open.insert(id, [start, end]);
+            }
+            "arc" => {
+                let [u, v] = super::sketch::p2(geometry.get("center"))?;
+                let radius = number(geometry.get("radius"))?;
+                let at = |angle: f64| [u + radius * angle.cos(), v + radius * angle.sin()];
+                let start = number(geometry.get("start_angle"))?;
+                let end = number(geometry.get("end_angle"))?;
+                open.insert(id, [at(start), at(end)]);
+            }
+            _ => return None,
+        }
+    }
+    while let Some((id, [start, mut at])) = open.pop_first() {
+        let mut ring = vec![json!({"entity": id, "reversed": false})];
+        while !near(at, start) {
+            let joined: Vec<(&str, bool, P2)> = open
+                .iter()
+                .filter_map(|(id, [a, b])| {
+                    if near(*a, at) {
+                        Some((*id, false, *b))
+                    } else if near(*b, at) {
+                        Some((*id, true, *a))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let [(id, reversed, end)] = joined.as_slice() else {
+                return None;
+            };
+            open.remove(id);
+            ring.push(json!({"entity": id, "reversed": reversed}));
+            at = *end;
+        }
+        rings.push(Value::Array(ring));
+    }
+    (2..=MAX_LINES).contains(&rings.len()).then_some(rings)
 }
 
 fn rows<'a>(model: &'a Value, arena: &str) -> impl Iterator<Item = &'a Value> {
@@ -2992,6 +3084,31 @@ pub(super) fn nesting(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn a_circle_inside_an_unstated_outline_is_stated_as_its_hole() {
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id": id, "sketch": "s", "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        let mut document = json!({"model": {"sketches": [{"id": "s", "profiles": []}],
+        "sketch_entities": [
+            line("a", [0.0, 0.0], [10.0, 0.0]),
+            line("b", [10.0, 0.0], [10.0, 10.0]),
+            line("c", [10.0, 10.0], [0.0, 10.0]),
+            line("d", [0.0, 0.0], [0.0, 10.0]),
+            {"id": "e", "sketch": "s", "geometry": {"kind": "circle",
+                "center": {"u": 5.0, "v": 5.0}, "radius": 2.0}},
+        ]}});
+        state_nested_loops(&mut document);
+        let rings = document["model"]["sketches"][0]["profiles"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rings.len(), 2);
+        assert_eq!(rings[0], json!([{"entity": "e", "reversed": false}]));
+        assert_eq!(rings[1].as_array().unwrap().len(), 4);
+        assert_eq!(rings[1][3], json!({"entity": "d", "reversed": true}));
+    }
 
     use super::*;
 
