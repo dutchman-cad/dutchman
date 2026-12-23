@@ -8,6 +8,7 @@ use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy};
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::units::Tolerances;
+use cadmpeg_measure::report::BodyMeasures;
 use cadmpeg_measure::value::{BoxKind, Quantity};
 use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection, WorkProfile};
 use dutchman_core::time::Instant;
@@ -126,30 +127,32 @@ fn measure_bodies(
         let Some(key) = keys.get(body.body().as_str()) else {
             continue;
         };
-        let solid = (|| {
-            let volume = match body.volume() {
-                Some(Quantity::Measured(volume)) => volume.value().value.get(),
-                _ => return None,
-            };
-            let area = match body.area() {
-                Some(Quantity::Measured(area)) => area.value().value.get(),
-                _ => return None,
-            };
-            let bbox = body.bbox().measured()?.value();
-            if bbox.kind != BoxKind::Tight || !volume.is_finite() || volume <= NO_VOLUME {
-                return None;
-            }
-            let (min, max) = (bbox.min.get(), bbox.max.get());
-            Some(Solid {
-                volume,
-                area,
-                min: [min.x, min.y, min.z],
-                max: [max.x, max.y, max.z],
-            })
-        })();
-        memo.insert(*key, solid);
+        memo.insert(*key, solid_of(body));
     }
     Some(())
+}
+
+/// One body's measures, when all of them are available.
+fn solid_of(body: &BodyMeasures) -> Option<Solid> {
+    let volume = match body.volume() {
+        Some(Quantity::Measured(volume)) => volume.value().value.get(),
+        _ => return None,
+    };
+    let area = match body.area() {
+        Some(Quantity::Measured(area)) => area.value().value.get(),
+        _ => return None,
+    };
+    let bbox = body.bbox().measured()?.value();
+    if bbox.kind != BoxKind::Tight || !volume.is_finite() || volume <= NO_VOLUME {
+        return None;
+    }
+    let (min, max) = (bbox.min.get(), bbox.max.get());
+    Some(Solid {
+        volume,
+        area,
+        min: [min.x, min.y, min.z],
+        max: [max.x, max.y, max.z],
+    })
 }
 
 /// A digest of each body's records: the body and everything it reaches.
