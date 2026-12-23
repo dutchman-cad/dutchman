@@ -2244,6 +2244,18 @@ impl<'a> Plan<'a> {
                     "the plane it ends at keeps its stored position; the link to what the plane was made from isn't kept",
                 );
             }
+            if kind(operation) == Some("extrude")
+                && operation
+                    .pointer("/value/origin")
+                    .is_some_and(extent::starts_at_a_constructed_plane)
+            {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_PLANE_LIMIT_FIXED,
+                    "the plane it starts at keeps its stored position; the link to what the plane was made from isn't kept",
+                );
+            }
             for name in evaluated {
                 report.push_coded(
                     Severity::Info,
