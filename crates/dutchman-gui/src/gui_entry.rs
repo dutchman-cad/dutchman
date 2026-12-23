@@ -198,6 +198,8 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
     drop(ready);
     let _ = watchdog.join();
     drop(guard);
+    // A module still writing for the closed window would outlive the app, with no time limit.
+    dutchman_core::stop_modules();
     finish(result)
 }
 

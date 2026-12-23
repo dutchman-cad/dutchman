@@ -6,7 +6,7 @@
 //! in a job object, which ends its programs when Dutchman stops the module or ends itself.
 
 use std::collections::BTreeSet;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::activity::Process;
@@ -52,7 +52,9 @@ fn stop_group(leader: u32) {
     let _ = leader;
 }
 
-/// A running module. Dropping it stops the module and what it started, unless
+/// A running module. On Linux and macOS its process is collected only by [`Tree::stop`] or
+/// [`Tree::leave`], after the module is off the list: until then no other program can get its
+/// id, so a stop never signals a group that is not the module's. Dropping it stops the module and what it started, unless
 /// [`Tree::leave`] was called.
 pub(crate) struct Tree {
     pub process: Process,
@@ -84,10 +86,31 @@ impl Tree {
         })
     }
 
+    /// Whether the module's own process has ended. The programs it started may run on.
+    pub(crate) fn ended(&mut self) -> std::io::Result<bool> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
+            let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            let pid = Pid::from_child(&self.process);
+            Ok(waitid(WaitId::Pid(pid), options)?.is_some())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            Ok(self.process.try_wait()?.is_some())
+        }
+    }
+
     /// Stops the module and every program it started, also when the module itself has ended.
-    pub(crate) fn stop(&mut self) {
+    /// Returns how the module's process ended.
+    pub(crate) fn stop(&mut self) -> Option<ExitStatus> {
         self.done = true;
-        stop_group(self.process.id());
+        let ended = matches!(self.ended(), Ok(true));
+        {
+            let mut running = running();
+            stop_group(self.process.id());
+            running.modules.remove(&self.process.id());
+        }
         #[cfg(windows)]
         match self.job.take() {
             Some(job) => drop(job),
@@ -101,17 +124,21 @@ impl Tree {
                     .status();
             }
         }
-        let _ = self.process.kill();
-        let _ = self.process.wait();
+        if !ended {
+            let _ = self.process.kill();
+        }
+        self.process.wait().ok()
     }
 
-    /// The module ended by itself: a program it left behind goes on.
-    pub(crate) fn leave(mut self) {
+    /// The module ended by itself: a program it left behind goes on. Returns how it ended.
+    pub(crate) fn leave(mut self) -> std::io::Result<ExitStatus> {
         self.done = true;
+        running().modules.remove(&self.process.id());
         #[cfg(windows)]
         if let Some(job) = self.job.take() {
             let _ = job.release();
         }
+        self.process.wait()
     }
 }
 
@@ -120,6 +147,32 @@ impl Drop for Tree {
         if !self.done {
             self.stop();
         }
-        running().modules.remove(&self.process.id());
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{running, Tree};
+
+    #[test]
+    fn an_ended_module_keeps_its_id_until_it_is_let_go() {
+        let mut command = crate::background_command("/bin/sh");
+        command.args(["-c", "exit 3"]);
+        let mut tree = Tree::spawn(&mut command, "test").unwrap();
+        let pid = tree.process.id();
+        while !tree.ended().unwrap() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Still listed by the system, as ended and not collected, so the id is not free.
+        let listed = crate::background_command("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&listed.stdout).into_owned();
+        assert!(state.trim().starts_with('Z'), "{state}");
+        assert!(running().modules.contains(&pid));
+        assert_eq!(tree.leave().unwrap().code(), Some(3));
+        assert!(!running().modules.contains(&pid));
     }
 }

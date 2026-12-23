@@ -1508,6 +1508,17 @@ pub(crate) fn stop(child: &mut Process) {
     // Include kernels started by a worker, retaining the parent's normal signal group.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(processes) = process_tree(child.id()) {
+        // A module a worker runs leads a process group of its own, which also holds what it
+        // started and is not in the tree any more because its parent ended. Only a group's
+        // leader has a group under its id, so this does nothing for the others.
+        for (pid, _) in &processes {
+            if let Some(leader) = i32::try_from(*pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+            }
+        }
         let _ = dutchman_core::background_command("kill")
             .arg("-KILL")
             .args(processes.into_iter().map(|(pid, _)| pid.to_string()))
@@ -2300,5 +2311,56 @@ mod directory_limit_tests {
         let error = without_entry(&input, "part", &output).unwrap_err();
         assert!(error.to_string().contains("limit"));
         assert!(!output.exists());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[allow(clippy::unwrap_used)]
+mod stop_group_tests {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// A worker's module leads its own group. A program whose parent has ended is in that
+    /// group, and no longer under the worker.
+    #[test]
+    fn stopping_a_worker_ends_what_its_module_left_in_its_group() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("orphan.sh"),
+            "sleep 120 >/dev/null 2>&1 &\necho $! > \"$1/pid\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("module.sh"),
+            "sh \"$1/orphan.sh\" \"$1\"\necho > \"$1/ready\"\nsleep 120\n",
+        )
+        .unwrap();
+        let mut command = dutchman_core::background_command("/bin/sh");
+        command
+            .args(["-c", "setsid sh \"$1/module.sh\" \"$1\" & wait", "worker"])
+            .arg(dir.path())
+            .stdin(std::process::Stdio::null());
+        let mut worker =
+            dutchman_core::activity::Process::from_spawn(command.spawn(), Path::new("sh"), "test")
+                .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !dir.path().join("ready").exists() {
+            assert!(Instant::now() < deadline, "the module did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pid = std::fs::read_to_string(dir.path().join("pid")).unwrap();
+        super::stop(&mut worker);
+        loop {
+            let listed = dutchman_core::background_command("ps")
+                .args(["-o", "stat=", "-p", pid.trim()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&listed.stdout).trim().to_owned();
+            if state.is_empty() || state.starts_with('Z') {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{pid} runs on");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

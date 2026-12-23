@@ -4,9 +4,8 @@
 //! Windows ends the held programs when the last handle to the job closes. We keep the only
 //! handle, so they also end when Dutchman itself ends, in whatever way.
 
-// The job calls have no safe form in the standard library. This file is the only exception to
-// `unsafe_code` in this crate.
-#![allow(unsafe_code)]
+// The job calls have no safe form in the standard library. The two functions that make them are
+// the only exceptions to `unsafe_code` in this crate.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -24,6 +23,7 @@ pub struct Job(OwnedHandle);
 
 impl Job {
     /// Puts `child` in a new job. What `child` starts from then on is in the job too.
+    #[allow(unsafe_code)]
     pub fn holding(child: &Child) -> io::Result<Self> {
         // SAFETY: both pointers may be null: default security (the handle is not inherited by
         // programs we start) and no name.
@@ -48,6 +48,7 @@ impl Job {
         self.limit(0)
     }
 
+    #[allow(unsafe_code)]
     fn limit(&self, flags: u32) -> io::Result<()> {
         let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
             BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
