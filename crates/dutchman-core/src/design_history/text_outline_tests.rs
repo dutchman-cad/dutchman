@@ -327,7 +327,8 @@ fn a_sketch_without_an_outline_does_not_change() {
     );
     let mut entities = outlined("t", "O", &[]);
     entities.push(circle("c", (50.0, 0.0), 3.0));
-    assert!(refusal(entities).contains("the sketch contains text, which is not projected yet"));
+    let reason = refusal(entities);
+    assert!(reason.contains("which states no position"), "{reason}");
 }
 
 #[test]

@@ -10769,6 +10769,147 @@ fn solidcraft_replays_feature_patterns() {
     );
 }
 
+/// A 10 mm cube and a pattern of it at the points of a sketch turned about Y and 20 mm up,
+/// whose copies put the seed's `reference` on each point.
+fn point_pattern(points: &[[f64; 2]], reference: [f64; 3]) -> Model {
+    let entity = |k: usize| format!("se:design:sketch-entity#9{k}");
+    let picks: Vec<Value> = (0..points.len())
+        .map(|k| json!({"target": {"kind": "sketch_entity", "value": entity(k)}}))
+        .collect();
+    let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    let pattern = json!({"kind": "pattern", "value": {
+        "seeds": {"kind": "features", "features": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [
+                {"target": {"kind": "feature_result", "value": "se:design:feature#1"}}]}}},
+        "layout": {"kind": "points", "value": {
+            "points": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}},
+            "reference": {"kind": "point", "inputs": [], "after": [], "resolved_in": {},
+                "resolved": xyz(reference)}}},
+        "instances": {"kind": "implicit", "value": []},
+        "native_options": {}, "source_settings": {}}});
+    let span = design_span(json!({"kind": "at_origin"}), design_amount(10.0));
+    let mut model = design_cube(
+        vec![
+            design_feature(
+                1,
+                "Block",
+                design_extrude(1, span, json!({"kind": "new_body"})),
+            ),
+            design_feature(2, "Copies", pattern),
+        ],
+        &[(1, 1), (2, 2)],
+        None,
+    );
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let design = &mut wire["design"];
+    let sketch = design["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|sketch| sketch["id"] == "se:design:sketch#2")
+        .unwrap();
+    sketch["plane"]["resolved"] = json!({"origin": xyz([0.0, 0.0, 20.0]),
+        "x_axis": xyz([0.8, 0.0, 0.6]), "y_axis": xyz([0.0, 1.0, 0.0]),
+        "z_axis": xyz([-0.6, 0.0, 0.8])});
+    let entities = design["sketch_entities"].as_array_mut().unwrap();
+    entities.retain(|entity| entity["sketch"] != "se:design:sketch#2");
+    for (k, [u, v]) in points.iter().enumerate() {
+        entities.push(json!({"id": entity(k), "sketch": "se:design:sketch#2",
+            "definition": {"kind": "free", "value": {"kind": "point", "value": {"u": u, "v": v}}},
+            "roles": [], "native_options": {}, "source_settings": {}}));
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+const PICKED: [[f64; 2]; 4] = [[5.0, 5.0], [90.0, 0.0], [90.0, 70.0], [-20.0, 80.0]];
+
+#[test]
+fn a_pattern_at_picked_points_follows_their_sketch() {
+    let _integration_test = crate::parallel_test();
+    // The reference lies on the first point.
+    let (document, report) = projected(point_pattern(&PICKED, [4.0, 5.0, 23.0]));
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let features = document["features"].as_array().unwrap();
+    let sketch = features.iter().rfind(|f| f["type"] == "sketch").unwrap();
+    let patterns: Vec<&Value> = features.iter().filter(|f| f["type"] == "pattern").collect();
+    assert_eq!(patterns.len(), 3);
+    for (pattern, measure) in patterns
+        .iter()
+        .zip(sketch["sketch"]["constraints"].as_array().unwrap())
+    {
+        assert_eq!(pattern["features"], json!(["Block"]));
+        assert_eq!(pattern["pattern"]["path_sketch"], sketch["id"]);
+        assert_eq!(pattern["pattern"]["spacing"], measure["driven_param"]);
+    }
+}
+
+#[test]
+fn solidcraft_places_a_copy_at_each_picked_point() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // On the first point, off every point, and off the points' plane.
+    for (reference, mut starts) in [
+        (
+            [4.0, 5.0, 23.0],
+            vec![
+                [0.0, 0.0, 0.0],
+                [68.0, -5.0, 51.0],
+                [68.0, 65.0, 51.0],
+                [-20.0, 75.0, -15.0],
+            ],
+        ),
+        (
+            [-12.0, 0.0, 11.0],
+            vec![
+                [0.0, 0.0, 0.0],
+                [16.0, 5.0, 12.0],
+                [84.0, 0.0, 63.0],
+                [84.0, 70.0, 63.0],
+                [-4.0, 80.0, -3.0],
+            ],
+        ),
+        (
+            [-12.0, 0.0, 0.0],
+            vec![
+                [0.0, 0.0, 0.0],
+                [16.0, 5.0, 23.0],
+                [84.0, 0.0, 74.0],
+                [84.0, 70.0, 74.0],
+                [-4.0, 80.0, 8.0],
+            ],
+        ),
+    ] {
+        let mut model = point_pattern(&PICKED, reference);
+        dutchman_core::design_history::project(&model.ir, &mut Report::default());
+        model.name = "points".to_owned();
+        let design = written(&model).0;
+        let copies = volumes(&cli, &design);
+        assert_eq!(copies.len(), starts.len(), "{copies:?}");
+        assert!(
+            copies.iter().all(|volume| (volume - 1000.0).abs() < 1e-6),
+            "{copies:?}"
+        );
+        let order = |a: &[f64; 3], b: &[f64; 3]| {
+            let key = |p: &[f64; 3]| p.map(|c| (c * 1e3).round() as i64);
+            key(a).cmp(&key(b))
+        };
+        let mut boxes = bounds(&cli, &design);
+        boxes.sort_by(|(a, _), (b, _)| order(a, b));
+        starts.sort_by(order);
+        for ((min, max), start) in boxes.iter().zip(&starts) {
+            for axis in 0..3 {
+                assert!((min[axis] - start[axis]).abs() < 1e-6, "{boxes:?}");
+                assert!((max[axis] - start[axis] - 10.0).abs() < 1e-6, "{boxes:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn partial_circular_patterns_include_both_ends() {
     let _integration_test = crate::parallel_test();
@@ -44343,6 +44484,33 @@ fn a_shell_direction_whose_surface_differs_is_not_a_match() {
 }
 
 #[test]
+fn an_older_target_names_the_release_an_unstated_shell_direction_needs() {
+    let _integration_test = crate::parallel_test();
+    let host = std::sync::Arc::new(ShellDirectionEvaluator {
+        matching: vec!["inside"],
+        unavailable: false,
+        off_surface: None,
+        directions: Default::default(),
+    });
+    let (document, report) = convert(
+        &unstated_shell(),
+        &SolidCraftWriter::new()
+            .target_version(Some("0.54.0".parse().unwrap()))
+            .evaluator(host.clone()),
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "shell"));
+    assert!(
+        history_line(&report).contains("needs SolidCraft 0.69 or newer"),
+        "{report:?}"
+    );
+    assert!(host.directions.lock().unwrap().is_empty());
+}
+
+#[test]
 fn an_unstated_shell_direction_is_listed_as_needing_solidcrafts_check() {
     let _integration_test = crate::parallel_test();
     let verdict = |model: &Model| {
@@ -47361,8 +47529,20 @@ fn cut_cube_with(
             "picks": {"kind": "named", "value": [{"target": {"kind": "native", "value": {}},
                 "native": {"codec": "sldprt", "value": {"kind": "integers", "value": [105]}},
                 "resolved": [{"kind": "body", "value": "synthetic:cube:body#0"}]}]}}}}});
+    as_solidworks(wire, "f3d:model:feature#4", base)
+}
+
+/// The model of `wire` with the step `id` under a SolidWorks identity: only a SolidWorks split
+/// takes its kept pieces from the stored result.
+fn as_solidworks(wire: Value, id: &str, base: Model) -> Model {
+    let text = wire.to_string().replace(
+        &format!("\"{id}\""),
+        &format!("\"{}\"", id.replacen("f3d:", "sldprt:", 1)),
+    );
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ir: dutchman_core::ir_wire::from_value(serde_json::from_str(&text).unwrap())
+            .unwrap()
+            .into(),
         ..base
     }
 }
@@ -47652,13 +47832,14 @@ fn a_body_cut_by_a_sketch_of_one_line_splits_along_its_plane() {
 fn projected_split_line(curves: Vec<Value>) -> Model {
     let model = sketch_split_face(curves, None);
     let mut wire = unshared_value(&model.ir).unwrap();
-    let operation = wire["design"]["features"]
+    let split = wire["design"]["features"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .map(|feature| &mut feature["definition"]["operation"])
-        .find(|operation| operation["kind"] == "split")
+        .find(|feature| feature["definition"]["operation"]["kind"] == "split")
         .unwrap();
+    let id = split["id"].as_str().unwrap().to_owned();
+    let operation = &mut split["definition"]["operation"];
     let mode = &mut operation["value"]["mode"];
     mode["method"] = json!({"kind": "project", "value": {"kind": "sketch_normal"}});
     mode["kept"] = json!({"kind": "all", "value": {}});
@@ -47666,10 +47847,7 @@ fn projected_split_line(curves: Vec<Value>) -> Model {
     for pick in mode["targets"]["picks"]["value"].as_array_mut().unwrap() {
         pick["target"] = json!({"kind": "native", "value": {}});
     }
-    Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
-        ..model
-    }
+    as_solidworks(wire, &id, model)
 }
 
 #[test]

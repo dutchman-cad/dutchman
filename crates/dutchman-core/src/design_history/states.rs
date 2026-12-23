@@ -135,6 +135,20 @@ pub struct StateBody {
     pub state_of: Option<String>,
 }
 
+/// A body a stored state holds after a step, with what places it beside a plane. Everything is
+/// placed by the body's own transform.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredPiece {
+    /// The body's id in the state.
+    pub id: String,
+    /// The body's name, when the state gives it one.
+    pub name: Option<String>,
+    /// The positions of its vertices.
+    pub vertices: Vec<[f64; 3]>,
+    /// The planes of its flat faces: a point on each and its normal.
+    pub flat_faces: Vec<([f64; 3], [f64; 3])>,
+}
+
 /// The surface of each picked face a pinned state holds, by face id, or why it cannot prove
 /// anything about that face.
 pub(super) type PinnedFaces = BTreeMap<String, Result<Value, &'static str>>;
@@ -1960,6 +1974,10 @@ impl<'a> StateIndex<'a> {
             evaluation.status == cadmpeg_ir::design::evaluation::EvaluationStatus::Current
         };
         let place = self.outputs.places.get(feature).ok_or(UNSTORED)?;
+        // A state that leaves bodies out cannot show that no other body changes.
+        if self.omits_around(place) {
+            return Err("a state around it leaves bodies out".into());
+        }
         let held_by = |evaluation: &'a Evaluation| {
             let state = self.resolve(evaluation)?;
             // A state that leaves bodies out can't show every piece.

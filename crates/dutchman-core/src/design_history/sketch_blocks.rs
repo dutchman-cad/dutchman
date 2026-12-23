@@ -133,6 +133,11 @@ pub(super) fn expand(
             let (nested, relations) = expand(sketches, design, entity, block, depth + 1)?;
             entities.extend(nested);
             constraints.extend(relations);
+        } else if super::letters::is_text(entity) {
+            // Only curves are moved: a copied text would stay where the definition has it.
+            return Err(
+                "the block definition holds a sketch text; expansion is not supported yet".into(),
+            );
         } else {
             entities.push(
                 entity_row(entity, block)?.ok_or(
@@ -575,6 +580,20 @@ mod tests {
         assert_eq!(constraints.len(), 1);
         assert_eq!(constraints[0]["definition"]["first"], entities[0]["id"]);
         assert_eq!(constraints[0]["definition"]["second"], entities[1]["id"]);
+    }
+
+    #[test]
+    fn a_block_that_holds_a_text_is_refused_instead_of_leaving_the_text_unmoved() {
+        let mut design = design();
+        design["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"words","sketch":"block","construction":false,
+                "definition":{"kind":"defined","value":{"form":{"kind":"text","value":{}}}}}));
+        assert!(Sketches::new(&design)
+            .build("host")
+            .unwrap_err()
+            .contains("holds a sketch text"));
     }
 
     #[test]

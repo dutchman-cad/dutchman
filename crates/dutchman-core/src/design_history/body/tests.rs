@@ -2108,7 +2108,12 @@ fn only_recorded_dependencies_are_no_boolean_option() {
 /// split's input state holds one body with a flat and a round face.
 fn split_plan(design: &Value) -> Plan {
     let mut plan = Plan::new(design).unwrap();
-    for (id, position) in [("maker", 0), ("plane", 1), ("split", 2), ("later", 3)] {
+    for (id, position) in [
+        ("maker", 0),
+        ("plane", 1),
+        ("sldprt:split", 2),
+        ("later", 3),
+    ] {
         plan.positions.insert(id.into(), position);
         let kind = if id == "maker" { "extrude" } else { "datum" };
         plan.features.insert(
@@ -2118,7 +2123,7 @@ fn split_plan(design: &Value) -> Plan {
             )),
         );
     }
-    plan.input_topologies = vec![json!({"id":"input","input_of":"split",
+    plan.input_topologies = vec![json!({"id":"input","input_of":"sldprt:split",
         "bodies":["test:model:body#1","test:model:body#2"],
         "faces":["test:model:face#flat","test:model:face#round"],
         "face_geometry":[
@@ -2168,7 +2173,7 @@ fn projected_split(operation: &Value) -> Projection {
     let plan = split_plan(&design);
     project(
         operation,
-        "split",
+        "sldprt:split",
         &plan,
         &Sketches::new(&design),
         &Binder::new(&design),

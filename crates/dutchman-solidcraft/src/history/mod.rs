@@ -268,6 +268,7 @@ fn keeps_bodies(feature: &Value) -> bool {
             "sketch"
                 | "spatial_sketch"
                 | "tree_node"
+                | "sheet_metal_rule"
                 | "reference_image"
                 | "cosmetic_thread"
                 | "plane"
@@ -290,7 +291,12 @@ fn growth_of(feature: &Value) -> Growth {
     if kind.starts_with("datum")
         || matches!(
             kind.as_str(),
-            "sketch" | "spatial_sketch" | "tree_node" | "reference_image" | "cosmetic_thread"
+            "sketch"
+                | "spatial_sketch"
+                | "tree_node"
+                | "sheet_metal_rule"
+                | "reference_image"
+                | "cosmetic_thread"
         )
     {
         return Growth::Inert;
@@ -1291,10 +1297,14 @@ impl History {
             .filter_map(|(id, frame)| Some((id.checked_add(offset)?, frame)))
             .collect();
         let mut renamed = BTreeMap::new();
-        for param in &self.params {
-            let Some(name) = param.get("name").and_then(Value::as_str) else {
-                continue;
-            };
+        // Driven dimensions publish names of their own beside the parameters'.
+        let measured = pattern::measured_names(&self.features);
+        let names = self
+            .params
+            .iter()
+            .filter_map(|param| param.get("name").and_then(Value::as_str))
+            .chain(measured.iter().map(String::as_str));
+        for name in names {
             let mut new = name.to_owned();
             let mut n = 1;
             while taken.contains(&new) {
@@ -1359,6 +1369,13 @@ impl History {
             {
                 fields.insert("rule".to_owned(), Value::String(own.clone()));
             }
+            // A path pattern may take its spacing from a measured name.
+            if let Some(pattern) = fields.get_mut("pattern").and_then(Value::as_object_mut) {
+                if let Some(expr) = pattern.get("spacing").and_then(Value::as_str) {
+                    let expr = params::rename_in(expr, &renamed);
+                    pattern.insert("spacing".to_owned(), Value::String(expr));
+                }
+            }
             if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                 fields.insert("id".to_owned(), Value::from(id.saturating_add(offset)));
             }
@@ -1395,10 +1412,12 @@ impl History {
                     .and_then(Value::as_array_mut)
                 {
                     for constraint in constraints {
-                        let param = constraint.get("param").and_then(Value::as_str);
-                        if let Some(new) = param.and_then(|p| renamed.get(p)).cloned() {
-                            if let Some(fields) = constraint.as_object_mut() {
-                                fields.insert("param".to_owned(), Value::String(new));
+                        for key in ["param", "driven_param"] {
+                            let param = constraint.get(key).and_then(Value::as_str);
+                            if let Some(new) = param.and_then(|p| renamed.get(p)).cloned() {
+                                if let Some(fields) = constraint.as_object_mut() {
+                                    fields.insert(key.to_owned(), Value::String(new));
+                                }
                             }
                         }
                     }
@@ -3040,7 +3059,10 @@ fn map_into(
             !(is_sketch(feature)
                 || construction_only(feature)
                 || kind.starts_with("datum")
-                || matches!(kind.as_str(), "tree_node" | "reference_image")
+                || matches!(
+                    kind.as_str(),
+                    "tree_node" | "sheet_metal_rule" | "reference_image"
+                )
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature)
                 || ctx.refused_reference(feature))
@@ -3270,7 +3292,7 @@ fn map_into(
         }
         let structural = matches!(
             operation_kind(feature),
-            Some("datum_principal_plane" | "tree_node" | "reference_image")
+            Some("datum_principal_plane" | "tree_node" | "sheet_metal_rule" | "reference_image")
         ) || is_assembly_feature(feature)
             || helpers::is_helper(feature);
         if blocked.is_some() && (!is_sketch(feature) || !keep_sketches) && !structural {
@@ -6563,6 +6585,7 @@ fn unchanged_geometry(feature: &Value) -> bool {
         "sketch"
             | "spatial_sketch"
             | "tree_node"
+            | "sheet_metal_rule"
             | "insert_component"
             | "component_transfer"
             | "assembly_joint"
@@ -6582,7 +6605,10 @@ fn builds_geometry(feature: &Value) -> bool {
         && !is_flat_pattern(feature)
         && !construction_only(feature)
         && !(kind.starts_with("datum")
-            || matches!(kind.as_str(), "tree_node" | "reference_image")
+            || matches!(
+                kind.as_str(),
+                "tree_node" | "sheet_metal_rule" | "reference_image"
+            )
             || is_assembly_feature(feature)
             || helpers::is_helper(feature))
 }
@@ -6981,6 +7007,7 @@ pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)
             | "datum_frame"
             | "datum_coordinate_system"
             | "tree_node"
+            | "sheet_metal_rule"
             | "reference_image"
             | "sketch_block_definition",
         ) => true,
@@ -8045,6 +8072,34 @@ mod tests {
     }
 
     #[test]
+    fn a_path_pattern_keeps_its_sketch_and_measured_spacing_in_an_assembly() {
+        let mut history = History {
+            features: vec![
+                json!({"id":3,"type":"sketch","sketch":{"constraints":[
+                    {"id":"k1","type":"length","l":0,"value":5.0,"driven":true,
+                     "driven_param":"Copies_reach"}]}}),
+                json!({"id":4,"type":"pattern","pattern":{"type":"path","path_sketch":3,
+                    "path":["l1"],"count":"2","spacing":"Copies_reach"}}),
+                json!({"id":5,"type":"pattern","pattern":{"type":"path","path_sketch":3,
+                    "path":["l1"],"count":"2","spacing":"20 mm"}}),
+            ],
+            ..History::default()
+        };
+        assert!(history.folded_sketches().is_empty());
+        let mut taken = ["Copies_reach".to_owned()].into_iter().collect();
+        history.relocate(10, 2, "Part", &mut taken);
+        let measured = &history.features[0]["sketch"]["constraints"][0]["driven_param"];
+        assert_eq!(measured, "Part_Copies_reach");
+        assert_eq!(history.features[1]["pattern"]["path_sketch"], 13);
+        assert_eq!(
+            history.features[1]["pattern"]["spacing"],
+            "Part_Copies_reach"
+        );
+        assert_eq!(history.features[2]["pattern"]["spacing"], "20 mm");
+        assert!(taken.contains("Part_Copies_reach"));
+    }
+
+    #[test]
     fn body_renaming_updates_modify_operands() {
         let mut history = History {
             features: vec![
@@ -8283,6 +8338,7 @@ mod tests {
             "datum_coordinate_system",
             "binder",
             "tree_node",
+            "sheet_metal_rule",
             "insert_component",
             "component_transfer",
             "assembly_joint",

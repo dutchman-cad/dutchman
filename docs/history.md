@@ -94,11 +94,12 @@ subset is imported.
     0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
     when that face contains the hole's boundary and placements;
     a hole that names only some of the bodies, on SolidCraft 0.69 or newer (an older target
-    keeps the final shape from that step on, and the report names the release);
+    keeps the final shape from that step on, and the report names the release); and a hole the
+    source drills through every body of the part;
   - sweeps, lofts, and coils; a coil of hollow round section that makes a new body becomes two
     features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer;
-  - linear, circular, and path patterns of features or bodies, body mirrors, and body
-    booleans;
+  - linear, circular, and path patterns of features or bodies, patterns at picked sketch
+    points, body mirrors, and body booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
   - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces and
     cylindrical faces, each written as a point inside the face, with the heal setting kept. A
@@ -797,6 +798,17 @@ stop editable body-building history with a specific reason. This CADIR version h
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.
 
+A pattern that puts one instance on each picked sketch point becomes one two-instance
+SolidCraft pattern per point, because SolidCraft has no pattern over points. Each follows a
+construction line that Dutchman adds to the points' own sketch, from the seed's reference point
+to the picked point, for as long as a driven dimension measures the line. Moving a point in
+that sketch moves its instance. Every instance keeps the seed's orientation, and a point where
+the seed already is adds none. When the reference point is not in the sketch's plane, the
+instances keep fixed distances instead and do not follow the sketch. These patterns need
+SolidCraft 0.69 or newer and take up to 256 points. A reference point without a stated position
+(the seed's centroid, for example), a pick that is not a point of its sketch, points of several
+sketches, and skipped instances stop the history there with a reason that names them.
+
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
 polynomial control splines. Unclamped non-periodic and periodic (closed) polynomial B-splines keep their exact shape
@@ -838,8 +850,17 @@ parallel planes, and run in the same directions line by line. Other thin lofts k
 geometry with the reason. The thickness is laid out in the section planes, so the rebuilt body must
 match the original; without that check the original stays visible. This needs SolidCraft 0.69 or
 newer.
-Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
-and text without solved outlines still prevent history replay.
+Selected multi-piece elliptical arcs, unbounded conics, and other weighted splines still
+prevent history replay.
+Sketch text stays editable: SolidCraft sets the letters from the content, font, height,
+position, and angle the source states. A text that states no content, font, height, or position
+is left out of its sketch with a Degraded note that names the missing field, and a step that
+takes its letters is refused for the same reason. A step can take the letters when they are all
+its sketch draws. It is refused when it takes letters together with other curves, because the
+check against the original could miss missing letters, and when the letters would differ, as with
+width scaling or a medium weight. An extrude of a region picked beside a text uses a copy of the
+sketch without the text; other steps with such a pick are not supported yet. When the source
+draws the letters as curves, those curves are used in place of the text.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
 relations carry across. Static sketch patterns retain point and radius associations;
 driving count or span parameters are not supported yet. Constraints that cannot carry
@@ -1065,7 +1086,8 @@ history is written that way, inside the part's own component.
 
 Fusion profile picks on different line or circle carriers can share one complete stretch.
 When both ends and the path between them agree, reconstruction keeps one boundary edge,
-including a shared whole circle; separate hole boundaries remain separate. Picked pieces that
+including a shared whole circle; separate hole boundaries remain separate. A hole picked as
+two coinciding circles is one circle and runs against its outline. Picked pieces that
 only partly overlap are refused by name, as are such picks on different carriers that state
 opposite directions; a direction stated by only one of them is kept. Complementary arcs of one
 circle stay two edges. Identical whole ellipses give one edge, but ellipses that coincide where

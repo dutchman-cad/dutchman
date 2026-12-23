@@ -275,7 +275,7 @@ pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
 pub const CODE_TARGET_COPIES: &str = "design-history/target-with-copies";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
-/// A sketch was converted without its text.
+/// A sketch was converted without the letters of one of its texts.
 pub const CODE_TEXT_LEFT_OUT: &str = "design-history/text-left-out";
 /// What the report says of a joint or rigid group that the design reader could not decode.
 pub const UNREAD_JOINT: &str = "this joint can't be read yet. It changes no body, but parts may not sit where the joint puts them.";
@@ -402,6 +402,7 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
                 return None;
             }
         };
+        report_texts(&sketches, id, text(record, "name").unwrap_or(id), report);
         rows.push(row);
         entities.extend(built_entities);
     }
@@ -725,6 +726,7 @@ fn project_planned<'a>(
         }
         match sketches.build(id) {
             Ok((row, entities, _)) => {
+                report_texts(&sketches, id, text(record, "name").unwrap_or(id), report);
                 out.sketches.push(row);
                 out.entities.extend(entities);
             }
@@ -1872,6 +1874,7 @@ impl<'a> Plan<'a> {
         // A block definition has no place of its own: only its placements draw anything.
         if refusal.is_none()
             && sketch_of(feature).is_some_and(|sketch| {
+                let sketch = sketches.resolve(sketch).unwrap_or(sketch);
                 json::rows(self.design, "sketches")
                     .find(|row| text(row, "id") == Some(sketch))
                     .and_then(|row| row.get("plane"))
@@ -2293,37 +2296,63 @@ fn report_sheet_cut_options(operation: &Value, name: &str, report: &mut Report) 
     }
 }
 
-/// Says which texts of a sketch are kept as curves, and which entities the design defines
-/// without a curve: those carry no geometry, so the sketch has no row for them (not needed,
-/// rather than lost).
-fn report_without_geometry(
-    sketches: &sketch::Sketches<'_>,
-    sketch: &str,
-    subject: &str,
-    report: &mut Report,
-) {
-    let texts = sketches.texts_kept_as_outlines(sketch);
-    if !texts.is_empty() {
+/// Says which texts of a sketch are left out, and what the others lose.
+fn report_texts(sketches: &sketch::Sketches<'_>, sketch: &str, subject: &str, report: &mut Report) {
+    let outlines = sketches.texts_kept_as_outlines(sketch);
+    if !outlines.is_empty() {
         report.push_coded(
             Severity::Degraded,
             subject.to_owned(),
             CODE_TEXT_OUTLINE,
             format!(
                 "kept as the lines and splines of the letters, so the words and the font are not editable yet: {}",
-                texts.join(", ")
+                outlines.join(", ")
             ),
         );
     }
-    let mut unsolved = sketch::unsolved_entities(sketches, sketch);
-    if sketches.leaves_out_text(sketch) {
-        unsolved.retain(|entity| !entity.ends_with(" (text)"));
-        report.push_coded(
-            Severity::Degraded,
-            subject.to_owned(),
-            CODE_TEXT_LEFT_OUT,
-            "the sketch's text isn't converted yet, so it is left out; its other curves are kept",
-        );
+    for (id, fate) in sketches.texts(sketch) {
+        match fate {
+            sketch::Fate::Set { notes, .. } => {
+                for note in notes {
+                    report.push(
+                        Severity::Degraded,
+                        subject.to_owned(),
+                        format!("sketch text {id}: {note}"),
+                    );
+                }
+            }
+            // Stored outlines are reported above.
+            sketch::Fate::Drawn if !outlines.is_empty() => {}
+            sketch::Fate::Drawn => report.push(
+                Severity::Info,
+                subject.to_owned(),
+                format!(
+                    "the letters of the sketch text {id} are written as the curves the source draws, not as editable text"
+                ),
+            ),
+            sketch::Fate::LeftOut(reason) => report.push_coded(
+                Severity::Degraded,
+                subject.to_owned(),
+                CODE_TEXT_LEFT_OUT,
+                format!(
+                    "the sketch text {id} {reason}, so its letters are left out; the sketch's \
+                     other curves are kept"
+                ),
+            ),
+        }
     }
+}
+
+/// Says which entities of a sketch the design defines without a curve: they carry no
+/// geometry, so the sketch has no row for them (not needed, rather than lost).
+fn report_without_geometry(
+    sketches: &sketch::Sketches<'_>,
+    sketch: &str,
+    subject: &str,
+    report: &mut Report,
+) {
+    report_texts(sketches, sketch, subject, report);
+    let unsolved = sketch::unsolved_entities(sketches, sketch);
     if unsolved.is_empty() {
         return;
     }

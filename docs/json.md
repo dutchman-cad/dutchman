@@ -365,7 +365,8 @@ the file states for the face.
 over from another component with fixed curves, because the sketch's dimensions depend on other
 geometry of that component.
 `design-history/text-left-out` (Degraded, subject the sketch's name) says a sketch was converted
-without its text, which no step uses.
+without the letters of one of its texts, and names what the source doesn't state. Its other curves
+are kept, and a step that takes those letters is not converted.
 `design-history/profile-region-from-body` (Info, subject the extrude's name) says the file
 doesn't state which part of the sketch the extrude uses, and Dutchman found the one choice of
 regions that matches the body stored right after it.

@@ -80,6 +80,7 @@ those count as above. When that can't be shown, every solid with cavities does.
 | Feature history from the Keywords XML: extrusions with their operation, extent, and depth; sketches; suppression state; many features only as `native` records. | Keeps editable features before the first blocker and resolved sketches, hidden beside the imported final shape; the report names the blocker (below). Without a body-building prefix, keeps reference sketches beside the import. |
 | Sketch geometry from the ResolvedFeatures records: lines, arcs, circles, ellipses, splines, coincidences, with a resolved plane. | Mapped as the sketch feature that binds it, and kept for reference when no feature maps. |
 | Sketch text on a path, with the outline of its letters. | The letters stay in the sketch as editable lines and splines, and an extrude or cut of the whole sketch takes them as its profile, without the inside of letters such as "o". The words and the font are not editable. Outlines that do not close or that cross stop the history at that step, and the report names the text. |
+| Sketch text: content, font, capital height, and position. | Mapped as SolidCraft sketch text. A text sized in points, without a character format of its own, or along a path states no height, font, or position; it is left out with a note that names the field, and a step that takes its letters is refused. Letters whose outlines the file stores are kept as curves (above). |
 
 A part saved with several configurations converts in the configuration it was saved in.
 Bodies belonging only to the other configurations are left out, and the report says so.
@@ -110,7 +111,7 @@ Shells map a resolved thickness and inward or outward direction with faces from 
 own historical input topology and one earlier named target body. Native selections,
 final-body faces, unsupported offset modes, and unresolved historical boundaries remain
 specific blockers. The selected input faces must exist before shelling removes them.
-When a one-sided shell leaves its direction unstated, Dutchman tries both directions in SolidCraft. It reports the direction as inferred only when exactly one matches the stored body or, for the last body-changing step, the original shape; unavailable or ambiguous checks keep the shell blocked.
+When a one-sided shell leaves its direction unstated, Dutchman tries both directions in SolidCraft. It reports the direction as inferred only when exactly one matches the stored body or, for the last body-changing step, the original shape; unavailable or ambiguous checks keep the shell blocked. Where the surfaces are compared, they must agree too, not only volume, area, and box. A shell that can't be built for another reason keeps that reason. The feature list shown without converting says such a shell needs SolidCraft's check.
 
 A through-all extrusion cut needs an earlier named body. Features replay in neutral
 ordinal order even when stored in a different order. When no earlier producer supplies a
@@ -598,9 +599,10 @@ body whose identity and later independent outputs prove it survives. Historical
 imports require the complete new-body inventory: a mixed result containing a
 historical body and an unchanged final body is not supported yet, rather than
 silently importing only one of them. Missing or ambiguous evidence keeps the
-original geometry and a named reason.
+original geometry and a named reason. The same applies to an imported solid that names no body. A step that is off or rolled back claims none, and a body the design says no step made is not the import's.
 
-Sheet-metal rule applications validate thickness, inside bend radius, and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal.
+Sheet-metal rule applications validate thickness, inside bend radius, and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal. Options the applying step keeps unread, or the rule itself, make the sheet step it governs wait for the check against the source. A rule applied in another component is refused.
 
 Assembly placement counts describe source component occurrences; the document container does not add an occurrence.
+An assembly that places nothing we can write keeps the bodies stored in its own file.
 When a referenced part cannot be found, the report names the missing file to add beside the assembly before converting again.
