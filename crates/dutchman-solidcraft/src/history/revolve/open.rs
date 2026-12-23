@@ -271,7 +271,18 @@ fn enclose(
     size: Size,
     side: Option<&str>,
 ) -> Result<Vec<Value>, String> {
-    let closed = open_region::enclose(entities, meridian.corners(size), side)?;
+    let corners = meridian.corners(size);
+    // An arc runs on until it is clear of the box around the whole envelope.
+    let material = corners.iter().fold(
+        [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
+        |[low, high], &[u, v]| {
+            [
+                [low[0].min(u), low[1].min(v)],
+                [high[0].max(u), high[1].max(v)],
+            ]
+        },
+    );
+    let closed = open_region::enclose(entities, corners, material, side)?;
     if closed.meeting.is_some() {
         return Err(
             "the two extensions of its open profile cross each other; not supported yet".to_owned(),

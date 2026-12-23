@@ -1096,6 +1096,8 @@ fn map_ends(
     }
     let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
         .filter(|_| !slanted_start);
+    let span =
+        swept_span(definition, &extent, &sketch, start_height, forward).filter(|_| !slanted_start);
     if surface && operation != "new_body" {
         return Err("sheet extrude boolean operations are not supported yet".to_owned());
     }
@@ -1253,13 +1255,17 @@ fn map_ends(
             }
             if let Some(mut bounds) = outside_bounds {
                 // The copies of the first protrusion are parts of the source's one body.
-                if open_side.is_some()
-                    && operation == "cut"
-                    && one_body
-                    && sole_unnamed_seed(preceding)
-                {
+                if open_side.is_some() && operation == "cut" {
                     if let Some(region) = bounds.as_object_mut() {
-                        region.insert(crate::verify::ONE_SOURCE_BODY.to_owned(), json!(true));
+                        if one_body && sole_unnamed_seed(preceding) {
+                            region.insert(crate::verify::ONE_SOURCE_BODY.to_owned(), json!(true));
+                        }
+                        if let Some((low, high)) = span {
+                            region.insert(
+                                crate::verify::SWEPT_SPAN.to_owned(),
+                                json!({"normal": sketch.normal, "low": low, "high": high}),
+                            );
+                        }
                     }
                 }
                 fields.insert(OUTSIDE_BOUNDS.to_owned(), bounds);
@@ -1962,6 +1968,40 @@ fn symmetric_ends(
         travel: 1.0,
     };
     Some((end, start_height - half))
+}
+
+/// The lowest and highest height over the sketch plane that the sweep of `definition` reaches,
+/// `None` on the side it runs through all. No span for a drafted, two-sided, or to-object sweep.
+fn swept_span(
+    definition: &Value,
+    extent: &Map<String, Value>,
+    sketch: &super::sketch::Mapped,
+    start_height: f64,
+    forward: bool,
+) -> Option<(Option<f64>, Option<f64>)> {
+    if let Some(end) = end_of_sweep(definition, extent, sketch, start_height, forward) {
+        return Some((
+            Some(start_height.min(end.height)),
+            Some(start_height.max(end.height)),
+        ));
+    }
+    if let Some((end, base)) = symmetric_ends(definition, extent, sketch, start_height) {
+        return Some((Some(base), Some(end.height)));
+    }
+    let side = definition.pointer("/extent/side")?;
+    if extent.contains_key("taper")
+        || extent.contains_key("draft")
+        || definition.pointer("/extent/kind")?.as_str()? != "one_sided"
+        || side.pointer("/termination/kind")?.as_str()? != "through_all"
+        || number(side.get("draft")).is_some_and(|draft| draft != 0.0)
+    {
+        return None;
+    }
+    Some(if forward {
+        (Some(start_height), None)
+    } else {
+        (None, Some(start_height))
+    })
 }
 
 /// The sides an extent can state.
@@ -4114,9 +4154,11 @@ fn enclosed_outline(bounds: &Value) -> Option<Vec<[f64; 3]>> {
     let [left, bottom] = corner("low")?;
     let [right, top] = corner("high")?;
     let entities = bounds.get("entities")?.as_array()?;
+    let material: [[f64; 2]; 2] = serde_json::from_value(bounds.get("material")?.clone()).ok()?;
     let closed = super::open_region::enclose(
         entities,
         [[left, bottom], [right, bottom], [right, top], [left, top]],
+        material,
         bounds.get("open_side").and_then(Value::as_str),
     )
     .ok()?;
@@ -4124,6 +4166,43 @@ fn enclosed_outline(bounds: &Value) -> Option<Vec<[f64; 3]>> {
         [vector("origin")?, vector("x")?, vector("y")?],
         &closed.rows,
     )
+}
+
+/// The edges of the region an open cut removes, in sketch coordinates, when its whole outline
+/// is straight lines. `None` for a curved or unreadable outline.
+pub(crate) fn open_region_edges(bounds: &Value) -> Option<Vec<[[f64; 2]; 2]>> {
+    let pair =
+        |key: &str| -> Option<[f64; 2]> { serde_json::from_value(bounds.get(key)?.clone()).ok() };
+    let [left, bottom] = pair("low")?;
+    let [right, top] = pair("high")?;
+    let material: [[f64; 2]; 2] = serde_json::from_value(bounds.get("material")?.clone()).ok()?;
+    let closed = super::open_region::enclose(
+        bounds.get("entities")?.as_array()?,
+        [[left, bottom], [right, bottom], [right, top], [left, top]],
+        material,
+        bounds.get("open_side").and_then(Value::as_str),
+    )
+    .ok()?;
+    let mut edges = Vec::new();
+    for row in &closed.rows {
+        let kind = row.pointer("/geometry/kind").and_then(Value::as_str);
+        if row.get("construction").and_then(Value::as_bool) == Some(true) || kind == Some("point") {
+            continue;
+        }
+        if kind != Some("line") {
+            return None;
+        }
+        let end = |key: &str| super::sketch::p2(row.get("geometry").and_then(|g| g.get(key)));
+        edges.push([end("start")?, end("end")?]);
+    }
+    // Every corner joins an even number of edges, so the outline has an inside.
+    let near =
+        |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= super::sketch::COINCIDENT;
+    let closes = edges.iter().flatten().all(|&corner| {
+        let joined = edges.iter().flatten().filter(|&&other| near(corner, other));
+        joined.count() % 2 == 0
+    });
+    (!edges.is_empty() && closes).then_some(edges)
 }
 
 /// Prefer a complete recorded polyhedral input; curved or missing caches use a
@@ -4410,12 +4489,14 @@ fn replace_region(
         .and_then(Value::as_object_mut)
         .ok_or(refused)?;
     // The rebuilt region cuts the same bodies.
-    let one_body = cut
-        .get(OUTSIDE_BOUNDS)
-        .and_then(|old| old.get(crate::verify::ONE_SOURCE_BODY))
-        .cloned();
-    if let (Some(mark), Some(region)) = (one_body, bounds.as_object_mut()) {
-        region.insert(crate::verify::ONE_SOURCE_BODY.to_owned(), mark);
+    for key in [crate::verify::ONE_SOURCE_BODY, crate::verify::SWEPT_SPAN] {
+        let mark = cut
+            .get(OUTSIDE_BOUNDS)
+            .and_then(|old| old.get(key))
+            .cloned();
+        if let (Some(mark), Some(region)) = (mark, bounds.as_object_mut()) {
+            region.insert(key.to_owned(), mark);
+        }
     }
     if bounds.get("open_side").is_some() {
         cut.insert(

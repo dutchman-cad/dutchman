@@ -72,8 +72,9 @@ mod wire;
 
 pub(crate) use blend::{blend_listed_edges, with_listed_blends};
 pub(crate) use extrude::{
-    is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
-    OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
+    is_open_cut, open_region_edges, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART,
+    OUTSIDE_BOUNDS, OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT,
+    STOPS_AT_FIRST_EXIT,
 };
 pub(crate) use next_end::{
     end_at_next, first_stretch_differs, group_differs, material_differs, start_at, MAX_GROUP,
