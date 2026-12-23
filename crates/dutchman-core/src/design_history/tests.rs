@@ -1262,7 +1262,7 @@ fn an_extrude_depth_uses_a_neutral_variable_expression() {
             "value":"test:design:parameter#2"}}],"measures":[]}}});
     let mut width = length_parameter(2, "Width", None);
     width["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
-        "value":{"text":"15 mm","refs":[],"measures":[]}}});
+        "value":{"text":"15[mm]","refs":[],"measures":[]}}});
     let mut ir = design_with_parameters(
         vec![feature(
             1,

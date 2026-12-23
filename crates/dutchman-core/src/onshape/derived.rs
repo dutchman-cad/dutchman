@@ -31,8 +31,9 @@ pub(super) fn reference(value: &Value, depth: usize) -> Mapping<Option<(&str, &s
         if let Some(object) = value.as_object() {
             for (key, value) in object {
                 match key.as_str() {
-                    "documentId" | "versionId" | "elementId" | "btType" | "parameterId"
+                    "documentId" | "versionId" | "elementId" | "btType"
                     | "parameterName" | "nodeId" | "libraryRelationType" => {},
+                    "parameterId" if value.is_string() => {},
                     "namespace" | "standardContentParametersId" if value.as_str() == Some("") => {},
                     "elementLibraryData" | "partIdentity" if value.is_null() => {},
                     "configuration"
