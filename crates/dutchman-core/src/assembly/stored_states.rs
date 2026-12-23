@@ -30,8 +30,8 @@ pub(super) struct Index {
     /// The primitives whose stated frame is proven to be in the coordinates of the one body
     /// they made.
     pub framed: BTreeSet<String>,
-    /// What the body an extrude changed says of where the extrude's sketch lies, for an extrude
-    /// of another component than the one that holds the body.
+    /// What the body an extrude or revolve changed says of where its sketch lies, for a step of
+    /// another component than the one that holds the body.
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
@@ -427,6 +427,7 @@ impl Index {
             if !matches!(
                 feature.definition.operation,
                 cadmpeg_ir::design::feature::FeatureOperation::Extrude(_)
+                    | cadmpeg_ir::design::feature::FeatureOperation::Revolve(_)
             ) {
                 continue;
             }

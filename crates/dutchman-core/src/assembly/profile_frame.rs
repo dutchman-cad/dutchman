@@ -1,8 +1,9 @@
-//! Where the sketch of an extrude lies in the coordinates of the body the extrude changed.
+//! Where the sketch of an extrude or revolve lies in the coordinates of the body the step changed.
 //!
-//! A timeline can hold an extrude without saying which component owns it, and the component its
+//! A timeline can hold such a step without saying which component owns it, and the component its
 //! body ended in can have moved since. The stored state after the step holds the body in its own
-//! coordinates, with faces on the sketch's plane and along the curves the step took. A placement
+//! coordinates, with faces on the sketch's plane, or about the axis, and along the curves the
+//! step took. A placement
 //! of the sketch that puts it on those faces is the one the step was made at. Nothing else about
 //! the step is taken as evidence.
 
@@ -17,10 +18,10 @@ use super::primitive_frame::{
 };
 use crate::placement::Placement3x4;
 
-/// The most faces a body can have for its extrude to be placed by them.
+/// The most faces a body can have for its step to be placed by them.
 const MAX_FACES: usize = 20_000;
 
-/// The most curves a profile can have for its extrude to be placed by them.
+/// The most curves a profile can have for its step to be placed by them.
 const MAX_CURVES: usize = 2_000;
 
 /// A face of the body that can lie along an extruded curve or on a sketch's plane.
@@ -42,25 +43,36 @@ enum Curve {
     Round(Vector, f64),
 }
 
-/// The sketch one extrude took its profile from, and the faces its body had right after it.
+/// The sketch one step took its profile from, and the faces its body had right after it.
 pub(super) struct Evidence {
     /// The sketch every pick of the profile names.
     pub sketch: String,
     origin: Vector,
     normal: Vector,
+    /// The origin and direction of the axis a revolve turns about.
+    axis: Option<(Vector, Vector)>,
+    /// Whether the step states points or directions besides its sketch. They stay as they are
+    /// when the sketch is moved, so such a step has to be drawn where the body is.
+    fixed: bool,
     curves: Vec<Curve>,
     faces: Vec<Face>,
 }
 
 impl Evidence {
-    /// What `feature`, an extrude, and `body`, as `records` hold it right after the step, say of
+    /// What `feature`, an extrude or a revolve, and `body`, as `records` hold it right after the step, say of
     /// where the sketch lies. `None` for another step, or a profile that names no curve.
     pub fn of(feature: &Feature, design: &Design, body: &str, records: &Topology) -> Option<Self> {
         let definition = serde_json::to_value(&feature.definition).ok()?;
-        let operation = definition
-            .get("operation")
-            .filter(|row| row.get("kind").and_then(Value::as_str) == Some("extrude"))?
-            .get("value")?;
+        let row = definition.get("operation")?;
+        let operation = row.get("value")?;
+        let axis = match row.get("kind")?.as_str()? {
+            "extrude" => None,
+            "revolve" => {
+                let axis = operation.pointer("/axis/resolved")?;
+                Some((field(axis, "origin")?, unit(field(axis, "direction")?)?))
+            }
+            _ => return None,
+        };
         let picks = operation.pointer("/profile/picks/value")?.as_array()?;
         let mut sketches = BTreeSet::new();
         let mut entities = BTreeSet::new();
@@ -115,6 +127,8 @@ impl Evidence {
             sketch: sketch.id.as_str().to_owned(),
             origin,
             normal: unit(cross(x, y))?,
+            axis,
+            fixed: states_a_vector(operation),
             curves,
             faces: faces(body, records)?,
         })
@@ -122,8 +136,15 @@ impl Evidence {
 
     /// Whether the sketch, moved by `by`, lies on the body: a face on its plane, and faces square
     /// to it along two of the lines it took that aren't parallel, or, where it took no line,
-    /// along every circle and arc.
+    /// along every circle and arc. A revolve needs a cylinder and a flat face about its axis
+    /// where its lines are.
     pub fn fits(&self, by: &Placement3x4) -> bool {
+        if self.fixed && !super::poses::close(by, &crate::placement::IDENTITY) {
+            return false;
+        }
+        if let Some((origin, direction)) = self.axis {
+            return self.turned_about(origin, direction);
+        }
         let origin = moved(self.origin, by);
         let Some(normal) = unit(turned(self.normal, by)) else {
             return false;
@@ -161,11 +182,51 @@ impl Evidence {
             .any(|a| directions.iter().any(|b| !parallel(*a, *b)))
     }
 
+    /// Whether the faces of the body lie about the axis as the lines of the profile do.
+    fn turned_about(&self, origin: Vector, axis: Vector) -> bool {
+        let distance = |point: Vector| length(cross(minus(point, origin), axis));
+        let (mut round, mut flat) = (false, false);
+        for curve in &self.curves {
+            let Curve::Line(start, end) = curve else {
+                continue;
+            };
+            let Some(along) = unit(minus(*end, *start)) else {
+                continue;
+            };
+            round |= parallel(along, axis)
+                && distance(*start) > NEAR
+                && self.around(origin, distance(*start), axis);
+            flat |= square(along, axis)
+                && self.faces.iter().any(|face| {
+                    matches!(face, Face::Plane { origin: at, normal }
+                        if parallel(*normal, axis) && dot(minus(*start, *at), axis).abs() <= NEAR)
+                });
+        }
+        // A part turn ends in flat faces through the axis, and starts on the sketch's plane.
+        let through: Vec<Vector> = self
+            .faces
+            .iter()
+            .filter_map(|face| match face {
+                Face::Plane { origin: at, normal }
+                    if square(axis, *normal) && dot(minus(origin, *at), *normal).abs() <= NEAR =>
+                {
+                    Some(*normal)
+                }
+                _ => None,
+            })
+            .collect();
+        round
+            && flat
+            && square(axis, self.normal)
+            && dot(minus(origin, self.origin), self.normal).abs() <= NEAR
+            && (through.is_empty() || through.iter().any(|normal| parallel(*normal, self.normal)))
+    }
+
     /// Whether a plane face square to the sketch holds the line from `start` to `end`.
     fn beside(&self, start: Vector, end: Vector, sketch: Vector) -> bool {
         self.faces.iter().any(|face| {
             matches!(face, Face::Plane { origin, normal }
-                if parallel_to_plane(sketch, *normal)
+                if square(sketch, *normal)
                     && dot(minus(start, *origin), *normal).abs() <= NEAR
                     && dot(minus(end, *origin), *normal).abs() <= NEAR)
         })
@@ -182,9 +243,23 @@ impl Evidence {
     }
 }
 
-/// Whether `direction` runs along a plane with the unit normal `normal`.
-fn parallel_to_plane(direction: Vector, normal: Vector) -> bool {
-    dot(direction, normal).abs() <= super::primitive_frame::PARALLEL
+/// Whether two unit vectors are square to each other.
+fn square(a: Vector, b: Vector) -> bool {
+    dot(a, b).abs() <= super::primitive_frame::PARALLEL
+}
+
+/// Whether anything in `value` is a point or a direction.
+fn states_a_vector(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            ["x", "y", "z"]
+                .iter()
+                .all(|axis| fields.contains_key(*axis))
+                || fields.values().any(states_a_vector)
+        }
+        Value::Array(values) => values.iter().any(states_a_vector),
+        _ => false,
+    }
 }
 
 fn moved(point: Vector, by: &Placement3x4) -> Vector {
@@ -289,6 +364,8 @@ mod tests {
             sketch: "sketch".to_owned(),
             origin: [0.0, 0.0, 1.0],
             normal: UP,
+            axis: None,
+            fixed: false,
             curves: vec![
                 Curve::Line(a, b),
                 Curve::Line(b, c),
@@ -342,6 +419,61 @@ mod tests {
         }
         assert!(!block.fits(&IDENTITY));
         assert!(block.fits(&shift(3.0, -5.0, -2.0)));
+        // A direction the step states itself would stay behind.
+        block.fixed = true;
+        assert!(!block.fits(&shift(3.0, -5.0, -2.0)));
+    }
+
+    /// A disc of radius 3 from x = 1 to x = 5, turned about the x axis from the plane z = 0.
+    fn disc() -> Evidence {
+        const ALONG: Vector = [1.0, 0.0, 0.0];
+        let corners = [
+            [1.0, 0.0, 0.0],
+            [1.0, 3.0, 0.0],
+            [5.0, 3.0, 0.0],
+            [5.0, 0.0, 0.0],
+        ];
+        let [a, b, c, d] = corners;
+        Evidence {
+            sketch: "sketch".to_owned(),
+            origin: [0.0; 3],
+            normal: UP,
+            axis: Some(([0.0; 3], ALONG)),
+            fixed: true,
+            curves: vec![
+                Curve::Line(a, b),
+                Curve::Line(b, c),
+                Curve::Line(c, d),
+                Curve::Line(d, a),
+            ],
+            faces: vec![
+                plane([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+                plane([5.0, 0.0, 0.0], ALONG),
+                Face::Cylinder {
+                    origin: [9.0, 0.0, 0.0],
+                    axis: ALONG,
+                    radius: 3.0,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_revolve_fits_the_faces_about_its_axis() {
+        assert!(disc().fits(&IDENTITY));
+        let mut off_axis = disc();
+        off_axis.axis = Some(([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+        assert!(!off_axis.fits(&IDENTITY));
+        let mut slid = disc();
+        slid.faces.drain(..2);
+        slid.faces.push(plane([2.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+        assert!(!slid.fits(&IDENTITY));
+        // The flat ends of a part turn show the plane it started from.
+        let mut part_turn = disc();
+        part_turn.faces.push(plane([0.0; 3], [0.0, 1.0, 0.0]));
+        assert!(!part_turn.fits(&IDENTITY));
+        part_turn.faces.push(plane([0.0; 3], UP));
+        assert!(part_turn.fits(&IDENTITY));
     }
 
     #[test]
@@ -357,6 +489,8 @@ mod tests {
             sketch: "sketch".to_owned(),
             origin: [0.0; 3],
             normal: UP,
+            axis: None,
+            fixed: false,
             curves: vec![Curve::Round([3.0, 4.0, 0.0], 1.5)],
             faces: vec![
                 plane([0.0; 3], [0.0, 0.0, -1.0]),

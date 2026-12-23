@@ -1057,8 +1057,9 @@ transform, and each component as a product definition.
   the history stops at the feature that uses it.
   A step owned by a component without bodies goes to the part whose body it changed when the
   stored result shows where the step was made: a fillet, chamfer, shell, face offset or face
-  removal works on the body's own faces, and an extrude must have a face on its sketch plane and
-  side faces along its profile. The part's component can have been moved since. When the result
+  removal works on the body's own faces, an extrude must have a face on its sketch plane and
+  side faces along its profile, and a revolve must have a cylinder and a flat face about its
+  axis where its profile has them. The part's component can have been moved since. When the result
   shows no place, or more than one, the history stops at the step.
   Root-owned history goes to the design's loose-body component when it exists.
   Each sketch is written under the part that owns it, once per part however often it is
