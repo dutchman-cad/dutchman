@@ -1018,7 +1018,10 @@ fn linear(
             out
         }
     };
-    if let Some(second) = layout.get("second").filter(|second| !second.is_null()) {
+    if let Some(second) = layout
+        .get("second")
+        .filter(|second| !second.is_null() && !places_nothing(second, binder))
+    {
         let Run::Regular {
             direction,
             count,
@@ -1057,6 +1060,32 @@ enum Run {
         direction: [f64; 3],
         offsets: Vec<f64>,
     },
+}
+
+/// Whether a second run holds one instance and picks no direction. Fusion keeps such a run on
+/// every rectangular pattern along one direction; it adds no instance whatever its direction.
+fn places_nothing(second: &Value, binder: &Binder<'_>) -> bool {
+    let construction = second.get("direction");
+    let unpicked = construction
+        .and_then(|direction| direction.get("inputs"))
+        .and_then(Value::as_array)
+        .is_some_and(|inputs| {
+            inputs.iter().all(|input| {
+                input
+                    .pointer("/reference/value/picks/kind")
+                    .and_then(Value::as_str)
+                    == Some("unread")
+            })
+        });
+    unpicked
+        && resolved(construction, "", "direction").is_err()
+        && refuse_stated(second, &["direction", "run", "native"], &[]).is_ok()
+        && second.get("run").is_some_and(|value| {
+            matches!(
+                run(value, binder, "linear"),
+                Ok(Placed::Regular { count: 1, .. })
+            )
+        })
 }
 
 fn linear_run(
@@ -1819,6 +1848,35 @@ mod tests {
             reason.contains("it states no resolved direction"),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn a_second_run_of_one_instance_without_a_direction_adds_nothing() {
+        let unpicked = |count: f64| {
+            json!({"direction": {"inputs": [{"reference": {"kind": "picks", "value": {
+                    "at": {"kind": "input"}, "picks": {"kind": "unread"}}}}],
+                "after": [], "resolved_in": {}},
+                "run": run(pitch(count, 15.0))})
+        };
+        let layout = |second: Value| {
+            json!({"kind": "linear", "value": {
+                "first": linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0)), "second": second}})
+        };
+        let row = project(layout(unpicked(1.0))).unwrap();
+        let alone = project(json!({"kind": "linear", "value": {
+            "first": linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0))}}))
+        .unwrap();
+        assert_eq!(row["pattern"], alone["pattern"]);
+        // With a second instance its direction decides where that goes.
+        assert!(project(layout(unpicked(2.0)))
+            .unwrap_err()
+            .contains("it states no resolved direction"));
+        // A direction that is picked but does not resolve is still a loss.
+        let mut picked = constructed_run(witnessed(vec![]), "parallel");
+        picked["run"] = run(pitch(1.0, 15.0));
+        assert!(project(layout(picked))
+            .unwrap_err()
+            .contains("it states no resolved direction"));
     }
 
     #[test]
