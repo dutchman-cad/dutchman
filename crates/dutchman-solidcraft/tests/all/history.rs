@@ -16206,9 +16206,7 @@ fn notes_a_fixed_point_end(report: &Report) -> bool {
     report.losses().iter().any(|loss| {
         loss.code.as_deref() == Some("history/point-end-fixed")
             && loss.subject.contains("Block")
-            && loss
-                .detail
-                .contains("fixed distance and no longer follows the point")
+            && loss.detail.contains("it is now a fixed length")
     })
 }
 
@@ -16296,7 +16294,8 @@ fn a_point_behind_the_start_keeps_the_extrude_refused() {
     );
     let line = history_line(&report);
     assert!(
-        line.contains("Block") && line.contains("to-vertex extrude needs a resolved input vertex"),
+        line.contains("Block")
+            && line.contains("its limiting vertex is not along the selected extrude side"),
         "{line}"
     );
     assert!(!notes_a_fixed_point_end(&report));
@@ -16691,7 +16690,8 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
                 "normal": {"x": 0.0, "y": 1.0, "z": 1.0},
                 "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}
             }}),
-            "terminating plane not parallel",
+            // From SolidCraft 0.69 a slanted plane end is rebuilt; older targets refuse it.
+            "a plane at a slant to its sketch needs SolidCraft 0.69 or newer",
         ),
         (
             json!({"kind": "to_vertex", "vertex": {"kind": "native", "value": "synthetic vertex"}}),
@@ -16703,7 +16703,9 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
         });
         let (_, report) = convert(
             &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.68.0".parse().unwrap())),
         );
         let line = history_line(&report);
         assert!(line.contains("Block") && line.contains(reason), "{line}");
