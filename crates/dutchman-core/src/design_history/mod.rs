@@ -505,7 +505,7 @@ fn project_planned<'a>(
     if ir.design.features.is_empty() {
         return None;
     }
-    let mut plan = match Plan::new(design, &body_holders(ir)) {
+    let mut plan = match Plan::with_holders(design, &body_holders(ir)) {
         Ok(plan) => plan,
         Err(reason) => {
             report.push_coded(
@@ -1112,7 +1112,14 @@ impl<'a> Plan<'a> {
         })
     }
 
-    fn new(design: &'a Value, holders: &BTreeMap<&str, &str>) -> Result<Self, String> {
+    /// A plan of `design` alone, without the bodies its definitions hold.
+    #[cfg(test)]
+    fn new(design: &'a Value) -> Result<Self, String> {
+        Self::with_holders(design, &BTreeMap::new())
+    }
+
+    /// `holders` names the one definition that holds each body, as [`body_holders`] reads it.
+    fn with_holders(design: &'a Value, holders: &BTreeMap<&str, &str>) -> Result<Self, String> {
         let mut order = timeline::order(design)?;
         let features: BTreeMap<String, &Value> = json::rows(design, "features")
             .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature)))
