@@ -58,6 +58,7 @@ fn parameter_history(ir: &CadIr, document: &mut Value) {
     // Read from the document built so far: ReadView::new would call to_value again.
     let view = crate::ir_read::ReadView::from_document(document.clone());
     let mut parameters = crate::design_history::parameters_in(&view);
+    crate::design_history::sketch_copy::link(ir, &mut parameters);
     parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
     let mut ordinals = std::collections::BTreeMap::new();
     let rows: Vec<Value> = parameters

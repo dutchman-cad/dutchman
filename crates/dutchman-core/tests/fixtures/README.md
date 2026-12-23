@@ -237,6 +237,44 @@ Regenerate with `DUTCHMAN_FIXTURE_OUT=<dir> flatpak run --env=QT_QPA_PLATFORM=of
 new dates inside, so its hashes differ. `../all/freecad_part.rs` checks the projected rows, and
 `dutchman-solidcraft/tests/all/freecad_part.rs` converts and replays the same files.
 
+### FreeCAD sketches with external geometry
+
+`freecad-external-geometry/` holds nine documents authored for this project by running
+FreeCAD 26.3.0 as an external program on `external_geometry.py`, which uses only FreeCAD's
+public Python scripting API, and dedicated CC0-1.0. Each has one PartDesign Body whose second
+sketch uses an edge or a corner of the part as external geometry. All dimensions are
+synthetic. The volumes are FreeCAD's own.
+
+| File | What its sketch uses | Volume (mm³) | SHA-256 |
+| --- | --- | --- | --- |
+| `edge.FCStd` | Two straight edges of the plate, with a hole 8 mm and 7 mm from them. | 11717.256661 | `3be5b68e363b1005c5ecb91b21568c530fc70a3e645bdc555c44307e39c401e9` |
+| `circle.FCStd` | The rim of a disk, with a hole concentric with it. | 4511.327051 | `b7cf1a9299d35341dc446aeef18250c98f4cb8765a86c6d067dade02a4f374bd` |
+| `vertex.FCStd` | A corner of the plate, with a hole 9 mm and 6 mm from it. | 11497.345175 | `e817ecf41dde3ce9d728bd6718d7813ea01b2ae55176d676abadea710627358e` |
+| `edge_changed.FCStd` | As `edge.FCStd`; a later chamfer takes the first edge away. | 11657.256661 | `b260700dc0cd0cd515d64d1dcbeca3be597dbc69c54ad80ec570cc8fafce1e46` |
+| `edge_removed.FCStd` | An edge of the Pad that a chamfer before the sketch took away. | 11657.256661 | `d3b57504bdffb3d5f10fe5109ab25def92e7fb101cdf3bf4654ca08e3d5fa09d` |
+| `defining.FCStd` | A defining edge that closes the profile of a step. | 10200 | `c8fdc3c25c772290d8056c3c058ee649c68d4103c21b94c7e1cb02b0f7ba3eb3` |
+| `corner.FCStd` | A defining edge and a helper sketch's line that meet and close a wedge cut. | 10200 | `b28036377c8c62d4945f61a6613bf1dc933a34a764592c06da24d0ac9c8b0bb2` |
+| `broken.FCStd` | A chamfer edge the part no longer has: FreeCAD saves the reference as missing. | 11657.256661 | `433cade59015af3dc41bd7e4648e8771758a222ba5c917a05a4e71874b18f7ee` |
+| `placed.FCStd` | As `edge.FCStd`, in an App::Part that a link places a second time. | 11717.256661 | `4fb1463130b26175b381e79b30ce20a415b5e58aa570e616dfc320fcd2cd9d13` |
+
+Regenerate with `EXTERNAL_GEOMETRY_OUT=/path/to/output flatpak run
+--command=FreeCADCmd org.freecad.FreeCAD external_geometry.py`. FreeCAD writes new
+timestamps and ids, so the hashes change.
+
+### FreeCAD carbon copies
+
+`freecad-carbon-copy/parallel.FCStd`, `rotated.FCStd`, `construction.FCStd`, `closed.FCStd`,
+and `placed.FCStd` (about 25 KB each) were made by running FreeCAD 26.3.0 as an external program on
+`carbon-copy.py`, which uses only FreeCAD's public Python scripting API. Each is an authored
+60 × 40 × 30 mm plate with a pad and a pocket made from carbon copies of two sketches: on
+parallel planes, on rotated planes, as construction lines around the copy's own circle, and
+with the copy's own line closing the profile, and the first one in an App::Part that a link places
+a second time. The script checks each volume and that every
+sketch is fully constrained before saving. They are dedicated CC0-1.0.
+
+Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
+--command=FreeCADCmd org.freecad.FreeCAD carbon-copy.py`.
+
 ### Neutral TechDraw content fixtures
 
 `techdraw.FCStd`, `techdraw-pages.FCStd`,

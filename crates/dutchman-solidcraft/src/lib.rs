@@ -633,6 +633,15 @@ impl SolidCraftWriter {
         {
             history::stop_before_unproven_join(&mut mapping);
         }
+        if sketches_only(model) {
+            if let Ok(history) = &mapping.result {
+                history::projection::unbound(
+                    &history.projections,
+                    NO_MODEL_TO_FOLLOW,
+                    &mut history_report,
+                );
+            }
+        }
         output_links::not_written(&mut mapping.features);
         let undecoded = no_decoded_history(&mapping.features);
         match mapping.result {
@@ -844,6 +853,7 @@ impl SolidCraftWriter {
                     |_, _| history::infer::Fit::Unknown,
                     |_, _, _, _| Ok(history::infer::Fit::Unknown),
                 );
+                history::projection::bind(mapping, |_, _, _| Err(why.clone()));
             }
         }
     }
@@ -994,6 +1004,54 @@ impl SolidCraftWriter {
                 }
             },
         );
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        self.bind_projections(model, mapping, step, progress)
+    }
+
+    /// Links the history's projected sketch geometry to the edges and corners SolidCraft's
+    /// replay finds before each sketch, or leaves it where the source saved it, saying why.
+    fn bind_projections(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<(), Error> {
+        let work = work::Budget::calls(self.timeout, "sketch projections");
+        let mut failure = None;
+        history::projection::bind(mapping, |history, after, circles| {
+            if let Some(why) = self.memory_refusal() {
+                return Err(why);
+            }
+            let cli = self
+                .selected_evaluator(&self.replay)
+                .map_err(|why| why.to_string())?;
+            let prefix = through_last(history, after);
+            let history = prefix.as_ref().unwrap_or(history);
+            let design = match self.history_design(model, history, step, Live::History, false) {
+                Ok(design) => design,
+                Err(err) => {
+                    let why = err.to_string();
+                    failure = Some(err);
+                    return Err(why);
+                }
+            };
+            let _checking = progress.map(|p| {
+                p.step(
+                    dutchman_core::StepKind::CheckingBlends,
+                    Some(&model.name),
+                    Some(self.timeout),
+                    Some(work::TRANSPORT_STOP),
+                )
+            });
+            let counted = evaluator::Counted {
+                evaluator: cli.as_ref(),
+                work: &work,
+            };
+            verify::replay_edges(&counted, self.timeout, &design, after, false, circles)
+        });
         match failure {
             Some(err) => Err(err),
             None => Ok(()),
@@ -2133,6 +2191,7 @@ impl SolidCraftWriter {
                 .and_then(|id| history.sources.get(&id))
                 .copied();
             let mut repaired = false;
+            let mut unlinked = 0;
             let mut dropped = 0usize;
             // The refused feature is dropped below; a written replay keeps its command.
             // A sketch is not a command, so only the features built from one are kept.
@@ -2150,7 +2209,32 @@ impl SolidCraftWriter {
                 .and_then(Value::as_str)
                 == Some("sketch")
             {
-                // Retry the solved geometry without constraints before giving up its sketch.
+                // Retry the solved geometry without links or constraints before giving up its
+                // sketch.
+                if let Some(feature) = history.features.get_mut(at) {
+                    unlinked = history::projection::unlink(feature, |_| true);
+                    if unlinked > 0 {
+                        repaired = true;
+                        let name = feature
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Unnamed");
+                        report.push_coded(
+                            Severity::Degraded,
+                            format!("sketch \"{name}\""),
+                            history::projection::HELD,
+                            format!(
+                                "{} held where saved: SolidCraft could not rebuild the sketch \
+                                 linked to the model: {why}",
+                                count(
+                                    unlinked,
+                                    "projected reference is",
+                                    "projected references are"
+                                )
+                            ),
+                        );
+                    }
+                }
                 for key in ["constraints", "wire_constraints"] {
                     if let Some(constraints) = history
                         .features
@@ -2184,12 +2268,18 @@ impl SolidCraftWriter {
                             .find(|f| f.get("id") == sketch.get("id"))
                         {
                             *reference = sketch.clone();
+                            // A reference sketch has no features before it to follow.
+                            history::projection::unlink(reference, |_| true);
                         }
                     }
                     if let Some(feature) =
                         source.and_then(|source| mapping.features.get_mut(source))
                     {
-                        feature.reason = Some(format!("{} not carried after replay failed: {why}; its solved geometry is retained", count(dropped, "constraint", "constraints")));
+                        feature.reason = Some(format!(
+                            "{} not carried after replay failed: {why}; its solved geometry is \
+                             retained",
+                            lost_by_repair(dropped, unlinked)
+                        ));
                     }
                 } else {
                     let removed = history.features.remove(at);
@@ -2216,7 +2306,7 @@ impl SolidCraftWriter {
                 let detail = if repaired {
                     format!(
                         "a sketch's {} not carried after replay failed: {why}",
-                        count(dropped, "constraint", "constraints")
+                        lost_by_repair(dropped, unlinked)
                     )
                 } else {
                     format!("a sketch was left out: {why}")
@@ -2454,6 +2544,16 @@ impl history::infer::Host for Measuring<'_, '_> {
     }
 }
 
+/// What a sketch gave up to replay, for the reason it gives.
+fn lost_by_repair(constraints: usize, links: usize) -> String {
+    let constraint = count(constraints, "constraint", "constraints");
+    match (constraints, links) {
+        (0, _) => "live links to projected geometry".to_owned(),
+        (_, 0) => constraint,
+        _ => format!("{constraint} and live links to projected geometry"),
+    }
+}
+
 fn report_sketches(features: &[FeatureOutcome], report: &mut Report) {
     for feature in features.iter().filter(|f| {
         (f.kind == "sketch"
@@ -2644,6 +2744,9 @@ fn step_name(history: &history::History, id: u64) -> &str {
         .and_then(Value::as_str)
         .unwrap_or("Unnamed step")
 }
+
+/// Why the projected geometry of a design of sketches alone follows nothing.
+const NO_MODEL_TO_FOLLOW: &str = "the design holds sketches and no model to follow";
 
 /// The reason a checkpoint walk stops at a feature whose checkpoint it could not check.
 const CHECKPOINT_UNVERIFIED: &str = "source checkpoint could not be verified after this feature";
@@ -3255,6 +3358,7 @@ impl SolidCraftWriter {
             }
             let mapping = history::map_with_sketches(model, report, self.resolved_version(), true);
             let history = mapping.result.map_err(Error::Encode)?;
+            history::projection::unbound(&history.projections, NO_MODEL_TO_FOLLOW, report);
             report.push(
                 Severity::Info,
                 GEOMETRY,
@@ -3397,6 +3501,7 @@ impl SolidCraftWriter {
                 (Err(_), Some(why)) => {
                     report.append(history_report);
                     report.push(Severity::Info, HISTORY, format!("not written: {why}"));
+                    history::projection::discarded(&mapping.references, report);
                     let outcome = Outcome {
                         mode: Mode::Import,
                         check: Check::Flattened(why),
@@ -3410,6 +3515,7 @@ impl SolidCraftWriter {
                 (Err(reason), None) => {
                     report.append(history_report);
                     report.push(Severity::Info, HISTORY, format!("flattened: {reason}"));
+                    history::projection::discarded(&mapping.references, report);
                     let outcome = if mapping.features.is_empty() {
                         Outcome {
                             mode: Mode::Import,
@@ -3542,6 +3648,7 @@ impl SolidCraftWriter {
                             report.append(helper_notes);
                             let reason = format!("replay differs ({why})");
                             report.push(Severity::Info, HISTORY, format!("flattened: {reason}"));
+                            history::projection::discarded(&mapping.references, report);
                             (
                                 self.import_design(
                                     model,
@@ -3689,8 +3796,12 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         |_, _| history::infer::Fit::Unknown,
         |_, _, _, _| Ok(history::infer::Fit::Unknown),
     );
+    history::projection::bind(&mut mapping, |_, _, _| {
+        Err("only a SolidCraft design is replayed to find its edges".to_owned())
+    });
     // Nor is any join compared with the source here.
     history::stop_before_unproven_join(&mut mapping);
+    report.append(std::mem::take(&mut mapping.notes));
     for feature in &mut mapping.features {
         feature.output = Default::default();
     }

@@ -2,6 +2,7 @@ mod alibre;
 mod archive_parallel;
 mod camtools_cc0;
 mod decode;
+mod freecad_external_geometry;
 mod freecad_links;
 mod freecad_partdesign;
 mod onshape;
@@ -16,3 +17,4 @@ mod freecad_input_errors;
 mod freecad_omissions;
 
 mod freecad_part;
+mod freecad_sketch_copies;

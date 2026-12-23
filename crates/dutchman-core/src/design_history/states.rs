@@ -507,6 +507,16 @@ impl<'a> StateIndex<'a> {
         self.resolve(evaluation).map(|stored| stored.state.clone())
     }
 
+    /// The one stored state right after `feature`, with its geometry and names.
+    pub(super) fn after_feature(&self, feature: &str) -> Option<Rc<ResolvedState>> {
+        let evaluation = self
+            .pinned_evaluations
+            .iter()
+            .find(|(position, _)| position_key(position) == (1, feature))
+            .and_then(|(_, evaluation)| *evaluation)?;
+        self.resolved_state(evaluation)
+    }
+
     /// Bodies made by a feature, using the shared state resolutions.
     /// The bodies a feature's tool result names without stating any geometry for them. They
     /// prove which body the feature made, and nothing about its shape.

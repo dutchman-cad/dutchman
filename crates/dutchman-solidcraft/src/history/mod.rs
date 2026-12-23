@@ -36,6 +36,7 @@ pub(crate) mod params;
 mod pattern;
 mod primitive;
 mod profile;
+pub(crate) mod projection;
 mod reference;
 mod refusal;
 mod revolve;
@@ -127,6 +128,8 @@ pub(crate) struct History {
     /// Features whose input edges or faces wait for SolidCraft's replay before them
     /// ([`prove_blends`]); until then each has no body.
     pub(crate) blends: Vec<blend::Pending>,
+    /// Sketches whose projected geometry waits for the same replay ([`projection::bind`]).
+    pub(crate) projections: Vec<projection::Pending>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
     /// Ids of sketch features whose source sketch the source states visible.
@@ -970,6 +973,7 @@ impl History {
             }
         }
         for feature in &mut self.features {
+            projection::relocate(feature, offset);
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
@@ -1190,6 +1194,7 @@ impl History {
                 .unwrap_or_else(|| name.to_owned())
         };
         for feature in &mut self.features {
+            projection::rename_bodies(feature, rename);
             for key in ["body_names", "bodies", "tools", "targets", "participants"] {
                 if let Some(names) = feature.get_mut(key).and_then(Value::as_array_mut) {
                     for name in names {
@@ -1335,6 +1340,8 @@ pub(crate) struct Context<'a> {
     sheet_rules: Vec<sheet::SheetRule>,
     /// Blends, sweep paths and face profiles waiting for SolidCraft's replay to prove them.
     blends: Vec<blend::Pending>,
+    /// Sketches whose projected geometry waits for that replay to link it.
+    projections: Vec<projection::Pending>,
     /// Terminal proofs acquire real feature/outcome indices only after mapping succeeds.
     terminal_faces: Vec<face_profile::Proof>,
     /// Features the feature being mapped needs before it (a sketch of a face's boundary).
@@ -1425,6 +1432,7 @@ impl<'a> Context<'a> {
             builds: false,
             sheet_rules: Vec::new(),
             blends: Vec::new(),
+            projections: Vec::new(),
             terminal_faces: Vec::new(),
             extra: Vec::new(),
             sole_builder: false,
@@ -2898,6 +2906,8 @@ fn map_into(
     }
     params::unsigned_dimensions(references, &ctx);
     references.next_id = ctx.next_id;
+    // A design with no history left to keep still writes these sketches.
+    references.projections.clone_from(&ctx.projections);
     // A sketch-only design has no source bodies to rebuild, even when native
     // timeline operations remain blocked. Other histories still need a body builder.
     let complete_sketches =
@@ -2944,6 +2954,7 @@ fn map_into(
     history.topological_replay_required = ctx.topological_replay_required;
     history.native_loft_replay_required = ctx.native_loft_replay_required;
     history.blends = std::mem::take(&mut ctx.blends);
+    history.projections = std::mem::take(&mut ctx.projections);
     Ok(history)
 }
 
@@ -3017,6 +3028,11 @@ pub(crate) fn sketches_where(
             Err(_) => left_out += 1,
         }
     }
+    projection::unbound(
+        &ctx.projections,
+        "the sketch is kept for reference, without the model it would follow",
+        report,
+    );
     kept.params = params.clone();
     params::unsigned_dimensions(&mut kept, &ctx);
     let used = kept
@@ -3852,6 +3868,7 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
         history.stop = Some(reason.clone());
     }
     history.blends.clear();
+    projection::unlink_removed(&mut history.features, &mut mapping.notes);
     if history
         .features
         .iter()

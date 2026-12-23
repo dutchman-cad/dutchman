@@ -4735,7 +4735,8 @@ fn slice(
 }
 
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
-/// slice makes, and the document's other fields whole. Native records are left out.
+/// slice makes, and the document's other fields whole. Native records are left out, but for the
+/// few [`crate::design_history::slice_native`] keeps.
 fn typed_part(
     model: &Model,
     slices: &slicing::Index<'_>,
@@ -4779,6 +4780,7 @@ fn typed_part(
         carried_features,
         definition,
     )?;
+    crate::design_history::slice_native::keep(&mut ir, source);
     ir.set_scope(source.scope());
     Ok(ir)
 }

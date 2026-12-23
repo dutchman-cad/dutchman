@@ -38,6 +38,7 @@ pub(crate) mod configuration;
 mod datum;
 mod dress_up;
 mod extent;
+pub(crate) mod external_geometry;
 mod freecad;
 mod helix;
 pub mod hidden;
@@ -56,6 +57,8 @@ pub mod retention;
 mod shape_binder;
 mod sheet;
 mod sketch;
+pub(crate) mod sketch_copy;
+pub(crate) mod slice_native;
 mod spatial;
 mod spatial_profiles;
 pub mod states;
@@ -81,7 +84,9 @@ pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
     let Ok(view) = crate::ir_read::ReadView::new(ir) else {
         return Vec::new();
     };
-    parameters_in(&view)
+    let mut rows = parameters_in(&view);
+    sketch_copy::link(ir, &mut rows);
+    rows
 }
 
 /// The parameters of every scope in `view`.
@@ -621,6 +626,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             ),
         }
     }
+    external_geometry::annotate(ir, &outputs_index, &design, &mut out.entities);
     // 3D sketches no timeline row binds stay reference geometry the same way: a later feature
     // may name their curves, and an owner whose own sketch has no stated plane still leaves them.
     for record in json::rows(&design, "spatial_sketches") {

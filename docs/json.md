@@ -3231,13 +3231,24 @@ the subject. They describe omitted relationships, even when stored geometry conv
 
 | Code | Detail left out |
 | --- | --- |
-| `freecad/sketch-reference` | Associative external geometry or carbon-copy sketch references. |
+| `freecad/sketch-reference` | Carbon-copy sketch references, and external geometry the reader could not read. External geometry that was read has its own codes, below. |
+| `freecad/sketch-copy` | Dimensions of a copied sketch that no longer follow the original sketch; they keep their saved values. |
 | `freecad/spreadsheet-layout` | Spreadsheet grid, formatting, and text cells; numeric parameters can still convert. |
 | `freecad/expression-binding` | Source bindings the decoder does not resolve; supported formulas and saved scalar values can still convert. |
 | `freecad/assembly-workbench` | Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert. |
 
 Reports retain these rows even when a document has no convertible geometry. The failure
 message then includes the named omissions rather than only a generic geometry error.
+
+### Projected sketch geometry losses
+
+These additive codes use stage `map`, severity `Degraded`, and the sketch as the subject.
+Projected geometry that follows the model gives no loss.
+
+| Code | Meaning |
+| --- | --- |
+| `history/projected-geometry-held` | The named references are held where the source saved them and do not follow the model. The message says why, with one loss for each reason. |
+| `history/projected-geometry-broken` | The named references are missing in the source file. Their saved curves are held where they were. |
 
 ### Loss-code vocabulary
 

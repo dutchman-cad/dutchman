@@ -1366,6 +1366,17 @@ jobs:
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
           cargo test --locked -p dutchman-solidcraft --test all "freecad_part::"
+      # Projected sketch geometry needs SolidCraft 0.60, so these replays run on the newest only.
+      - name: Replay FreeCAD external geometry in SolidCraft
+        if: matrix.solidcraft.version == 'newest'
+        run: |
+          export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
+          cargo test --locked -p dutchman-solidcraft --test all "freecad_external_geometry::"
+      - name: Replay FreeCAD sketch copies in SolidCraft
+        if: matrix.solidcraft.version == 'newest'
+        run: |
+          export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
+          cargo test --locked -p dutchman-solidcraft --test all "freecad_sketch_copies::"
       - name: Test written-design comparison in SolidCraft
         if: matrix.solidcraft.version == 'newest'
         env:
