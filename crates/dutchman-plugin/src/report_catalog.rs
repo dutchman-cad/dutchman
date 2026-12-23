@@ -81,6 +81,41 @@ const COUNTED: &[&str] = &[
     "component instances were omitted",
 ];
 
+/// The subjects that are the converter's own words. Any other subject is a name from the file,
+/// or holds one, and is never rewritten.
+const FIXED_SUBJECTS: &[&str] = &[
+    "a part of the design",
+    "feature history",
+    "file reader",
+    "history",
+    "linked components",
+    "plugin limits",
+    "report",
+];
+
+/// The reader's notes list "1 this, 2 that" before this.
+const FULL_LIST: &str = ". Full list under Details.";
+
+/// The reader's notes with the Chinese list mark between their counted phrases, and the Chinese
+/// full stop before what follows. `None` for any other text.
+fn chinese_reader_list(source: &str) -> Option<String> {
+    let list = source.strip_suffix(FULL_LIST)?;
+    list.split(", ")
+        .all(|item| {
+            item == "…"
+                || item.split_once(' ').is_some_and(|(count, _)| {
+                    !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit())
+                })
+        })
+        .then(|| {
+            format!(
+                "{}\u{3002}{}",
+                list.replace(", ", "\u{3001}"),
+                FULL_LIST.trim_start_matches(". ")
+            )
+        })
+}
+
 /// `text` with every "3 `english`" written "3 `translated`".
 fn replace_counted(text: &str, english: &str, translated: &str) -> String {
     let mut pieces = text.split(english);
@@ -171,13 +206,10 @@ pub(crate) fn text(source: &str, locale: Locale) -> String {
             return (*translated).to_owned();
         }
     }
-    let mut result = source.to_owned();
-    if chinese {
-        result = result.replace(
-            ". Full list under Details.",
-            "\u{3002}Full list under Details.",
-        );
-    }
+    let mut result = chinese
+        .then(|| chinese_reader_list(source))
+        .flatten()
+        .unwrap_or_else(|| source.to_owned());
     // Only whole sentences and counted phrases are replaced inside other text; labels are
     // translated only when they are all of it, so names and diagnostics keep their words.
     for (english, translated) in rows {
@@ -221,7 +253,11 @@ pub(crate) fn translate(value: &Value, locale: Locale) -> Value {
                             | "placement_summary"
                             | "use_the_dutchman_app"
                     );
-                    let translated = if prose {
+                    let fixed = key != "subject"
+                        || value
+                            .as_str()
+                            .is_some_and(|source| FIXED_SUBJECTS.contains(&source));
+                    let translated = if prose && fixed {
                         value
                             .as_str()
                             .map(|source| {
@@ -430,6 +466,81 @@ mod tests {
                 assert_eq!(text(source, locale), source, "{locale:?}");
             }
         }
+    }
+
+    #[test]
+    fn subjects_are_translated_only_when_they_are_our_own_words() {
+        for locale in TRANSLATED {
+            for subject in [
+                "Kit 2 component instances",
+                "3 technical notes from the file reader",
+                "feature \"Lid\"",
+                "Converted",
+                "Info",
+            ] {
+                let row = serde_json::json!({ "subject": subject });
+                assert_eq!(translate(&row, locale), row, "{locale:?}");
+            }
+            for subject in ["file reader", "plugin limits", "report", "history"] {
+                let row = serde_json::json!({ "subject": subject });
+                assert_ne!(translate(&row, locale), row, "{locale:?}: {subject}");
+            }
+        }
+    }
+
+    // No template of the note catalog has the reason in parentheses, and no row did before.
+    #[test]
+    fn a_reason_in_parentheses_stays_as_it_was() {
+        let note = "not written (Keep editable history is turned off)";
+        for locale in TRANSLATED {
+            assert_eq!(text(note, locale), note, "{locale:?}");
+        }
+    }
+
+    // French sets a no-break space before these marks and inside quotes, so a line never
+    // wraps there.
+    #[test]
+    fn french_punctuation_takes_no_break_spaces() {
+        let [own, shared] = Locale::French.catalogs();
+        let dialog = include_str!("../locales/fr.json");
+        let translations = own
+            .lines()
+            .chain(shared.lines())
+            .filter_map(|line| line.split_once('\t').map(|(_, french)| french))
+            .chain(dialog.lines().filter_map(|line| {
+                // A JSON line is `"key": "value"`; the space after the key's colon is JSON's.
+                line.split_once("\": \"").map(|(_, french)| french)
+            }));
+        for french in translations {
+            for spaced in [" :", " ;", " ?", " !", "« ", " »"] {
+                assert!(!french.contains(spaced), "{spaced:?} in {french}");
+            }
+        }
+    }
+
+    #[test]
+    fn chinese_lists_the_readers_notes_with_its_own_mark() {
+        let mut report = dutchman_core::Report::default();
+        for code in [
+            "sldprt/geometry.carrier-approximated",
+            "sldprt/sketch.listed-curve-relation-dropped",
+        ] {
+            report.push_coded(
+                dutchman_core::Severity::Degraded,
+                code,
+                code,
+                "Reader detail",
+            );
+        }
+        let host: Value = serde_json::from_str(
+            &crate::report::encode_locale(&report, false, Locale::ChineseSimplified)
+                .unwrap_or_default(),
+        )
+        .unwrap_or_default();
+        assert_eq!(
+            host["items"][0]["message"],
+            "1 个近似的曲线载体\u{3001}1 个草图关系未读取\u{3002}完整列表见“详情”。"
+        );
     }
 
     #[test]
