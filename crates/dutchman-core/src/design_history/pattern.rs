@@ -5,14 +5,16 @@
 //! radians. What the design states and the row cannot carry is refused by name, so a pattern
 //! never keeps instances the source did not have.
 
+use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 use serde_json::{json, Map, Value};
 
 use super::json::{kind, payload, vector, xyz};
 use super::ops::{profile, refuse_stated};
-use super::parameters::Binder;
+use super::parameters::{Binder, Follows};
 use super::sketch::Sketches;
+use super::states::measures::{copies_cover, Motion};
 use super::{native_picks, Plan};
 
 type Projection = Result<(Value, Vec<String>), String>;
@@ -41,7 +43,7 @@ pub(super) fn project(
     binder: &Binder<'_>,
 ) -> Projection {
     refuse_stated(operation, KEYS, &[])?;
-    let (seeds, mut dependencies) = seeds(operation.get("seeds"), feature, plan)?;
+    let (mut seeds, mut dependencies) = seeds(operation.get("seeds"), feature, plan)?;
     let omitted = instances(operation.get("instances"))?;
     let stated = operation.get("layout").ok_or("it states no layout")?;
     let pattern = if kind(stated) == Some("points") {
@@ -65,6 +67,13 @@ pub(super) fn project(
         if seed_operand.and_then(|seeds| seeds.get("join")) != Some(&Value::Bool(false)) {
             copies_stay_apart(&producers, &pattern, feature, plan)?;
         }
+    }
+    if let Some(makers) = whole_cuts(&pattern, feature, plan) {
+        seeds = makers
+            .iter()
+            .map(|id| json!({"kind": "feature", "value": id}))
+            .collect();
+        dependencies = makers.to_vec();
     }
     let mut value = json!({"seeds": seeds, "pattern": pattern});
     if operation
@@ -338,6 +347,134 @@ fn instance_total(pattern: &Value) -> Option<u64> {
             }
         }
         _ => None,
+    }
+}
+
+/// The most faces a pattern may add for their places to be compared one by one.
+const MAX_ADDED_FACES: usize = 4096;
+
+/// The cuts whose faces a pattern of faces repeats. Copies of the cuts are copies of the faces
+/// only when the stored shape gained one face for each picked face and copy, each on the
+/// picked face's surface moved to that copy's place.
+fn whole_cuts<'a>(pattern: &Value, feature: &str, plan: &'a Plan<'_>) -> Option<&'a [String]> {
+    let seeds = plan.face_seeds.get(feature)?;
+    let copies = usize::try_from(instance_total(pattern)?.checked_sub(1)?).ok()?;
+    if copies == 0
+        || seeds.added.len() > MAX_ADDED_FACES
+        || seeds.picked.len().checked_mul(copies)? != seeds.added.len()
+    {
+        return None;
+    }
+    let motions = copy_motions(pattern)?;
+    (motions.len() == copies && copies_cover(&seeds.picked, &motions, &seeds.added))
+        .then_some(seeds.makers.as_slice())
+}
+
+/// Where a layout puts each copy, the original left out. `None` for a layout whose places are
+/// not settled by the row alone.
+fn copy_motions(pattern: &Value) -> Option<Vec<Motion>> {
+    let unit = |key: &str, row: &Value| -> Option<[f64; 3]> {
+        let [x, y, z] = vector(row.get(key)?)?;
+        let length = x.hypot(y).hypot(z);
+        (length.is_finite() && length > 0.0).then(|| [x / length, y / length, z / length])
+    };
+    match kind(pattern)? {
+        "mirror" => Some(vec![Motion::mirror(
+            vector(pattern.get("plane_origin")?)?,
+            unit("plane_normal", pattern)?,
+        )]),
+        "circular" => {
+            // Only a whole turn places the same instances whichever way round it goes.
+            if (pattern.get("angle")?.as_f64()? - TAU).abs() > COUNT_TOLERANCE {
+                return None;
+            }
+            let count = pattern.get("count")?.as_u64()?;
+            let origin = vector(pattern.get("axis_origin")?)?;
+            let axis = unit("axis_dir", pattern)?;
+            (count <= MAX_INSTANCES).then(|| {
+                (1..count)
+                    .map(|at| Motion::rotation(origin, axis, TAU * at as f64 / count as f64))
+                    .collect()
+            })
+        }
+        "linear" => {
+            // The steps a run takes from the original, the original's own among them.
+            let steps = |run: &Value| -> Option<Vec<[f64; 3]>> {
+                let count = run.get("count")?.as_u64()?;
+                let spacing = run.get("spacing")?.as_f64()?;
+                let direction = unit("direction", run)?;
+                let symmetric = run.get("symmetric") == Some(&Value::Bool(true));
+                // An even count centered on the original does not say which side gets more.
+                if count == 0 || count > MAX_INSTANCES || (symmetric && count % 2 == 0) {
+                    return None;
+                }
+                let first = if symmetric { (count - 1) / 2 } else { 0 };
+                Some(
+                    (0..count)
+                        .map(|at| (at as f64 - first as f64) * spacing)
+                        .map(|far| direction.map(|part| part * far))
+                        .collect(),
+                )
+            };
+            let first = steps(pattern)?;
+            let second = match pattern.get("second") {
+                Some(second) => steps(second)?,
+                None => vec![[0.0; 3]],
+            };
+            if first.len().checked_mul(second.len())? as u64 > MAX_INSTANCES {
+                return None;
+            }
+            let mut motions = Vec::new();
+            for [a, b, c] in &first {
+                for [x, y, z] in &second {
+                    let shift = [a + x, b + y, c + z];
+                    if shift != [0.0; 3] {
+                        motions.push(Motion::translation(shift));
+                    }
+                }
+            }
+            Some(motions)
+        }
+        _ => None,
+    }
+}
+
+/// The faces a pattern of faces picks in its input state, when each pick is one read face.
+pub(super) fn picked_faces(seeds: &Value) -> Option<BTreeSet<String>> {
+    refuse_stated(seeds, &["kind", "at", "picks"], &[]).ok()?;
+    if seeds.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || seeds.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return None;
+    }
+    let picks = seeds.pointer("/picks/value")?.as_array()?;
+    if picks.is_empty() || picks.len() > 10_000 {
+        return None;
+    }
+    let mut faces = BTreeSet::new();
+    for pick in picks {
+        let [face] = pick.get("resolved")?.as_array()?.as_slice() else {
+            return None;
+        };
+        if kind(face) != Some("face") || !faces.insert(payload(face).as_str()?.to_owned()) {
+            return None;
+        }
+    }
+    Some(faces)
+}
+
+/// Whether an operation only takes material away: a hole, or an extrusion or revolution that
+/// cuts.
+pub(super) fn only_cuts(operation: &Value) -> bool {
+    match kind(operation) {
+        Some("hole") => true,
+        Some("extrude" | "revolve") => {
+            operation
+                .pointer("/value/output/boolean/op/kind")
+                .and_then(Value::as_str)
+                == Some("cut")
+        }
+        _ => false,
     }
 }
 
@@ -932,12 +1069,49 @@ fn linear(
             );
         }
     }
-    let first = linear_run(
-        layout.get("first").ok_or("it states no first run")?,
-        feature,
-        plan,
-        binder,
-    )?;
+    let first = layout.get("first").ok_or("it states no first run")?;
+    let second = layout.get("second").filter(|second| !second.is_null());
+    // A direction left out binds no parameter of the row.
+    let unmarked = binder.marks();
+    let (first, second, dropped) = match (linear_run(first, feature, plan, binder), second) {
+        // A run of one instance places nothing, so a design states no direction for it.
+        (Err(reason), Some(second)) => {
+            let Some(follows) = one_instance(first, binder) else {
+                return Err(reason);
+            };
+            binder.reset_marks(unmarked);
+            let second = linear_run(second, feature, plan, binder)?;
+            (second, None, Some(("first", follows)))
+        }
+        (read, None) => (read?, None, None),
+        (read, Some(second)) => {
+            let read_first = read?;
+            let marked = binder.marks();
+            let read = linear_run(second, feature, plan, binder);
+            let usable = match &read {
+                Ok(Run::Regular { spacing, .. }) => *spacing > 0.0,
+                Ok(Run::Offsets { .. }) => true,
+                Err(_) => false,
+            };
+            match one_instance(second, binder).filter(|_| !usable) {
+                Some(follows) => {
+                    binder.reset_marks(marked);
+                    (read_first, None, Some(("second", follows)))
+                }
+                None => (read_first, Some(read?), None),
+            }
+        }
+    };
+    if let Some((which, follows)) = dropped {
+        // A skipped instance is named by its place in each direction, so leaving one out
+        // would change which copy an index means.
+        if !omitted.is_empty() {
+            return Err(format!(
+                "it skips instances and its {which} direction has only one, which is not projected yet"
+            ));
+        }
+        note_dropped(which, follows, binder);
+    }
     let mut out = match first {
         Run::Regular {
             direction,
@@ -963,13 +1137,13 @@ fn linear(
             out
         }
     };
-    if let Some(second) = layout.get("second").filter(|second| !second.is_null()) {
+    if let Some(second) = second {
         let Run::Regular {
             direction,
             count,
             spacing,
             symmetric,
-        } = linear_run(second, feature, plan, binder)?
+        } = second
         else {
             return Err("an irregular second run is not projected yet".to_owned());
         };
@@ -989,6 +1163,42 @@ fn linear(
         out.insert("omitted_instances".into(), Value::Array(omitted));
     }
     Ok(Value::Object(out))
+}
+
+/// Whether a run is only the seed itself, whatever its direction and spacing, and what its
+/// count follows. A count of one on each side of the seed, or a second arm, is more than that.
+fn one_instance(run_value: &Value, binder: &Binder<'_>) -> Option<Follows> {
+    refuse_stated(run_value, &["direction", "run", "native"], &[]).ok()?;
+    let run = run_value.get("run")?;
+    refuse_stated(run, &["spacing", "sides", "increments", "native"], &[]).ok()?;
+    let plain = match run.get("sides") {
+        None => true,
+        Some(sides) => match kind(sides) {
+            Some("one" | "against") => true,
+            Some("symmetric") => {
+                payload(sides).get("count").and_then(Value::as_str) == Some("total")
+            }
+            _ => false,
+        },
+    };
+    let varies = run
+        .get("increments")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| !rows.is_empty());
+    let spacing = run.get("spacing")?;
+    if !plain || varies || !matches!(kind(spacing), Some("pitch" | "span")) {
+        return None;
+    }
+    binder.one(payload(spacing).get("count")?)
+}
+
+/// Says what no longer follows an edit when the count of a run left out is an expression.
+fn note_dropped(which: &str, follows: Follows, binder: &Binder<'_>) {
+    if let Follows::Expression(name) = follows {
+        binder.note(format!(
+            "its {which} direction has one instance now, so it is not in the converted pattern. Its count is the expression {name}: when a change makes {name} more than 1, add the {which} direction to the pattern in SolidCraft, because it does not follow by itself"
+        ));
+    }
 }
 
 enum Run {
@@ -1600,6 +1810,180 @@ mod tests {
         assert_eq!(value["pattern"]["direction"], xyz([1.0, 0.0, 0.0]));
         assert_eq!(value["pattern"]["second"]["count"], 2);
         assert_eq!(value["pattern"]["second"]["spacing"], 15.0);
+    }
+
+    /// A run whose direction the design names but does not read, as Fusion stores it.
+    fn undirected(spacing: Value) -> Value {
+        json!({"direction": {"inputs": [{"role": {"subject": "whole",
+            "relation": {"kind": "parallel"}}, "reference": {"kind": "picks", "value":
+            {"at": {"kind": "input"}, "picks": {"kind": "unread"}}}}],
+            "after": [], "resolved_in": {}}, "run": run(spacing)})
+    }
+
+    #[test]
+    fn a_run_of_one_instance_needs_no_direction() {
+        let along = || linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0));
+        let span = |count: f64| json!({"kind": "span", "value": {"count": whole(count), "span": lit(0.0)}});
+        let alone = project(json!({"kind": "linear", "value": {"first": along()}})).unwrap();
+        for one in [pitch(1.0, 0.0), span(1.0)] {
+            for other in [
+                undirected(one.clone()),
+                linear_run([0.0, 1.0, 0.0], one.clone()),
+            ] {
+                let layout =
+                    json!({"kind": "linear", "value": {"first": along(), "second": other}});
+                assert_eq!(project(layout).unwrap(), alone);
+            }
+            let layout =
+                json!({"kind": "linear", "value": {"first": undirected(one), "second": along()}});
+            assert_eq!(project(layout).unwrap(), alone);
+        }
+        // A second direction that reads today is written as before.
+        let layout = json!({"kind": "linear", "value": {"first": along(),
+            "second": linear_run([0.0, 1.0, 0.0], pitch(1.0, 15.0))}});
+        assert_eq!(
+            project(layout).unwrap()["pattern"]["second"]["spacing"],
+            15.0
+        );
+    }
+
+    #[test]
+    fn an_unread_direction_with_more_than_the_seed_stays_refused() {
+        let along = || linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0));
+        let mut per_side = undirected(pitch(1.0, 5.0));
+        per_side["run"]["sides"] = json!({"kind": "symmetric", "value": {"count": "per_side"}});
+        let mut second_arm = undirected(pitch(1.0, 5.0));
+        second_arm["run"]["sides"] = json!({"kind": "reverse", "value": pitch(2.0, 1.0)});
+        for run in [undirected(pitch(2.0, 5.0)), per_side, second_arm] {
+            let layout = json!({"kind": "linear", "value": {"first": along(), "second": run}});
+            let reason = project(layout).unwrap_err();
+            assert!(reason.contains("no resolved direction"), "{reason}");
+        }
+        let only = json!({"kind": "linear", "value": {"first": undirected(pitch(1.0, 0.0))}});
+        assert!(project(only).unwrap_err().contains("no resolved direction"));
+    }
+
+    #[test]
+    fn a_direction_is_not_left_out_from_under_a_skipped_instance() {
+        let along = || linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0));
+        let one = || undirected(pitch(1.0, 0.0));
+        for (layout, which) in [
+            (json!({"first": along(), "second": one()}), "second"),
+            (json!({"first": one(), "second": along()}), "first"),
+        ] {
+            let mut operation = pattern(
+                of_features(&[1]),
+                json!({"kind": "linear", "value": layout}),
+            );
+            operation["value"]["instances"] = json!({"kind": "implicit", "value":
+                [{"index": [1, 0], "change": {"kind": "skipped"}}]});
+            let (_, detail) = history(operation);
+            let detail = detail.as_str().unwrap();
+            assert!(
+                detail.contains(&format!("its {which} direction has only one")),
+                "{detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_count_is_one_only_when_nothing_but_its_expression_drives_it() {
+        use super::super::parameters::{Binder, Follows};
+        let expression = |text: &str, refs: Value| {
+            json!({"kind": "expression", "value": {"kind": "neutral",
+                "value": {"text": text, "refs": refs, "measures": []}}})
+        };
+        let design = |definition: Value, value: u32, configurations: Value| {
+            json!({"scopes": [{"definition": "part", "active_configuration":
+                    configurations.pointer("/0/id")}],
+                "configurations": configurations,
+                "parameters": [{"id": "count", "name": "rows", "scope": "part",
+                    "kind": {"kind": "integer"}, "definition": definition,
+                    "value": {"kind": "integer", "value": value}}]})
+        };
+        let count = json!({"kind": "parameter", "value": "count"});
+        let one = |design: Value| {
+            let binder = Binder::new(&design);
+            let found = binder.one(&count);
+            // Looking at the count binds nothing.
+            assert!(binder.take().is_empty());
+            found
+        };
+        let plain = || expression("1", json!([]));
+        assert_eq!(one(design(plain(), 1, json!([]))), Some(Follows::Itself));
+        assert_eq!(one(design(expression("2", json!([])), 2, json!([]))), None);
+        let refs = json!([{"target": {"kind": "parameter", "value": "other"}}]);
+        assert_eq!(
+            one(design(expression("$0 - 1", refs), 1, json!([]))),
+            Some(Follows::Expression("rows".to_owned()))
+        );
+        assert_eq!(one(design(json!({"kind": "driven"}), 1, json!([]))), None);
+        let configured = json!([{"id": "wide", "overrides": {"parameters": {"count": 2}}}]);
+        assert_eq!(one(design(plain(), 1, configured)), None);
+        assert_eq!(Binder::new(&json!({})).one(&count), None);
+    }
+
+    #[test]
+    fn a_direction_left_out_after_it_was_read_binds_no_parameter() {
+        use super::super::parameters::Binder;
+        let mut stated = design();
+        stated["parameters"] = json!([{"id": "count", "name": "rows", "scope": "part",
+            "kind": {"kind": "integer"},
+            "definition": {"kind": "expression", "value": {"kind": "neutral",
+                "value": {"text": "1", "refs": [], "measures": []}}},
+            "value": {"kind": "integer", "value": 1}}]);
+        let plan = plan(&stated);
+        let count = json!({"kind": "parameter", "value": "count"});
+        let spaced = |spacing: f64| {
+            linear_run(
+                [0.0, 1.0, 0.0],
+                json!({"kind": "pitch",
+                "value": {"count": count, "pitch": lit(spacing)}}),
+            )
+        };
+        for (spacing, bound) in [(0.0, Vec::new()), (15.0, vec!["rows".to_owned()])] {
+            let binder = Binder::new(&stated);
+            let layout = json!({"first": linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0)),
+                "second": spaced(spacing)});
+            super::linear(&layout, Vec::new(), "pattern", &plan, &binder).unwrap();
+            assert_eq!(binder.take(), bound, "{spacing}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_direction_whose_count_is_an_expression_is_noted() {
+        use super::super::parameters::{Binder, Follows};
+        let design = json!({});
+        let binder = Binder::new(&design);
+        super::note_dropped("second", Follows::Itself, &binder);
+        assert!(binder.take_notes().is_empty());
+        super::note_dropped("second", Follows::Expression("rows".into()), &binder);
+        let notes = binder.take_notes();
+        assert!(
+            notes[0].contains("rows more than 1") && notes[0].contains("add the second direction"),
+            "{notes:?}"
+        );
+        assert!(binder.take_notes().is_empty());
+    }
+
+    #[test]
+    fn copies_of_a_row_stand_where_the_mapper_puts_them() {
+        let along = |count: u32, symmetric: bool| {
+            json!({"kind": "linear", "direction": xyz([2.0, 0.0, 0.0]), "spacing": 3.0,
+                "count": count, "symmetric": symmetric})
+        };
+        let places = |row: &Value| super::copy_motions(row).map(|motions| motions.len());
+        assert_eq!(places(&along(3, false)), Some(2));
+        assert_eq!(places(&along(3, true)), Some(2));
+        // Which side an even count gets more of is not settled.
+        assert_eq!(places(&along(4, true)), None);
+        let turn = |angle: f64| {
+            json!({"kind": "circular", "axis_origin": xyz([0.0; 3]),
+                "axis_dir": xyz([0.0, 0.0, 1.0]), "angle": angle, "count": 4})
+        };
+        assert_eq!(places(&turn(std::f64::consts::TAU)), Some(3));
+        assert_eq!(places(&turn(1.0)), None);
+        assert_eq!(places(&json!({"kind": "curve_driven"})), None);
     }
 
     #[test]

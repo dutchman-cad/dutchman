@@ -867,3 +867,31 @@ fn the_shapes_around_a_step_are_measured_for_the_proof_of_a_cut() {
     let cube = touched.after[CUBE];
     assert!(cube.bounds.is_some() && cube.volume.is_some());
 }
+
+#[test]
+fn a_copy_is_proven_only_where_its_motion_puts_it() {
+    use super::{copies_cover, Carrier, Motion};
+    let hole = |x: f64, y: f64| Carrier::Cylinder([0.0, 0.0, 1.0], [x, y, 0.0], 1.0);
+    let wall = |normal: [f64; 3], at: f64| Carrier::Plane(normal, at);
+    let along = |x: f64| Motion::translation([x, 0.0, 0.0]);
+    let picked = [hole(2.0, 0.0)];
+    let added = [hole(7.0, 0.0), hole(12.0, 0.0)];
+    assert!(copies_cover(&picked, &[along(5.0), along(10.0)], &added));
+    assert!(!copies_cover(&picked, &[along(-5.0), along(-10.0)], &added));
+    // One added surface cannot stand for two copies.
+    assert!(!copies_cover(&picked, &[along(5.0), along(5.0)], &added));
+    let quarter = Motion::rotation(
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        std::f64::consts::FRAC_PI_2,
+    );
+    assert!(copies_cover(&picked, &[quarter], &[hole(1.0, 1.0)]));
+    assert!(!copies_cover(&picked, &[quarter], &[hole(1.0, -1.0)]));
+    let mirror = Motion::mirror([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert!(copies_cover(&picked, &[mirror], &[hole(0.0, 0.0)]));
+    assert!(copies_cover(
+        &[wall([1.0, 0.0, 0.0], 3.0)],
+        &[mirror],
+        &[wall([1.0, 0.0, 0.0], -1.0)]
+    ));
+}

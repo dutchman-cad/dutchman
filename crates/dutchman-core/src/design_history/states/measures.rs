@@ -1107,9 +1107,97 @@ fn fully_stated(records: &Topology) -> BTreeSet<String> {
         .collect()
 }
 
+/// A rigid movement or a reflection: where one copy of a pattern puts what it repeats.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::design_history) struct Motion {
+    rows: [[f64; 3]; 3],
+    shift: [f64; 3],
+}
+
+/// The linear part that leaves directions as they are.
+const UNTURNED: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+impl Motion {
+    pub(in crate::design_history) fn translation(shift: [f64; 3]) -> Self {
+        Self {
+            rows: UNTURNED,
+            shift,
+        }
+    }
+
+    /// The reflection in the plane through `origin` with the unit normal `normal`.
+    pub(in crate::design_history) fn mirror(origin: [f64; 3], normal: [f64; 3]) -> Self {
+        let [x, y, z] = normal;
+        let row = |unit: [f64; 3], part: f64| along(unit, normal, -2.0 * part);
+        let [east, north, up] = UNTURNED;
+        Self {
+            rows: [row(east, x), row(north, y), row(up, z)],
+            shift: along([0.0; 3], normal, 2.0 * dot(origin, normal)),
+        }
+    }
+
+    /// The turn by `angle` radians about the line through `origin` along the unit `axis`.
+    pub(in crate::design_history) fn rotation(
+        origin: [f64; 3],
+        axis: [f64; 3],
+        angle: f64,
+    ) -> Self {
+        let [x, y, z] = axis;
+        let (sin, cos) = angle.sin_cos();
+        let row = |unit: [f64; 3], part: f64, cross: [f64; 3]| {
+            along(
+                along(unit.map(|v| v * cos), axis, part * (1.0 - cos)),
+                cross,
+                sin,
+            )
+        };
+        let [east, north, up] = UNTURNED;
+        let turn = Self {
+            rows: [
+                row(east, x, [0.0, -z, y]),
+                row(north, y, [z, 0.0, -x]),
+                row(up, z, [-y, x, 0.0]),
+            ],
+            shift: [0.0; 3],
+        };
+        Self {
+            shift: along(origin, turn.turn(origin), -1.0),
+            ..turn
+        }
+    }
+
+    fn turn(&self, direction: [f64; 3]) -> [f64; 3] {
+        self.rows.map(|row| dot(row, direction))
+    }
+
+    fn point(&self, point: [f64; 3]) -> [f64; 3] {
+        along(self.turn(point), self.shift, 1.0)
+    }
+}
+
+/// Whether the surfaces `added` are exactly the surfaces `picked` moved by each of `motions`,
+/// each added surface used once.
+pub(in crate::design_history) fn copies_cover(
+    picked: &[Carrier],
+    motions: &[Motion],
+    added: &[Carrier],
+) -> bool {
+    let mut free: Vec<&Carrier> = added.iter().collect();
+    for motion in motions {
+        for surface in picked {
+            let moved = surface.moved(motion);
+            let Some(at) = free.iter().position(|other| other.same(&moved)) else {
+                return false;
+            };
+            free.swap_remove(at);
+        }
+    }
+    free.is_empty()
+}
+
 /// A surface as numbers that are the same for every way of storing the same carrier.
 #[derive(Clone, Debug)]
-enum Carrier {
+pub(in crate::design_history) enum Carrier {
     /// A unit normal and the plane's distance from the origin along it.
     Plane([f64; 3], f64),
     /// An axis direction, the axis point nearest the origin, and the radius.
@@ -1136,7 +1224,7 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 
 impl Carrier {
     /// `None` for a free-form or other surface, whose pieces SolidCraft counts in its own way.
-    fn of(geometry: &SolvedSurfaceGeometry) -> Option<Self> {
+    pub(super) fn of(geometry: &SolvedSurfaceGeometry) -> Option<Self> {
         if !matches!(
             geometry,
             SolvedSurfaceGeometry::Plane(_)
@@ -1184,6 +1272,26 @@ impl Carrier {
             }
             _ => return None,
         })
+    }
+
+    /// The surface a copy moved by `motion` lies on.
+    fn moved(&self, motion: &Motion) -> Self {
+        match *self {
+            Self::Plane(normal, at) => {
+                let turned = motion.turn(normal);
+                let held = motion.point(along([0.0; 3], normal, at));
+                Self::Plane(turned, dot(held, turned))
+            }
+            Self::Cylinder(axis, foot, radius) => {
+                let turned = motion.turn(axis);
+                let held = motion.point(foot);
+                Self::Cylinder(turned, along(held, turned, -dot(held, turned)), radius)
+            }
+            Self::Cone(opening, apex, angle) => {
+                Self::Cone(motion.turn(opening), motion.point(apex), angle)
+            }
+            Self::Sphere(center, radius) => Self::Sphere(motion.point(center), radius),
+        }
     }
 
     fn same(&self, other: &Self) -> bool {
