@@ -143,6 +143,21 @@ and checks the dimension's 30 mm value and the template's title field before sav
 Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
 --command=FreeCADCmd org.freecad.FreeCAD techdraw.py`.
 
+### FreeCAD assembly add-on files
+
+`freecad-assembly3.FCStd` (6.4 KB) and `freecad-assembly4.FCStd` (11.4 KB) were made by running
+FreeCAD 26.3.0 as an external program on `freecad-assembly-addons.py`, which uses only
+FreeCAD's public Python scripting API. The Assembly3 and Assembly4 add-ons were not installed,
+and none of their code was read or copied: the script sets the properties their files store,
+as far as they are publicly documented, on synthetic boxes. Each file has a plate, a pin used
+twice (the second one hidden), and a cap in a nested assembly. The Assembly3 file has one
+constraint, and the Assembly4 file has four attachments that agree with the stored positions
+and one that doesn't. No third-party CAD file was copied. SHA-256: `e9bec8ac…0b74a` and
+`a7a550ec…adc20`.
+
+Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
+--command=FreeCADCmd org.freecad.FreeCAD freecad-assembly-addons.py < /dev/null`.
+
 ### Neutral TechDraw content fixtures
 
 `techdraw.FCStd`, `techdraw-pages.FCStd`,
