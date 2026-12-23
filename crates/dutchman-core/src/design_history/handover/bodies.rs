@@ -57,6 +57,22 @@ pub(super) fn split_body(
             names.join(", ")
         ));
     }
+    // The pieces on one side only, or a surface the split uses up.
+    if row
+        .get("kept")
+        .is_some_and(|kept| kind(kept) != Some("all"))
+    {
+        return Err(
+            "it keeps only some of the pieces, which dutchman.history/1 has no description for yet"
+                .to_owned(),
+        );
+    }
+    if row.get("consumed").is_some() {
+        return Err(
+            "it uses up its splitting surface, which dutchman.history/1 has no description for yet"
+                .to_owned(),
+        );
+    }
     let mode = payload(raw).get("mode").unwrap_or(&Value::Null);
     let tool = row
         .get("tool")
@@ -72,8 +88,23 @@ pub(super) fn split_body(
             json!({"kind": "faces", "faces": picks::of_row(source, id, payload(tool), "face")})
         }
         Some("sketch") => {
-            let sketch = payload(tool)
+            // A sketch is named alone, or with how far its surface runs.
+            let value = payload(tool);
+            if value.get("extend").and_then(Value::as_bool) == Some(true) {
+                return Err(
+                    "its splitting tool is extended, which dutchman.history/1 has no description for yet"
+                        .to_owned(),
+                );
+            }
+            if value.get("curves").is_some() {
+                return Err(
+                    "it splits with picked curves of a sketch, which is not described yet"
+                        .to_owned(),
+                );
+            }
+            let sketch = value
                 .as_str()
+                .or_else(|| text(value, "sketch"))
                 .ok_or("its splitting sketch is not resolved")?;
             spatial::refuse(source, Some(sketch), "a splitting tool")?;
             json!({"kind": "sketch", "sketch": sketch})
@@ -182,10 +213,8 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    fn plan() -> Plan {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
-        .unwrap();
+    fn plan() -> Plan<'static> {
+        let mut plan = super::super::bare_plan();
         plan.input_topologies
             .push(json!({"input_of":"step","bodies":["b1","b2"]}));
         plan
@@ -341,7 +370,7 @@ mod tests {
         assert!(why.contains("axis"), "{why}");
     }
 
-    fn deleting(retain: Option<Value>) -> (Plan, Value) {
+    fn deleting(retain: Option<Value>) -> (Plan<'static>, Value) {
         let mut plan = plan();
         let mut value =
             json!({"bodies":selection(&["b2"]),"native_options":{},"source_settings":{}});
@@ -351,7 +380,9 @@ mod tests {
         let raw = json!({"kind":"delete_bodies","value":value});
         plan.features.insert(
             "step".to_owned(),
-            json!({"id":"step","definition":{"operation":raw}}),
+            Box::leak(Box::new(
+                json!({"id":"step","definition":{"operation":raw}}),
+            )),
         );
         (plan, raw)
     }
@@ -374,5 +405,34 @@ mod tests {
         raw["value"]["native_options"] = json!({"x":1});
         let why = with_source(&plan, |source| delete_bodies(source, "step", &raw)).unwrap_err();
         assert!(why.contains("native_options"), "{why}");
+    }
+
+    #[test]
+    fn a_split_that_drops_pieces_or_its_tool_is_refused() {
+        let plan = plan();
+        let raw = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+            "targets":selection(&["b1"])}}});
+        let plain = json!({"tool":{"kind":"sketch","value":{"sketch":"s","extend":false}}});
+        let out = with_source(&plan, |source| split_body(source, "step", &plain, &raw)).unwrap();
+        assert_eq!(out["tool"], json!({"kind":"sketch","sketch":"s"}));
+        for (key, value, word) in [
+            ("kept", json!({"x":0.0,"y":0.0,"z":1.0}), "only some"),
+            ("consumed", json!({}), "uses up"),
+            (
+                "tool",
+                json!({"kind":"sketch","value":{"sketch":"s","extend":true}}),
+                "extended",
+            ),
+            (
+                "tool",
+                json!({"kind":"sketch","value":{"sketch":"s","curves":["c"]}}),
+                "picked curves",
+            ),
+        ] {
+            let mut row = plain.clone();
+            row[key] = value;
+            let why = with_source(&plan, |source| split_body(source, "step", &row, &raw));
+            assert!(why.unwrap_err().contains(word), "{key}");
+        }
     }
 }

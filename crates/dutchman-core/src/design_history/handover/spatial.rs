@@ -259,10 +259,8 @@ mod tests {
     use super::super::super::Plan;
     use super::*;
 
-    fn plan() -> Plan {
-        Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
-        .unwrap()
+    fn plan() -> Plan<'static> {
+        super::super::bare_plan()
     }
 
     fn with_source<T>(design: &Value, run: impl FnOnce(&Source<'_>) -> T) -> T {

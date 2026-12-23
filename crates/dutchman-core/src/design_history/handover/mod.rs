@@ -464,6 +464,17 @@ fn sketch_rows(
         .collect::<Vec<_>>())
 }
 
+/// A plan of an empty design, for the tests of one step.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn bare_plan() -> Plan<'static> {
+    let design = Box::new(serde_json::json!({
+        "scopes": [{"definition": "part", "roots": ["root"]}],
+        "containers": [{"kind": "ordered",
+            "value": {"id": "root", "kind": "timeline", "members": []}}]}));
+    Plan::new(Box::leak(design)).unwrap()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {

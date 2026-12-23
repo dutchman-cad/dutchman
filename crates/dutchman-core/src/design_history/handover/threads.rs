@@ -232,13 +232,13 @@ mod tests {
     }
 
     /// A step after a stored shape with a shaft `shaft`, a bore `bore`, and an edge `rim`.
-    fn plan(operation: &Value) -> Plan {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
-        .unwrap();
+    fn plan(operation: &Value) -> Plan<'static> {
+        let mut plan = super::super::bare_plan();
         plan.features.insert(
             STEP.to_owned(),
-            json!({"id": STEP, "definition": {"operation": operation}}),
+            Box::leak(Box::new(
+                json!({"id": STEP, "definition": {"operation": operation}}),
+            )),
         );
         let round = |radius: f64| {
             json!({"kind": "cylinder", "origin": at(0.0, 0.0, 0.0),
@@ -390,7 +390,9 @@ mod tests {
         let mut incomplete = plan(&raw);
         incomplete.features.insert(
             STEP.to_owned(),
-            json!({"id": STEP, "unstated": "members", "definition": {"operation": raw}}),
+            Box::leak(Box::new(
+                json!({"id": STEP, "unstated": "members", "definition": {"operation": raw}}),
+            )),
         );
         let spec = with_source(&incomplete, |source| of_hole(source, STEP, &hole)).unwrap();
         assert_eq!(spec["starts_at"], json!({"kind": "not_stated"}));

@@ -86,6 +86,18 @@ pub(super) fn blend_edges(
     (edges, spreads)
 }
 
+fn straight(edge: &Value, of: &str) -> Value {
+    let end = |key: &str| edge.get(key).and_then(super::super::json::vector);
+    let Some((start, end)) = end("start").zip(end("end")) else {
+        return unknown(of, "an end of the edge it names is not stated");
+    };
+    let middle = geometry::along(start, geometry::along(end, start, -1.0), 0.5);
+    json!({"of": of, "known": "described",
+        "reason": "the file gives its two ends and no stored shape to find it on",
+        "edge": {"curve": {"kind": "line", "start": start, "end": end},
+            "start": start, "end": end, "middle": middle}})
+}
+
 /// What a pick says about itself: the line or circle the edge lies on, its ends, and a point.
 fn described(pick: &Value, reason: &str) -> Value {
     let mut out = unknown("edge", reason);
@@ -327,6 +339,13 @@ pub(super) fn inside_flat(surface: &Value, edges: &[&Value]) -> Option<P3> {
 pub(super) fn of_row(source: &Source<'_>, step: &str, selection: &Value, of: &str) -> Vec<Value> {
     let value = payload(selection);
     match kind(selection) {
+        // Straight edges the file gives by their two ends, with no stored shape to find them on.
+        Some("stored_edges") => value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|edge| straight(edge, of))
+            .collect(),
         Some("historical") => {
             let state = text(value, "state");
             let Some(state) = source

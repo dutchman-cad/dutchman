@@ -359,7 +359,8 @@ fn input_state<'a>(source: &Source<'a>, id: &str, at: Option<&Value>) -> Option<
 /// The face of the stored shape a pick names, by its identity or by a surface only one face has.
 fn stored(source: &Source<'_>, id: &str, state: &Value, pick: &Value) -> Option<Value> {
     let one = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}});
-    let row = extent::input_faces(&one, id, std::slice::from_ref(state)).ok()?;
+    let state = source.plan.whole(state);
+    let row = extent::input_faces(&one, id, std::slice::from_ref(state.as_ref())).ok()?;
     let mut faces = picks::of_row(source, id, &row, "face");
     faces
         .pop()
@@ -422,13 +423,13 @@ mod tests {
     }
 
     /// A step with a stored shape of the faces `f1`, a plane at z = 5, and `f2`, a cylinder.
-    fn plan(operation: &Value) -> Plan {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
-        .unwrap();
+    fn plan(operation: &Value) -> Plan<'static> {
+        let mut plan = super::super::bare_plan();
         plan.features.insert(
             STEP.to_owned(),
-            json!({"id": STEP, "definition": {"operation": operation}}),
+            Box::leak(Box::new(
+                json!({"id": STEP, "definition": {"operation": operation}}),
+            )),
         );
         let cylinder = json!({"kind": "cylinder", "origin": xyz(0.0, 0.0, 0.0),
             "axis": xyz(0.0, 0.0, 1.0), "radius": 2.0});
