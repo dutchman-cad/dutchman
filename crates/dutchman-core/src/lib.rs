@@ -110,6 +110,11 @@ pub use progress::{
     ProgressEvent, RunningStep, StepGuard, StepKind,
 };
 
+/// The key of [`Model::configuration_geometry`] that holds a part's design with the steps other
+/// components hold that change only its bodies. A writer uses it only when its replay matches
+/// the stored bodies; the model's own design does not hold them.
+pub const WITH_VISITING_STEPS: &str = "dutchman:with-visiting-steps";
+
 /// The neutral model every conversion passes through.
 #[derive(Clone, Debug)]
 pub struct Model {

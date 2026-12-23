@@ -854,6 +854,9 @@ pub enum VersionGate {
     /// (`driven_param`), which point patterns follow. New work, so it starts at the default target, inside the support
     /// window; older targets keep the original geometry.
     MeasuredDimension,
+    /// An emboss or deboss on a picked face. 0.68.0 is the first release whose inspection
+    /// reports the face name an emboss captures, which the written step needs.
+    Emboss,
 }
 
 impl VersionGate {
@@ -907,6 +910,7 @@ impl VersionGate {
             | Self::DatumPointedHoleEnd
             | Self::FlangeMaterialOutside
             | Self::MeasuredDimension => SolidCraftVersion::V0_69_0,
+            Self::Emboss => SolidCraftVersion::V0_68_0,
         }
     }
 

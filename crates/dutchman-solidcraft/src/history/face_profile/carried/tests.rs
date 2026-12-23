@@ -209,6 +209,7 @@ fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>
         |_, _| infer::Fit::Unknown,
         |_, _, _, _| Ok(infer::Fit::Unknown),
         |_, _, _| Ok(infer::Fit::Unknown),
+        |_, _| Err(String::new()),
     );
     let history = mapping.result.unwrap();
     match mapping.features[1].reason.clone() {

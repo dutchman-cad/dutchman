@@ -3764,11 +3764,11 @@ that the target stores expanded geometry without a reusable block definition.
 Unresolved placement or unsupported internal constraint placement retains the named
 sketch refusal.
 
-A projected extrude face termination may include `offset_kind: "distance"`: the face is
-offset along its own normals (CADIR LimitOffset::Distance). Without this field, the face is
-moved rigidly along the travel. The offset is positive farther along that side's travel in
-both cases, whichever way the face looks. Curved and unresolved carriers retain a named
-refusal of a distance. A `to_plane` termination for a pinned face may include the same
+A projected extrude face termination with an offset may include `offset_kind`: `"distance"`
+when the face is offset along its own normals (CADIR LimitOffset::Distance), or `"translated"`
+when it is moved along the travel (CADIR LimitOffset::Translated). The offset is positive farther
+along that side's travel in both cases, whichever way the face looks. An offset from a curved
+face is kept only when the rebuilt result matches the source's body. A `to_plane` termination for a pinned face may include the same
 `offset`, from the stated plane, which has to be parallel to the profile. On either
 termination, `offset_side: "unsettled"` means that the source gives the size of the offset but
 not its side: its sign says nothing, and only the stored result can settle it.

@@ -855,6 +855,7 @@ impl SolidCraftWriter {
                     |_, _| history::infer::Fit::Unknown,
                     |_, _, _, _| Ok(history::infer::Fit::Unknown),
                     |_, _, _| Ok(history::infer::Fit::Unknown),
+                    |_, _| Err(why.clone()),
                 );
             }
         }
@@ -1129,6 +1130,31 @@ impl SolidCraftWriter {
                 )
             },
             |history, id, source| self.after_feature_fit(model, history, id, source, progress),
+            |history, id| {
+                if let Some(why) = self.memory_refusal() {
+                    return Err(why);
+                }
+                let cli = self
+                    .selected_evaluator(&self.replay)
+                    .map_err(|why| why.to_string())?;
+                let script = history
+                    .features
+                    .iter()
+                    .find(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
+                    .and_then(history::naming_script)
+                    .ok_or("the mapped emboss is missing")?;
+                let prefix = through_last(history, &[id]);
+                let history = prefix.as_ref().unwrap_or(history);
+                let design = self
+                    .history_design(model, history, step, Live::History, false)
+                    .map_err(|why| why.to_string())?;
+                let counted = evaluator::Counted {
+                    evaluator: cli.as_ref(),
+                    work: &work,
+                };
+                let results = counted.run(&design, &script, remaining, "emboss face")?;
+                history::picked_name(&results)
+            },
         );
         if let Ok(history) = &mapping.result {
             keep_listed_references(&history.features, &mut mapping.references, &listed);
@@ -5545,6 +5571,7 @@ fn map_unreplayed(model: &Model, report: &mut Report) -> history::Mapping {
         |_, _| history::infer::Fit::Unknown,
         |_, _, _, _| Ok(history::infer::Fit::Unknown),
         |_, _, _| Ok(history::infer::Fit::Unknown),
+        |_, _| Err("only a SolidCraft design is replayed to name it".to_owned()),
     );
     mapping.withdraw_notes(report);
     for feature in &mut mapping.features {

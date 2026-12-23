@@ -1919,6 +1919,39 @@ fn cylinder_pick(cylinder: Cylinder) -> Result<V3, String> {
     Ok(add(middle, scale(direction, radius)))
 }
 
+/// Refuses an emboss on the one cylindrical face `value` selects unless the face is a whole
+/// wall, or a plain patch of one between two arcs and two lines along its axis, so that a point
+/// picked on it is on the wall and in no hole; and unless the sketch plane, through `origin`
+/// with the unit `normal`, touches that cylinder.
+pub(super) fn emboss_wall(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+    origin: V3,
+    normal: V3,
+) -> Result<(), String> {
+    let faces = boundaries(feature, value, ctx)?;
+    let [face] = faces.as_slice() else {
+        return Err("an emboss onto several faces is not supported yet".to_owned());
+    };
+    let cylinder = cylinder_carrier(face, false)?;
+    let circles = cylinder.curved.iter().filter(|c| c.3).count();
+    let arcs = cylinder.curved.len() - circles;
+    let lines = face.edges.len() - cylinder.curved.len();
+    let whole = circles == 2 && arcs == 0 && lines <= 1;
+    let patch = circles == 0 && arcs == 2 && lines == 2;
+    if !(whole || patch) {
+        return Err("its cylindrical face is cut by a hole or a notch, so a point on it is not proven; an emboss on such a face is not supported yet".to_owned());
+    }
+    let distance = dot(sub(origin, cylinder.origin), normal).abs();
+    if dot(normal, cylinder.axis).abs() > ANGLE
+        || (distance - cylinder.radius).abs() > NEAR * cylinder.radius.max(1.0)
+    {
+        return Err("its sketch plane does not touch the cylinder it embosses, and how the source places a profile from there is not established".to_owned());
+    }
+    Ok(())
+}
+
 /// Planar picks retain their original result, including release-specific refusals.
 pub(super) fn is_cylinder_end(feature: &Value, value: &Value, ctx: &Context) -> bool {
     let Ok(faces) = boundaries(feature, value, ctx) else {
