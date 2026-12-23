@@ -550,7 +550,8 @@ candidate still maps and is proven as usual.
 A source that stores no body for each step can still give the straight edge, circle, or arc of
 each edge it picks. Dutchman then looks for it on SolidCraft's rebuilt body before the blend: it
 must match exactly one edge. A straight edge given by its ends must have both of them; where an
-arc's circle holds several edges, the arc's ends choose among them. A blend after such a one is proven on a new replay that has the earlier blend's
+arc's circle holds several edges, the arc's ends choose among them: the edge with those
+ends, or else the one edge that reaches both, when no other edge on the circle reaches either. A blend after such a one is proven on a new replay that has the earlier blend's
 edges. When some of the picks have no geometry that can be read, the blend stays editable only
 if the history runs to its end and the rebuilt part matches the original's final shape, with
 surfaces within the usual allowance and the same number of faces. Otherwise the history stops
@@ -1609,8 +1610,8 @@ sides can run through all, or to the next face when the stored cylindrical walls
 each side ends; a side without a wall gets no hole. A fixed depth to both sides, an end at a
 chosen face, and older targets keep the original geometry, with a reason.
 
-Planar solid cuts with a stated left or right open profile material side use tangent
-extensions and helper boundary lines to close one chain of lines, arcs, and splines. A
+Planar solid cuts with a stated left or right open profile material side use extensions
+and helper boundary lines to close one chain of lines, arcs, and splines. A
 profile with separate lines or chains becomes one cut for each of them: every chain cuts
 along its own extensions on the stated side, also where the extensions cross, and the cuts
 are taken together. An elliptical arc counts as a curve of a chain, under
@@ -1620,6 +1621,14 @@ with equal weights, and its control points must prove that it stays clear of its
 every other curve, and of the helper rectangle; an unproven spline is refused. Extension
 and boundary lines are helper lines, and the source curves are written unchanged.
 Points in the profile sketch, such as hole centers, are ignored.
+A line or a spline at a free end runs on straight, along its tangent. An arc runs on along
+its circle until it is clear of the box of the body, and straight from there. For a profile
+of one arc whose two ends meet on the circle before that, the outline is the whole circle;
+when the file stores no result for the step, a part of that circle must lie outside the box
+of the measured body. A chain of several curves whose end arc does not get clear of the body
+is refused. The report cannot compare a wall that follows a circle with a second part of the
+body, and says so.
+
 The helper region is rebuilt when the input body grows, with the same containment
 check as an outside cut. A cut that runs to both sides checks each half on its own region
 and its own input body. An open profile cut, or a cut outside a profile, that ends at the next
@@ -1639,7 +1648,7 @@ When neither exists, or both readings match it, the cut takes both parts and the
 assumption. The comparison of the final body still runs. The report also says when the edges
 could not be compared, for example for a cut with draft.
 
-When the two tangent extensions of one open chain meet, their meeting point can
+When the two straight extensions of one open chain meet, their meeting point can
 close the cut. The stated material side selects the enclosed region or its
 complement. The rebuilt cut must agree with the stored result of the step. When the
 file stores no result there, the meeting point must lie outside the measured body

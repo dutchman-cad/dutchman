@@ -2155,6 +2155,39 @@ impl Carrier {
         }
     }
 
+    /// How many of the ends this arc states lie on the circular `edge`.
+    fn ends_on(&self, edge: &ReplayedEdge) -> usize {
+        let Self::Circle {
+            circle,
+            ends: Some((first, second)),
+        } = *self
+        else {
+            return 0;
+        };
+        let radial = |point: V3| sub(point, circle.centre);
+        // Angles about the axis, turning from the edge's start through its midpoint.
+        let from = radial(edge.start);
+        let side = cross(circle.axis, from);
+        let angle = |point: V3| {
+            let at = radial(point);
+            dot(at, side)
+                .atan2(dot(at, from))
+                .rem_euclid(std::f64::consts::TAU)
+        };
+        let (middle, last) = (angle(edge.mid), angle(edge.end));
+        let holds = |point: V3| {
+            if near(point, edge.start) || near(point, edge.end) || closed(edge) {
+                return true;
+            }
+            if middle < last {
+                angle(point) < last
+            } else {
+                angle(point) > last
+            }
+        };
+        [first, second].into_iter().filter(|p| holds(*p)).count()
+    }
+
     /// Whether `edge` has the ends this arc states, in either order.
     fn ends_at(&self, edge: &ReplayedEdge) -> bool {
         matches!(*self, Self::Circle { ends: Some(ends), .. } if same(ends, (edge.start, edge.end)))
@@ -2261,6 +2294,17 @@ fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<S
             .collect();
         if on.len() > 1 && on.iter().any(|(_, _, _, edge, _)| carrier.ends_at(edge)) {
             on.retain(|(_, _, _, edge, _)| carrier.ends_at(edge));
+        } else if on.len() > 1 {
+            // A rebuilt edge can run past the picked ends. It is the pick only when no other
+            // edge on the circle reaches either of them.
+            let reached: Vec<_> = on
+                .iter()
+                .map(|(_, _, _, edge, _)| carrier.ends_on(edge))
+                .collect();
+            if reached.iter().filter(|held| **held > 0).count() == 1 && reached.contains(&2) {
+                let mut reached = reached.iter();
+                on.retain(|_| reached.next() == Some(&2));
+            }
         }
         let mut on = on.into_iter();
         let found = match (on.next(), on.next()) {
@@ -6151,6 +6195,14 @@ mod tests {
                 .unwrap_err()
                 .contains("more than one rebuilt edge"));
         }
+        // An arc that runs past both picked ends is the pick when no other arc reaches them.
+        let past = |side: f64| [[side * 2.0, 0.0, 0.0], [side * half, half, 0.0]];
+        let picked = prove(Some(past(1.0)), both()).unwrap();
+        assert_eq!(picked[0].points, vec![[2.0, 0.0, 0.0]]);
+        // Ends on two different arcs do not.
+        assert!(prove(Some([[2.0, 0.0, 0.0], [-2.0, 0.0, 0.0]]), both())
+            .unwrap_err()
+            .contains("more than one rebuilt edge"));
         // The only arc on the circle needs no ends to choose it.
         assert!(prove(Some([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]]), vec![arc(1.0)]).is_ok());
     }

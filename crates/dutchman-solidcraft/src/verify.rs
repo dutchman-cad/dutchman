@@ -7732,6 +7732,10 @@ pub(crate) const OUTSIDE_TOO_SMALL: &str =
 pub(crate) const MEETS_INSIDE: &str =
     "the extensions of an open profile meet inside the body, and no stored result shows which one goes on";
 
+/// An arc that stays inside the body all the way round has no wall to end its extensions on.
+pub(crate) const CIRCLE_INSIDE: &str =
+    "the circle of an open profile's arc, continued, never leaves the part, and no stored result shows what it cuts";
+
 /// A cut without a stated target takes material from every body its region meets.
 pub(crate) const OPEN_CUT_TARGET: &str =
     "an open profile cut does not state its target body, several bodies exist before it, and no stored result shows which ones it cuts";
@@ -7841,14 +7845,12 @@ pub(crate) fn outside_contained(
             }
         }
     }
-    if let Some(meeting) = bounds.get("meeting") {
-        let meeting: [f64; 2] =
-            serde_json::from_value(meeting.clone()).map_err(|_| refused.to_owned())?;
+    // Whether the box of a measured body along the sketch axes holds a sketch point.
+    let inside = |point: [f64; 2]| -> Result<bool, String> {
         for body in bodies {
             let center = body.center.ok_or(unmeasured)?;
             let lengths = body.lengths.ok_or(unmeasured)?;
-            // The box of the body along each sketch axis.
-            let inside = [x, y].iter().zip(meeting).all(|(axis, at)| {
+            let held = [x, y].iter().zip(point).all(|(axis, at)| {
                 let middle: f64 = center
                     .iter()
                     .zip(origin)
@@ -7862,9 +7864,28 @@ pub(crate) fn outside_contained(
                     .sum();
                 (at - middle).abs() <= half + crate::tolerances::FACE_POSITION_MM
             });
-            if inside {
-                return Err(MEETS_INSIDE.to_owned());
+            if held {
+                return Ok(true);
             }
+        }
+        Ok(false)
+    };
+    if let Some(meeting) = bounds.get("meeting") {
+        let meeting: [f64; 2] =
+            serde_json::from_value(meeting.clone()).map_err(|_| refused.to_owned())?;
+        if inside(meeting)? {
+            return Err(MEETS_INSIDE.to_owned());
+        }
+    }
+    if let Some(gap) = bounds.get("gap") {
+        let gap: Vec<[f64; 2]> =
+            serde_json::from_value(gap.clone()).map_err(|_| refused.to_owned())?;
+        let mut leaves = false;
+        for point in gap {
+            leaves |= !inside(point)?;
+        }
+        if !leaves {
+            return Err(CIRCLE_INSIDE.to_owned());
         }
     }
     Ok(())
@@ -7952,6 +7973,14 @@ mod outside_containment_tests {
             let mut closed = bounds.clone();
             closed["meeting"] = serde_json::json!(meeting);
             assert_eq!(outside_contained(&closed, None, Some(&[body]), None), proof);
+        }
+        for (gap, proof) in [
+            ([[0.5, 0.5], [3.0, 0.0]], Ok(())),
+            ([[0.5, 0.5], [0.0, 0.5]], Err(CIRCLE_INSIDE.to_owned())),
+        ] {
+            let mut round = bounds.clone();
+            round["gap"] = serde_json::json!(gap);
+            assert_eq!(outside_contained(&round, None, Some(&[body]), None), proof);
         }
         // An open profile cut reaches every body unless its targets are stated.
         let mut open = bounds.clone();

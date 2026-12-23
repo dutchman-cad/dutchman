@@ -158,6 +158,10 @@ pub(crate) fn second_parts(
 ) -> Result<Vec<Stop>, String> {
     let unknown = "the extensions of the open profile are not known";
     let frame = Frame::read(bounds).ok_or(unknown)?;
+    // Only flat walls are compared.
+    if bounds.get("round").and_then(Value::as_bool) == Some(true) {
+        return Err("an extension of the open profile follows a circle".to_owned());
+    }
     let extensions: Vec<[P; 2]> =
         serde_json::from_value(bounds.get("extensions").cloned().ok_or(unknown)?)
             .map_err(|_| unknown.to_owned())?;
