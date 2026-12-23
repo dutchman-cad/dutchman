@@ -405,7 +405,7 @@ fn copy_motions(pattern: &Value) -> Option<Vec<Motion>> {
                 let direction = unit("direction", run)?;
                 let symmetric = run.get("symmetric") == Some(&Value::Bool(true));
                 // An even count centered on the original does not say which side gets more.
-                if count == 0 || count > MAX_INSTANCES || (symmetric && count % 2 == 0) {
+                if count == 0 || count > MAX_INSTANCES || (symmetric && count.is_multiple_of(2)) {
                     return None;
                 }
                 let first = if symmetric { (count - 1) / 2 } else { 0 };

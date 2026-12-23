@@ -4024,8 +4024,8 @@ fn place_copies(after: &mut Value, all: &[Value], picked: &[usize], first: usize
         let shape = &mut surface["geometry"]["value"];
         for (axis, along) in [("x", 3.0), ("y", 0.0), ("z", 0.0)] {
             let normal = shape["normal"][axis].as_f64().unwrap();
-            shape["origin"][axis] =
-                json!(shape["origin"][axis].as_f64().unwrap() + along + off * normal);
+            let moved = shape["origin"][axis].as_f64().unwrap() + along + off * normal;
+            shape["origin"][axis] = json!(moved);
         }
         after["surfaces"].as_array_mut().unwrap().push(surface);
         after["faces"][to]["surface"] = json!(id);
@@ -4165,4 +4165,78 @@ fn a_pattern_of_faces_that_are_not_proven_whole_cuts_keeps_its_face_seed() {
                 json!("join");
         }),
     );
+}
+
+/// Puts a second cut, feature 4, between the first one and the pattern, with `records` stored
+/// after it.
+fn step_between(wire: &mut Value, records: &Value) {
+    let features = wire["design"]["features"].as_array_mut().unwrap();
+    let mut step = features
+        .iter()
+        .find(|feature| feature["name"] == "Hole")
+        .unwrap()
+        .clone();
+    step["id"] = json!(feature_id(4));
+    step["name"] = json!("Between");
+    features.push(step);
+    let members = wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap();
+    let at = members
+        .iter()
+        .position(|member| member["value"] == feature_id(3))
+        .unwrap();
+    members.insert(at, json!({"kind": "feature", "value": feature_id(4)}));
+    let evaluations = wire["design"]["evaluations"].as_array_mut().unwrap();
+    evaluations.push(state(4, 4, records));
+}
+
+#[test]
+fn a_pattern_of_faces_a_later_step_changed_keeps_its_face_seed() {
+    let seeds = |turned: bool| {
+        let (row, _) = face_pattern([2, 4, 6], &[2, 3], 0.0, |wire| {
+            let mut records =
+                wire["design"]["evaluations"][1]["content"]["delta"]["records"].clone();
+            if turned {
+                for face in records["faces"].as_array_mut().unwrap() {
+                    let sense = if face["sense"] == "forward" {
+                        "reversed"
+                    } else {
+                        "forward"
+                    };
+                    face["sense"] = json!(sense);
+                }
+            }
+            step_between(wire, &records);
+        });
+        row.pointer("/definition/value/value/seeds").cloned()
+    };
+    assert_eq!(
+        seeds(false),
+        Some(json!([{"kind": "feature", "value": feature_id(2)}]))
+    );
+    assert_eq!(seeds(true), Some(json!([{"kind": "faces"}])));
+}
+
+#[test]
+fn a_cut_only_partly_picked_is_refused_and_not_passed_over() {
+    // The first cut adds faces 1 and 2, the second one face 3.
+    let seeds = |picked: &[usize]| {
+        let (row, _) = face_pattern([1, 3, 6], picked, 0.0, |wire| {
+            let mut records =
+                wire["design"]["evaluations"][1]["content"]["delta"]["records"].clone();
+            let cube = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+            records["faces"]
+                .as_array_mut()
+                .unwrap()
+                .push(cube["faces"][3].clone());
+            step_between(wire, &records);
+        });
+        row.pointer("/definition/value/value/seeds").cloned()
+    };
+    assert_eq!(
+        seeds(&[1, 2]),
+        Some(json!([{"kind": "feature", "value": feature_id(2)}]))
+    );
+    assert_eq!(seeds(&[2, 3]), Some(json!([{"kind": "faces"}])));
 }
