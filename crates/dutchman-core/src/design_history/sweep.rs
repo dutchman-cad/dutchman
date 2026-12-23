@@ -47,8 +47,13 @@ pub(super) fn project(
             .and_then(Value::as_str)
             == Some("named")
     {
+        // The section states its kind beside the profile's own fields.
+        let mut profile = operation.get("section").cloned();
+        if let Some(fields) = profile.as_mut().and_then(Value::as_object_mut) {
+            fields.remove("kind");
+        }
         let (selected, _) =
-            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches, true)?;
+            super::ops::swept_profile(profile.as_ref(), feature, plan, _sketches, true)?;
         if let Some(map) = normalized.as_object_mut() {
             map.insert("section".into(), json!({"kind":"generated"}));
         }

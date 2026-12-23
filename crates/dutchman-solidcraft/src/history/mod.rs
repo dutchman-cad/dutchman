@@ -1828,6 +1828,12 @@ pub(crate) struct Mapping {
 impl Mapping {
     /// Takes out of `report` what was said about sketches that are not written after all.
     pub(crate) fn withdraw_notes(&mut self, report: &mut Report) {
+        // A history can also be given up after its sketches were chosen. Then none is written,
+        // unless they are kept for reference.
+        if self.result.is_err() && !self.keep_sketches {
+            let notes = std::mem::take(&mut self.references.frozen_notes);
+            self.withdrawn.extend(notes.into_values());
+        }
         for (subject, detail) in self.withdrawn.drain(..) {
             report.withdraw(&subject, &detail);
         }
@@ -2115,10 +2121,7 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
         return;
     }
     mapping.references.features.clear();
-    let notes = std::mem::take(&mut mapping.references.frozen_notes);
     let Ok(history) = &mut mapping.result else {
-        // Without a history no sketch is written at all.
-        mapping.withdrawn.extend(notes.into_values());
         return;
     };
     let sketches: BTreeMap<u64, &Value> = history
@@ -2169,6 +2172,9 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
             mapping
                 .withdrawn
                 .extend(id.and_then(|id| history.frozen_notes.remove(&id)));
+            if let Some(id) = id {
+                mapping.references.frozen_notes.remove(&id);
+            }
             if let Some(outcome) = id
                 .and_then(|id| history.sources.get(&id))
                 .and_then(|&row| mapping.features.get_mut(row))
@@ -7546,5 +7552,44 @@ mod original_root_names {
             "Assembly part (Second)"
         );
         assert_eq!(looks.hidden_bodies, ["Assembly part (Second)"]);
+    }
+}
+
+#[cfg(test)]
+mod withdrawn_notes {
+    use super::*;
+
+    #[test]
+    fn a_history_given_up_late_takes_the_note_on_kept_curves_back() {
+        for (keep_sketches, given_up, stays) in [
+            (false, true, false),
+            (false, false, true),
+            (true, true, true),
+        ] {
+            let note = ("3D sketch \"Rail\"".to_owned(), "1 curve kept".to_owned());
+            let notes = BTreeMap::from([(3, note.clone())]);
+            let history = History {
+                frozen_notes: notes.clone(),
+                ..History::default()
+            };
+            let mut mapping = Mapping {
+                notes: Report::default(),
+                result: Ok(history),
+                features: Vec::new(),
+                references: History {
+                    frozen_notes: notes,
+                    ..History::default()
+                },
+                keep_sketches,
+                withdrawn: Vec::new(),
+            };
+            if given_up {
+                mapping.result = Err("the replay failed".to_owned());
+            }
+            let mut report = Report::default();
+            report.push(Severity::Info, note.0, note.1);
+            mapping.withdraw_notes(&mut report);
+            assert_eq!(report.losses().len(), usize::from(stays));
+        }
     }
 }
