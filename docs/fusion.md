@@ -843,8 +843,20 @@ candidate edges apart.
 A Fusion extrude or revolve can pick a part of a sketch without the file saying which region.
 Dutchman rebuilds it only when the sketch holds exactly one closed region: one closed curve, or
 one loop of lines and arcs that doesn't cross itself, with no other curves apart from
-construction ones. Any other sketch could mean a different region, so the feature is named as
-not rebuilt.
+construction ones. In any other sketch, an extrude needs proof of the regions it used.
+
+Dutchman looks for that proof in the bodies Fusion stores right before and right after the
+extrude. Just past the profile plane, a cut leaves no material over the regions it used, and a
+join or new body adds material there. Dutchman uses the regions only when exactly one choice of
+the sketch's closed regions matches, every new edge in that plane follows a sketch curve, and
+any point stated with the pick lies in a chosen region. The report then has
+`design-history/profile-region-from-body` for that extrude.
+
+The extrude is named as not rebuilt when no choice matches, or when several do; the message
+then gives their number. It is also not rebuilt when there is nothing to compare: no body is
+stored after the step, no stored body changed, the sketch has an ellipse or spline, or the
+extrude is symmetric, runs to both sides, or starts at a face. Revolves don't use stored bodies
+for this.
 
 A revolve's axis can name a line of its profile sketch or of another sketch. Dutchman keeps that
 link when all the named curves are in one sketch and lie on the axis the file states. Picks in

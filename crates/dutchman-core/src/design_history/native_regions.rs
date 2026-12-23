@@ -143,7 +143,11 @@ impl Sketches<'_> {
     }
 
     /// The point a witness states in the sketch's plane, or none when it states only that plane.
-    fn native_point(&self, sketch: &str, witness: &Value) -> Result<Option<Point>, String> {
+    pub(in super::super) fn native_point(
+        &self,
+        sketch: &str,
+        witness: &Value,
+    ) -> Result<Option<Point>, String> {
         let stated = witness
             .as_object()
             .ok_or(REFUSAL)?

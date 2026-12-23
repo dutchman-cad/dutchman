@@ -65,6 +65,8 @@ mod sketch;
 mod spatial;
 mod spatial_profiles;
 pub mod states;
+mod stored_profile;
+mod stored_solid;
 mod sweep;
 pub(crate) mod timeline;
 
@@ -190,6 +192,8 @@ pub const CODE_PROJECTED: &str = "design-history/projected";
 pub const CODE_ONLY_BODY: &str = "design-history/target-body-inferred";
 /// A target body that the source leaves unread, taken from a timeline that holds only one.
 pub const CODE_INFERRED_TARGET: &str = CODE_ONLY_BODY;
+/// The regions an extrude used, proved from the bodies stored around it.
+pub const CODE_STORED_REGION: &str = "design-history/profile-region-from-body";
 /// A removed face of a shell that no input state holds, found by its producer and surface.
 pub const CODE_PRODUCED_FACE: &str = "design-history/face-from-producer";
 /// Final body identities that could not be attached to timeline producers.
@@ -661,6 +665,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     // frame. Give the sketch reader the same proven plane.
     let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
     let binder = parameters::Binder::new(design);
+    plan.stored_regions = stored_profile::collect(&plan, &sketches, &binder, &outputs_index);
     // Both lists are read once, so the check below stays linear in the feature count.
     let referenced = referenced_by_others(&plan.features);
     let sketch_owners: BTreeSet<&str> = json::rows(plan.design, "sketches")
@@ -905,6 +910,9 @@ struct Plan<'a> {
     /// scopes. A feature of a design of one scope that states no component has none, as the
     /// root's history has none.
     owners: BTreeMap<String, Option<String>>,
+    /// The sketch regions of each extrude whose picks name none, or why the stored bodies
+    /// settle no single choice.
+    stored_regions: BTreeMap<String, Result<Vec<Value>, String>>,
 }
 
 impl<'a> Plan<'a> {
@@ -1212,6 +1220,7 @@ impl<'a> Plan<'a> {
             owned,
             borrowed,
             owners,
+            stored_regions: BTreeMap::new(),
         })
     }
 
@@ -1726,6 +1735,14 @@ impl<'a> Plan<'a> {
                 );
             }
             header.bound = bound;
+            if self.stored_regions.get(id).is_some_and(Result::is_ok) {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_STORED_REGION,
+                    "the file doesn't say which part of the sketch it uses; Dutchman found the one choice that matches the body stored right after this step",
+                );
+            }
             if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {
                 report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
                     "the plane keeps its stored position; the link to what the plane was made from isn't kept");
