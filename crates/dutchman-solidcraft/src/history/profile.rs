@@ -697,6 +697,58 @@ pub(super) fn outside_loops(
     Ok(json!({"profiles":selected}))
 }
 
+/// The loops an outside cut keeps, as plain curves in the sketch's own coordinates. `entities`
+/// are the profile's rows and `source` the sketch row whose loops they form. `None` when a
+/// kept loop holds a curve other than a line, an arc, or a circle.
+pub(super) fn outside_curves(
+    source: &Value,
+    entities: &[Value],
+) -> Option<Vec<super::first_face::Curve>> {
+    use super::first_face::Curve;
+    use super::sketch::{number, p2};
+
+    let geometry: BTreeMap<&str, &Value> = entities
+        .iter()
+        .filter_map(|entity| Some((entity.get("id")?.as_str()?, entity.get("geometry")?)))
+        .collect();
+    let mut curves = Vec::new();
+    for members in super::crossing::loops(source) {
+        let ids = members
+            .iter()
+            .map(|member| member.get("entity").and_then(Value::as_str))
+            .collect::<Option<Vec<_>>>()?;
+        if ids.is_empty() || !ids.iter().all(|id| geometry.contains_key(id)) {
+            continue;
+        }
+        for id in ids {
+            let shape = geometry.get(id)?;
+            curves.push(match shape.get("kind")?.as_str()? {
+                "line" => Curve::Line {
+                    start: p2(shape.get("start"))?,
+                    end: p2(shape.get("end"))?,
+                },
+                "arc" => {
+                    let from = number(shape.get("start_angle"))?;
+                    Curve::Arc {
+                        center: p2(shape.get("center"))?,
+                        radius: number(shape.get("radius"))?,
+                        from,
+                        turn: number(shape.get("end_angle"))? - from,
+                    }
+                }
+                "circle" => Curve::Arc {
+                    center: p2(shape.get("center"))?,
+                    radius: number(shape.get("radius"))?,
+                    from: 0.0,
+                    turn: std::f64::consts::TAU,
+                },
+                _ => return None,
+            });
+        }
+    }
+    (!curves.is_empty()).then_some(curves)
+}
+
 /// What an outside cut takes from its region sketch: the enclosing rectangle and the profile's
 /// loops under even-odd nesting, so the rectangle's ring and the holes inside the profile go and
 /// the profile's own material stays. SolidCraft's `all` takes every region of the sketch, the

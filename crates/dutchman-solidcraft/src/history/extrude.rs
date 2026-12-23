@@ -124,6 +124,8 @@ pub(crate) fn map(
     let mut sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let mut outside_proof = false;
     let mut outside_bounds = None;
+    let mut cuts_outside = false;
+    let mut kept = None;
     if definition.get("outside").is_some_and(|value| {
         !value.is_null()
             && value != &json!(false)
@@ -162,6 +164,13 @@ pub(crate) fn map(
             ),
             None => (None, None),
         };
+        cuts_outside = true;
+        // Without a resolved nesting the cut takes every region of the sketch, so there is no
+        // kept loop to prove anything about.
+        kept = selection.as_ref().and_then(|_| {
+            let entities = bounds.as_ref()?.get("entities")?.as_array()?;
+            super::profile::outside_curves(ctx.row("sketches", &sketch_id)?, entities)
+        });
         outside_bounds = bounds;
         // `all` would take the profile's own islands too; the nesting keeps them.
         profiles = selection.unwrap_or_else(|| json!({"type":"all"}));
@@ -174,6 +183,7 @@ pub(crate) fn map(
     }
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
+    let mut next_depth = None;
     let through_next = definition
         .pointer("/extent/side/termination/kind")
         .and_then(Value::as_str)
@@ -203,10 +213,52 @@ pub(crate) fn map(
             .ok_or(
                 "through-next extrude is not supported yet without an input set of 2 to 64 faces",
             )?;
-        if let Some(termination) = reduced_definition.pointer_mut("/extent/side/termination") {
-            *termination = json!({"kind":"to_shape", "target":{"kind":"historical", "value":{
-                "state":state.get("id"), "faces":faces, "native":"through-next input faces"
-            }}});
+        let input = json!({
+            "state":state.get("id"), "faces":faces, "native":"through-next input faces"
+        });
+        let termination = if cuts_outside {
+            // The region reaches past the body, so no single pick of a face stands for it.
+            // The proven end is a plane parallel to the sketch: cut exactly that far.
+            if number(definition.pointer("/extent/side/draft")).is_some_and(|draft| draft != 0.0)
+                || definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+                || !matches!(
+                    definition.pointer("/start/kind").and_then(Value::as_str),
+                    None | Some("profile_plane" | "offset_profile_plane")
+                )
+            {
+                return Err("an outside cut that ends at the next face is not supported yet with draft, two directions, or this start".to_owned());
+            }
+            let kept = kept.take().ok_or("an outside cut that ends at the next face is not supported yet unless its profile is separate closed loops of lines, arcs, and circles")?;
+            let offset = start_offset(definition.get("start"))?.unwrap_or(0.0);
+            let mut origin = sketch.origin;
+            for (coordinate, normal) in origin.iter_mut().zip(sketch.normal) {
+                *coordinate += normal * offset;
+            }
+            let (depth, proof) = super::face_profile::outside_next(
+                feature,
+                &input,
+                ctx,
+                super::face_profile::Sweep {
+                    origin,
+                    x: sketch.x_dir,
+                    y: sketch.y_dir,
+                    travel: if forward {
+                        sketch.normal
+                    } else {
+                        sketch.normal.map(|v| -v)
+                    },
+                },
+                kept,
+            )?;
+            ctx.blends.push(proof);
+            next_depth = Some(depth);
+            reduced = true;
+            json!({"kind":"blind", "length":depth})
+        } else {
+            json!({"kind":"to_shape", "target":{"kind":"historical", "value":input}})
+        };
+        if let Some(fields) = reduced_definition.pointer_mut("/extent/side/termination") {
+            *fields = termination;
         }
     }
     let next_definition = reduced_definition.clone();
@@ -301,7 +353,10 @@ pub(crate) fn map(
     // The blind distance of the first side keeps the parameter that sets it, so editing the
     // parameter lengthens the extrude.
     let same_side = same_side_span(definition.get("extent"), forward)?;
+    // A distance proven from the body's faces belongs to no parameter, even to one that
+    // happens to have the same value.
     if same_side.is_none()
+        && next_depth.is_none()
         && !extent.contains_key("through_all")
         && !extent.contains_key("to")
         && !extent.contains_key(PLANE_END)
@@ -601,23 +656,26 @@ pub(crate) fn map(
             }
             fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
         }
-        ctx.blends.push(super::blend::Pending {
-            feature: 0,
-            outcome: 0,
-            subject: String::new(),
-            edges: Vec::new(),
-            named_edges: Vec::new(),
-            carriers: Vec::new(),
-            angle_chamfer: false,
-            curvature: false,
-            square_faces: false,
-            unequal: None,
-            face: None,
-            extra: None,
-            trimmed: false,
-            path: false,
-            chain: false,
-        });
+        // The proof of a next-face end carries the result check too.
+        if next_depth.is_none() {
+            ctx.blends.push(super::blend::Pending {
+                feature: 0,
+                outcome: 0,
+                subject: String::new(),
+                edges: Vec::new(),
+                named_edges: Vec::new(),
+                carriers: Vec::new(),
+                angle_chamfer: false,
+                curvature: false,
+                square_faces: false,
+                unequal: None,
+                face: None,
+                extra: None,
+                trimmed: false,
+                path: false,
+                chain: false,
+            });
+        }
     }
     if reduced {
         if let Some(fields) = out.as_object_mut() {

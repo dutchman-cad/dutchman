@@ -23,6 +23,7 @@ mod edge_path;
 mod extrude;
 mod face_profile;
 pub(crate) mod faces;
+mod first_face;
 mod helix;
 mod helpers;
 mod hole;
@@ -3267,7 +3268,9 @@ pub(crate) fn prove_blends(
             .features
             .get(pending.feature.saturating_add(inserted))
             .is_some_and(|feature| feature.get(extrude::OUTSIDE_RESULT).is_some());
-        let proven = if outside {
+        // The region of an outside cut needs no input edges, only its result. A cut to the next
+        // face also states the faces before it, and those are proven like any others.
+        let proven = if outside && pending.face.is_none() {
             if marker.is_some() {
                 step = step.saturating_add(1);
             }

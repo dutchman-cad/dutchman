@@ -24,6 +24,7 @@
 
 use serde_json::{json, Value};
 
+use super::first_face::{first_plane, rectangle, Curve, Depth, Region, Sheet, Stop};
 use super::sketch::{cross, dot, synthesized, unit, v3, V3};
 use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
@@ -523,11 +524,19 @@ pub(super) fn sweep_target(
         .filter(|v| v.len() <= FACES)
         .ok_or(STOP)?;
     let mut candidates = Vec::new();
+    let mut walls = Vec::new();
     for id in ids {
         let one =
             json!({"state": value.get("state"), "faces": [id], "native": value.get("native")});
-        let face = entry_face(feature, &one, ctx, true)?.ok_or(STOP)?;
-        candidates.push((one, face));
+        if complete_input {
+            match input_face(feature, &one, ctx)? {
+                InputFace::Flat(face) => candidates.push((one, face)),
+                InputFace::Round(proof, cylinder) => walls.push((proof, cylinder)),
+            }
+        } else {
+            let face = entry_face(feature, &one, ctx, true)?.ok_or(STOP)?;
+            candidates.push((one, face));
+        }
     }
     let mut chosen = None;
     let mut distance: Option<f64> = None;
@@ -577,13 +586,19 @@ pub(super) fn sweep_target(
         distance.get_or_insert(t);
     }
     let index = chosen.ok_or(STOP)?;
-    if complete_input {
-        next_coverage(&candidates, index, origins, travel, distance.ok_or(STOP)?)?;
-    }
     let input_faces = if complete_input {
+        next_coverage(
+            &candidates,
+            &walls,
+            index,
+            origins,
+            travel,
+            distance.ok_or(STOP)?,
+        )?;
         candidates
             .iter()
             .map(|(_, face)| face.proof.clone())
+            .chain(walls.into_iter().map(|(proof, _)| proof))
             .collect()
     } else {
         Vec::new()
@@ -593,114 +608,307 @@ pub(super) fn sweep_target(
     Ok((value, face))
 }
 
-/// Prove the entire enclosed profile, including its interior, reaches this one
-/// convex end first. Disjoint bounds can exclude other faces; overlapping bounds
-/// remain a refusal, even if a boolean result could hide the extra sweep.
+/// A face of the body before a feature: flat, or a cylinder with the proof that finds it again.
+enum InputFace {
+    Flat(EntryFace),
+    Round(Proof, Cylinder),
+}
+
+fn input_face(feature: &Value, one: &Value, ctx: &Context) -> Result<InputFace, String> {
+    let faces = boundaries(feature, one, ctx)?;
+    let [face] = faces.as_slice() else {
+        return Err("a selection without exactly one face is not supported yet".to_owned());
+    };
+    if plane(&faces, &samples(face)).is_err() {
+        let cylinder = cylinder_carrier(face, false)?;
+        let proof = cylinder_proof(face.clone(), &cylinder)?;
+        return Ok(InputFace::Round(proof, cylinder));
+    }
+    entry_face(feature, one, ctx, true)?
+        .map(InputFace::Flat)
+        .ok_or_else(|| NOT_ROUND.to_owned())
+}
+
+/// The replay proof of a cylinder, or of the part of one between two straight edges, as on a
+/// rounded corner. Its curved edges must lie at its two ends and turn equally far there.
+fn cylinder_proof(mut face: Boundary, cylinder: &Cylinder) -> Result<Proof, String> {
+    let (mut below, mut above) = (0.0, 0.0);
+    for edge in &face.edges {
+        let (center, turn) = match edge {
+            Edge::Line { .. } => continue,
+            Edge::Arc { center, .. } => (*center, edge_sweep(edge).abs()),
+            Edge::Circle { center, .. } => (*center, TAU),
+        };
+        let along = dot(sub(center, cylinder.origin), cylinder.axis);
+        if (along - cylinder.low).abs() <= NEAR {
+            below += turn;
+        } else if (along - cylinder.high).abs() <= NEAR {
+            above += turn;
+        } else {
+            return Err(NOT_ROUND.to_owned());
+        }
+    }
+    if (below - above).abs() > ANGLE || below <= ANGLE || below > TAU + ANGLE {
+        return Err(NOT_ROUND.to_owned());
+    }
+    face.area = cylinder.radius * below * (cylinder.high - cylinder.low);
+    Ok(Proof {
+        sketch: 0,
+        name: String::new(),
+        origin: cylinder.origin,
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        faces: vec![face],
+        entry: None,
+        placements: Vec::new(),
+        cylindrical_terminal: true,
+        transform_refusal: None,
+        input_faces: Vec::new(),
+        inferred_target: false,
+        inferred_body: false,
+    })
+}
+
+/// The start plane of a sweep, its axes, and the direction it runs in, square to that plane.
+#[derive(Clone, Copy)]
+pub(super) struct Sweep {
+    pub(super) origin: V3,
+    pub(super) x: V3,
+    pub(super) y: V3,
+    pub(super) travel: V3,
+}
+
+impl Sweep {
+    fn flat(&self, point: V3) -> [f64; 2] {
+        let d = sub(point, self.origin);
+        [dot(d, self.x), dot(d, self.y)]
+    }
+
+    fn height(&self, point: V3) -> f64 {
+        dot(sub(point, self.origin), self.travel)
+    }
+
+    /// A rectangle around points, each with its own reach, as seen along the sweep.
+    fn around(&self, points: &[(V3, f64)]) -> Vec<Curve> {
+        let mut low = [f64::INFINITY; 2];
+        let mut high = [f64::NEG_INFINITY; 2];
+        for (point, reach) in points {
+            for ((low, high), at) in low.iter_mut().zip(&mut high).zip(self.flat(*point)) {
+                *low = low.min(at - reach);
+                *high = high.max(at + reach);
+            }
+        }
+        rectangle(low, high)
+    }
+
+    /// The area a flat face covers. `None` for a face the sweep runs along, and for one that
+    /// does not lie ahead of the start plane.
+    fn flat_sheet(&self, face: &EntryFace) -> Result<Option<Sheet>, String> {
+        if dot(face.normal, self.travel).abs() <= ANGLE {
+            return Ok(None);
+        }
+        let tilt = norm(cross(face.normal, self.travel));
+        let mut around = Vec::new();
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        let edges = || face.proof.faces.iter().flat_map(|face| &face.edges);
+        for edge in edges() {
+            let (ends, reach) = match edge {
+                Edge::Line { start, end } => ([*start, *end], 0.0),
+                Edge::Arc { center, radius, .. } | Edge::Circle { center, radius, .. } => {
+                    ([*center, *center], *radius)
+                }
+            };
+            for point in ends {
+                low = low.min(self.height(point) - reach * tilt);
+                high = high.max(self.height(point) + reach * tilt);
+                around.push((point, reach));
+            }
+        }
+        if !low.is_finite() || !high.is_finite() {
+            return Err(BAD.to_owned());
+        }
+        if high <= NEAR {
+            return Ok(None);
+        }
+        let level = high - low <= NEAR;
+        // Seen at a slant, an arc is no arc: the rectangle around the face stands for it.
+        if !level && !edges().all(|edge| matches!(edge, Edge::Line { .. })) {
+            return Ok(Some(Sheet {
+                rings: vec![self.around(&around)],
+                depth: Depth::Slanted(low),
+            }));
+        }
+        let mut rings = Vec::new();
+        for boundary in &face.proof.faces {
+            for ring in loops(&boundary.edges)? {
+                rings.push(
+                    ring.iter()
+                        .map(|(index, _)| Ok(self.curve(boundary.edges.get(*index).ok_or(BAD)?)))
+                        .collect::<Result<Vec<_>, String>>()?,
+                );
+            }
+        }
+        Ok(Some(Sheet {
+            rings,
+            depth: if level {
+                Depth::Flat(low)
+            } else {
+                Depth::Slanted(low)
+            },
+        }))
+    }
+
+    /// An edge parallel to the start plane, or a straight one, as the sweep sees it.
+    fn curve(&self, edge: &Edge) -> Curve {
+        let (center, radius) = match edge {
+            Edge::Line { start, end } => {
+                return Curve::Line {
+                    start: self.flat(*start),
+                    end: self.flat(*end),
+                }
+            }
+            Edge::Arc { center, radius, .. } | Edge::Circle { center, radius, .. } => {
+                (self.flat(*center), *radius)
+            }
+        };
+        let [u, v] = self.flat(edge.ends().0);
+        let turn = match edge {
+            Edge::Arc { axis, .. } => edge_sweep(edge) * dot(*axis, cross(self.x, self.y)).signum(),
+            _ => TAU,
+        };
+        Curve::Arc {
+            center,
+            radius,
+            from: (v - center[1]).atan2(u - center[0]),
+            turn,
+        }
+    }
+
+    /// The area a cylinder covers, at least. `None` for one the sweep runs along.
+    fn round_sheet(&self, cylinder: &Cylinder) -> Option<Sheet> {
+        if norm(cross(cylinder.axis, self.travel)) <= ANGLE {
+            return None;
+        }
+        let ends = [cylinder.low, cylinder.high].map(|along| {
+            let center = add(cylinder.origin, scale(cylinder.axis, along));
+            (center, cylinder.radius)
+        });
+        let heights = ends.map(|(center, _)| self.height(center));
+        let nearest = heights.iter().copied().fold(f64::INFINITY, f64::min);
+        let farthest = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (farthest + cylinder.radius > NEAR).then(|| Sheet {
+            rings: vec![self.around(&ends)],
+            depth: Depth::Curved(nearest - cylinder.radius),
+        })
+    }
+}
+
+/// Prove that the whole enclosed profile, including its interior, reaches this one flat end
+/// first. The enclosure is a rectangle around the profile, so an end that covers the profile
+/// but not the rectangle is still refused.
 fn next_coverage(
     candidates: &[(Value, EntryFace)],
+    walls: &[(Proof, Cylinder)],
     index: usize,
     origins: &[V3],
     travel: V3,
     distance: f64,
 ) -> Result<(), String> {
-    const STOP: &str = "through-next extrude is not supported yet without complete profile coverage by one convex planar end and no earlier input face";
+    const STOP: &str = "through-next extrude is not supported yet without complete profile coverage by one planar end and no earlier input face";
     let (_, target) = candidates.get(index).ok_or(STOP)?;
-    let [ring] = target.rings.as_slice() else {
-        return Err(STOP.to_owned());
-    };
-    if ring.len() < 3
-        || ring.len() > 256
-        || dot(target.normal, travel).abs() < 1.0 - ANGLE
-        || target
-            .proof
-            .faces
-            .iter()
-            .flat_map(|face| &face.edges)
-            .any(|edge| !matches!(edge, Edge::Line { .. }))
-    {
+    if dot(target.normal, travel).abs() < 1.0 - ANGLE {
         return Err(STOP.to_owned());
     }
-    let origin = *origins.first().ok_or(STOP)?;
-    let axes = [target.proof.x, target.proof.y, travel];
-    let project = |point: V3| axes.map(|axis| dot(sub(point, origin), axis));
-    let empty = || [(f64::INFINITY, f64::NEG_INFINITY); 3];
-    let include = |bounds: &mut [(f64, f64); 3], point: V3, radius: f64| -> Result<(), String> {
-        for ((low, high), value) in bounds.iter_mut().zip(project(point)) {
-            let (a, b) = (value - radius, value + radius);
-            if !a.is_finite() || !b.is_finite() {
-                return Err(STOP.to_owned());
-            }
-            *low = low.min(a);
-            *high = high.max(b);
-        }
-        Ok(())
+    let sweep = Sweep {
+        origin: *origins.first().ok_or(STOP)?,
+        x: target.proof.x,
+        y: target.proof.y,
+        travel,
     };
-    let mut enclosure = empty();
+    let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for &point in origins {
-        include(&mut enclosure, point, 0.0)?;
-    }
-    let [u, v, w] = enclosure;
-    if u.1 - u.0 <= NEAR || v.1 - v.0 <= NEAR || w.0.abs().max(w.1.abs()) > NEAR {
-        return Err(STOP.to_owned());
-    }
-    let corners = [[u.0, v.0], [u.1, v.0], [u.1, v.1], [u.0, v.1]].map(|[u, v]| {
-        let world = add(
-            add(
-                add(origin, scale(target.proof.x, u)),
-                scale(target.proof.y, v),
-            ),
-            scale(travel, distance),
-        );
-        let delta = sub(world, target.proof.origin);
-        [dot(delta, target.proof.x), dot(delta, target.proof.y)]
-    });
-    let edges = || {
-        ring.iter()
-            .zip(ring.iter().cycle().skip(1))
-            .take(ring.len())
-    };
-    let signed = edges().map(|(&[a, b], &[c, d])| a * d - c * b).sum::<f64>();
-    if !signed.is_finite() || signed.abs() <= NEAR * NEAR {
-        return Err(STOP.to_owned());
-    }
-    for (&[a, b], &[c, d]) in edges() {
-        let (du, dv) = (c - a, d - b);
-        let slack = NEAR * du.hypot(dv);
-        for &[u, v] in ring.iter().chain(&corners) {
-            if signed.signum() * (du * (v - b) - dv * (u - a)) < -slack {
-                return Err(STOP.to_owned());
-            }
-        }
-    }
-    for (other, (_, face)) in candidates.iter().enumerate() {
-        if other == index || dot(face.normal, travel).abs() <= ANGLE {
-            continue;
-        }
-        let mut bounds = empty();
-        for edge in face.proof.faces.iter().flat_map(|face| &face.edges) {
-            match edge {
-                Edge::Line { start, end } => {
-                    include(&mut bounds, *start, 0.0)?;
-                    include(&mut bounds, *end, 0.0)?;
-                }
-                Edge::Arc { center, radius, .. } | Edge::Circle { center, radius, .. } => {
-                    // A ball encloses the whole carrier, regardless of trim or axis.
-                    include(&mut bounds, *center, radius * (1.0 + ANGLE) + NEAR)?;
-                }
-            }
-        }
-        let [other_u, other_v, other_w] = bounds;
-        if other_u.1 >= u.0 - NEAR
-            && other_u.0 <= u.1 + NEAR
-            && other_v.1 >= v.0 - NEAR
-            && other_v.0 <= v.1 + NEAR
-            && other_w.1 > NEAR
-            && other_w.0 < distance - NEAR
-        {
+        // NaN must refuse too.
+        if sweep.height(point).abs().partial_cmp(&NEAR) != Some(std::cmp::Ordering::Less) {
             return Err(STOP.to_owned());
         }
+        for ((low, high), at) in low.iter_mut().zip(&mut high).zip(sweep.flat(point)) {
+            *low = low.min(at);
+            *high = high.max(at);
+        }
     }
-    Ok(())
+    if low.iter().zip(high).any(|(low, high)| high - low <= NEAR) {
+        return Err(STOP.to_owned());
+    }
+    let mut sheets = Vec::new();
+    for (_, face) in candidates {
+        sheets.extend(sweep.flat_sheet(face)?);
+    }
+    sheets.extend(walls.iter().filter_map(|(_, wall)| sweep.round_sheet(wall)));
+    match first_plane(&Region::Inside(rectangle(low, high)), &sheets) {
+        Ok(end) if (end - distance).abs() <= NEAR => Ok(()),
+        _ => Err(STOP.to_owned()),
+    }
+}
+
+/// The distance from the start plane to the one plane that a cut outside the loops `kept`
+/// ends at, and the proof that the replay has exactly the stored faces before it. `value`
+/// selects every face of the feature's input.
+///
+/// The cut takes everything outside the loops, up to the first face. Past the body there is
+/// nothing to take, so the first face matters only where the body lies ahead of the plane.
+pub(super) fn outside_next(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+    sweep: Sweep,
+    kept: Vec<Curve>,
+) -> Result<(f64, super::blend::Pending), String> {
+    let ids = value
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|ids| ids.len() <= FACES)
+        .ok_or("its face selection is empty or exceeds the face limit")?;
+    let mut sheets = Vec::new();
+    let mut proofs = Vec::new();
+    let mut ends = Vec::new();
+    for id in ids {
+        let one =
+            json!({"state": value.get("state"), "faces": [id], "native": value.get("native")});
+        match input_face(feature, &one, ctx)
+            .map_err(|why| format!("an outside cut that ends at the next face needs every face of the body before it: {why}"))?
+        {
+            InputFace::Flat(face) => {
+                proofs.push(face.proof.clone());
+                if let Some(sheet) = sweep.flat_sheet(&face)? {
+                    if let Depth::Flat(at) = sheet.depth {
+                        ends.push((at, face));
+                    }
+                    sheets.push(sheet);
+                }
+            }
+            InputFace::Round(proof, cylinder) => {
+                proofs.push(proof);
+                sheets.extend(sweep.round_sheet(&cylinder));
+            }
+        }
+    }
+    let end = first_plane(&Region::Outside(kept), &sheets).map_err(|stop| {
+        let why = match stop {
+            Stop::Several => "flat faces at different depths come first in different parts of it",
+            Stop::Slanted => "a slanted face comes first in part of it",
+            Stop::Curved => "a curved face comes first in part of it",
+            Stop::Hole => "the end face has a hole there, where the cut would run on",
+            Stop::Open | Stop::Nothing => "no face lies ahead of the sketch there",
+            Stop::Unread => "the body or the sketch has too many edges there to compare",
+        };
+        format!("an outside cut that ends at the next face is not supported yet when no single flat face ends its whole region: {why}")
+    })?;
+    let (_, mut face) = ends
+        .into_iter()
+        .min_by(|a, b| (a.0 - end).abs().total_cmp(&(b.0 - end).abs()))
+        .ok_or("the end face of its outside cut is not found")?;
+    face.proof.input_faces = proofs;
+    Ok((end, face.existing()))
 }
 
 /// The plane of one historical entry face, without requiring a separate interior
@@ -1873,7 +2081,9 @@ fn prove_selected(
                 if off > slack * face.area.max(1.0) {
                     continue;
                 }
-                let bounded = if let Some(source) = &cylindrical {
+                // Part of a cylinder has straight sides, and those are edges like any other.
+                let whole = |source: &&Cylinder| source.curved.iter().any(|c| c.3);
+                let bounded = if let Some(source) = cylindrical.as_ref().filter(whole) {
                     // A whole cylinder has no physical axial boundary. Kernels may
                     // expose a parameter seam, whose azimuth is arbitrary on replay.
                     // Prove such edges lie on the same carrier between its two rims.
@@ -2408,18 +2618,224 @@ mod tests {
             (Value::Null, rectangle(8.0, 0.0, 10.0)),
             (Value::Null, rectangle(0.0, 0.0, 10.0)),
         ];
-        assert!(next_coverage(&faces, 0, &origins, travel, 2.0).is_ok());
+        assert!(next_coverage(&faces, &[], 0, &origins, travel, 2.0).is_ok());
         // Boundary samples miss this earlier interior patch.
         faces.push((Value::Null, rectangle(9.0, 3.0, 7.0)));
-        assert!(next_coverage(&faces, 0, &origins, travel, 2.0).is_err());
+        assert!(next_coverage(&faces, &[], 0, &origins, travel, 2.0).is_err());
         faces.pop();
         faces.push((Value::Null, rectangle(9.0, 20.0, 22.0)));
-        assert!(next_coverage(&faces, 0, &origins, travel, 2.0).is_ok());
-        faces[0]
-            .1
-            .rings
-            .push(vec![[3.0, 3.0], [7.0, 3.0], [7.0, 7.0], [3.0, 7.0]]);
-        assert!(next_coverage(&faces, 0, &origins, travel, 2.0).is_err());
+        assert!(next_coverage(&faces, &[], 0, &origins, travel, 2.0).is_ok());
+        // A hole in the end lets part of the profile run on.
+        let hole = rectangle(8.0, 3.0, 7.0).proof.faces[0].edges.clone();
+        faces[0].1.proof.faces[0].edges.extend(hole);
+        assert!(next_coverage(&faces, &[], 0, &origins, travel, 2.0).is_err());
+    }
+
+    /// A face from closed rings of points, and the stored rows of its edges.
+    fn stored(faces: &[(&str, Vec<Vec<V3>>)]) -> Value {
+        let xyz = |p: V3| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let mut rows = Vec::new();
+        for (name, rings) in faces {
+            for (r, ring) in rings.iter().enumerate() {
+                for (k, (&a, &b)) in ring.iter().zip(ring.iter().cycle().skip(1)).enumerate() {
+                    rows.push(json!({"edge": format!("{name}-{r}-{k}"), "faces": [name],
+                        "start": xyz(a), "end": xyz(b), "interior": xyz(scale(add(a, b), 0.5)),
+                        "tangent": xyz(unit(sub(b, a)).unwrap())}));
+                }
+            }
+        }
+        let names: Vec<&str> = faces.iter().map(|(name, _)| *name).collect();
+        json!({"feature_input_topologies": [{"id": "state", "input_of": "cut",
+            "faces": names, "edge_geometry": rows}]})
+    }
+
+    /// The end of an outside cut of `model` that starts at Z = 7 and runs down, keeping the
+    /// rectangle from (1, 1) to (4, 3).
+    fn outside_end(model: &Value) -> Result<(f64, super::super::blend::Pending), String> {
+        let mut ctx = Context::testing(model);
+        ctx.target_version = "0.60.0".parse().unwrap();
+        outside_next(
+            &json!({"id": "cut"}),
+            &json!({"state": "state", "faces": model["feature_input_topologies"][0]["faces"]}),
+            &ctx,
+            Sweep {
+                origin: [0.0, 0.0, 7.0],
+                x: [1.0, 0.0, 0.0],
+                y: [0.0, 1.0, 0.0],
+                travel: [0.0, 0.0, -1.0],
+            },
+            rectangle([1.0, 1.0], [4.0, 3.0]),
+        )
+    }
+
+    fn patch(z: f64, [a, b]: [f64; 2], [c, d]: [f64; 2]) -> Vec<V3> {
+        vec![[a, b, z], [c, b, z], [c, d, z], [a, d, z]]
+    }
+
+    #[test]
+    fn an_outside_cut_ends_at_the_one_flat_face_of_its_whole_region() {
+        let top = ("top", vec![patch(7.0, [0.0, 0.0], [9.0, 5.0])]);
+        let side = |name, x: f64| {
+            (
+                name,
+                vec![vec![
+                    [x, 0.0, 2.0],
+                    [x, 5.0, 2.0],
+                    [x, 5.0, 7.0],
+                    [x, 0.0, 7.0],
+                ]],
+            )
+        };
+        let bottom = |low, high| patch(2.0, low, high);
+        let one = [
+            top.clone(),
+            ("bottom", vec![bottom([0.0, 0.0], [9.0, 5.0])]),
+            side("left", 0.0),
+            side("right", 9.0),
+        ];
+        let (depth, pending) = outside_end(&stored(&one)).unwrap();
+        assert!((depth - 5.0).abs() < 1e-9);
+        // The replay must find every stored face, not only the end.
+        assert_eq!(pending.face.unwrap().input_faces.len(), 4);
+
+        let several = [
+            top.clone(),
+            ("near", vec![patch(4.0, [0.0, 0.0], [5.0, 5.0])]),
+            ("far", vec![bottom([5.0, 0.0], [9.0, 5.0])]),
+        ];
+        let slanted = [
+            top.clone(),
+            ("bottom", vec![bottom([0.0, 0.0], [5.0, 5.0])]),
+            (
+                "ramp",
+                vec![vec![
+                    [5.0, 0.0, 2.0],
+                    [9.0, 0.0, 4.0],
+                    [9.0, 5.0, 4.0],
+                    [5.0, 5.0, 2.0],
+                ]],
+            ),
+        ];
+        let hole = |low, high| {
+            [
+                top.clone(),
+                (
+                    "bottom",
+                    vec![bottom([0.0, 0.0], [9.0, 5.0]), bottom(low, high)],
+                ),
+            ]
+        };
+        for (faces, reason) in [
+            (several.to_vec(), "different depths"),
+            (hole([6.0, 2.0], [7.0, 3.0]).to_vec(), "has a hole"),
+        ] {
+            let why = outside_end(&stored(&faces)).err().unwrap();
+            assert!(why.contains(reason), "{why}");
+        }
+        let why = outside_end(&stored(&slanted)).err().unwrap();
+        assert!(why.contains("slanted face"), "{why}");
+        // A hole within the kept loop is not in the region.
+        let within = hole([2.0, 1.5], [3.0, 2.5]);
+        assert!(outside_end(&stored(&within)).is_ok());
+        // Nothing lies ahead of the plane.
+        let why = outside_end(&stored(&[top])).err().unwrap();
+        assert!(why.contains("no face lies ahead"), "{why}");
+    }
+
+    /// The quarter-round side of a plate from Z = 2 to Z = 7: its axis runs through (7, 3).
+    fn round_corner() -> Boundary {
+        let half = std::f64::consts::FRAC_1_SQRT_2 * 2.0;
+        let arc = |z: f64| Edge::Arc {
+            start: [9.0, 3.0, z],
+            mid: [7.0 + half, 3.0 + half, z],
+            end: [7.0, 5.0, z],
+            center: [7.0, 3.0, z],
+            radius: 2.0,
+            axis: [0.0, 0.0, 1.0],
+        };
+        let side = |x: f64, y: f64| Edge::Line {
+            start: [x, y, 2.0],
+            end: [x, y, 7.0],
+        };
+        Boundary {
+            source_id: None,
+            edges: vec![arc(2.0), arc(7.0), side(9.0, 3.0), side(7.0, 5.0)],
+            area: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_round_corner_is_a_side_along_the_sweep_and_a_curved_face_across_it() {
+        let face = round_corner();
+        let cylinder = cylinder_carrier(&face, false).unwrap();
+        let proof = cylinder_proof(face.clone(), &cylinder).unwrap();
+        assert!((proof.faces[0].area - 2.0 * TAU / 4.0 * 5.0).abs() < 1e-9);
+        let sweep = |travel: V3, x: V3, y: V3| Sweep {
+            origin: [0.0; 3],
+            x,
+            y,
+            travel,
+        };
+        let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(sweep(z, x, y).round_sheet(&cylinder).is_none());
+        let across = sweep(x, y, z).round_sheet(&cylinder).unwrap();
+        assert!(matches!(across.depth, Depth::Curved(at) if (at - 5.0).abs() < 1e-9));
+        // Behind the start plane it is never met.
+        let behind = Sweep {
+            origin: [20.0, 0.0, 0.0],
+            ..sweep(x, y, z)
+        };
+        assert!(behind.round_sheet(&cylinder).is_none());
+        // Ends that do not turn equally far bound no plain part of a cylinder.
+        let mut uneven = face;
+        uneven.edges.remove(1);
+        uneven.edges.push(ring([7.0, 3.0, 7.0], 2.0, z, x));
+        assert!(cylinder_proof(uneven, &cylinder).is_err());
+    }
+
+    #[test]
+    fn a_round_corner_is_found_again_only_with_its_whole_boundary() {
+        let face = round_corner();
+        let cylinder = cylinder_carrier(&face, false).unwrap();
+        let proof = cylinder_proof(face.clone(), &cylinder).unwrap();
+        let edges: Vec<ReplayedEdge> = face
+            .edges
+            .iter()
+            .map(|edge| {
+                let (start, end) = edge.ends();
+                ReplayedEdge {
+                    name: "corner".into(),
+                    start,
+                    end,
+                    mid: match edge {
+                        Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => *mid,
+                        Edge::Line { .. } => scale(add(start, end), 0.5),
+                    },
+                    length: edge.length(),
+                    index: None,
+                    circle: None,
+                }
+            })
+            .collect();
+        let replay = |edges: Vec<ReplayedEdge>, radius: f64| Replay {
+            bodies: vec![("plate".into(), edges)],
+            faces: vec![vec![ReplayedFace {
+                name: "corner".into(),
+                area: proof.faces[0].area,
+                normal: None,
+                cylinder: Some(crate::verify::ReplayedCylinder {
+                    origin: [7.0, 3.0, 0.0],
+                    axis: [0.0, 0.0, 1.0],
+                    radius,
+                }),
+                point: [9.0, 3.0, 4.0],
+            }]],
+        };
+        assert!(prove(&proof, &replay(edges.clone(), 2.0)).is_ok());
+        assert!(prove(&proof, &replay(edges.clone(), 2.1)).is_err());
+        let mut open = edges;
+        open.pop();
+        assert!(prove(&proof, &replay(open, 2.0)).is_err());
     }
 
     fn point(x: f64, y: f64) -> Value {

@@ -33528,6 +33528,17 @@ fn outside_selected_rectangles(
     selected: &[usize],
     points: bool,
 ) -> Model {
+    outside_selected_with(stock, rectangles, selected, points, |_| {})
+}
+
+/// The same cut after `change` edits the rows it is read from.
+fn outside_selected_with(
+    stock: &str,
+    rectangles: &[[f64; 4]],
+    selected: &[usize],
+    points: bool,
+    change: impl FnOnce(&mut Value),
+) -> Model {
     let base = outside_cut_replay_fixture(stock, false, false, false);
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     let m = &mut wire["model"];
@@ -33580,7 +33591,13 @@ fn outside_selected_rectangles(
             .unwrap()["definition"]["value"]["value"]["profile"] = json!({"kind":"planar","value":{
                 "kind":"sketch_regions","value":{"sketch":HOLES,"regions":regions}}});
     }
-    let model = cube_model(&wire);
+    change(&mut wire);
+    stated_outside(cube_model(&wire))
+}
+
+/// Marks the cut as an outside cut. The legacy rows have no such field, so this comes after
+/// every edit of them.
+fn stated_outside(model: Model) -> Model {
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     wire["design"]["features"]
         .as_array_mut()
@@ -33711,5 +33728,199 @@ fn solidcraft_outside_selected_regions_match_volume_and_center() {
                 );
             }
         }
+    }
+}
+
+type Ring = Vec<[f64; 3]>;
+
+/// The upright sides of a ten-millimeter box, one face each.
+fn box_sides() -> Vec<Vec<Ring>> {
+    let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    (0..4)
+        .map(|i| {
+            let ([a, b], [c, d]) = (corners[i], corners[(i + 1) % 4]);
+            vec![vec![[a, b, 0.0], [c, d, 0.0], [c, d, 10.0], [a, b, 10.0]]]
+        })
+        .collect()
+}
+
+fn level(z: f64, [x, y, w, h]: [f64; 4]) -> Ring {
+    vec![[x, y, z], [x + w, y, z], [x + w, y + h, z], [x, y + h, z]]
+}
+
+/// The outside cut from Z = 0 upward, ending at the next face, with `faces` as the faces of
+/// the body stored before it. Each face is given by its closed loops.
+fn outside_next_cut(
+    rectangles: &[[f64; 4]],
+    selected: &[usize],
+    faces: Option<&[Vec<Ring>]>,
+) -> Model {
+    outside_selected_with("cube", rectangles, selected, false, |wire| {
+        let m = &mut wire["model"];
+        let cut = m["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == "Outside cut")
+            .unwrap();
+        cut["definition"]["value"]["value"]["extent"]["side"]["termination"] =
+            json!({"kind":"through_next"});
+        let cut = cut["id"].clone();
+        let Some(faces) = faces else {
+            m["feature_input_topologies"] = json!([]);
+            return;
+        };
+        let point = |p: [f64; 3]| json!({"x":p[0],"y":p[1],"z":p[2]});
+        let (mut names, mut edges, mut geometry) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, rings) in faces.iter().enumerate() {
+            let face = format!("test:outside:historical-face#{i}");
+            for (r, ring) in rings.iter().enumerate() {
+                for (k, &a) in ring.iter().enumerate() {
+                    let b = ring[(k + 1) % ring.len()];
+                    let edge = format!("test:outside:historical-edge#{i}-{r}-{k}");
+                    let delta: [f64; 3] = std::array::from_fn(|n| b[n] - a[n]);
+                    let length = delta.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    geometry.push(json!({"edge":edge,"start":point(a),"end":point(b),
+                        "interior":point(std::array::from_fn(|n| (a[n] + b[n]) * 0.5)),
+                        "tangent":point(delta.map(|v| v / length)),"supports":[],"faces":[face]}));
+                    edges.push(edge);
+                }
+            }
+            names.push(face);
+        }
+        m["feature_input_topologies"] = json!([{"id":"test:outside:feature-input#cut",
+            "input_of":cut,"edges":edges,"faces":names,"edge_geometry":geometry,"bodies":[],
+            "face_owners":[],"face_geometry":[],"body_writers":[],"vertices":[]}]);
+    })
+}
+
+/// A plate with an off-center hole, and a separate island: both stay when the rest goes.
+const KEPT: [[f64; 4]; 3] = [
+    [1.0, 1.0, 4.0, 6.0],
+    [2.0, 2.0, 1.0, 2.0],
+    [7.0, 2.0, 2.0, 3.0],
+];
+
+#[test]
+fn outside_cuts_to_the_next_face_name_what_ends_their_region_wrongly() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .target_version(Some("0.60.0".parse().unwrap()))
+        .verification(Verification::Off);
+    let with = |ends: Vec<Vec<Ring>>| {
+        let mut faces = box_sides();
+        faces.push(vec![level(0.0, [0.0, 0.0, 10.0, 10.0])]);
+        faces.extend(ends);
+        faces
+    };
+    let whole = || level(10.0, [0.0, 0.0, 10.0, 10.0]);
+    let cases = [
+        (
+            // Two end faces at different heights.
+            with(vec![
+                vec![level(10.0, [0.0, 0.0, 6.0, 10.0])],
+                vec![level(7.0, [6.0, 0.0, 4.0, 10.0])],
+            ]),
+            "flat faces at different depths",
+        ),
+        (
+            // A hole beside the kept loops.
+            with(vec![vec![whole(), level(10.0, [6.0, 7.0, 2.0, 1.0])]]),
+            "the end face has a hole",
+        ),
+        (
+            with(vec![vec![vec![
+                [0.0, 0.0, 10.0],
+                [10.0, 0.0, 8.0],
+                [10.0, 10.0, 8.0],
+                [0.0, 10.0, 10.0],
+            ]]]),
+            "a slanted face comes first",
+        ),
+    ];
+    for (faces, reason) in cases {
+        let (document, report) =
+            convert(&outside_next_cut(&KEPT, &[0, 1, 2], Some(&faces)), &writer);
+        assert!(
+            history_line(&report).contains(reason),
+            "{reason}: {}",
+            history_line(&report)
+        );
+        assert!(document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["name"] != "Outside cut"));
+    }
+    let missing = without_stored_states(outside_next_cut(&KEPT, &[0, 1, 2], None));
+    let (_, report) = convert(&missing, &writer);
+    assert!(
+        history_line(&report).contains("without stored input face geometry"),
+        "{}",
+        history_line(&report)
+    );
+    // One flat end passes that rule, and still needs SolidCraft to confirm the stored faces.
+    let one = with(vec![vec![whole()]]);
+    let (_, report) = convert(&outside_next_cut(&KEPT, &[0, 1, 2], Some(&one)), &writer);
+    let line = history_line(&report);
+    assert!(!line.contains("no single flat face"), "{line}");
+    assert!(!line.starts_with("4 of 4 features rebuilt"), "{line}");
+}
+
+#[test]
+fn solidcraft_outside_cut_to_the_next_face_keeps_volume_and_center() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let mut faces = box_sides();
+    for z in [0.0, 10.0] {
+        faces.push(vec![level(z, [0.0, 0.0, 10.0, 10.0])]);
+    }
+    // The finished body is stated on its own, not taken from a replay.
+    let model = stated_outside(with_prism_body(
+        outside_next_cut(&KEPT[..1], &[0], Some(&faces)),
+        &[[1.0, 1.0], [5.0, 1.0], [5.0, 7.0], [1.0, 7.0]],
+        0.0,
+        10.0,
+        |p| p,
+    ));
+    let (bytes, report) = written_with(&model, &outside_replay_writer(&cli));
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{report:?}"
+    );
+    let document: Value = serde_json::from_reader(
+        ZipArchive::new(Cursor::new(&bytes))
+            .unwrap()
+            .by_name("document.json")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_no_internal_history_keys(&document);
+    let cut = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Outside cut")
+        .unwrap();
+    assert_eq!(cut["extent"]["distance"], "10 mm");
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("next.sc"), dir.path().join("measured.json"));
+    std::fs::write(&input, bytes).unwrap();
+    assert!(std::process::Command::new(&cli)
+        .arg("eval")
+        .arg(&input)
+        .arg("--json-out")
+        .arg(&output)
+        .status()
+        .unwrap()
+        .success());
+    let result: Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+    let [body] = result["bodies"].as_array().unwrap().as_slice() else {
+        panic!("{result}");
+    };
+    assert!((body["volume_mm3"].as_f64().unwrap() - 4.0 * 6.0 * 10.0).abs() < 1e-5);
+    for (axis, center) in [3.0, 4.0, 5.0].into_iter().enumerate() {
+        let got = body["center_of_mass"][axis].as_f64().unwrap();
+        assert!((got - center).abs() < 1e-5, "{result}");
     }
 }

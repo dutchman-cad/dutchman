@@ -296,8 +296,8 @@ targets retain both previous refusals and the original geometry.
 
 Through-next extrudes can use a planar face from the feature's stored input
 geometry on SolidCraft 0.52 or newer. The current search accepts 2 to 64 input
-faces with resolvable planar boundaries and a convex straight-edged end face.
-A conservative enclosure of the sketch's stored lines, arcs, circles, and ellipses
+faces that are flat or cylindrical, with boundaries of straight and circular edges.
+The end face can have any such outline. A conservative enclosure of the sketch's stored lines, arcs, circles, and ellipses
 must reach that face without meeting another input face earlier, including in the
 profile's interior. Ambiguous or overlapping bounds keep the original geometry.
 
@@ -307,6 +307,13 @@ source result before the feature is kept editable. Missing or incomplete input
 geometry, unsupported curve bounds, and unverified results keep the original
 geometry. Final geometry alone cannot identify the next face in an earlier
 feature's input.
+
+An outside cut that ends at the next face follows the same rule for everything outside
+its kept loops. Where the body lies ahead of the sketch there, one flat face parallel to
+the sketch must come first, and the cut gets that face's distance. It keeps the original
+geometry, with the reason, when flat faces at different depths, a slanted face, or a
+curved face come first in part of that region, or when the end face has a hole there.
+The kept loops must be separate closed loops of lines, arcs, and circles.
 
 When SolidCraft is available, the geometry import check reports body counts that
 differ from the decoded source and volumes that cannot be measured as finite.
