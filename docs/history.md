@@ -111,8 +111,9 @@ subset is imported.
     input topology and moves along their normal, each written as a point inside the face with
     the signed distance. For SolidCraft 0.45 or newer, the selection also names the unique
     earlier body in the part’s history. When the input state holds several bodies, the body that
-    owns every selected face is the one moved; faces of two bodies, or faces with no recorded
-    owner, are refused. Circular trims
+    owns every selected face is the one moved. It is named by the one earlier step that made it,
+    or as the only body left when every other one is named; two possible bodies, faces of two
+    bodies, or faces with no recorded owner, are refused. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
     point-only representation. SolidCraft 0.52 or newer also supports translation and rotation

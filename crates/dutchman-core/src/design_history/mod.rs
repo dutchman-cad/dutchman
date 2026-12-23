@@ -61,6 +61,7 @@ mod ops;
 mod parameters;
 mod pattern;
 mod pick;
+mod picked_face;
 pub(crate) use pattern::restates_note;
 pub(crate) use sweep::unread_control;
 mod plane;

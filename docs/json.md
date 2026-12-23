@@ -726,7 +726,9 @@ requirements apply to new measured inference; the earlier two-reading comparison
 Offset faces targeting SolidCraft 0.45 or newer bind their historical face points to the
 unique earlier named body in the part's history. Circular boundaries use points clear of
 both outer trims and holes. An offset-face body blocker means ownership is not proven;
-selecting among several input bodies is not supported yet. The original geometry is kept.
+when the input holds several bodies, the owner of the faces is named by the one earlier step
+that made it, or as the only body left when every other one is named. Two possible bodies are
+refused. The original geometry is kept.
 Older targets keep the previous point-only representation.
 
 

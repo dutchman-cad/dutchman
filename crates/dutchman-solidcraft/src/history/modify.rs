@@ -340,6 +340,100 @@ fn made_bodies(
     Some(found)
 }
 
+/// Bodies of one input state that are named one by one to find the one left over.
+const MAX_HELD: usize = 256;
+
+/// The name of `body`, one of the several bodies `state` holds as the input of `source`: the
+/// name its history slot, its own id or the one step that made it gives, or else the only live
+/// name left once every other held body has one. `None` when two names remain possible.
+pub(super) fn held_body_name(
+    source: &Value,
+    state: &Value,
+    held: &[Value],
+    body: &Value,
+    ctx: &Context,
+) -> Option<String> {
+    let named = |body: &Value| -> Option<String> {
+        let selection = json!({"kind": "historical",
+            "value": {"state": state.get("id"), "bodies": [body]}});
+        let names = slot_bodies(source, held, &selection, ctx)
+            .or_else(|| input_state_body(source, &selection, ctx).ok())?;
+        match names.as_slice() {
+            [(_, name)] => Some(name.clone()),
+            _ => None,
+        }
+    };
+    named(body).or_else(|| remaining_name(source, held, body, &named, ctx))
+}
+
+/// The one live name that no other held body has. Every held body must be live, and every live
+/// name must be of a held body, so a body the history left out or could not name proves nothing.
+fn remaining_name(
+    source: &Value,
+    held: &[Value],
+    body: &Value,
+    named: &dyn Fn(&Value) -> Option<String>,
+    ctx: &Context,
+) -> Option<String> {
+    if ctx.unnamed_bodies
+        || !ctx.unnamed_mirror_copies.is_empty()
+        || held.len() > MAX_HELD
+        || held.iter().filter(|other| *other == body).count() != 1
+        || held.iter().any(|other| {
+            other
+                .as_str()
+                .is_none_or(|id| ctx.unwritten_bodies.contains(id))
+        })
+    {
+        return None;
+    }
+    let mut live: std::collections::BTreeSet<&str> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .chain(ctx.generated_bodies.iter().map(|(_, name)| name.as_str()))
+        .collect();
+    if live.len() != held.len() {
+        return None;
+    }
+    for other in held.iter().filter(|other| *other != body) {
+        // Two held bodies of one name leave a name too many.
+        if !live.remove(named(other)?.as_str()) {
+            return None;
+        }
+    }
+    let name = live.pop_first().filter(|_| live.is_empty())?;
+    // What is stored about the two must not tell them apart.
+    let id = body.as_str()?;
+    let known = |other: &str| held.iter().any(|held| held.as_str() == Some(other));
+    let mut makers: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for ((step, local), _) in ctx.generated_bodies.iter().filter(|(_, own)| own == name) {
+        if known(local) {
+            return None;
+        }
+        makers.insert(step);
+    }
+    for (output, _) in ctx.named_bodies.iter().filter(|(_, own)| own == name) {
+        if known(output) {
+            return None;
+        }
+        let first = ctx
+            .arena("features")
+            .iter()
+            .filter(|row| {
+                row.get("outputs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(output)))
+            })
+            .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
+        makers.extend(first.and_then(|row| row.get("id")?.as_str()));
+    }
+    if maker(source, id, ctx).is_some_and(|step| !makers.is_empty() && !makers.contains(step)) {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
 /// The one step before `source` whose stored result lists `body` and that did not have it
 /// before.
 fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
