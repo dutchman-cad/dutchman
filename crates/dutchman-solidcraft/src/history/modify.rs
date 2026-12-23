@@ -2106,6 +2106,17 @@ mod tests {
         );
         assert!(ctx.topological_replay_required);
 
+        // A later Boolean finds both pieces by the ids the source stores.
+        let pick = |id: &str| json!({"kind": "bodies", "value": [id]});
+        let joined = combine(
+            &json!({"id": "combine"}),
+            &json!({"operands": {"target": pick("one"), "tools": pick("two")}, "op": "join"}),
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(joined["target"], "Block");
+        assert_eq!(joined["tools"], json!(["Block (split)"]));
+
         // Without the stored pieces, or on an older target, no body is renamed.
         let mut unkept = definition.clone();
         unkept.as_object_mut().unwrap().remove("keep");
@@ -2118,7 +2129,8 @@ mod tests {
         ctx.target_version = crate::SolidCraftVersion::V0_60_0;
         let why = split(&source, &definition, &mut ctx).unwrap_err();
         assert!(why.contains("0.69 or newer"), "{why}");
-        assert_eq!(ctx.named_bodies.len(), 2);
+        // The join consumed the second piece and no refusal named another.
+        assert_eq!(ctx.named_bodies.len(), 1);
     }
 
     #[test]
