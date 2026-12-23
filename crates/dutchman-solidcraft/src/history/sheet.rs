@@ -158,7 +158,9 @@ pub(super) fn base_flange(
     definition: &Value,
     ctx: &mut Context,
 ) -> Result<Value, String> {
-    let (sketch, selection) = profile(definition.get("profile"), ctx)?;
+    let (sketch, mut selection) = profile(definition.get("profile"), ctx)?;
+    let reference = definition.get("profile").map(super::profile::planar);
+    super::profile::keep_holes(reference, &sketch, &mut selection, ctx);
     let sketch = ctx
         .sketches
         .get(&sketch)

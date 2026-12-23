@@ -240,6 +240,11 @@ fn map_ends(
             }
         })?
     };
+    // An outside or open cut states its own region and proves its own result.
+    let cuts_region = cuts_a_region(definition);
+    if !(surface || face_profile || spatial_profile || cuts_region || thin.is_some()) {
+        super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
+    }
     let profile_sketch = if surface || face_profile || thin.is_some() {
         None
     } else {

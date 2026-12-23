@@ -2550,6 +2550,151 @@ fn first_profile() -> Value {
     json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0]}})
 }
 
+/// A 10 mm square with `circles` (center u and v, radius), taken as a whole sketch that
+/// states no loops, by the cube's extrude or, turned about the axis, by a revolve.
+fn unstated_loops(circles: &[(f64, f64, f64)], revolve: bool) -> Model {
+    let base = if revolve {
+        ring_history(json!({"kind": "one_sided",
+            "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}))
+    } else {
+        cube_with_history(10.0, whole_sketch(), None)
+    };
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let mut curves = vec![
+        line(1, [5.0, 0.0], [15.0, 0.0]),
+        line(2, [15.0, 0.0], [15.0, -10.0]),
+        line(3, [15.0, -10.0], [5.0, -10.0]),
+        line(4, [5.0, -10.0], [5.0, 0.0]),
+    ];
+    curves.extend(
+        (11..)
+            .zip(circles)
+            .map(|(key, &(u, v, radius))| circle(key, [u, v], radius)),
+    );
+    wire["model"]["sketch_entities"] = json!(curves);
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    // No body of this step to measure the profile's area against.
+    wire["model"]["features"][1]["outputs"] = json!([]);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// The circles inside the square (center u and v, radius), and the number of holes of each
+/// material region written; `None` for a refused step.
+type LoopCase = (&'static [(f64, f64, f64)], Option<&'static [usize]>);
+
+#[test]
+fn a_sketch_that_states_no_loops_keeps_its_holes_or_the_step_is_refused() {
+    let _integration_test = crate::parallel_test();
+    let cases: [LoopCase; 5] = [
+        (&[], Some(&[])),
+        (&[(10.0, -5.0, 2.0)], Some(&[1])),
+        (&[(8.0, -5.0, 1.0), (12.0, -5.0, 1.0)], Some(&[2])),
+        (&[(10.0, -5.0, 3.0), (10.0, -5.0, 1.0)], Some(&[0, 1])),
+        // Touching the square's side.
+        (&[(7.0, -5.0, 2.0)], None),
+    ];
+    for revolve in [false, true] {
+        for (circles, expected) in cases {
+            let (document, report) = convert(
+                &unstated_loops(circles, revolve),
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            let kind = if revolve { "revolve" } else { "extrude" };
+            let step = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|feature| feature["type"] == kind);
+            let Some(expected) = expected else {
+                assert!(step.is_none(), "{document}");
+                assert!(
+                    history_line(&report).contains(
+                        "its sketch doesn't say which of its loops are holes, and nothing \
+                         stored proves the result"
+                    ),
+                    "{}",
+                    history_line(&report)
+                );
+                continue;
+            };
+            let profiles = &step.unwrap()["profiles"];
+            if expected.is_empty() {
+                assert_eq!(profiles["type"], "all", "{profiles}");
+                continue;
+            }
+            assert_eq!(profiles["type"], "whole_boundaries", "{profiles}");
+            let mut holes: Vec<usize> = profiles["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|region| region["holes"].as_array().unwrap().len())
+                .collect();
+            holes.sort_unstable();
+            assert_eq!(holes, expected, "{profiles}");
+        }
+    }
+}
+
+/// The number of holes of each material region of a written whole-boundary selection.
+fn holes_written(feature: &Value) -> Vec<usize> {
+    let profiles = &feature["profiles"];
+    assert_eq!(profiles["type"], "whole_boundaries", "{profiles}");
+    let mut holes: Vec<usize> = profiles["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|region| region["holes"].as_array().unwrap().len())
+        .collect();
+    holes.sort_unstable();
+    holes
+}
+
+#[test]
+fn a_hole_the_stated_loops_leave_out_is_still_a_hole() {
+    let _integration_test = crate::parallel_test();
+    let base = unstated_loops(&[(8.0, -5.0, 1.0), (12.0, -5.0, 1.0)], false);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let id =
+        |key: u32| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false});
+    // The square and one of the two circles.
+    wire["model"]["sketches"][0]["profiles"] = json!([[id(1), id(2), id(3), id(4)], [id(11)]]);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    };
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(holes_written(&document["features"][1]), [2]);
+}
+
+#[test]
+fn a_base_flange_keeps_the_hole_its_sketch_does_not_state() {
+    let _integration_test = crate::parallel_test();
+    let base = flanged_cube(1.0, "forward");
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(circle(11, [5.0, 5.0], 2.0));
+    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    };
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(document["features"][1]["type"], "sheet_base");
+    assert_eq!(holes_written(&document["features"][1]), [1]);
+}
+
 fn convert(model: &Model, writer: &SolidCraftWriter) -> (Value, Report) {
     convert_reporting(model, writer, Report::default())
 }

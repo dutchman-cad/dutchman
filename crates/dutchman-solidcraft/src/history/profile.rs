@@ -939,6 +939,15 @@ pub(super) fn outside_selection(
     let refs: Vec<&Value> = entities.iter().collect();
     let wanted: Vec<usize> = (0..table.len()).collect();
     let nesting = super::crossing::nesting(&row, &refs, &wanted)?;
+    whole_boundaries(&table, nesting, mapped)
+}
+
+/// A whole-boundary selection of `nesting`'s loops, each an index into the profile `table`.
+fn whole_boundaries(
+    table: &[Vec<Value>],
+    nesting: Vec<(usize, Vec<usize>)>,
+    mapped: &Mapped,
+) -> Option<Value> {
     let ring = |index: usize| -> Option<Vec<String>> {
         let ids = table
             .get(index)?
@@ -960,6 +969,101 @@ pub(super) fn outside_selection(
         whole.push(json!({"outer": ring(outer)?, "holes": holes}));
     }
     sorted_whole(json!({"type": "whole_boundaries", "profiles": whole})).ok()
+}
+
+/// An extrude or revolve that takes every region of `sketch` fills the loops inside loops.
+/// Where the sketch's curves show which loops are holes, `selection` states them; where the
+/// sketch can hold a hole that they don't settle, the step needs the source's bodies to prove it.
+pub(super) fn keep_holes(
+    reference: Option<&Value>,
+    sketch: &str,
+    selection: &mut Value,
+    ctx: &mut Context,
+) {
+    let kind = reference
+        .and_then(|reference| reference.get("kind"))
+        .and_then(Value::as_str);
+    // A whole sketch's stated loops can leave out a hole its curves hold.
+    let listed = match selection.get("type").and_then(Value::as_str) {
+        Some("all") => false,
+        Some("whole_boundaries") if kind == Some("sketch") => true,
+        _ => return,
+    };
+    if !matches!(
+        kind,
+        Some("sketch" | "sketch_profiles" | "sketch_selection")
+    ) {
+        return;
+    }
+    let (Some(row), Some(mapped)) = (ctx.row("sketches", sketch), ctx.sketches.get(sketch)) else {
+        return;
+    };
+    let entities = sketch_entities(ctx, sketch);
+    let demoted = super::crossing::demoted(
+        row,
+        &entities,
+        ctx.arena("features"),
+        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
+    );
+    let solid: Vec<&Value> = entities
+        .into_iter()
+        .filter(|entity| profile_curve(entity))
+        .filter(|entity| {
+            !entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| demoted.crossing.contains(id) || demoted.stray.contains(id))
+        })
+        .collect();
+    if listed {
+        // Stated loops that name every curve are the source's own reading.
+        let named: BTreeSet<&str> = super::crossing::loops(row)
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member.get("entity").and_then(Value::as_str))
+            .collect();
+        if solid.iter().all(|entity| {
+            entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| named.contains(id))
+        }) {
+            return;
+        }
+    }
+    let shown = match super::crossing::holes(&solid) {
+        super::crossing::Holes::Solid => return,
+        // A list of the sketch's loops keeps the source's own reading; only a reference to the
+        // whole sketch is written with the holes its curves show.
+        super::crossing::Holes::Nested { table, nesting } if kind == Some("sketch") => {
+            whole_boundaries(&table, nesting, mapped)
+        }
+        _ => None,
+    };
+    match shown {
+        Some(whole) => {
+            if !listed || holds_more(&whole, selection) {
+                *selection = whole;
+            }
+        }
+        None => ctx.holes_unknown = true,
+    }
+}
+
+/// Whether the whole-boundary selection `a` has more material loops or more holes than `b`.
+fn holds_more(a: &Value, b: &Value) -> bool {
+    let size = |selection: &Value| {
+        let profiles = selection.get("profiles").and_then(Value::as_array);
+        let holes: usize = profiles
+            .into_iter()
+            .flatten()
+            .filter_map(|profile| profile.get("holes").and_then(Value::as_array))
+            .map(Vec::len)
+            .sum();
+        (profiles.map_or(0, Vec::len), holes)
+    };
+    let (a, b) = (size(a), size(b));
+    a.0 > b.0 || a.1 > b.1
 }
 
 /// SolidCraft refuses to load a whole-boundary pick of more than this many profiles, or a

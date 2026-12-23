@@ -729,6 +729,21 @@ A whole-sketch selection needs a curve that can bound a profile. When a sketch h
 points and helper curves, the history stops and says so. An outline is not closed with a side
 the source does not state.
 
+An extrude, revolve, sweep, coil, or base flange that takes a whole sketch must not fill a hole.
+Where the sketch states no loops, or not all of them, Dutchman follows its own solid curves: when
+they close into loops that do not touch or cross, each hole is written as a hole, and an island
+inside a hole as material again. Loops that touch beside each other (two rectangles with a common
+side, two circles touching from outside) enclose no hole and stay as they are. Where the curves
+can enclose a hole that they don't settle (a loop touching the one around it from inside, curves
+that cross or end partway along another), the step is kept only when the source's bodies prove the
+result: the final shape of a complete history, or the state stored right after the step, with the
+same number of bodies, the same volumes and the same face counts, all of them known. Otherwise it
+is refused with `its sketch doesn't say which of its loops are holes, and nothing stored proves
+the result`. A sketch whose curves bound one region has no hole to fill.
+
+Selected faces of two bodies that meet along an edge each of them lists on its own (two half
+rings around one hole) are refused: neither face's loops show the hole they surround together.
+
 A cut or intersection that comes before any feature builds a body has nothing to cut, so it is
 not mapped: the report says so ("it cuts or intersects a body, and no earlier feature in the
 history builds one") instead of SolidCraft refusing the history when it replays it.

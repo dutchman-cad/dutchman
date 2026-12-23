@@ -1685,6 +1685,66 @@ impl SolidCraftWriter {
         Some(results.first()?.get("profiles")?.as_array()?.len())
     }
 
+    /// A complete history keeps a step that may fill a hole only when the final shape proves
+    /// it, or the state the source stores after that step. True when the history was cut.
+    fn stop_unverified_holes(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        checked: Option<&verify::Outcome>,
+        stored: &DesignStates<'_>,
+        step: &str,
+    ) -> bool {
+        let unproven = mapping.result.as_ref().is_ok_and(|history| {
+            history.stop.is_none() && history.first_unproven_holes(&Default::default()).is_some()
+        });
+        // A replay that differs is cut by the partial history's own check.
+        if !unproven || matches!(checked, Some(verify::Outcome::Differs(_))) {
+            return false;
+        }
+        if matches!(checked, Some(verify::Outcome::Matches))
+            && mapping
+                .result
+                .as_ref()
+                .is_ok_and(|history| self.final_shape_proves_holes(model, history, step))
+        {
+            return false;
+        }
+        if self.selected_evaluator(&self.verification).is_ok() {
+            history::stored_states::measure(mapping, stored, model);
+        }
+        let walk = mapping
+            .result
+            .as_ref()
+            .ok()
+            .map(|history| self.state_walk(model, history, step));
+        stop_unproven_holes(mapping, walk.as_ref())
+    }
+
+    /// Whether the finished history gives the source's solids face for face, so no hole of a
+    /// sketch was filled. The ordinary check of a replay doesn't compare face counts.
+    fn final_shape_proves_holes(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+    ) -> bool {
+        if self.memory_refusal().is_some() {
+            return false;
+        }
+        let Ok(cli) = self.selected_evaluator(&self.verification) else {
+            return false;
+        };
+        let written = self.history_design(model, history, step, Live::History, false);
+        let original = self.history_design(model, history, step, Live::Original, false);
+        match (written, original) {
+            (Ok(written), Ok(original)) => {
+                verify::states::same_solids(cli.as_ref(), self.timeout, &written, &original)
+            }
+            _ => false,
+        }
+    }
+
     /// Takes the source's stored states for a history [`Self::partial`] is about to check.
     fn measure_states(
         &self,
@@ -1930,6 +1990,9 @@ impl SolidCraftWriter {
                 if unsided_stop(mapping, None) {
                     continue;
                 }
+                if stop_unproven_holes(mapping, walked.as_ref()) {
+                    continue;
+                }
                 return Ok(Check::Partial(format!(
                     "{summary}; prefix unverified: {why}"
                 )));
@@ -1938,6 +2001,9 @@ impl SolidCraftWriter {
                 Ok(cli) => cli,
                 Err(why) => {
                     if unsided_stop(mapping, None) {
+                        continue;
+                    }
+                    if stop_unproven_holes(mapping, walked.as_ref()) {
                         continue;
                     }
                     return Ok(Check::Partial(format!(
@@ -1967,6 +2033,9 @@ impl SolidCraftWriter {
                     continue;
                 }
                 if unsided_stop(mapping, None) {
+                    continue;
+                }
+                if stop_unproven_holes(mapping, walked.as_ref()) {
                     continue;
                 }
                 return Ok(Check::Partial(format!("{summary}; {why}")));
@@ -2065,6 +2134,10 @@ impl SolidCraftWriter {
                     if unsided_stop(mapping, bodies.as_deref()) {
                         continue;
                     }
+                    // Stored centers can't show a filled hole: only the walk's volumes do.
+                    if stop_unproven_holes(mapping, walked.as_ref()) {
+                        continue;
+                    }
                     let Ok(history) = &mapping.result else { break };
                     if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
                         let budget = self.timeout;
@@ -2148,11 +2221,19 @@ impl SolidCraftWriter {
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
+                    // The steps' own states may still prove what the whole replay can't.
+                    let own = (unproven.is_none()
+                        && walked.is_none()
+                        && history.first_unproven_holes(&Default::default()).is_some())
+                    .then(|| self.state_walk(model, history, step));
                     if let Some(difference) = unproven {
                         Self::stop_geometry_difference(mapping, difference);
                         continue;
                     }
                     if unsided_stop(mapping, None) {
+                        continue;
+                    }
+                    if stop_unproven_holes(mapping, walked.as_ref().or(own.as_ref())) {
                         continue;
                     }
                     return Ok(Check::Partial(format!(
@@ -2196,12 +2277,18 @@ impl SolidCraftWriter {
             work: &work,
         };
         let steps = history::stored_states::steps(history);
-        let agreements = self.compared_states(model, history, step, &cli, &steps);
+        let (agreements, holes) = self.compared_states(model, history, step, &cli, &steps);
         walk.confirmed = steps
             .iter()
             .zip(&agreements)
             .filter(|(_, agreement)| matches!(agreement, Agreement::Matches { shape: true }))
             .map(|((_, row), _)| *row)
+            .collect();
+        walk.holes_proven = steps
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| holes.contains(at))
+            .map(|(_, (_, row))| *row)
             .collect();
         let import = |at: usize| {
             steps.get(at).is_some_and(|(id, _)| {
@@ -2264,7 +2351,10 @@ impl SolidCraftWriter {
         step: &str,
         cli: &(impl SolidCraftEvaluator + ?Sized),
         steps: &[(u64, usize)],
-    ) -> Vec<verify::states::Agreement> {
+    ) -> (
+        Vec<verify::states::Agreement>,
+        std::collections::BTreeSet<usize>,
+    ) {
         use verify::states::Agreement;
         let design = |last: u64| {
             let prefix = through_last(history, &[last]);
@@ -2278,6 +2368,8 @@ impl SolidCraftWriter {
             .ok()
         };
         let mut agreements = vec![Agreement::Unknown; steps.len()];
+        // The positions whose stored state also proves that no hole was filled.
+        let mut holes = std::collections::BTreeSet::new();
         // Each step with a stored state: its position, its feature's id and the state.
         let stated: Vec<_> = steps
             .iter()
@@ -2287,7 +2379,7 @@ impl SolidCraftWriter {
         let mut alone = Vec::new();
         for chunk in stated.chunks(verify::checkpoints::LIMIT) {
             if self.memory_refusal().is_some() {
-                return agreements;
+                return (agreements, holes);
             }
             let ids: Vec<u64> = chunk.iter().map(|(_, id, _)| *id).collect();
             let batch = ids
@@ -2302,6 +2394,9 @@ impl SolidCraftWriter {
             for (at, id, stored) in chunk {
                 if let (Some(entry), Some(bodies)) = (agreements.get_mut(*at), batch.get(id)) {
                     *entry = verify::states::compare(stored, bodies);
+                    if verify::states::proves_holes(stored, bodies) {
+                        holes.insert(*at);
+                    }
                 }
             }
         }
@@ -2315,7 +2410,7 @@ impl SolidCraftWriter {
                 step.is_some_and(|(_, _, stored)| stored.may_be_short)
             },
             |index| {
-                let Some((_, id, stored)) = alone.get(index) else {
+                let Some((at, id, stored)) = alone.get(index) else {
                     return Agreement::Unknown;
                 };
                 if expired.get() || self.memory_refusal().is_some() {
@@ -2328,6 +2423,9 @@ impl SolidCraftWriter {
                 let bodies = verify::states::replay(cli, self.timeout, &design);
                 expired.set(bodies.is_none() && started.elapsed() >= self.timeout);
                 bodies.map_or(Agreement::Unknown, |bodies| {
+                    if verify::states::proves_holes(stored, &bodies) {
+                        holes.insert(*at);
+                    }
                     verify::states::compare(stored, &bodies)
                 })
             },
@@ -2340,7 +2438,7 @@ impl SolidCraftWriter {
                 *entry = agreement;
             }
         }
-        agreements
+        (agreements, holes)
     }
 
     /// Walk source checkpoints in order; never keep an edit across a missing or
@@ -3484,6 +3582,8 @@ struct StateWalk {
     /// The source rows after which every stored body agreed in place and in shape. A step that
     /// was merely compared without conflict confirms nothing.
     confirmed: history::Confirmed,
+    /// Those of them, or others, whose stored state also proves that no hole was filled.
+    holes_proven: history::Confirmed,
     /// The source rows whose step differs from a stored state that may be short of the step's
     /// last changes, and how. Such a difference confirms nothing.
     unsure: Vec<(usize, String)>,
@@ -3614,6 +3714,24 @@ fn unsided_stop(mapping: &mut history::Mapping, replayed: Option<&[verify::Place
         .as_ref()
         .ok()
         .and_then(|history| history.first_unproven_side(replayed))
+    else {
+        return false;
+    };
+    history::shorten(mapping, source, why);
+    true
+}
+
+/// Cuts the history before its first step that may fill a hole of its sketch and that no
+/// stored state, in `walk`, proves. False when it has none.
+fn stop_unproven_holes(mapping: &mut history::Mapping, walk: Option<&StateWalk>) -> bool {
+    let proven = walk
+        .map(|walk| walk.holes_proven.clone())
+        .unwrap_or_default();
+    let Some((source, why)) = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.first_unproven_holes(&proven))
     else {
         return false;
     };
@@ -4497,6 +4615,9 @@ impl SolidCraftWriter {
                 mapping = continued;
                 history_report = notes;
                 checked = outcome;
+            }
+            if self.stop_unverified_holes(model, &mut mapping, checked.as_ref(), &stored, &step) {
+                checked = None;
             }
             self.measure_states(&mut mapping, checked.as_ref(), &stored, model);
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
