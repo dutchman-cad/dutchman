@@ -1798,7 +1798,7 @@ fn sheet_thicknesses(feature: &str, plan: &Plan, binder: &Binder<'_>) -> Vec<f64
                 let rule = data.get("rule")?;
                 match rule.as_str() {
                     None => rule.get("thickness"),
-                    Some(id) => super::json::rows(&plan.design, "sheet_metal_rules")
+                    Some(id) => super::json::rows(plan.design, "sheet_metal_rules")
                         .find(|row| text(row, "id") == Some(id))?
                         .get("thickness"),
                 }
