@@ -8,14 +8,29 @@ part, is left out too, and the history goes on after it. The report names the st
 level. Three conditions apply:
 
 - The design states that the step makes a body of its own and changes no other body: a copied
-  offset that is neither combined with a body nor closed into a solid, or a step the reader
-  marks as making a construction body only. A step whose effect isn't stated still stops the
-  history.
+  offset that is not combined with a body, a pattern or mirror of such steps only, or a step
+  the reader marks as making a construction body only. An offset that becomes a solid where its
+  faces close counts too when the design states that it makes a new body. A step whose effect
+  isn't stated still stops the history.
 - No later step uses the surface. An extent, a plane, a sketch or a selection that names it is
   where the history stops, and the reason names the construction step. The steps before it are
   kept. A construction step made from another one is left out with it.
 - The rebuilt part matches the original. Until that check passes, the history stays hidden
   beside the original shape.
+
+A cut, join, intersection, or hole can name its target bodies by the steps that made them, with
+no stored body between the steps. Dutchman follows those bodies through the timeline:
+
+- When the list names every body before the step, the step is written without a list.
+- When it names only some of them, an extrude or a sweep is written with the names of those
+  bodies. This needs SolidCraft 0.60 or newer. Other steps with such a list stop the history,
+  and so do open profile and outside cuts.
+- A body that a later step joined to another one is followed to the joined body. Choosing the
+  joined body beside a third one is not supported yet.
+- Copies that a pattern or mirror made of the only body count as that body, and the Info code
+  `design-history/target-with-copies` says so.
+- When the design does not state what an earlier step does to the bodies, the history stops at
+  the step with the list, and the reason names the earlier step.
 
 ## What maps
 

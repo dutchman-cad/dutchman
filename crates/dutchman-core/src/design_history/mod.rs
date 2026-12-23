@@ -33,6 +33,7 @@
 //! declines the feature, naming the parameter.
 
 mod body;
+mod body_targets;
 mod coil;
 pub(crate) mod configuration;
 mod construction;
@@ -195,6 +196,8 @@ pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
+/// A step's target body is taken together with the copies a pattern made of it.
+pub const CODE_TARGET_COPIES: &str = "design-history/target-with-copies";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 
@@ -454,6 +457,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     for (id, reason) in refusals {
         plan.order.refusals.entry(id).or_insert(reason);
     }
+    let body_targets = body_targets::settle(&mut plan);
     let mut out = Rows::default();
     plan.result_topologies = plan.order.members.iter().filter_map(|id| {
         // An explicit tool result names this feature's result independently of the
@@ -464,6 +468,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
     }).collect();
+    let named = body_targets.results(&plan.result_topologies);
+    plan.result_topologies.extend(named);
+    plan.body_targets = body_targets;
     let mut design = design.clone();
     // Attached sketches may pick a linked plane rather than carry a second
     // copy of its solved frame. Give the sketch reader the same proven plane.
@@ -696,6 +703,8 @@ struct Plan {
     unevaluated_blends: BTreeSet<String>,
     /// Steps that make construction geometry only, left out of the history.
     constructions: BTreeSet<String>,
+    /// The target lists that name bodies by the steps that made them.
+    body_targets: body_targets::BodyTargets,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -802,6 +811,7 @@ impl Plan {
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             constructions: BTreeSet::new(),
+            body_targets: body_targets::BodyTargets::default(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -1119,6 +1129,9 @@ impl Plan {
                 }),
             None => ops::project(&normalized, id, self, sketches, binder),
         };
+        let built = self
+            .body_targets
+            .restrict(id, built, &self.result_topologies);
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let bound = binder.take();
@@ -1138,6 +1151,14 @@ impl Plan {
                     &header.name,
                     CODE_PLANE_LIMIT_FIXED,
                     "the plane it ends at keeps its stored position; the link to what the plane was made from isn't kept",
+                );
+            }
+            if self.body_targets.counts_copies(id) {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_TARGET_COPIES,
+                    "the design names its target only by the step that made the body; the copies that a pattern or mirror made of that body are taken as part of it",
                 );
             }
             for option in ignored {

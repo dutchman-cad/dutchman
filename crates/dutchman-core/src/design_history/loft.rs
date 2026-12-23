@@ -388,7 +388,9 @@ fn normalize(
         Some("new_body") => "new_body",
         Some("apply") => {
             let b = boolean.ok_or("loft combination is missing")?;
-            if b.get("targets").is_some() {
+            if b.get("targets")
+                .is_some_and(|targets| kind(targets) != Some("all"))
+            {
                 return Err("named loft combination targets are not supported yet".into());
             }
             b.get("op")

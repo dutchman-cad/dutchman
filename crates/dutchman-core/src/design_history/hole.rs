@@ -86,7 +86,11 @@ pub(super) fn project(
         && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
         && operation.get("start").is_none_or(Value::is_null);
     if let Some(targets) = operation.get("targets").filter(|targets| {
-        !design_body && !infer_target && !infer_body && super::ops::stated(targets)
+        !design_body
+            && !infer_target
+            && !infer_body
+            && kind(targets) != Some("all")
+            && super::ops::stated(targets)
     }) {
         super::ops::all_input_bodies(targets, feature, plan)?;
     }

@@ -214,11 +214,17 @@ fn normalize(
         .ok_or("its helix operation is unresolved")?;
     let op = match kind(boolean) {
         Some("new_body") => "new_body",
-        Some("apply") if boolean.get("targets").is_none() => boolean
-            .get("op")
-            .and_then(kind)
-            .filter(|op| matches!(*op, "join" | "cut" | "intersect"))
-            .ok_or("its helix operation is unresolved")?,
+        Some("apply")
+            if boolean
+                .get("targets")
+                .is_none_or(|targets| kind(targets) == Some("all")) =>
+        {
+            boolean
+                .get("op")
+                .and_then(kind)
+                .filter(|op| matches!(*op, "join" | "cut" | "intersect"))
+                .ok_or("its helix operation is unresolved")?
+        }
         _ => return Err("its helix target bodies are not supported yet".into()),
     };
     Ok(
