@@ -43179,17 +43179,47 @@ fn a_base_refuses_shared_stored_body_states_without_partial_import() {
     );
 }
 
-/// The base feature's own result holds only the first cube. The state right after the feature
-/// holds both, the second as the design ends with it.
+/// The base feature's own result holds only the first cube. Where the state right after the
+/// feature holds both, one Import brings in both. Where that state lacks the second too, the cube
+/// comes in as the design ends, in an Import of its own.
 #[test]
-fn a_base_imports_a_body_its_own_result_leaves_out_from_the_state_after_it() {
+fn a_base_imports_a_body_its_own_result_leaves_out() {
     let _integration_test = crate::parallel_test();
-    let (model, mut wire) = several_stored_base_bodies(2);
+    let (mut model, mut wire) = several_stored_base_bodies(2);
     wire["model"]["history_bodies"]
         .as_array_mut()
         .unwrap()
         .pop();
-    let (_, report) = assert_base_names_its_cubes(model, &wire, &[0, 1]);
+    // The fixture reader stores the one captured body as the whole state after the feature too.
+    let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut wire = serde_json::to_value(&ir).unwrap();
+    model.ir = ir.into();
+    let (base, features, report) = base_feature_outcome(&model);
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(!base.final_body, "{base:?}");
+    assert_eq!(
+        imported_names(&features),
+        [json!(["Cube 1"]), json!(["Cube 2"])],
+        "{report:?}"
+    );
+
+    let records = wire["geometry"].clone();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let of = json!({"kind":"state","value":{"kind":"after",
+        "value":{"kind":"feature","value":"f3d:model:feature#1"}}});
+    let after = wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["of"] == of)
+        .unwrap();
+    let delta = &mut after["content"]["delta"];
+    for body in records["bodies"].as_array().unwrap() {
+        delta["owners"][body["id"].as_str().unwrap()] = scope.clone();
+    }
+    delta["records"] = records;
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
+    let (_, report) = assert_import_names_its_cubes(&model, &[0, 1]);
     assert!(!report.outcome().unwrap().features[0].final_body);
 }
 
@@ -43367,11 +43397,15 @@ fn base_feature_outcome(model: &Model) -> (dutchman_core::FeatureOutcome, Vec<Va
     (outcome, features, report)
 }
 
-/// The bodies each Import among `features` names.
+/// The bodies each Import of the history among `features` names. The source's final shape, which
+/// a design with a history keeps beside it, suppressed, is no step of that history.
 fn imported_names(features: &[Value]) -> Vec<Value> {
     features
         .iter()
         .filter(|feature| feature["type"] == "import")
+        .filter(|feature| {
+            feature["name"] != "Original geometry (imported)" || feature["suppressed"] != true
+        })
         .map(|feature| feature["body_names"].clone())
         .collect()
 }
