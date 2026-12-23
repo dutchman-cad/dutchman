@@ -1860,11 +1860,15 @@ impl SolidCraftWriter {
                 .strip_prefix("replay differs (")
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(&why);
+            let whole = mapping.result.as_ref().is_ok_and(|h| h.stop.is_none());
+            // An original that opens as an open shell is no proof against a replay.
+            let open = verify::original_is_open(error);
             let identified = self.retry_listed_only(model, mapping, error, report)
                 || self.stop_replay(mapping, error, report);
             // An unverified pattern is represented as a replay difference so its
             // original stays visible; it is not a measured geometry mismatch.
             let measured = why.starts_with("replay differs (")
+                && !open
                 && !error.starts_with("the pattern instance set could not be verified:");
             if !identified && measured {
                 let walk = mapping
@@ -1875,6 +1879,12 @@ impl SolidCraftWriter {
                     .unwrap_or_default();
                 let stop = walk.stop.clone();
                 walked = Some(walk);
+                let some_bodies = mapping
+                    .result
+                    .as_ref()
+                    .ok()
+                    .filter(|_| whole && stop.is_none() && error.contains("bodies replayed, "))
+                    .and_then(|history| self.some_bodies(model, history, step));
                 if let Some((source, reason)) = stop {
                     report.push_coded(
                         Severity::Degraded,
@@ -1883,6 +1893,11 @@ impl SolidCraftWriter {
                         &reason,
                     );
                     history::shorten(mapping, source, reason);
+                } else if let Some((rows, note)) = some_bodies {
+                    if let Ok(history) = &mut mapping.result {
+                        history.stop = Some(format!("{ALL_KEPT}{note}"));
+                    }
+                    finished = Some(rows);
                 } else if Self::stop_after_confirmed(mapping, walked.as_ref(), &why) {
                     // The steps up to there were each compared with the source's own state.
                 } else {
@@ -1957,7 +1972,14 @@ impl SolidCraftWriter {
                 }
             } else if !identified && !unconfirmed_stop(mapping, &Default::default()) {
                 if let Ok(history) = &mut mapping.result {
-                    history.stop = Some(why);
+                    history.stop = Some(if open && whole {
+                        format!(
+                            "{ALL_KEPT}not checked, because the original geometry does not \
+                             open as a closed solid"
+                        )
+                    } else {
+                        why
+                    });
                 }
             }
         }
@@ -3749,7 +3771,22 @@ fn note_listed_only(report: &mut Report, name: &str) {
     );
 }
 
+/// Starts the stop reason of a history that keeps every step and still shows the imported
+/// final shape.
+const ALL_KEPT: &str = "every step is kept: ";
+
 fn partial_summary(history: &history::History) -> String {
+    if let Some(why) = history
+        .stop
+        .as_deref()
+        .filter(|stop| stop.starts_with(ALL_KEPT))
+    {
+        return format!(
+            "{why} ({} of {} features rebuilt); the part shows the imported final shape",
+            history.rebuilt(),
+            history.needing()
+        );
+    }
     format!(
         "history stopped at {} ({} of {} features rebuilt); the rest is the imported final shape",
         history.stop.as_deref().unwrap_or("a replay difference"),

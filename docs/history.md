@@ -1003,6 +1003,12 @@ sketches remain available; a successfully replayed body cannot stay merely becau
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
 
+A replay that makes fewer bodies than the original keeps every step when each body it makes is
+one of the original's, no two the same one, and no step took a body away without the source
+saying so. The part then shows the imported final shape, and the report says how many bodies
+only that shape holds. An original that opens as an open shell proves nothing against a replay:
+the steps stay as not checked, and the part shows the imported shape.
+
 Each kept step comes after what it uses. A sketch that a kept step uses for its profile, path,
 guide rail, loft section, hole points, or pattern path stays before that step; when it would come
 later, Dutchman moves it to right before the first step that uses it. Steps keep their names, and

@@ -242,3 +242,128 @@ fn the_check_of_the_kept_steps_hands_the_final_shape_to_the_import_check() {
     }
     assert_eq!(reports[0], reports[1]);
 }
+
+/// Answers the original with cubes at the x positions `original`, and a replay with cubes at
+/// `made`.
+#[derive(Debug)]
+struct Cubes {
+    original: Vec<f64>,
+    made: Vec<f64>,
+}
+
+impl SolidCraftEvaluator for Cubes {
+    fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+        let places = if label == "original" {
+            &self.original
+        } else {
+            &self.made
+        };
+        let bodies: Vec<Value> = places
+            .iter()
+            .enumerate()
+            .map(|(at, x)| {
+                json!({"name": format!("Body{at}"), "volume_mm3": 1000.0, "area_mm2": 600.0,
+                    "faces": 6, "closed": true,
+                    "bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 10.0]}})
+            })
+            .collect();
+        Ok(json!({"bodies": bodies, "timeline": []}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands expected".to_owned())
+    }
+}
+
+/// What the check makes of a whole history of one extrude whose replay differs as `why` says.
+fn differing(original: &[f64], made: &[f64], why: &str) -> (Check, history::Mapping) {
+    let (model, step, mut mapping) = stopped(&["sketch", "extrude"]);
+    if let Ok(history) = &mut mapping.result {
+        history.stop = None;
+    }
+    let host = Arc::new(Cubes {
+        original: original.to_vec(),
+        made: made.to_vec(),
+    });
+    let check = SolidCraftWriter::new()
+        .evaluator(host)
+        .target_version(Some(SolidCraftVersion::default()))
+        .partial(
+            &model,
+            &mut mapping,
+            &step,
+            Some(format!("replay differs ({why})")),
+            &mut Report::default(),
+            None,
+            None,
+        )
+        .unwrap();
+    (check, mapping)
+}
+
+fn keeps_the_extrude(mapping: &history::Mapping) -> bool {
+    mapping.result.as_ref().is_ok_and(|history| {
+        history
+            .features
+            .iter()
+            .any(|feature| feature["type"] == "extrude")
+    })
+}
+
+#[test]
+fn a_history_that_makes_one_of_three_bodies_keeps_its_steps() {
+    let (check, mapping) = differing(
+        &[0.0, 50.0, 100.0],
+        &[50.0],
+        "1 bodies replayed, 3 expected",
+    );
+    assert!(keeps_the_extrude(&mapping));
+    let Check::Partial(why) = check else {
+        panic!("{check:?}");
+    };
+    assert!(why.contains("1 of the original's 3 bodies"), "{why}");
+    assert!(why.contains("2 other bodies come"), "{why}");
+}
+
+#[test]
+fn a_body_that_is_none_of_the_originals_is_not_kept() {
+    let (_, mapping) = differing(
+        &[0.0, 50.0, 100.0],
+        &[25.0],
+        "1 bodies replayed, 3 expected",
+    );
+    assert!(!keeps_the_extrude(&mapping));
+}
+
+#[test]
+fn two_bodies_do_not_both_match_one_original_body() {
+    let (_, mapping) = differing(
+        &[0.0, 50.0, 100.0],
+        &[50.0, 50.0],
+        "2 bodies replayed, 3 expected",
+    );
+    assert!(!keeps_the_extrude(&mapping));
+}
+
+#[test]
+fn an_original_that_opens_as_a_shell_leaves_the_steps_unchecked() {
+    let (check, mapping) = differing(
+        &[0.0],
+        &[0.0],
+        "the original geometry cannot be compared with: SolidCraft gives 0 of its 1 solids a \
+         volume; the others open as empty shells; keeping the original geometry",
+    );
+    assert!(keeps_the_extrude(&mapping));
+    let Check::Partial(why) = check else {
+        panic!("{check:?}");
+    };
+    assert!(why.contains("does not open as a closed solid"), "{why}");
+}
+
+#[test]
+fn an_inside_out_original_is_not_an_open_one() {
+    assert!(!verify::original_is_open(
+        "the original geometry cannot be compared with: SolidCraft reads 1 body inside out, \
+         with a negative volume; keeping the original geometry"
+    ));
+}
