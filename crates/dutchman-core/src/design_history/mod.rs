@@ -32,6 +32,7 @@
 //! the parameter in source property `bound_parameter`; a parameter with no resolved value
 //! declines the feature, naming the parameter.
 
+mod base_copy;
 mod body;
 mod boolean_scope;
 mod carrier;
@@ -543,6 +544,19 @@ fn project_planned<'a>(
         .filter(|id| outputs_index.has_current_input(id))
         .cloned()
         .collect();
+    plan.base_copies = plan
+        .order
+        .members
+        .iter()
+        .filter_map(|id| {
+            let feature = plan
+                .features
+                .get(id)
+                .filter(|feature| base_copy::is_base_copy(feature))?;
+            let copy = base_copy::project(ir, design, feature, &outputs_index);
+            Some((id.clone(), copy))
+        })
+        .collect();
     plan.collect_join_proofs(&outputs_index);
     plan.collect_target_producers(&outputs_index);
     plan.collect_seed_solids(&outputs_index);
@@ -1025,6 +1039,9 @@ fn project_planned<'a>(
 struct Plan<'a> {
     imported: BTreeMap<String, Result<Value, String>>,
     design: &'a Value,
+    /// The row and report note of each `FreeCAD` base feature of the timeline, or why its file
+    /// does not state the solid it starts from.
+    base_copies: BTreeMap<String, Result<(Value, String), String>>,
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
@@ -1372,6 +1389,7 @@ impl<'a> Plan<'a> {
         Ok(Self {
             imported: BTreeMap::new(),
             design,
+            base_copies: BTreeMap::new(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             stored_inputs: BTreeSet::new(),
@@ -1920,7 +1938,13 @@ impl<'a> Plan<'a> {
                         .map(|_| (json!({"kind":"stored_geometry","value":{}}), Vec::new()))
                         .map_err(Clone::clone)
                 }),
-            None => ops::project(&normalized, id, self, sketches, binder),
+            None => match self.base_copies.get(id) {
+                Some(copy) => copy
+                    .as_ref()
+                    .map(|(row, _)| (row.clone(), Vec::new()))
+                    .map_err(Clone::clone),
+                None => ops::project(&normalized, id, self, sketches, binder),
+            },
         };
         let built = built.and_then(|(definition, mut dependencies)| {
             let mut picks = Vec::new();
@@ -1981,6 +2005,9 @@ impl<'a> Plan<'a> {
                 );
             }
             header.bound = bound;
+            if let Some(Ok((_, note))) = self.base_copies.get(id) {
+                report.push(Severity::Info, &header.name, note.clone());
+            }
             if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {
                 report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
                     "the plane keeps its stored position; the link to what the plane was made from isn't kept");
