@@ -2963,6 +2963,29 @@ fn a_saved_free_edge_is_no_body_that_a_hole_changes() {
 }
 
 #[test]
+fn a_saved_free_edge_is_no_body_of_the_input() {
+    let input = |free_edges: usize| {
+        let ir = history(|earlier, _| {
+            let mut before = earlier.clone();
+            for at in 0..free_edges {
+                before["bodies"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id": format!("synthetic:edge:body#{at}"), "kind": "wire"}));
+            }
+            vec![state(1, 1, &before)]
+        });
+        input_topology(&ir, &feature_id(2)).unwrap()
+    };
+    let plain = input(0);
+    assert_eq!(plain["bodies"].as_array().unwrap().len(), 1, "{plain}");
+    let saved = input(3);
+    for list in ["bodies", "solid_bodies", "faces", "edges", "face_owners"] {
+        assert_eq!(saved[list], plain[list], "{list}");
+    }
+}
+
+#[test]
 fn steps_on_an_unchanged_body_share_the_entries_of_their_input_rows() {
     const STEPS: u32 = 8;
     let design = design_only(

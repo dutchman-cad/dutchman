@@ -2944,6 +2944,13 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         ]));
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
+    // A saved free edge is an edge a pick can name, but no body that a step takes or changes.
+    let held: BTreeSet<&str> = records
+        .bodies
+        .iter()
+        .filter(|body| body.kind != cadmpeg_ir::topology::BodyKind::Wire)
+        .map(|body| body.id.as_str())
+        .collect();
     // Solid bodies whose surfaces are stated where the model has them.
     let solids: Vec<&str> = records
         .bodies
@@ -2957,7 +2964,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         .collect();
     // `json!` copies what it is given, so the large rows are moved in.
     Some(object([
-        ("bodies", json!(bodies)),
+        ("bodies", json!(held)),
         ("solid_bodies", json!(solids)),
         ("faces", json!(kept)),
         ("edges", json!(edges)),
