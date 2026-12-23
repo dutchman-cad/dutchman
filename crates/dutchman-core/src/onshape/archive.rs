@@ -22,6 +22,8 @@ pub(super) struct Bundle {
     failures: BTreeMap<String, String>,
     /// Sketches whose solved records could not be read, by Part Studio folder and feature id.
     unsolved: BTreeMap<String, BTreeMap<String, String>>,
+    /// Sketches with entities that keep their drawn geometry, and what the report says.
+    unread: Vec<super::solved::Unread>,
 }
 
 pub(crate) fn failure(detail: impl std::fmt::Display) -> Error {
@@ -247,6 +249,7 @@ impl Bundle {
             json,
             failures,
             unsolved: BTreeMap::new(),
+            unread: Vec::new(),
         })
     }
 
@@ -409,7 +412,12 @@ impl Bundle {
             };
             if let Some(features) = self.json.get_mut(&format!("{prefix}/features.json")) {
                 let mut refused = BTreeMap::new();
-                moved.extend(super::solved::apply(features, &sketches, &mut refused));
+                moved.extend(super::solved::apply(
+                    features,
+                    &sketches,
+                    &mut refused,
+                    &mut self.unread,
+                ));
                 self.unsolved.insert(prefix, refused);
             }
             self.json.insert(path, sketches);
@@ -423,6 +431,14 @@ impl Bundle {
     }
 
     pub(super) fn report_losses(&self, report: &mut crate::Report) {
+        for (sketch, detail) in &self.unread {
+            report.push_coded(
+                crate::Severity::Degraded,
+                sketch,
+                "onshape/sketch.solution-unread",
+                detail,
+            );
+        }
         for (path, reason) in &self.failures {
             report.push_coded(
                 crate::Severity::Degraded,

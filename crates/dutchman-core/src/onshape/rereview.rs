@@ -180,6 +180,27 @@ fn a_solved_circle_the_reader_cannot_use_stops_its_sketch_with_the_reason() {
     );
 }
 
+#[test]
+fn a_drawn_size_that_the_solved_sketch_does_not_state_is_reported() {
+    let bytes = variable_circle_bundle(&json!([]));
+    let mut report = crate::Report::default();
+    crate::read_onshape_in_tree(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
+    assert!(
+        report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("onshape/sketch.solution-unread")
+                && loss.detail.contains("last manual edit")
+                && loss.detail.contains("hole")
+        }),
+        "{:?}",
+        report.losses()
+    );
+}
+
 /// What a fillet with these overflow settings becomes in the in-tree reader.
 fn overflow_fillet(settings: &[(&str, bool)]) -> (Value, crate::Report) {
     let mut rounding = fillet();

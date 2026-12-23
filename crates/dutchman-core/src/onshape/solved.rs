@@ -5,7 +5,7 @@
 //! which can even be zero. `sketches.json` states the same curves, under the same ids, as
 //! Onshape solved them. Where the two differ the solved record is the design.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
@@ -28,11 +28,29 @@ enum Reading {
     /// Both records state the same geometry.
     Agrees,
     /// The solved record is missing, or in a form not read yet, but no stored point of the
-    /// curve contradicts the authored one.
-    Unproved,
+    /// curve contradicts the authored one. It states why the report names the entity, or
+    /// nothing for a spline whose solved ends are where it was drawn.
+    Unproved(Option<&'static str>),
     /// The authored record rewritten with the solved geometry, and that geometry.
     Moved(Value, Value),
 }
+
+/// The entities that keep their drawn geometry, by the reason.
+type Kept = BTreeMap<&'static str, BTreeSet<String>>;
+
+/// What the solved record of one sketch changes.
+#[derive(Default)]
+struct Sketch {
+    moved: Vec<(usize, Value, Value)>,
+    kept: Kept,
+}
+
+/// A sketch whose entities keep their drawn geometry, and the note that says so.
+pub(super) type Unread = (String, String);
+
+const NOT_STATED: &str = "the solved sketch does not state the entity";
+const NOT_READ: &str = "the solved form of the entity is not supported yet";
+const NOT_SOLVED: &str = "the solved sketch is missing";
 
 /// Rewrites the sketch entities of a `features.json` response with the geometry its
 /// `sketches.json` response solved. A sketch whose solved records cannot be read completely
@@ -41,6 +59,7 @@ pub(super) fn apply(
     features: &mut Value,
     sketches: &Value,
     refused: &mut BTreeMap<String, String>,
+    unread: &mut Vec<Unread>,
 ) -> Vec<Moved> {
     let mut all = Vec::new();
     let Ok(solved) = rows(sketches, "sketches") else {
@@ -64,17 +83,20 @@ pub(super) fn apply(
             continue;
         };
         let changes = match stored.get(native.as_str()).map(Vec::as_slice) {
-            None => continue,
+            // A bundle with no solved entities at all states the drawn sketches only.
+            None if stored.is_empty() => continue,
+            None => Ok(unsolved(feature)),
             Some([solved]) => changes(feature, solved),
             Some(_) => Err("the solved sketch is stored more than once; fetch a new bundle".into()),
         };
         match changes {
-            Ok(changes) => {
+            Ok(Sketch { moved, kept }) => {
+                note(feature, &native, kept, unread);
                 let Some(entities) = feature.get_mut("entities").and_then(Value::as_array_mut)
                 else {
                     continue;
                 };
-                for (index, entity, geometry) in changes {
+                for (index, entity, geometry) in moved {
                     let Some(slot) = entities.get_mut(index) else {
                         continue;
                     };
@@ -92,11 +114,47 @@ pub(super) fn apply(
     all
 }
 
-/// The entities of `feature` that `solved` states differently, by index.
-fn changes(feature: &Value, solved: &Value) -> Mapping<Vec<(usize, Value, Value)>> {
+/// Every entity of a sketch that has no solved record of its own.
+fn unsolved(feature: &Value) -> Sketch {
+    let mut sketch = Sketch::default();
+    if feature.get("btType").and_then(Value::as_str) == Some("BTMSketch-151") {
+        for entity in rows(feature, "entities").into_iter().flatten() {
+            if let Ok(key) = text(entity, "entityId") {
+                sketch
+                    .kept
+                    .entry(NOT_SOLVED)
+                    .or_default()
+                    .insert(key.to_owned());
+            }
+        }
+    }
+    sketch
+}
+
+/// Names the entities that keep their drawn geometry. Onshape does not solve a suppressed
+/// sketch, so there is nothing to compare there.
+fn note(feature: &Value, native: &str, kept: Kept, unread: &mut Vec<Unread>) {
+    if super::suppression(feature) == Ok(true) {
+        return;
+    }
+    let subject = text(feature, "name").unwrap_or(native);
+    for (reason, ids) in kept {
+        let ids = ids.into_iter().collect::<Vec<_>>().join(", ");
+        unread.push((
+            subject.to_owned(),
+            format!(
+                "{reason}; kept the geometry of the last manual edit, which can be out of date, \
+                 for {ids}. Compare these with the sketch in Onshape"
+            ),
+        ));
+    }
+}
+
+/// What `solved` states of the entities of `feature`.
+fn changes(feature: &Value, solved: &Value) -> Mapping<Sketch> {
     let Ok(entities) = rows(feature, "entities") else {
         // Not a sketch, or a malformed one, which its mapper names.
-        return Ok(Vec::new());
+        return Ok(Sketch::default());
     };
     let mut records = Records::new();
     for row in rows(solved, "entities")? {
@@ -109,16 +167,30 @@ fn changes(feature: &Value, solved: &Value) -> Mapping<Vec<(usize, Value, Value)
         }
     }
     let mut moved = Vec::new();
+    let mut kept = Kept::new();
     let mut unproved = None;
     for (index, entity) in entities.iter().enumerate() {
         // An entity whose authored form is not supported yet keeps its own reason.
-        let (Ok(key), Ok(authored)) = (text(entity, "entityId"), sketch::geometry(entity)) else {
+        let Ok(key) = text(entity, "entityId") else {
+            continue;
+        };
+        let Ok(authored) = sketch::geometry(entity) else {
+            match records.get(key) {
+                Some(row) if spline_in_place(entity, row, &records) => {}
+                row => {
+                    let reason = if row.is_some() { NOT_READ } else { NOT_STATED };
+                    kept.entry(reason).or_default().insert(key.to_owned());
+                }
+            }
             continue;
         };
         match read(key, entity, &authored, &records)? {
             Reading::Agrees => {}
-            Reading::Unproved => {
+            Reading::Unproved(reason) => {
                 unproved.get_or_insert(key);
+                if let Some(reason) = reason {
+                    kept.entry(reason).or_default().insert(key.to_owned());
+                }
             }
             Reading::Moved(entity, geometry) => moved.push((index, entity, geometry)),
         }
@@ -129,13 +201,13 @@ fn changes(feature: &Value, solved: &Value) -> Mapping<Vec<(usize, Value, Value)
             "the solved sketch differs from the drawn one, and the solved form of entity {key} \
              is missing or not supported yet"
         )),
-        _ => Ok(moved),
+        _ => Ok(Sketch { moved, kept }),
     }
 }
 
 fn read(key: &str, entity: &Value, authored: &Value, records: &Records<'_>) -> Mapping<Reading> {
     let Some(row) = records.get(key) else {
-        return Ok(Reading::Unproved);
+        return Ok(Reading::Unproved(Some(NOT_STATED)));
     };
     // A record is read only where it says it solved the form that was drawn.
     if solved_form(entity)
@@ -156,11 +228,41 @@ fn read(key: &str, entity: &Value, authored: &Value, records: &Records<'_>) -> M
     match solved {
         Ok((_, geometry)) if same(authored, &geometry) => Ok(Reading::Agrees),
         Ok((entity, geometry)) => Ok(Reading::Moved(entity, geometry)),
-        Err(_) if !contradicted(entity, authored, row, records) => Ok(Reading::Unproved),
+        Err(_) if !contradicted(entity, authored, row, records) => Ok(Reading::Unproved(
+            (!spline_in_place(entity, row, records)).then_some(NOT_READ),
+        )),
         Err(reason) => Err(format!(
             "the solved form of sketch entity {key} is not supported yet: {reason}"
         )),
     }
+}
+
+/// Whether `entity` is a spline whose solved record states both its ends where it was drawn.
+/// The record states no control points, so this is all that can be compared.
+fn spline_in_place(entity: &Value, row: &Value, records: &Records<'_>) -> bool {
+    let spline = matches!(
+        entity.pointer("/geometry/btType").and_then(Value::as_str),
+        Some("BTCurveGeometrySpline-118" | "BTCurveGeometryControlPointSpline-2197")
+    ) && text(row, "sketchEntityType").is_ok_and(|form| form.contains("Spline"));
+    let Some(controls) = entity
+        .pointer("/geometry/controlPoints")
+        .and_then(Value::as_array)
+        .and_then(|values| values.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
+    else {
+        return false;
+    };
+    let ([x0, y0, ..], [.., x1, y1]) = (controls.as_slice(), controls.as_slice()) else {
+        return false;
+    };
+    let at = |key: &str, x: f64, y: f64| {
+        text(row, key)
+            .ok()
+            .filter(|id| !text(entity, key).is_ok_and(|drawn| drawn != *id))
+            .and_then(|id| records.get(id))
+            .and_then(|point| vector(point, "position2d").ok())
+            .is_some_and(|[u, v]| (u - x).hypot(v - y) * MM <= AGREE)
+    };
+    spline && at("startPointId", *x0, *y0) && at("endPointId", *x1, *y1)
 }
 
 /// The `sketchEntityType` of a solved record of `entity`, for the forms that are read.
@@ -420,6 +522,7 @@ mod tests {
             &mut response,
             &json!({"sketches": [{"featureId": "drawn", "entities": solved}]}),
             &mut refused,
+            &mut Vec::new(),
         );
         let entities = response["features"][0]["entities"]
             .as_array()
@@ -590,6 +693,7 @@ mod tests {
             &mut features(&[circle("hole", 0.0)]),
             &json!({"sketches": [row, row]}),
             &mut refused,
+            &mut Vec::new(),
         );
         assert!(moved.is_empty());
         assert!(refused["drawn"].contains("more than once"));
@@ -606,5 +710,41 @@ mod tests {
         assert!(moved.is_empty());
         assert_eq!(entities, [circle("hole", 0.003)]);
         assert!(refused.unwrap().contains("drawn form"));
+    }
+
+    #[test]
+    fn a_spline_that_cannot_be_read_is_named_unless_its_ends_are_in_place() {
+        let spline = json!({"btType": "BTMSketchCurveSegment-155", "entityId": "wave",
+            "startPointId": "wave.start", "endPointId": "wave.end",
+            "startParam": 0.0, "endParam": 1.0,
+            "geometry": {"btType": "BTCurveGeometrySpline-118",
+                "controlPoints": [0.0, 0.0, 0.001, 0.002, 0.003, 0.0]}});
+        for (end, suppressed, named) in [
+            (0.003, false, false),
+            (0.004, false, true),
+            (0.004, true, false),
+        ] {
+            let mut response = features(std::slice::from_ref(&spline));
+            response["features"][0]["suppressed"] = json!(suppressed);
+            let row = json!({"sketchEntityId": "wave", "sketchEntityType": "skFitSpline",
+                "startPointId": "wave.start", "endPointId": "wave.end"});
+            let solved = [
+                row,
+                point("wave.start", 0.0, 0.0),
+                point("wave.end", end, 0.0),
+            ];
+            let mut unread = Vec::new();
+            apply(
+                &mut response,
+                &json!({"sketches": [{"featureId": "drawn", "entities": solved}]}),
+                &mut BTreeMap::new(),
+                &mut unread,
+            );
+            assert_eq!(
+                unread.iter().any(|(_, detail)| detail.contains("wave")),
+                named,
+                "{end} {suppressed}: {unread:?}"
+            );
+        }
     }
 }

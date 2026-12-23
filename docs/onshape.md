@@ -137,7 +137,9 @@ solved sizes; a Part Studio decoded by cadmpeg keeps what cadmpeg states. When t
 bundle also has the solved sketch in `sketches.json`, lines, circles, arcs, and points take
 their solved geometry from it, matched by entity id. A sketch whose solved form differs from
 the drawn one and cannot be read completely (a moved spline or ellipse, for example) stops
-with the entity's name. Without `sketches.json` the drawn sizes are all the bundle states.
+with the entity's name. Where the legacy reader keeps a drawn size because the solved sketch
+does not state the entity in a usable form, `onshape/sketch.solution-unread` names it.
+Without `sketches.json` the drawn sizes are all the bundle states.
 A construction circle with no radius is left out with a loss that names it, and a constraint
 on its center moves to the point where it sits; constraints on the circle itself are dropped,
 counted, and named. A profile circle with no radius, or one whose own radius or diameter
@@ -428,6 +430,7 @@ their stages and subjects:
 | Loss | What to check or do next |
 |---|---|
 | `onshape/history.not-supported` | Read the feature's reason. Unsupported features, selections, or missing placement evidence can stop history; inspect the final shape and retained prefix. |
+| `onshape/sketch.solution-unread` | The solved sketch does not state the named entities in a usable form, so they keep their size and position from the last manual edit. Compare them with the sketch in Onshape. |
 | `onshape/sketch.constraint-not-supported` | A relation was dropped; solved sketch curves remain. Review the named constraint before editing. |
 | `onshape/history.part-not-matched` | Some part names and colors could not be paired with source features. Older bundles may need fetching again. |
 | `onshape/history.variable-evaluated` | The named value was written as its evaluated number; it no longer follows edits to the source variable. |
