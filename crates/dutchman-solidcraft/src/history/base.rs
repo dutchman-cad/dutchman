@@ -12,6 +12,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use cadmpeg_ir::tessellation::Meshed;
+use cadmpeg_ir::topology::ShellMember;
 use serde_json::{json, Value};
 
 use dutchman_core::{LinkedBody, LinkedCopy, Model, Report, Severity};
@@ -44,7 +46,9 @@ pub(super) fn holds_none(definition: &Value) -> bool {
 }
 
 /// For stored geometry none of whose bodies has a face: the identities a later step would use
-/// it by. There is no solid or surface in it for SolidCraft to import.
+/// it by. There is no solid or surface in it for SolidCraft to import. `None` as well when a
+/// body is a subdivision cage or a mesh, or when the document does not state all of it: those
+/// have a shape, so their step still stops the history.
 pub(super) fn unheld(feature: &Value, ctx: &Context) -> Option<BTreeSet<String>> {
     if super::operation_kind(feature) != Some("stored_geometry")
         || feature
@@ -72,17 +76,40 @@ pub(super) fn unheld(feature: &Value, ctx: &Context) -> Option<BTreeSet<String>>
     if !bodies.iter().all(|body| known.contains(body)) {
         return None;
     }
-    let regions: HashSet<&str> = geometry
+    let owned: Vec<_> = geometry
         .regions
         .iter()
         .filter(|region| bodies.contains(region.body.as_str()))
-        .map(|region| region.id.as_str())
         .collect();
+    let regions: HashSet<&str> = owned.iter().map(|region| region.id.as_str()).collect();
     let shells: Vec<_> = geometry
         .shells
         .iter()
         .filter(|shell| regions.contains(shell.region.as_str()))
         .collect();
+    // Faces the source has and the document does not state are no proof of an empty body.
+    if geometry
+        .bodies
+        .iter()
+        .any(|body| bodies.contains(body.id.as_str()) && body.unstated.is_some())
+        || owned.iter().any(|region| region.unstated.is_some())
+        || shells.iter().any(|shell| shell.unstated.is_some())
+    {
+        return None;
+    }
+    // A subdivision cage and a mesh are shapes without a face.
+    let caged = shells.iter().any(|shell| {
+        shell
+            .members
+            .iter()
+            .any(|member| matches!(member, ShellMember::Subd { .. }))
+    });
+    let meshed = ctx.source?.ir.model.tessellations.iter().any(
+        |mesh| matches!(&mesh.of, Meshed::Body { body, .. } if bodies.contains(body.as_str())),
+    );
+    if caged || meshed {
+        return None;
+    }
     let owners: HashSet<&str> = shells.iter().map(|shell| shell.id.as_str()).collect();
     if geometry
         .faces

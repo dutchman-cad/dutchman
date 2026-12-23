@@ -9604,6 +9604,47 @@ mod tests {
     }
 
     #[test]
+    fn a_body_with_a_mesh_or_with_unstated_faces_is_not_an_empty_one() {
+        use cadmpeg_ir::math::Point3;
+        use cadmpeg_ir::tessellation::{Meshed, Tessellation, TessellationId, TessellationMesh};
+        use cadmpeg_ir::topology::Unstated;
+
+        let stored = json!({"id": "f#1", "outputs": ["synthetic:cube:body#0"],
+            "definition": {"kind": "operation",
+                "value": {"kind": "stored_geometry", "value": {}}}});
+        let empty = |change: &dyn Fn(&mut cadmpeg_ir::CadIr)| {
+            let mut source = cube();
+            *source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+            source.ir.geometry.faces.clear();
+            change(&mut source.ir);
+            let model = json!({});
+            let mut ctx = Context::new(&model);
+            ctx.set_source(&source);
+            base::unheld(&stored, &ctx).is_some()
+        };
+        assert!(empty(&|_| {}));
+        assert!(!empty(&|ir| {
+            for shell in &mut ir.geometry.shells {
+                shell.unstated = Some(Unstated::Members);
+            }
+        }));
+        assert!(!empty(&|ir| {
+            let corner = |x: f64, y: f64| Point3 { x, y, z: 0.0 };
+            let mesh = TessellationMesh::List {
+                vertices: vec![corner(0.0, 0.0), corner(3.0, 0.0), corner(0.0, 3.0)],
+                triangles: vec![[0, 1, 2]],
+            };
+            let id = TessellationId::mint("synthetic:cube:tessellation#0").unwrap();
+            let mut mesh = Tessellation::new(id, mesh, Vec::new()).unwrap();
+            mesh.of = Meshed::Body {
+                body: ir.geometry.bodies[0].id.clone(),
+                faces: Vec::new(),
+            };
+            ir.model.tessellations.push(mesh);
+        }));
+    }
+
+    #[test]
     fn stored_geometry_without_outputs_is_reported_not_guessed() {
         assert_eq!(stored_outputs(json!([])).unwrap_err(), "it holds no bodies");
     }
