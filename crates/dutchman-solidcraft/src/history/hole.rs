@@ -1407,7 +1407,10 @@ fn earlier_face(
         super::face_profile::circular_boundary_supported(ctx)?;
         super::face_profile::outline_points(&edges, normal, u, v)?
     };
-    if corners.iter().any(|p| dot(sub(*p, origin), normal).abs() > 1e-7) {
+    if corners
+        .iter()
+        .any(|p| dot(sub(*p, origin), normal).abs() > 1e-7)
+    {
         return Err("its face's boundary is not on its plane".to_owned());
     }
     let (mut planar, _) = interior(
