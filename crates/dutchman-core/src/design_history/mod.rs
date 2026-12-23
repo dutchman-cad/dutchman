@@ -60,6 +60,7 @@ mod ops;
 mod parameters;
 mod pattern;
 mod pick;
+pub(crate) use hole_controls::unstored_control;
 pub(crate) use pattern::restates_note;
 pub(crate) use sweep::unread_control;
 mod plane;
