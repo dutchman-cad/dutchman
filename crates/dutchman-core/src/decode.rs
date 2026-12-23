@@ -2649,7 +2649,7 @@ pub(crate) fn selectable_configurations(
     out
 }
 
-/// The document as one of its [`selectable_configurations`] holds it, without display meshes.
+/// The document as one of its selectable configurations holds it, without display meshes.
 /// It is made when it is asked for: a copy per configuration, kept with every part, is many
 /// times the part. `None` when the design stores no single state for the configuration.
 pub fn configuration_document(
@@ -7032,7 +7032,31 @@ mod configuration_tests {
 
     #[test]
     fn the_saved_configuration_is_the_document_and_another_is_its_stored_state() {
-        let ir = configured();
+        let exact = configured();
+        assert!(exact.model.tessellations.is_empty() && exact.model.appearance_bindings.is_empty());
+        let mut ir = exact.clone();
+        let mesh = "synthetic:display:tessellation#triangle";
+        ir.model.tessellations.push(
+            cadmpeg_ir::tessellation::Tessellation::new(
+                mesh.try_into().unwrap(),
+                cadmpeg_ir::tessellation::TessellationMesh::List {
+                    vertices: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+                        .map(|[x, y]| cadmpeg_ir::math::Point3::new(x, y, 0.0))
+                        .to_vec(),
+                    triangles: vec![[0, 1, 2]],
+                },
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        ir.model.appearance_bindings.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "synthetic:display:binding#mesh",
+                "target": {"entity": {"kind": "tessellation", "value": mesh}},
+                "appearance": "synthetic:display:appearance#paint", "channels": {}
+            }))
+            .unwrap(),
+        );
         let known = selectable_configurations(&ir);
         assert_eq!(
             known.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -7041,7 +7065,10 @@ mod configuration_tests {
         );
         let [short, tall] =
             ["Short", "Tall"].map(|name| configuration_document(&ir, &known[name]).unwrap());
-        assert_eq!(short, ir, "the saved configuration is the document itself");
+        assert_eq!(
+            short, exact,
+            "the saved configuration is the document without its mesh"
+        );
         assert_eq!(body_ids(&tall), ["synthetic:model:body#alternate"]);
         assert_eq!(
             tall.model.product_definitions[0]
@@ -7055,6 +7082,7 @@ mod configuration_tests {
             tall.model.tessellations.is_empty(),
             "no mesh is kept for a configuration"
         );
+        assert!(tall.model.appearance_bindings.is_empty());
         assert!(configuration_document(&ir, &configuration_id(2)).is_none());
     }
 

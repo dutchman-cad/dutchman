@@ -48,7 +48,12 @@ pub(super) fn select_configuration(
         openscad: model.openscad.clone(),
         // The mesh shows the saved configuration.
         preview: model.preview.filter(|_| saved),
-        configuration_geometry: model.configuration_geometry.clone(),
+        // Another configuration is made from the stored states, which only the saved one keeps.
+        configuration_geometry: if saved {
+            model.configuration_geometry.clone()
+        } else {
+            Default::default()
+        },
         linked_copies: model.linked_copies.clone(),
     })
 }
@@ -628,6 +633,11 @@ mod tests {
             let selected = select_configuration(&part, requested, &mut Report::default()).unwrap();
             assert!(selected.name.ends_with(&format!("[{requested}]")));
             assert_eq!(selected.display_preview(), expected, "{requested}");
+            assert_eq!(
+                selected.configuration_geometry.is_empty(),
+                requested == "Tall",
+                "{requested}"
+            );
         }
     }
 
