@@ -348,7 +348,9 @@ fn absent(value: &Value, part: &str, keys: &[&str]) -> Result<(), String> {
 /// support trim changes nothing.
 fn neutral(key: &str, value: &Value) -> bool {
     match key {
-        "condition" => matches!(kind(value), Some("free" | "sharp")),
+        "condition" => {
+            matches!(kind(value), Some("free" | "sharp")) && payload(value).get("support").is_none()
+        }
         "tangency" => kind(value) == Some("free"),
         "flip" | "trim_support" => literal(value).and_then(Value::as_bool) == Some(false),
         _ => false,
@@ -419,10 +421,7 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     absent(&coupled, "vertex", &["correspondence"])?;
     let mut sections = Vec::new();
     let point = |p: &Value| -> Result<Value, String> {
-        let sharp = without_plain(p, |key, stated| {
-            key == "condition" && kind(stated) == Some("sharp")
-        });
-        absent(&sharp, "point", &["condition"])?;
+        absent(p, "point", &["condition"])?;
         let p = p.get("point").ok_or("a loft point is missing")?;
         if p.get("resolved_in")
             .and_then(Value::as_object)
@@ -449,7 +448,6 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     {
         let plain = without_plain(section, |key, stated| match key {
             "flip" | "trim_support" => literal(stated).and_then(Value::as_bool) == Some(false),
-            "condition" => kind(stated) == Some("free"),
             _ => false,
         });
         absent(
