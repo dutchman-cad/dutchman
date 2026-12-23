@@ -32,6 +32,7 @@ mod modify;
 mod move_body;
 mod move_face;
 pub(crate) mod params;
+mod part_split;
 mod pattern;
 mod primitive;
 mod profile;

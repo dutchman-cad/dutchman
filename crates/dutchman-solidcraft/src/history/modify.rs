@@ -439,7 +439,7 @@ fn generated_output_bodies(
     Ok(names)
 }
 
-fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Value {
+pub(super) fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Value {
     let id = ctx.id();
     let mut out = serde_json::Map::new();
     out.insert("id".to_owned(), json!(id));
@@ -458,7 +458,7 @@ fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Valu
 }
 
 /// Builds the stored custom plane, whose in-plane axes do not affect a reflection.
-fn plane(origin: [f64; 3], normal: [f64; 3]) -> Result<Value, String> {
+pub(super) fn plane(origin: [f64; 3], normal: [f64; 3]) -> Result<Value, String> {
     let normal = unit(normal).ok_or("its plane normal is not resolved")?;
     let away = if normal[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
@@ -696,7 +696,7 @@ fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
 
 /// Which side of the plane through `origin` with `normal` a body lies on: `Some(true)` on the
 /// side the normal points to, `Some(false)` on the other, `None` when it is on both or unknown.
-fn side(ctx: &Context, body: &str, origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
+pub(super) fn side(ctx: &Context, body: &str, origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
     const TOLERANCE: f64 = 1e-6;
     let distances: Vec<f64> = vertices(ctx, body)?
         .into_iter()
@@ -1090,7 +1090,15 @@ pub(super) fn split(
 ) -> Result<Value, String> {
     let names = ctx.named_bodies.clone();
     let generated = ctx.generated_bodies.clone();
-    let mapped = split_bodies(source, definition, ctx);
+    let onshape = source
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("onshape:"));
+    let mapped = if onshape {
+        super::part_split::map(source, definition, ctx)
+    } else {
+        split_bodies(source, definition, ctx)
+    };
     if mapped.is_err() {
         ctx.named_bodies = names;
         ctx.generated_bodies = generated;
