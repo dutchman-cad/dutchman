@@ -61,8 +61,8 @@ Onshape assembly conversion uses the existing `completeness` and per-part `histo
 reports. Decoder losses retain cadmpeg's `onshape/assembly.*` and `onshape/external.*`
 codes. Adapter losses use `onshape/assembly.part-not-supported` at stage `map` when a
 studio, part binding, or stored placement cannot be used; other instances continue.
-Decoded mates use `onshape/assembly.mates-not-supported` when the adapter retains
-their saved positions without transferring the joints. No report fields or schema
+`onshape/assembly.mates-not-supported` counts the mates that become no joint; their parts
+keep their saved positions. The `joints` losses name each one, and each limit left out. No report fields or schema
 versions change.
 
 Onshape bundles add the format identifier `onshape_bundle` and extension

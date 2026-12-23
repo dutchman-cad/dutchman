@@ -70,6 +70,20 @@ pub(crate) fn finish(
         // The converted joints carry the same resolved paths, frames and motions as the
         // SolidCraft output, through sub-assemblies too.
         for (index, joint) in assembly.joints.iter().enumerate() {
+            if let Motion::Slider {
+                limits: Some(_), ..
+            } = joint.motion
+            {
+                report.push(
+                    Severity::Degraded,
+                    "joints",
+                    format!(
+                        "FreeCAD joint {}: a slider's limits are not written yet, so it can move \
+                         further than in the original",
+                        index + 1
+                    ),
+                );
+            }
             match converted(joint, index) {
                 Ok(Converted::Pair(row)) => rows.push(row),
                 Ok(Converted::Ground(path)) => held.push(path),
