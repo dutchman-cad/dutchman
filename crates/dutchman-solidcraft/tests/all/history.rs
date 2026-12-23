@@ -33400,7 +33400,99 @@ fn split_face_history_refuses_tool_faces_it_cannot_extend_to_one_plane() {
             .any(|f| f["type"] == "split_face"));
         let reason = split_face_line(&report);
         assert!(reason.contains(expected), "{reason}");
+        assert!(reason.contains("\"Extend Splitting Tool\" on"), "{reason}");
     }
+}
+
+#[test]
+fn split_face_history_names_the_extension_of_a_tool_that_is_not_a_plane() {
+    let _integration_test = crate::parallel_test();
+    let model = faces_split_face(&[(4.0, 4.0, 0.0, 10.0)]);
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for (extend, expected) in [
+        (true, "a surface body with \"Extend Splitting Tool\" on"),
+        (false, "\"Extend Splitting Tool\" is off"),
+    ] {
+        let mut changed = wire.clone();
+        let split = changed["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["definition"]["value"]["kind"] == "split_face")
+            .unwrap();
+        split["definition"]["value"]["value"]["tool"] = json!({"kind": "body", "value": {
+            "kind": "bodies", "value": ["test:model:body#tool"]}});
+        split["definition"]["value"]["value"]["method"]["extend"] = json!(extend);
+        let changed = Model {
+            ir: common::legacy::from_str(&changed.to_string()).unwrap(),
+            ..model.clone()
+        };
+        let (document, report) = convert(&changed, &split_face_writer());
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "split_face"));
+        let reason = split_face_line(&report);
+        assert!(reason.contains(expected), "{reason}");
+    }
+}
+
+/// [`datum_split_face`] as cadmpeg states a Fusion Split Face by one plane: the plane as the
+/// tool, every face piece kept, and `settings` beside the split.
+fn fusion_datum_split_face(settings: Value) -> Model {
+    let model = datum_split_face();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let split = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["operation"]["kind"] == "split")
+        .unwrap();
+    let value = &mut split["definition"]["operation"]["value"];
+    let plane = value["mode"]["tools"]["tools"]["picks"]["value"][0]["target"]["value"].clone();
+    value["mode"]["tools"] = json!({"kind": "plane", "inputs": [{
+        "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+        "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [
+                {"target": {"kind": "datum", "value": {"feature": plane}}}]}}}}],
+        "after": [], "resolved_in": {}});
+    value["mode"]["kept"] = json!({"kind": "all", "value": {"form": "faces"}});
+    value["source_settings"] = settings;
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_face_split_by_a_plane_converts_with_either_extension_setting_and_no_other() {
+    let _integration_test = crate::parallel_test();
+    let setting = |name: &str, value: bool| json!({name: {"kind": "bool", "value": {"kind": "literal", "value": value}}});
+    for extend in [true, false] {
+        let model = fusion_datum_split_face(setting("f3d:extend_splitting_tool", extend));
+        let (document, report) = convert(&model, &split_face_writer());
+        let split = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "split_face")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        assert_eq!(split["plane"]["plane"]["origin"], json!([4.0, 0.0, 0.0]));
+        assert_eq!(split["faces"].as_array().unwrap().len(), 1);
+    }
+    let model = fusion_datum_split_face(setting("f3d:other", true));
+    let (document, report) = convert(&model, &split_face_writer());
+    assert!(!document["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|f| f["type"] == "split_face"));
+    assert!(
+        format!("{:?}", report.losses()).contains("f3d:other"),
+        "{}",
+        history_line(&report)
+    );
 }
 
 #[test]
@@ -33417,7 +33509,11 @@ fn split_face_history_refuses_unresolved_tool_faces_and_unextended_tools() {
             "not resolved in its input topology",
         ),
         ("/tool/value", cube_faces(&["right"]), "splitting face"),
-        ("/method/extend", json!(false), "projection methods"),
+        (
+            "/method/extend",
+            json!(false),
+            "\"Extend Splitting Tool\" is off",
+        ),
     ] {
         let mut changed = wire.clone();
         let split = changed["model"]["features"]

@@ -674,6 +674,8 @@ sketch, or stays fixed when the source gives only a point or an axis, as on stra
 faces. A face with any other kind of edge, such as a spline, is refused with that kind named.
 Faces with circular edges need a target of SolidCraft 0.40.0 or newer.
 
+A Split that states a setting with an unknown meaning stops with a reason that names the setting.
+
 A hole on a planar face can retain its history even when that face has a rounded corner or
 an earlier circular hole. Dutchman checks the source boundary and asks SolidCraft to prove
 that face exists before drilling. A placement inside an existing hole, outside the face,

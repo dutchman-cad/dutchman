@@ -22,14 +22,19 @@ fn boolean_options_cannot_disappear() {
     }
 }
 #[test]
-fn source_settings_have_no_design_effect() {
+fn an_unknown_setting_stops_a_split_but_not_a_boolean() {
     let mut op = json!({"kind":"split","value":{"native_options":{},"source_settings":{"unknown":true},
         "mode":{"kind":"mutual"}}});
-    // The settings are not what stops this split: its mode is.
-    let why = normalize(&op).unwrap_err();
-    assert!(!why.contains("source_settings"), "{why}");
+    assert_eq!(
+        normalize(&op).unwrap_err(),
+        "split source_settings is not supported yet: unknown"
+    );
+    op["value"]["source_settings"] = json!({});
     op["value"]["native_options"] = json!({"unknown":true});
     assert!(normalize(&op).unwrap_err().contains("native_options"));
+    let boolean = json!({"kind":"combine","value":{"tools_after":"kept","op":{"kind":"cut"},
+        "native_options":{},"source_settings":{"unknown":true}}});
+    assert!(normalize(&boolean).is_ok());
 }
 #[test]
 fn unresolved_motion_is_refused() {
@@ -1713,4 +1718,42 @@ fn delete_and_move_resolve_only_proven_input_bodies() {
         ["test:model:body#2"]
     );
     assert!(input_bodies(&selection("test:model:body#1"), "consumer", &plan).is_err());
+}
+
+#[test]
+fn a_split_takes_dependency_identities_as_provenance() {
+    let list = json!({"kind":"list","value":[
+        {"kind":"text","value":{"kind":"literal","value":"synthetic"}}]});
+    for name in [
+        "onshape:dependency_feature_ids",
+        "onshape:dependency_operation_ids",
+    ] {
+        let mut operation = split_by_a_face("face", "faces", "extended");
+        operation["value"]["source_settings"] = json!({name: list});
+        assert_eq!(
+            normalize(&operation).unwrap()["kind"],
+            "split_face",
+            "{name}"
+        );
+        operation["value"]["source_settings"] =
+            json!({name: {"kind":"bool","value":{"kind":"literal","value":true}}});
+        let why = normalize(&operation).unwrap_err();
+        assert!(why.contains(name), "{why}");
+    }
+}
+
+#[test]
+fn a_face_split_names_an_extension_that_is_not_read() {
+    let mut operation = split_by_a_face("face", "faces", "extended");
+    operation["value"]["mode"]["tools"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extend");
+    let why = normalize(&operation).unwrap_err();
+    assert!(why.contains("\"Extend Splitting Tool\""), "{why}");
+    // A projected split states no extension: its method is what stops it.
+    operation["value"]["mode"]["method"] =
+        json!({"kind":"project","value":{"kind":"surface_normal"}});
+    let why = normalize(&operation).unwrap_err();
+    assert!(why.contains("split method"), "{why}");
 }

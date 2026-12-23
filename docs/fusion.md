@@ -44,7 +44,9 @@ arcs, circles, and ellipses are mapped when no three curve ends meet at one poin
 open end is on a line; when the tool picks some of a sketch's curves, a copy of the sketch
 keeps only those curves solid. A sketch tool that is not extended is mapped too when its
 curves close into loops with no open end, since a closed loop has nothing to extend; an
-unextended tool with an open end or a face is left out. Branching curves, open chains that end on an arc, splines,
+unextended tool with an open end or a face is left out, and the reason names "Extend Splitting
+Tool". With the setting on, a curved face, faces on several planes, or a surface body as the tool
+is left out with a reason that names it too. Branching curves, open chains that end on an arc, splines,
 3D sketch, edge, and curved-face tools, several planes, and incomplete face selections are
 left out with a named reason; a Split Face changes no shape, so the features after it keep
 their editable history on the unpartitioned faces.
@@ -610,6 +612,8 @@ has a placement of its own is placed by it first, so a piece of a moved body is 
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
+
+A Split that states a setting with an unknown meaning stops with a reason that names the setting.
 
 The mapper uses only cadmpeg's resolved plane, input face boundaries, and nested
 `history_bodies` (`produced_by` / `consumed_by`). It does not infer a splitting plane

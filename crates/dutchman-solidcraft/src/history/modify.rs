@@ -817,6 +817,7 @@ pub(super) fn split_face(
         return Err("splitting input faces needs SolidCraft 0.52 or newer; not supported yet on this target".to_owned());
     }
     const METHOD: &str = "splitting input faces requires a resolved surface intersection with an extended tool; other projection methods are not supported yet";
+    const UNEXTENDED: &str = "\"Extend Splitting Tool\" is off for its splitting tool, so the tool cuts only where it is; splitting input faces that way is not supported yet, and neither are other projection methods";
     if definition.pointer("/method/kind").and_then(Value::as_str) != Some("surface_intersection") {
         return Err(METHOD.to_owned());
     }
@@ -827,8 +828,13 @@ pub(super) fn split_face(
     let tool = definition.get("tool").unwrap_or(&Value::Null);
     // An unextended tool cuts only where it is; that is the extended cut only for a tool of
     // closed sketch loops, which has no ends to extend.
-    if !extend && tool.get("kind").and_then(Value::as_str) != Some("path") {
-        return Err(METHOD.to_owned());
+    let tool_kind = tool.get("kind").and_then(Value::as_str);
+    if !extend && tool_kind != Some("path") {
+        return Err(match tool_kind {
+            Some("faces" | "body") => UNEXTENDED,
+            _ => METHOD,
+        }
+        .to_owned());
     }
     let selection = definition.get("targets").unwrap_or(&Value::Null);
     let points = match selection.get("kind").and_then(Value::as_str) {
@@ -867,7 +873,10 @@ pub(super) fn split_face(
             tool.get("value").unwrap_or(&Value::Null),
             ctx,
             "input faces",
-        )?,
+        )
+        .map_err(|why| {
+            format!("{why}; with \"Extend Splitting Tool\" on, only flat faces on one plane are supported")
+        })?,
         // SolidCraft sweeps the sketch's curves along its normal; its plane is written too.
         Some("path") => {
             let found = sketch_tool(tool.get("value"), extend, ctx, preceding)?;
@@ -875,6 +884,8 @@ pub(super) fn split_face(
             by_sketch = Some(found);
             at
         }
+        // The extension of a surface body is not a plane that is proven by its stored faces.
+        Some("body") => return Err("splitting input faces by a surface body with \"Extend Splitting Tool\" on is not supported yet, only by one datum plane, flat faces, or sketch curves".to_owned()),
         _ => return Err("splitting input faces by tools other than one datum plane, flat faces, or sketch curves is not supported yet".to_owned()),
     };
     let plane = plane(origin, normal)?;
