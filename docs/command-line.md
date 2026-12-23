@@ -212,6 +212,12 @@ stored shape stays whole, so SolidCraft output writes the kept features as a par
 that stops at feature 41, and the last of them is never compared with the finished design's
 shape.
 
+A kept dimension that reads a spreadsheet cell or a named constraint listed after the cut stays
+editable: the cell or constraint, and every value it reads, becomes a parameter of the design.
+If its expression measures something that was cut, it keeps its plain number, and the report says
+so. A sketch listed after the cut stays when a kept feature uses it. Colors of the solids that
+were cut go with them; colors of the stored shape stay.
+
 ## Look before you convert: inspect
 
 `inspect` reads a file and says what converting it would carry across. It writes nothing and

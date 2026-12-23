@@ -527,6 +527,10 @@ history was cut on request"), and no kept feature is compared with the finished 
 partial history's feature counts are those of the kept history. A cut that leaves out only
 sketches or other features that build nothing is still written as partial.
 
+A dimension of such a part whose expression reads something that was cut, and that can't be kept
+without its feature, has a `Degraded` loss with code `history/cut-value-only` and subject
+`parameter NAME`. It is written as its plain number.
+
 A partial history that replays but whose bodies differ from what the source stores at the same
 point adds a `Degraded` loss with code `history/body-mismatch`, and `verification.reason` says
 so: fewer bodies, or a body the source has with no replayed body whose box center is near

@@ -23,7 +23,9 @@ use cadmpeg_ir::design::refs::Member;
 use cadmpeg_ir::report::strictness::Strictness;
 use serde_json::Value;
 
-use crate::{Assembly, Model};
+use crate::{Assembly, Model, Report, Severity};
+
+mod kept;
 
 /// One numbered part of a design.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,13 +237,26 @@ impl std::error::Error for PastTheEnd {}
 /// `model` with its history cut after feature `number`: the features before it and that one
 /// stay (with any suppressed feature among them), and those after it go. 0 leaves no history.
 /// The stored shape stays as it is, so a failure in the stored shape fails at every `number`.
+///
+/// A dimension that reads a spreadsheet cell or a named constraint listed after the cut keeps
+/// both its value and its expression: what it reads becomes a parameter of the design.
 pub fn stop_at_feature(model: &Model, number: usize) -> Result<Model, PastTheEnd> {
+    stop_at_feature_reporting(model, number, &mut Report::default())
+}
+
+/// [`stop_at_feature`], with each dimension that could only keep its plain number put in
+/// `report`.
+pub fn stop_at_feature_reporting(
+    model: &Model,
+    number: usize,
+    report: &mut Report,
+) -> Result<Model, PastTheEnd> {
     let mut cut = model.clone();
-    cut_history(&mut cut, number)?;
+    cut_history(&mut cut, number, report)?;
     Ok(cut)
 }
 
-fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
+fn cut_history(model: &mut Model, number: usize, report: &mut Report) -> Result<(), PastTheEnd> {
     let total = history_length(model);
     if number > total {
         return Err(PastTheEnd {
@@ -302,18 +317,27 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
                 "the timeline names {id}, which is not stated"
             )));
         };
-        doomed.push(Member::Feature(feature.id.clone()));
+        doomed.push(feature.id.clone());
     }
     release_finished_shape(&mut ir, &definition).map_err(&refuse)?;
+    let settled = kept::settle(&mut ir, doomed).map_err(&refuse)?;
     let mut editor = ir
         .edit(&Strictness::default())
         .map_err(|why| refuse(why.to_string()))?;
-    for member in doomed.iter().rev() {
+    for feature in settled.removals {
         editor
-            .remove_member(member)
+            .remove_member(&Member::Feature(feature))
             .map_err(|why| refuse(why.to_string()))?;
     }
     model.ir = ir;
+    for (name, why) in settled.plain {
+        report.push_coded(
+            Severity::Degraded,
+            format!("parameter {name}"),
+            crate::report::HISTORY_CUT_VALUE,
+            why,
+        );
+    }
     Ok(())
 }
 
@@ -534,7 +558,8 @@ pub fn with_neighbours(
         let mut part = part.clone();
         if index == at {
             if let Some(stop_at) = stop_at {
-                cut_history(&mut part, stop_at).map_err(NeighbourError::Feature)?;
+                cut_history(&mut part, stop_at, &mut Report::default())
+                    .map_err(NeighbourError::Feature)?;
             }
         }
         parts.push(part);
@@ -617,7 +642,8 @@ mod tests {
     use super::*;
 
     use crate::design_history::tests::{
-        blind, cut, design_only, extrude, feature, feature_id, new_body, square_sketch,
+        blind, blind_to, bound, cut, design_only, design_with_parameters, extrude, feature,
+        feature_id, length_parameter, new_body, sketch_id, square_sketch,
     };
     use serde_json::json;
 
@@ -840,6 +866,300 @@ mod tests {
             .unwrap()
             .1;
         assert_eq!((rows.features, rows.sketches), (2, 1));
+    }
+
+    /// A parameter of feature `owner` that `text` states, with `$0`, `$1`, ... for `reads`.
+    fn formula(
+        n: u32,
+        name: Option<&str>,
+        owner: u32,
+        mm: f64,
+        text: &str,
+        reads: &[u32],
+    ) -> Value {
+        let mut row = length_parameter(n, name.unwrap_or("unnamed"), Some(mm));
+        if name.is_none() {
+            row.as_object_mut().unwrap().remove("name");
+        }
+        row["owner"] = json!({"kind": "feature", "value": feature_id(owner)});
+        let refs: Vec<Value> = reads.iter().map(|n| json!({"target": bound(*n)})).collect();
+        row["definition"] = json!({"kind": "expression", "value": {"kind": "neutral",
+            "value": {"text": text, "refs": refs, "measures": []}}});
+        row
+    }
+
+    fn sketch_feature(n: u32, name: &str) -> Value {
+        feature(n, name, json!({"kind": "sketch", "value": sketch_id(n)}))
+    }
+
+    /// A body of `Base sketch`, `Base`, `Later sketch`, and `Later`, beside a sheet listed after
+    /// it, as FreeCAD files list theirs. `Base`'s depth reads the cell `depth`, which reads the
+    /// cell B2; its `Offset` reads the constraint `width` of `Later sketch`, which reads the
+    /// cell B3. Nothing but `Later` reads `slot`, and nothing reads `spare`.
+    fn with_sheet() -> Model {
+        let sheet = "test:design:spreadsheet#5";
+        let ir = design_with_parameters(
+            vec![
+                sketch_feature(1, "Base sketch"),
+                feature(2, "Base", extrude(1, Some(blind_to(bound(1))), new_body())),
+                sketch_feature(3, "Later sketch"),
+                feature(4, "Later", extrude(3, Some(blind_to(bound(3))), cut())),
+                feature(5, "Sheet", json!({"kind": "spreadsheet", "value": sheet})),
+            ],
+            vec![square_sketch(1, 1), square_sketch(3, 3)],
+            None,
+            vec![
+                formula(1, Some("Length"), 2, 10.0, "$0", &[10]),
+                formula(2, Some("Offset"), 2, 3.0, "$0 / 2", &[4]),
+                formula(3, Some("Length"), 4, 1.0, "$0", &[13]),
+                formula(4, Some("width"), 3, 6.0, "$0", &[12]),
+                formula(10, Some("depth"), 5, 10.0, "$0 * 2", &[11]),
+                formula(11, None, 5, 5.0, "5[mm]", &[]),
+                formula(12, None, 5, 6.0, "6[mm]", &[]),
+                formula(13, Some("slot"), 5, 1.0, "1[mm]", &[]),
+                formula(14, Some("spare"), 5, 9.0, "9[mm]", &[]),
+            ],
+        );
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        let group = "test:design:container#sheets";
+        let design = &mut wire["design"];
+        let members = design["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap();
+        let listed = members.pop().unwrap();
+        design["containers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "unordered",
+            "value": {"id": group, "kind": "group", "members": [listed]}}));
+        design["scopes"][0]["roots"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(group));
+        let cell = |address: &str, n: u32| json!({"address": address, "parameter": format!("test:design:parameter#{n}")});
+        design["spreadsheets"] = json!([{"id": sheet, "column_widths": [], "row_heights": [],
+            "merged_ranges": [], "cells": [cell("B1", 10), cell("B2", 11), cell("B3", 12),
+                cell("B4", 13), cell("B5", 14)]}]);
+        Model {
+            ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+            ..with_history()
+        }
+    }
+
+    /// The design's own parameters: the ones no feature lists.
+    fn own_parameters(model: &Model) -> Vec<String> {
+        let mut own: Vec<String> = model
+            .ir
+            .design
+            .parameters
+            .iter()
+            .filter(|parameter| parameter.owner.is_none())
+            .map(|parameter| parameter.name.as_ref().unwrap().as_str().to_owned())
+            .collect();
+        own.sort();
+        own
+    }
+
+    fn definition(model: &Model, n: u32) -> Value {
+        let id = format!("test:design:parameter#{n}");
+        let parameters = &model.ir.design.parameters;
+        let found = parameters.iter().find(|p| p.id.as_str() == id).unwrap();
+        serde_json::to_value(&found.definition).unwrap()
+    }
+
+    #[test]
+    fn a_cut_keeps_the_cells_and_named_constraints_its_dimensions_read() {
+        let whole = with_sheet();
+        assert_eq!(history_length(&whole), 5);
+        let mut report = Report::default();
+        let cut = stop_at_feature_reporting(&whole, 2, &mut report).unwrap();
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(names(&cut), ["Base sketch", "Base"]);
+        assert_eq!(history_length(&cut), 2);
+        assert!(errors(&cut.ir) <= errors(&whole.ir));
+        // The cell, the cell that one reads, the later sketch's constraint, and its cell. The
+        // cell only the removed cut reads, and the one nothing reads, went with the sheet.
+        assert_eq!(
+            own_parameters(&cut),
+            ["Sheet_B2", "Sheet_B3", "depth", "width"]
+        );
+        assert!(cut.ir.design.spreadsheets.is_empty());
+        for n in [1, 2, 4, 10, 11, 12] {
+            assert_eq!(definition(&cut, n), definition(&whole, n), "parameter {n}");
+        }
+        // The kept features are as they are in the whole design.
+        for id in [1, 2].map(feature_id) {
+            let of = |model: &Model| {
+                let features = &model.ir.design.features;
+                features.iter().find(|f| f.id.as_str() == id).cloned()
+            };
+            assert_eq!(of(&cut), of(&whole));
+        }
+        // A sketch alone reads none of them.
+        let sketch = stop_at_feature(&whole, 1).unwrap();
+        assert_eq!(names(&sketch), ["Base sketch"]);
+        assert!(sketch.ir.design.parameters.is_empty());
+        assert_eq!(sketch.ir.geometry, whole.ir.geometry);
+        // Every other cut works too, and a cut at the end changes nothing.
+        for number in 0..5 {
+            let cut = stop_at_feature(&whole, number).unwrap();
+            assert_eq!(history_length(&cut), number);
+        }
+        assert_eq!(stop_at_feature(&whole, 5).unwrap().ir, whole.ir);
+    }
+
+    #[test]
+    fn a_dimension_that_reads_removed_geometry_keeps_its_plain_number() {
+        let mut whole = with_sheet();
+        // The cell B2 measures the later sketch, which cannot be kept without its feature.
+        let mut wire = crate::ir_wire::to_value(&whole.ir).unwrap();
+        let cell = wire["design"]["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == "test:design:parameter#11")
+            .unwrap();
+        cell["definition"] = json!({"kind": "expression", "value": {"kind": "neutral", "value": {
+            "text": "@0", "refs": [], "measures": [{"kind": {"kind": "length"}, "of": {"kind": "selection",
+                "at": {"kind": "current"}, "picks": {"kind": "named", "value": [
+                    {"target": {"kind": "sketch_entity",
+                        "value": "test:design:sketch-entity#30"}}]}}, "cached": 5.0}]}}});
+        whole.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let mut report = Report::default();
+        let cut = stop_at_feature_reporting(&whole, 2, &mut report).unwrap();
+        let expression = definition(&cut, 11);
+        assert_eq!(expression["value"]["value"]["text"], "5[mm]");
+        assert_eq!(definition(&cut, 10), definition(&whole, 10));
+        let [loss] = report.losses() else {
+            panic!("{:?}", report.losses());
+        };
+        assert_eq!(loss.subject, "parameter Sheet_B2");
+        assert_eq!(loss.code.as_deref(), Some(crate::HISTORY_CUT_VALUE));
+    }
+
+    #[test]
+    fn a_sketch_listed_after_the_body_that_uses_it_stays() {
+        let mut whole = with_sheet();
+        let mut wire = crate::ir_wire::to_value(&whole.ir).unwrap();
+        // The base sketch moves beside the sheet, as a FreeCAD sketch outside the body.
+        let containers = wire["design"]["containers"].as_array_mut().unwrap();
+        let sketch = containers[0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        containers[1]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, sketch);
+        whole.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        assert_eq!(
+            names(&whole),
+            ["Base", "Later sketch", "Later", "Base sketch", "Sheet"]
+        );
+        assert_eq!(
+            names(&stop_at_feature(&whole, 1).unwrap()),
+            ["Base", "Base sketch"]
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "freecad")]
+    fn the_colors_of_removed_solids_go_and_those_of_the_finished_shape_stay() {
+        use cadmpeg_ir::design::refs::{Evaluated, Position};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/design_history.FCStd");
+        let model = crate::read(
+            crate::Format::FreeCadDocument,
+            &path,
+            &mut Report::default(),
+        )
+        .unwrap();
+        let mut part = select(&model, 1, false).unwrap();
+        // Paint each stored state's body, and the finished one, a color of its own.
+        let mut painted = vec![(
+            "finished".to_owned(),
+            json!({"entity": {"kind": "body", "value": part.ir.geometry.bodies[0].id.as_str()}}),
+        )];
+        for (of, state) in stored_states(&part.ir) {
+            let Evaluated::State(Position::After(Member::Feature(feature))) = &of else {
+                continue;
+            };
+            painted.push((
+                feature.as_str().to_owned(),
+                json!({"entity": {"kind": "body", "value": state.bodies[0].id.as_str()},
+                    "state": {"of": of}}),
+            ));
+        }
+        assert!(painted.len() > 2, "{painted:?}");
+        let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
+        for (n, (name, target)) in painted.iter().enumerate() {
+            let shade = n as f64 / 10.0;
+            wire["model"]["appearances"].as_array_mut().unwrap().push(
+                json!({"id": format!("test:appearance:color#{n}"), "name": name,
+                    "base_color": {"r": shade, "g": 0.5, "b": 0.5, "a": 1.0},
+                    "properties": {}, "textures": []}),
+            );
+            wire["model"]["appearance_bindings"]
+                .as_array_mut()
+                .unwrap()
+                .push(
+                    json!({"id": format!("test:appearance:binding#{n}"), "channels": {},
+                    "appearance": format!("test:appearance:color#{n}"), "target": target}),
+                );
+        }
+        part.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        cuts_everywhere(&part);
+        for number in 1..history_length(&part) {
+            let cut = stop_at_feature(&part, number).unwrap();
+            let kept = timeline_order(&cut).unwrap();
+            let expected: Vec<&str> = painted
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .filter(|name| *name == "finished" || kept.iter().any(|id| id == name))
+                .collect();
+            let painted_here = |id: &str| id.starts_with("test:appearance:");
+            let colors: Vec<&str> = cut
+                .ir
+                .model
+                .appearances
+                .iter()
+                .filter(|appearance| painted_here(appearance.id.as_str()))
+                .filter_map(|appearance| appearance.name.as_deref())
+                .collect();
+            assert_eq!(colors, expected, "cut {number}");
+            let bindings = &cut.ir.model.appearance_bindings;
+            let count = bindings
+                .iter()
+                .filter(|b| painted_here(b.id.as_str()))
+                .count();
+            assert_eq!(count, expected.len(), "cut {number}");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "freecad")]
+    fn a_freecad_part_keeps_a_width_from_a_sheet_listed_after_it() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/named_constraint_1.0.2_N11a.FCStd");
+        let model = crate::read(
+            crate::Format::FreeCadDocument,
+            &path,
+            &mut Report::default(),
+        )
+        .unwrap();
+        let part = select(&model, 1, false).unwrap();
+        cuts_everywhere(&part);
+        let cut = stop_at_feature(&part, 2).unwrap();
+        assert_eq!(names(&cut), ["Sketch", "Pad"]);
+        assert_eq!(own_parameters(&cut), ["w"]);
+        let width = |model: &Model| {
+            let parameters = &model.ir.design.parameters;
+            let named = |p: &&cadmpeg_ir::design::parameter::DesignParameter| {
+                p.name.as_ref().is_some_and(|name| name.as_str() == "width")
+            };
+            parameters.iter().find(named).cloned().unwrap()
+        };
+        assert_eq!(width(&cut), width(&part));
     }
 
     #[test]

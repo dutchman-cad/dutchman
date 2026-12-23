@@ -588,6 +588,10 @@ pub const ONSHAPE_IN_TREE_READER: &str = "onshape/in-tree-reader";
 /// feature is the design's last.
 pub const HISTORY_CUT: &str = "history/cut-on-request";
 
+/// Loss code of a dimension that a history cut on request leaves as its plain number: its
+/// expression reads something of a feature after the cut that cannot be kept without it.
+pub const HISTORY_CUT_VALUE: &str = "history/cut-value-only";
+
 /// What became of the history's check, with the reason where there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {

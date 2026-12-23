@@ -33530,6 +33530,58 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
 }
 
 #[test]
+fn a_cut_freecad_history_keeps_the_width_its_sheet_drives() {
+    // The sheet is listed after the body, so a cut after Pad removes it. The sketch's width still
+    // reads the cell `w`.
+    let _integration_test = crate::parallel_test();
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/named_constraint_1.0.2_N11a.FCStd");
+    let model = dutchman_core::read(
+        dutchman_core::Format::FreeCadDocument,
+        &input,
+        &mut Report::default(),
+    )
+    .unwrap();
+    let part = dutchman_core::parts::select(&model, 1, false).unwrap();
+    let after_pad = dutchman_core::parts::stop_at_feature(&part, 2).unwrap();
+    // Before the first solid step there is only the stored shape, with no editable step.
+    let before_pad = dutchman_core::parts::stop_at_feature(&part, 1).unwrap();
+    let unchecked = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert_reporting(&before_pad, &unchecked, cut_report());
+    assert_eq!(report.outcome().unwrap().mode, Mode::Import, "{report:?}");
+    let built = types(&document);
+    assert!(built.iter().any(|(kind, _)| kind == "import"), "{built:?}");
+    assert!(built.iter().all(|(kind, _)| kind != "extrude"), "{built:?}");
+
+    let Some(cli) = solidcraft() else { return };
+    let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
+    let (whole, _) = convert(&part, &writer);
+    let (kept, report) = convert_reporting(&after_pad, &writer, cut_report());
+    assert_eq!(
+        report.outcome().unwrap().mode,
+        Mode::PartialHistory,
+        "{report:?}"
+    );
+    let parameter = |document: &Value, name: &str| {
+        let params = document["params"].as_array().unwrap();
+        params.iter().find(|p| p["name"] == name).cloned()
+    };
+    for name in ["w", "width"] {
+        let row = parameter(&whole, name);
+        assert!(row.is_some(), "{name}: {whole}");
+        assert_eq!(parameter(&kept, name), row, "{name}");
+    }
+
+    // The stored shape stays whole in the earlier cut: 30 × 20 × 10 mm.
+    let mut bytes = Vec::new();
+    let mut report = cut_report();
+    writer.write(&before_pad, &mut bytes, &mut report).unwrap();
+    let volumes = volumes(&cli, &bytes);
+    assert_eq!(volumes.len(), 1, "{volumes:?}");
+    assert!((volumes[0] - 6000.0).abs() < 1e-3, "{volumes:?}");
+}
+
+#[test]
 fn design_extrude_origin_offsets_preserve_box_positions() {
     // (reverse direction, origin along direction, span, low z, high z)
     for (reversed, offset, span, low, high) in [
