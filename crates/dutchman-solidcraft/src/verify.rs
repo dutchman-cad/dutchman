@@ -3185,6 +3185,9 @@ pub(crate) struct Opened {
     pub closed_without_volume: u64,
     /// The faces of all bodies; `None` when SolidCraft doesn't count them for every body.
     pub faces: Option<u64>,
+    /// The faces of all bodies before SolidCraft merges those that share a surface; `None` when
+    /// it doesn't count them for every body.
+    pub kernel_faces: Option<u64>,
     /// The faces of the bodies that are open surfaces (neither closed nor with a volume);
     /// `None` when SolidCraft doesn't count them for every such body.
     pub open_faces: Option<u64>,
@@ -3235,6 +3238,7 @@ impl Opened {
     fn of(eval: &Eval) -> Self {
         let mut opened = Self {
             faces: Some(0),
+            kernel_faces: Some(0),
             open_faces: Some(0),
             omitted: eval.warnings.iter().any(|warning| {
                 ["not imported:", "left out:", "could not be meshed"]
@@ -3271,6 +3275,10 @@ impl Opened {
             opened.faces = opened
                 .faces
                 .zip(body.faces)
+                .map(|(all, faces)| all.saturating_add(faces));
+            opened.kernel_faces = opened
+                .kernel_faces
+                .zip(body.kernel_faces)
                 .map(|(all, faces)| all.saturating_add(faces));
         }
         opened.area = eval
@@ -3582,6 +3590,9 @@ struct Measured {
     closed: Option<bool>,
     /// How many faces it has, when SolidCraft says.
     faces: Option<u64>,
+    /// How many faces its shape has before SolidCraft merges those that share a surface, when it
+    /// says.
+    kernel_faces: Option<u64>,
     /// Its area, when SolidCraft gives it.
     area: Option<f64>,
     /// The diagonal of its box, when SolidCraft gives it.
@@ -4511,6 +4522,7 @@ fn parse(value: &Value) -> Result<Eval, String> {
                     .is_some_and(|why| !why.is_empty()),
                 closed: body.get("closed").and_then(Value::as_bool),
                 faces: body.get("faces").and_then(Value::as_u64),
+                kernel_faces: body.pointer("/kernel/faces").and_then(Value::as_u64),
                 area: body.get("area_mm2").and_then(Value::as_f64),
                 size: size.filter(|size| size.is_finite()),
                 center,
@@ -5351,6 +5363,7 @@ mod tests {
                 unmeasured: false,
                 closed: None,
                 faces: None,
+                kernel_faces: None,
                 area: None,
                 size: None,
                 center: None,
@@ -5365,6 +5378,7 @@ mod tests {
             unmeasured: false,
             closed: None,
             faces: None,
+            kernel_faces: None,
             area: Some(area),
             size: Some(size),
             center: None,
@@ -6646,6 +6660,7 @@ mod cli_tests {
                 with_volume: 1,
                 closed_without_volume: 1,
                 faces: Some(15),
+                kernel_faces: None,
                 open_faces: Some(5),
                 volume: 1000.0,
                 size: None,
@@ -6683,6 +6698,23 @@ mod cli_tests {
         // An older SolidCraft that doesn't count faces leaves the count open.
         let eval = parse(&serde_json::json!({"bodies": [{"volume_mm3": 1.0}]})).unwrap();
         assert_eq!(super::Opened::of(&eval).faces, None);
+        // The faces before merging count only when every body has them.
+        let split = |second: serde_json::Value| {
+            let eval = parse(&serde_json::json!({"bodies": [
+                {"volume_mm3": 1.0, "faces": 6, "kernel": {"faces": 8, "shells": 1}},
+                second,
+            ]}))
+            .unwrap();
+            super::Opened::of(&eval).kernel_faces
+        };
+        assert_eq!(
+            split(serde_json::json!({"volume_mm3": 1.0, "faces": 6, "kernel": {"faces": 6}})),
+            Some(14)
+        );
+        assert_eq!(
+            split(serde_json::json!({"volume_mm3": 1.0, "faces": 6})),
+            None
+        );
     }
 
     #[test]

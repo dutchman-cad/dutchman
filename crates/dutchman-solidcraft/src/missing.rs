@@ -50,7 +50,9 @@ pub(crate) struct Source {
     name: String,
     source_file: Option<String>,
     faces: u64,
-    /// The faces among them that belong to surface bodies.
+    /// Those and the faces of the cavities too small to make.
+    all_faces: u64,
+    /// The faces among `faces` that belong to surface bodies.
     sheet_faces: u64,
     unread_faces: u64,
     unread_edges: u64,
@@ -130,6 +132,7 @@ impl Source {
                 .iter()
                 .filter(|face| !specks.contains(&face.shell))
                 .count() as u64,
+            all_faces: geometry.faces.len() as u64,
             sheet_faces: sheet_faces(geometry),
             unread_faces: geometry
                 .faces
@@ -791,12 +794,20 @@ fn judge(source: &Source, opened: &Opened, lost_sheet_faces: u64) -> MissingGeom
             (apart > allowed + rounding).then_some(false)
         }
     });
+    // SolidCraft holds every face and shows fewer, because it merged some. A stated volume that
+    // disagrees may be from before the last edit, so it doesn't make a face missing.
+    let every_face = source.unread_faces == 0
+        && !opened.omitted
+        && opened
+            .kernel_faces
+            .is_some_and(|faces| faces == source.faces || faces == source.all_faces);
     let complete = solids_whole
         && (volume_matches == Some(true)
             // Every face was read and every solid closes: SolidCraft merged faces that share
             // a surface.
             || (volume_matches.is_none() && source.unread_faces == 0 && !opened.omitted)
-            || (opened.faces.is_some() && short == 0));
+            || (opened.faces.is_some() && short == 0)
+            || every_face);
     if complete && lost_sheet_faces == 0 {
         return source.record();
     }
@@ -882,6 +893,7 @@ mod tests {
         Source {
             name: "Cover".to_owned(),
             faces: 27,
+            all_faces: 27,
             solids: 1,
             bodies: 1,
             ..Source::default()
@@ -894,6 +906,7 @@ mod tests {
             with_volume: 1,
             closed_without_volume: 0,
             faces: Some(faces),
+            kernel_faces: None,
             open_faces: Some(0),
             volume: 1000.0,
             size: None,
@@ -1142,6 +1155,38 @@ mod tests {
             ..source()
         };
         assert_eq!(message(&stated, &solid(25)).as_deref(), expected);
+    }
+
+    #[test]
+    fn faces_that_solidcraft_holds_and_merges_are_not_missing() {
+        // The stated volume is from before the last edit, and two small cavities have 12 faces.
+        let source = Source {
+            all_faces: 39,
+            volume: Some((800.0, 0.5)),
+            ..source()
+        };
+        let opened = |kernel_faces| Opened {
+            kernel_faces,
+            ..solid(25)
+        };
+        for whole in [27, 39] {
+            assert_eq!(message(&source, &opened(Some(whole))), None);
+        }
+        let missing = Some("2 of 27 faces are missing from \"Cover\".");
+        for short in [None, Some(25), Some(26), Some(38)] {
+            assert_eq!(message(&source, &opened(short)).as_deref(), missing);
+        }
+        // A face that was not read, or that SolidCraft left out, stays missing.
+        let unread = Source {
+            unread_faces: 2,
+            ..source.clone()
+        };
+        assert_eq!(message(&unread, &opened(Some(27))).as_deref(), missing);
+        let omitted = Opened {
+            omitted: true,
+            ..opened(Some(27))
+        };
+        assert_eq!(message(&source, &omitted).as_deref(), missing);
     }
 
     #[test]

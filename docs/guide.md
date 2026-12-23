@@ -2299,7 +2299,8 @@ The result is partial, and the command line exits with code 3. The same holds wh
 opens as an open surface, or when SolidCraft can't measure a volume for it.
 
 With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
-we couldn't read. Faces that SolidCraft merges are not missing. A flat-sided cavity less than
+we couldn't read. Faces that SolidCraft merges are not missing, even when the file states another
+volume, which can be from before its last edit. A flat-sided cavity less than
 0.001 mm across, which SolidCraft leaves out, isn't either.
 
 A solid shows that nothing else is gone by closing. A surface body can't, so we compare the
