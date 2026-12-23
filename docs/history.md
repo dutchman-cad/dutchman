@@ -93,7 +93,8 @@ subset is imported.
     drill points on plain drilled holes, and on counterbores and countersinks for SolidCraft
     0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
     when that face contains the hole's boundary and placements;
-    a hole that names only some of the bodies, on SolidCraft 0.69 or newer;
+    a hole that names only some of the bodies, on SolidCraft 0.69 or newer; and a hole the
+    source drills through every body of the part;
   - sweeps, lofts, and coils; a coil of hollow round section that makes a new body becomes two
     features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer;
   - linear, circular, and path patterns of features or bodies, patterns at picked sketch
