@@ -1995,6 +1995,43 @@ fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
 /// profile's normal toward the viewer.
 const OPEN_PROFILE_SIDE: &str = "solidedge:open-profile-side";
 
+/// A sheet-metal cut can wrap across bends or cut square to the flat pattern. The extrusion
+/// written for it cuts straight, and nothing stored here shows the two give the same shape.
+fn straight_cut(operation: &Value) -> Result<(), String> {
+    let Some(options) = operation.get("native_options") else {
+        return Ok(());
+    };
+    for (name, wraps) in [
+        ("inventor:cut_across_bends", "a cut across sheet bends"),
+        (
+            "inventor:cut_normal_to_flat",
+            "a cut square to the flat pattern",
+        ),
+    ] {
+        let Some(option) = options.get(name) else {
+            continue;
+        };
+        let stated = (kind(option) == Some("bool"))
+            .then(|| option.get("value").and_then(super::json::literal))
+            .flatten()
+            .and_then(Value::as_bool);
+        match stated {
+            Some(false) => {}
+            Some(true) => {
+                return Err(format!(
+                    "its source option {name} asks for {wraps}, which is not supported yet; a straight cut can give another shape"
+                ))
+            }
+            None => {
+                return Err(format!(
+                    "its source option {name} is not a plain yes or no, which is not supported yet"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Never discard a stated material side while mapping an extrusion as closed loops.
 fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     let Some(side) = operation
@@ -2027,6 +2064,7 @@ fn extrude(
     binder: &Binder<'_>,
 ) -> Projection {
     let open_side = open_profile_side(operation)?.map(str::to_owned);
+    straight_cut(operation)?;
     // The mapper nests closed sketch loops alternately, matching this explicit rule.
     let mut operation = operation.clone();
     if operation.get("loops").and_then(Value::as_str) == Some("alternate") {
@@ -6009,6 +6047,60 @@ mod native_sketch_profile_tests {
             "span":{"kind":"between","start":{"kind":"at_origin"},
                 "end":{"kind":"amount","value":{"kind":"literal","value":2.0}}},
             "output":{"body":{"kind":body},"boolean":{"kind":"new_body"}}})
+    }
+
+    /// A blind cut with the two controls Inventor states on a sheet-metal cut.
+    fn sheet_cut(across: Option<Value>, normal: Option<Value>) -> Value {
+        let mut operation = blind(&selection(None), "solid", &json!({"kind":"profile_normal"}));
+        operation["output"]["boolean"] = json!({"kind":"apply","op":{"kind":"cut"}});
+        for (name, value) in [
+            ("inventor:cut_across_bends", across),
+            ("inventor:cut_normal_to_flat", normal),
+        ] {
+            if let Some(value) = value {
+                operation["native_options"][name] = value;
+            }
+        }
+        operation
+    }
+
+    fn yes_or_no(value: bool) -> Value {
+        use cadmpeg_ir::design::{dimension::Dimension, options::NativeOption};
+        serde_json::to_value(NativeOption::Bool(Dimension::Literal(value))).unwrap()
+    }
+
+    #[test]
+    fn a_sheet_cut_with_both_controls_off_is_the_plain_cut() {
+        let plain = extrude_of(&design(), &sheet_cut(None, None)).unwrap();
+        assert_eq!(plain.0["value"]["op"], "cut");
+        let off = sheet_cut(Some(yes_or_no(false)), Some(yes_or_no(false)));
+        assert_eq!(extrude_of(&design(), &off).unwrap(), plain);
+    }
+
+    #[test]
+    fn a_cut_across_bends_is_refused_by_name() {
+        let across = sheet_cut(Some(yes_or_no(true)), Some(yes_or_no(false)));
+        let why = extrude_of(&design(), &across).unwrap_err();
+        assert!(why.contains("inventor:cut_across_bends"), "{why}");
+    }
+
+    #[test]
+    fn a_cut_square_to_the_flat_pattern_is_refused_by_name() {
+        let normal = sheet_cut(Some(yes_or_no(false)), Some(yes_or_no(true)));
+        let why = extrude_of(&design(), &normal).unwrap_err();
+        assert!(why.contains("inventor:cut_normal_to_flat"), "{why}");
+    }
+
+    #[test]
+    fn a_cut_control_that_is_not_a_plain_yes_or_no_is_refused() {
+        for value in [
+            json!(false),
+            json!({"kind":"bool","value":{"kind":"parameter","value":"test:flag"}}),
+            json!({"kind":"text","value":{"kind":"literal","value":"false"}}),
+        ] {
+            let why = extrude_of(&design(), &sheet_cut(Some(value), None)).unwrap_err();
+            assert!(why.contains("not a plain yes or no"), "{why}");
+        }
     }
 
     #[test]
