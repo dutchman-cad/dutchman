@@ -756,3 +756,7 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+The crossing-outline test in `tests/onshape_design.rs` redraws the sketch of the code-built
+plate bundle above as two overlapping rectangles, and as a bow tie, with invented sizes. Its
+sketch-region query has the spelling Onshape stores for a whole sketch.
