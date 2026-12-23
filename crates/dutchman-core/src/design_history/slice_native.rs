@@ -166,3 +166,38 @@ fn projected_objects(slice: &CadIr) -> BTreeSet<String> {
         .filter_map(|feature| Some(feature.get("native_ref")?.as_str()?.to_owned()))
         .collect()
 }
+
+#[cfg(all(test, feature = "freecad"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slice_keeps_the_offset_and_type_of_a_pad_that_ends_up_to_last() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/freecad-partdesign/pad_up_to_last.FCStd");
+        let mut report = crate::Report::default();
+        let model = crate::read(crate::Format::FreeCadDocument, &path, &mut report).unwrap();
+        let mut slice = CadIr::empty();
+        slice.design = model.ir.design.clone();
+
+        keep(&mut slice, &model.ir);
+
+        let pad = slice
+            .design
+            .features
+            .iter()
+            .filter_map(|feature| serde_json::to_value(feature).ok())
+            .find(|feature| feature.get("name").and_then(Value::as_str) == Some("Bar"))
+            .and_then(|feature| Some(feature.get("native_ref")?.as_str()?.to_owned()))
+            .unwrap();
+        let kept: BTreeSet<String> = records(&slice)
+            .and_then(|native| native.arenas().get("properties"))
+            .into_iter()
+            .flatten()
+            .filter(|property| field(property, "owner").as_deref() == Some(pad.as_str()))
+            .filter_map(|property| field(property, "name"))
+            .collect();
+        assert!(kept.contains("Offset"), "{kept:?}");
+        assert!(kept.contains("Type"), "{kept:?}");
+    }
+}
