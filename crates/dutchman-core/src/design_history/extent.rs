@@ -846,9 +846,12 @@ fn input_faces_in<'a>(
             })
             .transpose()?;
         // A face the input state names exactly as the pick does, where no surface witness is stated.
+        let placed = pick.get("witness").filter(|v| !v.is_null());
         let named = pick
             .get("native")
-            .filter(|_| pick.get("witness").is_none_or(Value::is_null))
+            .filter(|_| {
+                placed.is_none_or(|witness| witness.get("surface").is_none_or(Value::is_null))
+            })
             .and_then(|native| {
                 let mut matches = state
                     .get("entity_names")?
@@ -863,11 +866,20 @@ fn input_faces_in<'a>(
                 let id = matches.next()?;
                 matches.next().is_none().then_some(id)
             });
+        if let (None, Some(id), Some(witness)) = (resolved, named, placed) {
+            lies_on_named_face(state, id, witness)?;
+        }
         let id = if let Some(id) = resolved.or(named).filter(|id| members.contains(id)) {
             id
         } else {
             let witness = pick.get("witness").filter(|v| !v.is_null())
                 .ok_or("its extent face pick has no resolved input face or witness; this is not supported yet")?;
+            if witness.get("surface").is_none_or(Value::is_null) {
+                return Err(
+                    "its extent face is not named in the input topology and its pick records no surface; this is not supported yet"
+                        .into(),
+                );
+            }
             super::ops::refuse_stated(witness, &["surface"], &[])?;
             let surface = witness
                 .get("surface")
@@ -900,6 +912,31 @@ fn input_faces_in<'a>(
     Ok(
         json!({"kind":"historical","value":{"state":state.get("id").ok_or("its input topology has no id")?,"faces":ids,"native":"design input faces"}}),
     )
+}
+
+/// Checks the point and direction a pick caches against the face its name selects. They place
+/// a flat face completely; of another face they say nothing the name does not.
+fn lies_on_named_face(state: &Value, id: &str, witness: &Value) -> Result<(), String> {
+    super::ops::refuse_stated(witness, &["point", "direction"], &[])?;
+    let surface = state
+        .get("face_geometry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|row| row.get("face").and_then(Value::as_str) == Some(id))
+        .and_then(|row| row.get("surface"))
+        .filter(|surface| kind(surface) == Some("plane"));
+    let (Some(surface), Some(point), Some(direction)) =
+        (surface, witness.get("point"), witness.get("direction"))
+    else {
+        return Ok(());
+    };
+    let cached = json!({"kind":"plane","origin":point,"normal":direction});
+    if StatedPlane::read(surface)?.coincides(&StatedPlane::read(&cached)?) {
+        Ok(())
+    } else {
+        Err("its extent face does not lie on the plane its pick records".into())
+    }
 }
 
 /// Recognize only a plane coincident with one face at the feature's input state.
@@ -1857,6 +1894,43 @@ mod input_proof_tests {
             run(plane(0, 9)).unwrap()["value"]["faces"],
             json!(["sampled"])
         );
+    }
+
+    #[test]
+    fn a_named_face_ends_an_extrude_where_its_cached_point_and_direction_agree() {
+        let name = |text: &str| json!({"codec":"test","value":{"kind":"text","value":text}});
+        let state = json!({"id":"input","input_of":"f","faces":["top","side"],
+            "entity_names":[
+                {"entity":{"kind":"face","value":"top"},"native":name("T")},
+                {"entity":{"kind":"face","value":"side"},"native":name("S")}],
+            "face_geometry":[
+                {"face":"top","surface":{"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}}},
+                {"face":"side","surface":{"kind":"cylinder"}}]});
+        let run = |native: &str, z: f64, direction: [f64; 3]| {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native"},"native":name(native),
+                    "witness":{"point":[4.0,5.0,z],"direction":direction,"curves":[]}}]}});
+            input_faces(&selection, "f", std::slice::from_ref(&state))
+        };
+        for direction in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+            assert_eq!(
+                run("T", 7.0, direction).unwrap()["value"]["faces"],
+                json!(["top"])
+            );
+        }
+        assert_eq!(
+            run("S", 1.0, [1.0, 0.0, 0.0]).unwrap()["value"]["faces"],
+            json!(["side"])
+        );
+        for refused in [
+            run("T", 8.0, [0.0, 0.0, 1.0]),
+            run("T", 7.0, [1.0, 0.0, 0.0]),
+        ] {
+            assert!(refused.unwrap_err().contains("does not lie on the plane"));
+        }
+        assert!(run("unknown", 7.0, [0.0, 0.0, 1.0])
+            .unwrap_err()
+            .contains("not named in the input topology"));
     }
 }
 
