@@ -103,35 +103,12 @@ pub(crate) fn restates_note(detail: &str, feature: &Value) -> bool {
                 .pointer("/definition/operation")
                 .is_some_and(super::split::states_completely);
     }
-    if detail.starts_with("isVariable is not supported yet; kept ") {
-        return feature.get("unstated").is_none() && states_a_variable_radius(feature);
-    }
     unread_replay(&["linearPattern", "circularPattern", "mirror"])
         && feature
             .pointer("/definition/operation/kind")
             .and_then(Value::as_str)
             == Some("pattern")
         && feature.get("unstated").is_none()
-}
-
-/// Whether every edge set of a fillet has a radius that its stations state.
-fn states_a_variable_radius(feature: &Value) -> bool {
-    let operation = feature.pointer("/definition/operation");
-    operation.and_then(kind) == Some("fillet")
-        && operation
-            .and_then(|operation| operation.pointer("/value/sets"))
-            .and_then(Value::as_array)
-            .is_some_and(|sets| {
-                !sets.is_empty()
-                    && sets.iter().all(|set| {
-                        set.pointer("/section/size/kind").and_then(Value::as_str)
-                            == Some("variable")
-                            && set
-                                .pointer("/section/size/value/points")
-                                .and_then(Value::as_array)
-                                .is_some_and(|points| !points.is_empty())
-                    })
-            })
 }
 
 fn reverses(value: &Value) -> bool {
@@ -1671,8 +1648,10 @@ mod tests {
             json!({"definition": {"operation": {"kind": "fillet", "value": {"sets": [
                 {"kind": "edges", "section": {"size": size}}]}}}})
         };
+        let at = |fraction: f64| json!({"kind": "parameter", "value": {"fraction": lit(fraction)}});
         let read = fillet(json!({"kind": "variable", "value": {"points": [
-            {"value": lit(3.0)}, {"value": lit(1.0)}], "law": {"kind": "linear"}}}));
+            {"at": at(0.0), "value": lit(3.0)}, {"at": at(1.0), "value": lit(1.0)}],
+            "law": {"kind": "linear"}}}));
         assert!(super::restates_note(note, &read));
         let partial = "isPartial is not supported yet; kept the final STEP geometry; subject: F";
         assert!(!super::restates_note(partial, &read));
