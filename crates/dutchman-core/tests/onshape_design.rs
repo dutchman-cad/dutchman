@@ -134,21 +134,6 @@ fn design_kinds(model: &Model) -> Vec<String> {
         .collect()
 }
 
-/// The history rows of a part the in-tree reader made, in timeline order.
-fn history_kinds(model: &Model) -> Vec<String> {
-    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let mut rows = wire["model"]["features"].as_array().unwrap().clone();
-    rows.sort_by_key(|row| row["ordinal"].as_u64());
-    rows.iter()
-        .map(|row| {
-            row["definition"]["value"]["kind"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect()
-}
-
 /// A bundle the codec decodes leaves no rows in the in-tree reader's `onshape` namespace.
 fn read_by_codec(model: &Model) -> bool {
     model.ir.native.namespace("onshape").is_none()
@@ -331,16 +316,12 @@ fn assembly_bundle(missing: bool) -> Vec<u8> {
 
 #[test]
 fn assembly_instances_keep_studio_history_and_saved_transforms() {
-    // An assembly's parts are read by the in-tree reader, so compare with a studio it read.
-    let single = dutchman_core::read_onshape_in_tree(
-        std::path::Path::new("test.onshape-bundle"),
-        &fixture("plate-fillet"),
-        &mut Report::default(),
-    )
-    .unwrap();
+    let (single, _) = read(&fixture("plate-fillet"));
+    let single = single.unwrap();
     let (model, report) = read(&assembly_bundle(false));
     let model = model.unwrap();
-    assert!(in_tree_note(&report).is_some(), "{:?}", report.losses());
+    assert!(read_by_codec(&model), "{:?}", report.losses());
+    assert!(in_tree_note(&report).is_none());
     let assembly = model.assembly.as_ref().unwrap();
     assert_eq!(assembly.parts.len(), 2, "{:?}", report.losses());
     assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
@@ -354,8 +335,7 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
     assert!(assembly.joints.is_empty());
     for part in &assembly.parts {
         assert_eq!(unscoped_geometry(part), unscoped_geometry(&single));
-        assert_eq!(history_kinds(part), ["sketch", "extrude", "fillet"]);
-        assert_eq!(history_kinds(part), history_kinds(&single));
+        assert_eq!(design_kinds(part), design_kinds(&single));
         assert_eq!(part.source_step, single.source_step);
     }
 }
@@ -364,7 +344,8 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
 fn assembly_missing_studio_keeps_the_other_instances_and_reports_loss() {
     let (model, report) = read(&assembly_bundle(true));
     let model = model.unwrap();
-    assert!(in_tree_note(&report).is_some(), "{:?}", report.losses());
+    assert!(read_by_codec(&model), "{:?}", report.losses());
+    assert!(in_tree_note(&report).is_none());
     let assembly = model.assembly.as_ref().unwrap();
     assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
     assert_eq!(assembly.left_out.len(), 1);
@@ -387,7 +368,8 @@ fn assembly_unavailable_external_document_keeps_captured_instances() {
     });
     let (model, report) = read(&bytes);
     let model = model.unwrap();
-    assert!(in_tree_note(&report).is_some(), "{:?}", report.losses());
+    assert!(read_by_codec(&model), "{:?}", report.losses());
+    assert!(in_tree_note(&report).is_none());
     let assembly = model.assembly.as_ref().unwrap();
     assert_eq!(assembly.placements.len(), 2, "{:?}", report.losses());
     assert_eq!(assembly.left_out.len(), 1);
@@ -419,16 +401,33 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
     });
     let (model, report) = read(&bytes);
     let model = model.unwrap();
-    assert!(in_tree_note(&report).is_some(), "{:?}", report.losses());
+    assert!(read_by_codec(&model), "{:?}", report.losses());
+    assert!(in_tree_note(&report).is_none());
     let assembly = model.assembly.as_ref().unwrap();
-    // The in-tree reader flattens the subassembly into the world poses of its parts.
-    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
-    assert!(assembly.parts.iter().all(|part| part.assembly.is_none()));
-    assert_eq!(
-        assembly.placements[0].transform,
-        dutchman_core::placement::IDENTITY
-    );
-    let rotated = assembly.placements[1].transform;
+    // cadmpeg keeps the subassembly: the root places it and the leaf part studio, and the
+    // subassembly places its two occurrences. Each leaf's world pose is the composition.
+    assert_eq!(assembly.placements.len(), 2, "{:?}", report.losses());
+    let sub = assembly
+        .placements
+        .iter()
+        .find(|placement| assembly.parts[placement.part].assembly.is_some())
+        .unwrap();
+    let inner = assembly.parts[sub.part].assembly.as_ref().unwrap();
+    assert_eq!(inner.placements.len(), 2, "{:?}", report.losses());
+    assert!(assembly
+        .placements
+        .iter()
+        .any(|placement| assembly.parts[placement.part].assembly.is_none()));
+    let world = |index: usize| {
+        dutchman_core::placement::compose(&sub.transform, &inner.placements[index].transform)
+    };
+    let first = world(0);
+    for (row, expected_row) in first.iter().zip(dutchman_core::placement::IDENTITY) {
+        for (actual, expected) in row.iter().zip(expected_row) {
+            assert!((actual - expected).abs() < 1e-9, "{first:?}");
+        }
+    }
+    let rotated = world(1);
     assert_eq!(
         [rotated[0][0], rotated[0][1], rotated[1][0], rotated[1][1]],
         [0., -1., 1., 0.]
@@ -439,7 +438,6 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
     {
         assert!((actual - expected).abs() < 1e-9, "{rotated:?}");
     }
-    assert_eq!(assembly.placements[2].transform[0][3], -10.);
 }
 
 #[test]
