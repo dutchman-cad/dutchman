@@ -1913,9 +1913,7 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
     Some((out, error + 2.0 * COINCIDENT))
 }
 
-use dutchman_core::spline::{
-    clamp_periodic, clamp_periodic as clamp_spline_domain, insert_spline_knot,
-};
+use dutchman_core::spline::{clamp_periodic as clamp_spline_domain, insert_spline_knot};
 
 pub(crate) fn number(value: Option<&Value>) -> Option<f64> {
     let value = value?;
@@ -2614,8 +2612,8 @@ mod tests {
             point["weight"] = json!(2.0);
         }
         assert!(spline(Some(&curve)).is_ok());
-        assert!(clamp_periodic(3, vec![], Vec::<P2>::new()).is_none());
-        assert!(clamp_periodic(3, vec![0.0; 11], points.clone()).is_none());
+        assert!(clamp_spline_domain(3, vec![], Vec::<P2>::new()).is_none());
+        assert!(clamp_spline_domain(3, vec![0.0; 11], points.clone()).is_none());
         assert!(clamp_spline_domain::<2>(3, vec![], vec![]).is_none());
         assert!(clamp_spline_domain(3, vec![0.0; 11], points.clone()).is_none());
         let mut almost_uniform = nurbs(3, &knots, &points);
