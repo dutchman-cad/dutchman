@@ -21,6 +21,7 @@ use cadmpeg_ir::design::refs::RecordRef;
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
 use cadmpeg_ir::topology::{BodyKind, Face};
+use cadmpeg_ir::transform::Transform;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
 use cadmpeg_measure::value::{BoxKind, BoxValue, Quantity, Reading};
@@ -113,8 +114,9 @@ pub struct DesignStates<'a> {
 struct Measured {
     /// By the feature the state comes after.
     steps: BTreeMap<String, Step>,
-    /// By chamfer, the faces of the state after it that the state before it doesn't hold.
-    chamfers: BTreeMap<String, Topology>,
+    /// By chamfer, the feature whose state stands before it, and the faces of the state after
+    /// it that that one doesn't hold.
+    chamfers: BTreeMap<String, (String, Topology)>,
 }
 
 #[derive(Debug)]
@@ -218,8 +220,9 @@ impl<'a> DesignStates<'a> {
 
     /// The faces the chamfer `feature` made or changed on the bodies of `part`, as the source
     /// stores them right after it, with their loops, edges, and carriers. A body the chamfer
-    /// left alone gives none. `None` when no usable state is stored on both sides of it, as in
-    /// [`Self::after`].
+    /// left alone gives none, and so does a moved one, whose records stand elsewhere than the
+    /// body. `None` unless a usable state is stored after it, as in [`Self::after`], and after
+    /// the step directly before it in its component's timeline.
     pub fn chamfered(&self, part: &Model, feature: &str) -> Option<Value> {
         let bodies: BTreeSet<String> = self
             .after(part, feature)?
@@ -227,14 +230,17 @@ impl<'a> DesignStates<'a> {
             .into_iter()
             .map(|body| body.id)
             .collect();
-        let made = self.measured().chamfers.get(feature)?;
-        let held = holders(made);
-        let own = bordered(made, |face| {
-            held.get(face.id.as_str())
-                .copied()
-                .flatten()
-                .is_some_and(|body| bodies.contains(body))
-        });
+        let (_, made) = self.measured().chamfers.get(feature)?;
+        let placed: BTreeSet<&str> = made
+            .bodies
+            .iter()
+            .filter(|body| {
+                body.transform
+                    .is_none_or(|transform| transform == Transform::identity())
+            })
+            .map(|body| body.id.as_str())
+            .collect();
+        let own = on_bodies(made, |body| bodies.contains(body) && placed.contains(body));
         serde_json::to_value(own).ok()
     }
 
@@ -374,7 +380,8 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             chamfers.contains(later.feature) && later.evaluation.scope == evaluation.scope
         }) {
             let made = made_faces(later.state.records(), state.records());
-            out.chamfers.insert(later.feature.to_owned(), made);
+            out.chamfers
+                .insert(later.feature.to_owned(), (feature.to_owned(), made));
         }
         let (mut known, ends) = carried(ir, at.take(), evaluation, &state);
         let here: BTreeSet<String> = state
@@ -439,6 +446,26 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             .as_ref()
             .is_some_and(|assumed| timeline.settle(ir, feature, step, assumed))
     });
+    // The faces are the chamfer's own only when the state compared with is that of the step
+    // directly before it, holds all of that step's changes, and is evidence for the body.
+    out.chamfers.retain(|chamfer, (before, made)| {
+        let Some(step) = out.steps.get(before).filter(|step| !step.may_be_short) else {
+            return false;
+        };
+        let previous = timelines
+            .get(&step.scope)
+            .and_then(|(_, timeline)| timeline.previous.get(chamfer));
+        if previous != Some(before) {
+            return false;
+        }
+        let held: BTreeSet<&str> = step
+            .bodies
+            .iter()
+            .map(|held| held.body.id.as_str())
+            .collect();
+        *made = on_bodies(made, |body| held.contains(body));
+        true
+    });
     out
 }
 
@@ -446,6 +473,8 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
 #[derive(Debug, Default)]
 struct Timeline {
     ranks: BTreeMap<String, usize>,
+    /// By feature, the one before it that has a state or may change bodies.
+    previous: BTreeMap<String, String>,
     /// The feature after which each body first exists, when that is certain.
     born: BTreeMap<String, Option<String>>,
     /// Where the first feature stands that may change bodies and has no state.
@@ -497,9 +526,13 @@ impl Timeline {
         // 0.7.11 can show some of them one state too late.
         let mut awaited: BTreeSet<&str> = BTreeSet::new();
         let mut gap = false;
+        let mut last: Option<&str> = None;
         for (rank, feature, place) in order {
             let id = feature.id.as_str();
             timeline.ranks.insert(id.to_owned(), rank);
+            if let Some(last) = last {
+                timeline.previous.insert(id.to_owned(), last.to_owned());
+            }
             let operation = &feature.definition.operation;
             let configuration = place.scope.active_configuration.as_ref();
             // Suppressed, or of a kind that changes no state.
@@ -535,12 +568,14 @@ impl Timeline {
                         .or_insert_with(|| (!gap).then(|| id.to_owned()));
                 }
                 gap = false;
+                last = Some(id);
             } else if !stateless
                 && !index.outputs.bodyless.contains(id)
                 && !only_occurrences(operation)
             {
                 gap = true;
                 timeline.first_gap.get_or_insert(rank);
+                last = Some(id);
             }
         }
         timeline
@@ -947,6 +982,17 @@ fn made_faces(after: &Topology, before: &Topology) -> Topology {
     bordered(after, |face| {
         let surface = face.surface.as_str();
         faces.get(face.id.as_str()).copied() != Some(face) || now.get(surface) != then.get(surface)
+    })
+}
+
+/// The faces of `records` on the bodies `keep` takes, with what bounds and carries them.
+fn on_bodies(records: &Topology, keep: impl Fn(&str) -> bool) -> Topology {
+    let held = holders(records);
+    bordered(records, |face| {
+        held.get(face.id.as_str())
+            .copied()
+            .flatten()
+            .is_some_and(&keep)
     })
 }
 

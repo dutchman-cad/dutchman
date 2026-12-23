@@ -493,7 +493,9 @@ that puts it there, between that face's own boundary edges along the input edge,
 full circle between such a plane and cylinder, the order is taken that puts both of the
 chamfer's edges on circles of the source's body. A Fusion design that stores its bodies right
 after the chamfer shows this with the faces the chamfer made, whatever later features do to
-them; otherwise the source's final body must still have them. Only those faces also settle an edge
+them. The stored state compared with is that of the step directly before the chamfer. Where
+those faces show neither order, the final body must still have them, unless a face the chamfer
+made stands elsewhere on the edge, which refuses it. Only those faces also settle an edge
 that ends at an inside corner, where its ends alone do not say which way a face runs. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face neither shows, an edge whose faces SolidCraft

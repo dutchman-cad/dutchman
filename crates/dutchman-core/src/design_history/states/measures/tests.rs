@@ -353,11 +353,16 @@ fn a_chamfer_gives_only_the_faces_it_made_or_changed() {
         let count = |arena: &str| made[arena].as_array().unwrap().len();
         Some((count("faces"), count("edges"), count("surfaces")))
     };
-    // The second cube is not there before the chamfer, and gone at the end.
+    // Every surface of the second cube stood elsewhere before the chamfer.
     let whole = |second: &Value, nothing: &Value| {
-        let mut first = state(1, nothing, &after(2));
-        first["content"]["delta"]["removed"] = removed(second);
-        first
+        let mut records = nothing.clone();
+        let mut surfaces = second["surfaces"].clone();
+        for surface in surfaces.as_array_mut().unwrap() {
+            let at = &mut surface["geometry"]["value"]["origin"]["x"];
+            *at = json!(at.as_f64().unwrap() + 1.0);
+        }
+        records["surfaces"] = surfaces;
+        state(1, &records, &after(2))
     };
     assert_eq!(counts(of(&whole), 2), Some((6, 12, 6)));
     assert_eq!(counts(of(&whole), 3), None, "not a chamfer");
@@ -378,6 +383,114 @@ fn a_chamfer_gives_only_the_faces_it_made_or_changed() {
         first
     };
     assert_eq!(counts(of(&stale), 2), None);
+    // A body the state before does not hold has no faces to tell apart.
+    let absent = |second: &Value, nothing: &Value| {
+        let mut first = state(1, nothing, &after(2));
+        first["content"]["delta"]["removed"] = removed(second);
+        first
+    };
+    assert_eq!(counts(of(&absent), 2), Some((0, 0, 0)));
+}
+
+/// What a chamfer as the third feature gives, over the cube with one surface elsewhere in the
+/// state after feature `changed`. `between` when the second feature has a state of its own.
+fn third_chamfer(first: Value, changed: u32, between: bool) -> Option<usize> {
+    let ir = design_of(
+        [first, extrude(2, Some(blind(2.0)), cut()), chamfer()],
+        |cube, nothing| {
+            let mut records = nothing.clone();
+            let mut surface = cube["surfaces"][0].clone();
+            let at = &mut surface["geometry"]["value"]["origin"]["x"];
+            *at = json!(at.as_f64().unwrap() + 1.0);
+            records["surfaces"] = json!([surface]);
+            let mut states = vec![state(3, nothing, &current())];
+            if between {
+                let second = if changed == 2 { &records } else { nothing };
+                states.push(state(2, second, &after(3)));
+            }
+            let (records, base) = match (changed, between) {
+                (1, true) => (&records, after(2)),
+                (1, false) => (&records, after(3)),
+                _ => (nothing, after(2)),
+            };
+            states.push(state(1, records, &base));
+            states
+        },
+    );
+    let part = model(ir);
+    let made = states(&part, &[]).chamfered(&part, &feature_id(3))?;
+    Some(made["faces"].as_array().unwrap().len())
+}
+
+#[test]
+fn a_chamfer_compares_only_with_the_state_of_the_step_directly_before_it() {
+    let base = || extrude(1, Some(blind(5.0)), new_body());
+    assert_eq!(third_chamfer(base(), 2, true), Some(1));
+    // The second feature's change is its own, not the chamfer's.
+    assert_eq!(third_chamfer(base(), 1, true), Some(0));
+    // Without its state, the chamfer's faces and its faces cannot be told apart.
+    assert_eq!(third_chamfer(base(), 1, false), None);
+}
+
+#[test]
+fn a_chamfer_after_a_step_that_can_store_several_states_gives_no_faces() {
+    let ir = design_of(
+        [
+            stored(json!([CUBE, "synthetic:second:body#0"])),
+            chamfer(),
+            extrude(3, Some(blind(2.0)), cut()),
+        ],
+        |cube, nothing| {
+            vec![
+                state(3, &moved(cube, "synthetic:second:", 100.0), &current()),
+                state(2, nothing, &after(3)),
+                state(1, nothing, &after(2)),
+            ]
+        },
+    );
+    let part = model(ir);
+    let states = states(&part, &[]);
+    assert!(states.after(&part, &feature_id(1)).unwrap().may_be_short);
+    assert_eq!(states.chamfered(&part, &feature_id(2)), None);
+}
+
+#[test]
+fn a_chamfer_gives_no_faces_of_a_moved_body() {
+    // The records of a moved body are not where the body stands.
+    let faces = |shift: f64| {
+        let ir = design_of(
+            [
+                extrude(1, Some(blind(5.0)), new_body()),
+                chamfer(),
+                extrude(3, Some(blind(2.0)), cut()),
+            ],
+            |cube, nothing| {
+                let mut records = nothing.clone();
+                let mut body = cube["bodies"][0].clone();
+                body["transform"] = json!([
+                    [1.0, 0.0, 0.0, shift],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0]
+                ]);
+                records["bodies"] = json!([body]);
+                let mut surface = cube["surfaces"][0].clone();
+                let at = &mut surface["geometry"]["value"]["origin"]["x"];
+                *at = json!(at.as_f64().unwrap() + 1.0);
+                let mut before = nothing.clone();
+                before["surfaces"] = json!([surface]);
+                vec![
+                    state(3, nothing, &current()),
+                    state(2, &records, &after(3)),
+                    state(1, &before, &after(2)),
+                ]
+            },
+        );
+        let part = model(ir);
+        let made = states(&part, &[]).chamfered(&part, &feature_id(2))?;
+        Some(made["faces"].as_array().unwrap().len())
+    };
+    assert_eq!(faces(0.0), Some(1));
+    assert_eq!(faces(50.0), Some(0));
 }
 
 const PART_BODY: &str = "synthetic:other:body#0";

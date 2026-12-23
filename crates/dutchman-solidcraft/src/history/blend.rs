@@ -116,6 +116,7 @@ const OFFSET_ANGLE: &str = "its chamfer offsets the faces and states an angle ot
 const UNSHOWN: &str = "the source's final body has no chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
 const UNSHOWN_AFTER: &str = "neither the source's body right after the chamfer nor its final body has a chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
 const BOTH_AFTER: &str = "the source's body right after the chamfer has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
+const OTHER_AFTER: &str = "the source's body right after the chamfer has a chamfer face on this edge where neither face order puts it, so which face takes the distance cannot be proven yet";
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
 const LISTED: &str = "dutchman_listed_only";
@@ -3205,6 +3206,21 @@ pub(crate) fn cuts(
                 .cloned()
                 .collect();
             let after = !orders.is_empty();
+            // A chamfer face that state has elsewhere on this edge rules out what the final
+            // body shows: it is not this chamfer's.
+            if !after && !both.is_empty() && unequal.chamfered_after(input, &pairs) {
+                // Only the reference face leaves an order out.
+                let left_out = pairs
+                    .iter()
+                    .flat_map(|&[a, b]| [(a, b), (b, a)])
+                    .filter_map(|(first, second)| unequal.cut(input, body, first, second))
+                    .any(|cut| cut.shown_after(unequal));
+                return Err(if left_out {
+                    format!("{REFERENCE}; here, the source's body right after the chamfer has the first distance on the other face than its reference face states")
+                } else {
+                    unequal.unsettled(OTHER_AFTER)
+                });
+            }
             // Which way a face runs from an inside corner is only proven by the chamfer's own faces.
             if !after && !told_apart {
                 return Err(SIDES.to_owned());
@@ -3573,6 +3589,42 @@ impl Unequal {
         format!("{REFERENCE}; here, {why}")
     }
 
+    /// Whether the source's body right after the chamfer has a chamfer face on the `input`
+    /// edge, wherever it meets the two faces of one of the `pairs`: a face with lines, or
+    /// circles, out from the edge along both.
+    fn chamfered_after(&self, input: &Input, pairs: &[[V3; 2]]) -> bool {
+        let (point, along) = (input.point, input.tangent);
+        pairs.iter().any(|pair| match &input.circle {
+            None => self.step_faces.iter().any(|face| {
+                pair.iter().all(|&run| {
+                    face.lines.iter().any(|&line| {
+                        let off = sub(line.0, point);
+                        let off = sub(off, scale(along, dot(off, along)));
+                        let out = dot(off, run);
+                        out > PLANE
+                            && runs_along(line, along, input.ends, add(point, scale(run, out)))
+                    })
+                })
+            }),
+            Some((circle, _)) => {
+                let circle = CutCircle::from(circle);
+                let Some(outward) = circle.outward(point) else {
+                    return false;
+                };
+                pair.iter().all(|&run| {
+                    self.step_circles.iter().any(|source| {
+                        let on = add(source.centre, scale(outward, source.radius));
+                        let out = dot(sub(on, point), run);
+                        out > PLANE
+                            && circle
+                                .ring(add(point, scale(run, out)), outward)
+                                .is_some_and(|ring| ring.same(source, PLANE))
+                    })
+                })
+            }
+        })
+    }
+
     /// `why` the source's final body does not settle the order, naming the reference face
     /// where the source states one that cannot be identified.
     fn unsettled(&self, why: &str) -> String {
@@ -3729,23 +3781,25 @@ impl Cut {
     }
 
     /// Whether `segment` lies on the cut's line through `point` and overlaps its input edge.
-    fn runs(&self, (a, b): Segment, point: V3) -> bool {
-        let across = |x: V3| {
-            let off = sub(x, point);
-            let off = sub(off, scale(self.along, dot(off, self.along)));
-            dot(off, off).sqrt()
-        };
-        let at = |x: V3| dot(sub(x, point), self.along);
-        let (low, high) = (at(a).min(at(b)), at(a).max(at(b)));
-        let (from, to) = (
-            at(self.span.0).min(at(self.span.1)),
-            at(self.span.0).max(at(self.span.1)),
-        );
-        parallel(sub(b, a), self.along)
-            && across(a) <= PLANE
-            && across(b) <= PLANE
-            && high.min(to) - low.max(from) > PLANE
+    fn runs(&self, segment: Segment, point: V3) -> bool {
+        runs_along(segment, self.along, self.span, point)
     }
+}
+
+/// Whether `segment` lies on the line through `point` running `along`, and overlaps `span`.
+fn runs_along((a, b): Segment, along: V3, span: Segment, point: V3) -> bool {
+    let across = |x: V3| {
+        let off = sub(x, point);
+        let off = sub(off, scale(along, dot(off, along)));
+        dot(off, off).sqrt()
+    };
+    let at = |x: V3| dot(sub(x, point), along);
+    let (low, high) = (at(a).min(at(b)), at(a).max(at(b)));
+    let (from, to) = (at(span.0).min(at(span.1)), at(span.0).max(at(span.1)));
+    parallel(sub(b, a), along)
+        && across(a) <= PLANE
+        && across(b) <= PLANE
+        && high.min(to) - low.max(from) > PLANE
 }
 
 #[cfg(test)]
@@ -7747,6 +7801,53 @@ mod tests {
         // The final body alone does not say which way the face runs.
         let error = cuts(vec![], vec![top_first(0.0)]).unwrap_err();
         assert!(error.contains("cannot be told apart"));
+    }
+
+    #[test]
+    fn a_chamfer_face_elsewhere_in_the_state_after_rules_out_the_final_one() {
+        let input = top_front(0.0);
+        let cuts = |unequal: &super::Unequal| {
+            super::cuts(
+                unequal,
+                std::slice::from_ref(&input),
+                &vec![cube("A", 0.0)],
+                &[],
+            )
+        };
+        // The state has 2 mm on both faces, the final body a face where one order would be.
+        let mut unequal = unequal(super::Second::Distance(3.0), vec![top_first(0.0)]);
+        unequal.step_faces = vec![face([2.0, 10.0], [0.0, 8.0], 0.0)];
+        let error = cuts(&unequal).unwrap_err();
+        assert!(
+            error.contains("where neither face order puts it"),
+            "{error}"
+        );
+        // The state has the order the reference face leaves out.
+        unequal.step_faces = vec![front_first(0.0)];
+        unequal.firsts = vec![(input.point, [0.0, 0.0, 1.0], [0.0, 1.0, 0.0])];
+        let error = cuts(&unequal).unwrap_err();
+        assert!(error.starts_with(super::REFERENCE), "{error}");
+        assert!(error.contains("right after the chamfer has the first distance"));
+    }
+
+    #[test]
+    fn chamfer_circles_elsewhere_in_the_state_after_rule_out_the_final_ones() {
+        let input = hole_top();
+        let mut unequal = unequal(super::Second::Distance(2.0), Vec::new());
+        unequal.circles = vec![circle(10.0, 3.5), circle(8.0, 2.5)];
+        // 2 mm out on the top face and 3 mm down the wall.
+        unequal.step_circles = vec![circle(10.0, 4.5), circle(7.0, 2.5)];
+        let error = super::cuts(
+            &unequal,
+            std::slice::from_ref(&input),
+            &vec![holed("A")],
+            &[hole_faces()],
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("where neither face order puts it"),
+            "{error}"
+        );
     }
 
     #[test]

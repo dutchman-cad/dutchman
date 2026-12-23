@@ -43,6 +43,14 @@
   "state": "ok",
   "time": 1797988537.7777915
  },
+ "https://fixtures.dutchmancad.xyz/builders/solidworks/": {
+  "state": "ok",
+  "time": 1798059296.1434364
+ },
+ "https://fixtures.dutchmancad.xyz/recipes": {
+  "state": "ok",
+  "time": 1798059296.1434364
+ },
  "https://github.com/dutchman-cad/dutchman": {
   "state": "ok",
   "time": 1797988537.7777915
@@ -166,6 +174,10 @@
  "https://github.com/dutchman-cad/dutchman/issues/1271": {
   "state": "ok",
   "time": 1797988537.7777915
+ },
+ "https://github.com/dutchman-cad/dutchman/issues/1999": {
+  "state": "ok",
+  "time": 1798059296.1434364
  },
  "https://github.com/dutchman-cad/dutchman/issues/487": {
   "state": "ok",
