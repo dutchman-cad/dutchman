@@ -1686,7 +1686,7 @@ fn corner_edges(
 }
 
 /// The one input edge a corner pick names. Onshape names a corner by its stored id alone, which
-/// the input state repeats beside the edge it belongs to.
+/// the input state repeats beside the edge it belongs to, and can state that edge in the pick.
 fn corner_edge<'a>(
     pick: &Value,
     state: &'a Value,
@@ -1699,11 +1699,7 @@ fn corner_edge<'a>(
         return Err("its corner pick is not a whole edge, which is not supported yet".into());
     }
     let native = pick.get("native").filter(|v| !v.is_null());
-    let (Some("native"), Some(native), None) = (
-        pick.get("target").and_then(kind),
-        native,
-        pick.get("resolved").filter(|v| !v.is_null()),
-    ) else {
+    let (Some("native"), Some(native)) = (pick.get("target").and_then(kind), native) else {
         return super::ops::resolve_blend_edge(pick, state, members);
     };
     let mut named: Vec<&Value> = Vec::new();
@@ -1712,6 +1708,20 @@ fn corner_edge<'a>(
             if found == native && !named.contains(&entity) {
                 named.push(entity);
             }
+        }
+    }
+    // The source can also state the entity beside the name. The two must then be the same one.
+    if let Some(stated) = pick.get("resolved").filter(|v| !v.is_null()) {
+        let stated = stated.as_array().map_or(&[][..], Vec::as_slice);
+        let [entity] = stated else {
+            return Err(
+                "its corner pick states no single entity, so it names no single corner".into(),
+            );
+        };
+        if named.is_empty() {
+            named.push(entity);
+        } else if named != [entity] {
+            return Err(super::native_picks::DISAGREEMENT.into());
         }
     }
     match named.as_slice() {
