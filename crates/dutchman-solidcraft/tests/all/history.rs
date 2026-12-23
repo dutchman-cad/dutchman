@@ -8311,6 +8311,51 @@ fn solidcraft_extrudes_the_square_without_the_hole_that_touches_it() {
     assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
 }
 
+/// The same square with a line that ends inside it and a circle on the end of that line, all
+/// stated as one boundary: it runs along the line both ways and around the circle once.
+fn bridged_hole_history() -> Model {
+    let use_ = |key: u32, range: [f64; 2], reversed: bool| {
+        json!({"entity": format!("f3d:model:sketch-entity#{key}"),
+        "parameter_range": range, "reversed": reversed})
+    };
+    let whole = |key: u32| use_(key, [0.0, 1.0], false);
+    let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
+    "regions": [{"kind": "trimmed", "outer_boundary": [
+        whole(5), whole(6), whole(11), use_(7, [0.0, std::f64::consts::TAU], true),
+        use_(11, [0.0, 1.0], true), whole(8), whole(9), whole(10)
+    ], "hole_boundaries": []}]}});
+    let mut wire = cube_wire_with_history(2.0, profile, None);
+    wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            line(5, [20.0, 0.0], [40.0, 0.0]),
+            line(6, [40.0, 0.0], [40.0, 10.0]),
+            circle(7, [30.0, 10.0], 5.0),
+            line(8, [40.0, 10.0], [40.0, 20.0]),
+            line(9, [40.0, 20.0], [20.0, 20.0]),
+            line(10, [20.0, 20.0], [20.0, 0.0]),
+            line(11, [40.0, 10.0], [35.0, 10.0]),
+        ]);
+    cube_model(&wire)
+}
+
+#[test]
+fn solidcraft_extrudes_a_square_whose_hole_a_line_joins_to_its_side() {
+    let _integration_test = crate::parallel_test();
+    let writer = pinched_region_writer("0.69.0".parse().unwrap());
+    let (design, report) = written_with(&bridged_hole_history(), &writer);
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    let Some(cli) = solidcraft() else { return };
+    let got = volumes(&cli, &design);
+    let want = 2.0 * (400.0 - 25.0 * std::f64::consts::PI);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+}
+
 /// Two half-discs on the same circle and a strict interval of a longer diameter.
 /// Opposite directed boundaries must select opposite interiors despite identical curve sets.
 fn trimmed_half_disc_revolve(upper: bool, angle: f64) -> Model {

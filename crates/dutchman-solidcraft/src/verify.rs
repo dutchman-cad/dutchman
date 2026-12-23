@@ -718,6 +718,10 @@ pub enum VersionGate {
     /// Trimmed regions whose boundary is pinched where a hole touches the outer boundary from
     /// inside, named by one interior point; older releases pick a different region there.
     PinchedRegion,
+    /// Trimmed regions settled by how their boundary's pieces meet: joined within tolerance,
+    /// touched by several holes, or run along both ways. New work, so it starts at the oldest
+    /// release in the support window.
+    BranchedRegion,
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
     /// Linked Insert Design with cached bodies and a source file.
@@ -885,6 +889,7 @@ impl VersionGate {
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
             Self::HollowCoil => SolidCraftVersion::V0_60_0,
+            Self::BranchedRegion => SolidCraftVersion::V0_60_0,
             Self::UnequalRevolve
             | Self::CrossSketchPath
             | Self::StoredBodyTargets
