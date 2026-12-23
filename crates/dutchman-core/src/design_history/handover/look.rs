@@ -16,6 +16,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::text;
 use super::{geometry, picks};
+use crate::input_edges::{sample_in, Records};
 use crate::{AppearanceLoss, Report, Severity};
 
 /// The most edges sampled to find points on faces with a color of their own.
@@ -89,7 +90,7 @@ pub(super) fn add(ir: &CadIr, bodies: &mut Value, report: &mut Report) {
             let Some(color) = color.filter(|color| Some(*color) != own) else {
                 continue;
             };
-            match shape.face(ir, face, id, body.transform, &mut sampled) {
+            match shape.face(face, id, body.transform, &mut sampled) {
                 Some(face) => rows.push(json!({"face": face, "color": color_row(color)})),
                 None => unnamed += 1,
             }
@@ -227,6 +228,7 @@ struct Shape<'a> {
     surfaces: BTreeMap<&'a str, &'a Surface>,
     face_edges: BTreeMap<&'a str, BTreeSet<&'a str>>,
     edge_faces: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    records: Records<'a>,
 }
 
 impl<'a> Shape<'a> {
@@ -263,6 +265,7 @@ impl<'a> Shape<'a> {
             }
         }
         Self {
+            records: Records::new(shape),
             faces,
             face_ids: shape
                 .faces
@@ -283,7 +286,6 @@ impl<'a> Shape<'a> {
     /// when that doesn't tell it from every other face of the body.
     fn face(
         &self,
-        ir: &CadIr,
         face: &Face,
         body: &str,
         moved: Option<Transform>,
@@ -303,7 +305,7 @@ impl<'a> Shape<'a> {
         }
         let samples: Vec<(&str, Value)> = edges
             .iter()
-            .map(|edge| Some((*edge, crate::input_edges::sample(ir, edge, body)?)))
+            .map(|edge| Some((*edge, sample_in(&self.records, edge, body)?)))
             .collect::<Option<_>>()?;
         let inside = (text(&surface, "kind") == Some("plane"))
             .then(|| {

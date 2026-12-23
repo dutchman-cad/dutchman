@@ -332,7 +332,8 @@ pub(super) fn contour_flange(
     let fields = out
         .as_object_mut()
         .ok_or("its construction is not stated")?;
-    steps::ends(source, id, extent, given.get("extent"), None, fields)?;
+    // Which way an offset from an end plane counts is not proven here, so such an end is refused.
+    steps::ends(source, id, extent, given.get("extent"), None, None, fields)?;
     Ok(with_rule(out, given))
 }
 

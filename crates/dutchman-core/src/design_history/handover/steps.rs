@@ -579,6 +579,7 @@ pub(super) fn extrude(
         extent,
         raw.get("span"),
         raw.get("draft"),
+        direction,
         &mut out,
     )?;
     if let Some(solid) = row.get("solid") {
@@ -600,13 +601,14 @@ pub(super) fn extrude(
 }
 
 /// Writes how far an extrusion goes: `first`, `second`, and `symmetric`. `span` and `draft` are
-/// what the design states for it.
+/// what the design states for it, and `direction` the unit direction it runs in, when known.
 pub(super) fn ends(
     source: &Source<'_>,
     id: &str,
     extent: &Value,
     span: Option<&Value>,
     draft: Option<&Value>,
+    direction: Option<P3>,
     out: &mut Map<String, Value>,
 ) -> Result<(), String> {
     let span = span.unwrap_or(&Value::Null);
