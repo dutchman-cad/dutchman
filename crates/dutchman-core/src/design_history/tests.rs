@@ -2851,7 +2851,7 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
             .collect();
         assert_eq!(refusals.len(), 1);
         assert!(refusals[0].contains(reason), "{:?}", refusals);
-        assert!(!refusals[0].contains("it states corner_style"));
+        assert!(!refusals[0].contains("states corner_style"));
     }
 }
 
@@ -3012,7 +3012,7 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                 assert!(!report
                     .losses()
                     .iter()
-                    .any(|loss| loss.detail.contains("it states corner_style")));
+                    .any(|loss| loss.detail.contains("states corner_style")));
             }
         }
     }
