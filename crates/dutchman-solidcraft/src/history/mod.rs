@@ -27,6 +27,7 @@ mod helix;
 mod helpers;
 mod hole;
 pub(crate) mod infer;
+mod live;
 mod loft;
 mod modify;
 mod move_body;
@@ -1047,11 +1048,14 @@ impl History {
                 }
             }
             fields.insert("component".to_owned(), Value::from(component));
-            // Feature distances and angles that name a parameter follow its renaming.
+            // Feature sizes and angles that name a parameter follow its renaming.
             for (parent, key) in [
                 ("extent", "distance"),
                 ("extent", "distance2"),
                 ("", "angle"),
+                ("", "radius"),
+                ("", "distance"),
+                ("", "thickness"),
             ] {
                 let slot = if parent.is_empty() {
                     fields.get_mut(key)
@@ -6757,6 +6761,11 @@ mod tests {
 
     #[test]
     fn a_shell_finds_a_face_of_the_extrude_mapped_before_it() {
+        let design = json!({"features": [{"id": "shell", "definition": {"operation":
+                {"kind": "shell", "value": {"thickness": {"kind": "one_side", "value":
+                    {"value": {"kind": "parameter", "value": "p"}}}}}}}],
+            "parameters": [{"id": "p", "value": {"kind": "number", "value": 1.0},
+                "kind": {"kind": "quantity", "value": {"length": 1}}}]});
         let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let entities: Vec<Value> = corners
             .iter()
@@ -6795,6 +6804,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(row["faces"][0][2], 4.0);
+        assert_eq!(row["thickness"], "1 mm");
+
+        // The same shell, its thickness bound to a parameter the history writes.
+        ctx.design = &design;
+        ctx.params = BTreeMap::from([("p".to_owned(), "wall".to_owned())]);
+        let row = shell::map(
+            &json!({"id": "shell", "name": "Shell"}),
+            &definition,
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(row["thickness"], "wall");
     }
 
     #[test]

@@ -59,6 +59,7 @@ use std::collections::BTreeSet;
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Map, Value};
 
+use super::live::Slot;
 use super::sketch::{cross, dot, number, unit, v3, Mapped, V3};
 use super::{describe, name, Context};
 use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
@@ -825,7 +826,11 @@ fn group(
         let law = group.get("radius").ok_or("its radius is not given")?;
         match law.get("kind").and_then(Value::as_str) {
             Some("constant") => {
-                out.insert("radius".to_owned(), json!(length(law.get("radius"))?));
+                let radius = length(law.get("radius"))?;
+                let live = number(law.get("radius")).and_then(|radius| {
+                    super::live::expression(ctx, feature, Slot::FilletRadius, radius)
+                });
+                out.insert("radius".to_owned(), json!(live.unwrap_or(radius)));
                 out.insert(
                     "style".to_owned(),
                     json!({"type": if curvature { "curvature" } else { "constant" }}),
@@ -903,7 +908,16 @@ fn group(
             }
             _ => return Err("its chamfer dimensions are not resolved".to_owned()),
         };
-        out.insert("distance".to_owned(), json!(length(distance)?));
+        let written = length(distance)?;
+        // Only an equal-distance size: the other forms have two values, and which face
+        // takes which is settled by proof.
+        let live = (spec.get("kind").and_then(Value::as_str) == Some("distance"))
+            .then(|| number(distance))
+            .flatten()
+            .and_then(|distance| {
+                super::live::expression(ctx, feature, Slot::ChamferDistance, distance)
+            });
+        out.insert("distance".to_owned(), json!(live.unwrap_or(written)));
         if let Some(second) = second_setback {
             setbacks = Some((number(distance).ok_or(DIMENSION)?, second));
         }

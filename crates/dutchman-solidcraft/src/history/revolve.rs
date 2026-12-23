@@ -10,6 +10,7 @@ use std::f64::consts::TAU;
 use serde_json::{json, Value};
 
 use super::extrude::{body_names, first_body, operation};
+use super::live::Slot;
 use super::profile::profile;
 use super::sketch::{cross, dot, number, p2, unit, v3, Mapped};
 use super::{name, Context};
@@ -139,6 +140,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         bound = ctx
             .bound_parameter(feature, angle.abs())
             .or_else(|| ctx.owned_parameter(feature, "AlongAngle", angle.abs()));
+    }
+    // The stored angle's own binding comes first: it covers full and symmetric turns, and
+    // does not rest on two numbers being equal.
+    if let Some(live) = super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()) {
+        bound = Some(live);
     }
     if surface && TAU - angle.abs() <= FULL_TURN {
         return Err(
