@@ -1691,6 +1691,7 @@ credited with bodies that were already there.
 A grounding, a motion link, a geometric relationship, and a cut or copy of a component change
 no body's shape. Dutchman reports such a step as not needed, and it doesn't count it between two
 stored states, so the difference can still belong to the one step that builds something there.
+A joint, a rigid group, and a placement, pattern, or mirror of components don't count there either.
 A cut or copy of bodies is a different kind of step and is not treated this way.
 
 A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed

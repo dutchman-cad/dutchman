@@ -9075,21 +9075,42 @@ mod tests {
     #[test]
     fn a_step_after_a_sketch_changes_only_the_bodies_its_states_show() {
         use crate::design_history::tests as design;
-        let mut model = component_histories(
-            design::scopes(
-                vec![
-                    design::feature(1, "First", design::native("test:Shape")),
-                    design::feature(
-                        3,
-                        "Profile",
-                        json!({"kind": "sketch", "value": design::sketch_id(1)}),
-                    ),
-                    design::feature(2, "Second", design::native("test:Shape")),
-                    design::feature(4, "Third", design::native("test:Shape")),
-                ],
-                vec![design::square_sketch(1, 3)],
-                &[],
+        let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        let connector = json!({"kind": "frame", "inputs": [], "after": [], "resolved_in": {},
+            "resolved": {"origin": xyz(0.0, 0.0, 0.0), "x_axis": xyz(1.0, 0.0, 0.0),
+                "y_axis": xyz(0.0, 1.0, 0.0), "z_axis": xyz(0.0, 0.0, 1.0)}});
+        let joint = json!({"kind": "joint", "value": {"connectors": [connector, connector],
+            "kind": {"kind": "motion", "value": {"motion": {"kind": "rigid"}, "offset": {},
+                "limits": [], "drives": []}},
+            "alignment": {"kind": "aligned"}, "native_options": {}, "source_settings": {}}});
+        let unread_joint = json!({"kind": "unresolved",
+            "value": {"family": "joint", "native_options": {}, "source_settings": {}}});
+        check_changed_bodies(None, true);
+        // No state is stored after a step right before the third one, so the last difference
+        // spans both: it is the third one's only when the other builds nothing.
+        check_changed_bodies(Some(joint), true);
+        check_changed_bodies(Some(unread_joint), true);
+        check_changed_bodies(Some(design::native("test:Shape")), false);
+    }
+
+    /// Checks which bodies the steps of one timeline change, with the step `between` before the
+    /// third one. `known` is whether the states show what the third one changes.
+    fn check_changed_bodies(between: Option<Value>, known: bool) {
+        use crate::design_history::tests as design;
+        let case = format!("{between:?}");
+        let mut steps = vec![
+            design::feature(1, "First", design::native("test:Shape")),
+            design::feature(
+                3,
+                "Profile",
+                json!({"kind": "sketch", "value": design::sketch_id(1)}),
             ),
+            design::feature(2, "Second", design::native("test:Shape")),
+        ];
+        steps.extend(between.map(|step| design::feature(5, "Between", step)));
+        steps.push(design::feature(4, "Third", design::native("test:Shape")));
+        let mut model = component_histories(
+            design::scopes(steps, vec![design::square_sketch(1, 3)], &[]),
             "other",
             true,
             0,
@@ -9145,7 +9166,9 @@ mod tests {
         let changed = |n: u32| index.feature_bodies.get(&design::feature_id(n)).cloned();
         assert_eq!(changed(1), Some(BTreeSet::from([body.clone()])));
         assert_eq!(changed(2), Some(BTreeSet::from([copy.to_owned()])));
-        assert_eq!(changed(4), Some(BTreeSet::from([body])));
+        let third = known.then(|| BTreeSet::from([body]));
+        assert_eq!(changed(4), third, "{case}");
+        assert_eq!(changed(5), None, "{case}");
     }
 
     #[test]

@@ -20,6 +20,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use super::strings;
+use crate::design_history::states::measures::leaves_bodies;
 use crate::ir_retain;
 
 /// The records of a whole document by the bodies they belong to, in every state that holds them.
@@ -227,25 +228,7 @@ impl Index {
             .design
             .features
             .iter()
-            .filter(|f| {
-                serde_json::to_value(f).ok().is_some_and(|row| {
-                    !matches!(
-                        row.pointer("/definition/operation/kind")
-                            .and_then(Value::as_str),
-                        Some(
-                            "sketch"
-                                | "spatial_sketch"
-                                | "datum"
-                                | "assembly_joint"
-                                | "insert_component"
-                                | "component_transfer"
-                        )
-                    ) && !row
-                        .pointer("/definition/operation/value/kind")
-                        .and_then(Value::as_str)
-                        .is_some_and(crate::is_native_occurrence_item)
-                })
-            })
+            .filter(|f| !leaves_bodies(&f.definition.operation))
             .map(|f| f.id.as_str())
             .collect();
         let stored = crate::design_history::states::StateIndex::new(ir);
