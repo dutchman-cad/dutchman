@@ -109,6 +109,14 @@ fn project_operation(
     };
     // Every reader of this feature's input rows takes them whole.
     let inputs = plan.whole_inputs(feature);
+    // A design that stores no state has its own reading of the faces a rule picks.
+    let ruled = (!plan.unevaluated.contains(feature))
+        .then(|| super::ruled_profile::restate(operation, feature, &inputs))
+        .flatten();
+    let operation = match &ruled {
+        Some(Ok(restated)) => restated,
+        _ => operation,
+    };
     let normalized = super::native_picks::normalize(operation, feature, &inputs);
     let settled = super::consumed_picks::settle(&normalized, feature, &inputs)
         .or_else(|| super::consumed_faces::settle(&normalized, feature, &inputs, binder));
@@ -131,6 +139,9 @@ fn project_operation(
     if let Some(result) = super::whole_sketches::project(operation, feature, plan, sketches, binder)
     {
         return result;
+    }
+    if let Some(Err(reason)) = ruled {
+        return Err(reason);
     }
     match kind(operation) {
         Some("curve")
@@ -6364,6 +6375,65 @@ mod face_extent_tests {
             unresolved["value"]["extent"]["side"]["termination"]["face"]["kind"],
             "unresolved"
         );
+    }
+
+    #[test]
+    fn a_face_an_operand_group_picks_is_the_profile_of_an_extrude() {
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{}}}}]});
+        let mut plan = Plan::new(&d).unwrap();
+        let plane = json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},
+            "normal":{"x":0,"y":0,"z":1},"u_axis":{"x":1,"y":0,"z":0}});
+        plan.input_topologies = vec![json!({"id":"input","input_of":feature_id(2),
+            "faces":["test:brep:face#1","test:brep:face#2"],
+            "face_geometry":[{"face":"test:brep:face#1","surface":plane},
+                {"face":"test:brep:face#2","surface":plane}]})];
+        let pick = json!({"target":{"kind":"native","value":{}},
+            "witness":{"curves":[],"surface":plane},
+            "resolved":[{"kind":"face","value":"test:brep:face#2"}]});
+        let rule = json!({"kind":"rule","value":{
+            "terms":[{"rule":{"kind":"native","value":"f3d:operand_group"},
+                "seeds":[{"target":{"kind":"native","value":{}},
+                    "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}}}]}],
+            "excluded":[],"resolved":[pick]}});
+        let sketches = Sketches::new(&d);
+        let binder = Binder::new(&d);
+        let run = |picks: Value, plan: &Plan| {
+            let operation = json!({"kind":"extrude","value":{
+                "profile":{"at":{"kind":"input"},"picks":picks},
+                "direction":{"kind":"profile_normal"},"origin":{"kind":"profile_plane"},
+                "span":{"kind":"between","start":{"kind":"at_origin"},
+                    "end":{"kind":"amount","value":{"kind":"literal","value":3.0}}},
+                "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}}}});
+            project_operation(&operation, &feature_id(2), plan, &sketches, &binder)
+        };
+        let (row, dependencies) = run(rule.clone(), &plan).unwrap();
+        assert_eq!(
+            row["value"]["profile"]["value"],
+            json!({"kind":"historical","value":{"state":"input",
+                "faces":["test:brep:face#2"],"native":"design input faces"}})
+        );
+        assert_eq!(row["value"]["direction"]["kind"], "profile_normal");
+        assert!(dependencies.is_empty());
+        // The same step as with the face picked by name.
+        let named = json!({"kind":"named","value":[pick]});
+        assert_eq!(run(named, &plan).unwrap().0, row);
+
+        // Without its result, the rule names no face.
+        let mut unresolved = rule.clone();
+        unresolved["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+        assert!(run(unresolved, &plan)
+            .unwrap_err()
+            .contains("does not state which faces"));
+        plan.input_topologies.clear();
+        assert!(run(rule, &plan)
+            .unwrap_err()
+            .contains("before this step could not be read"));
     }
 
     #[test]

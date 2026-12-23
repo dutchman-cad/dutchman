@@ -643,6 +643,16 @@ an extrude that re-applies to a base body cadmpeg gives only as the design ends 
 face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
 SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
 
+Fusion can state the profile of an extrude as a group of operands, which cadmpeg keeps as a rule
+beside the faces the rule picked. Dutchman takes those faces as the profile when the list is
+complete: nothing is left out of the rule, none of its picks is unresolved, and every pick names one
+flat face with its plane. Each face must be on the body as the source stores it just before the
+extrude, on the stated plane. A name that belongs to another stored state is accepted only when a
+single face lies on that plane. The outline is always the one before the extrude, so a face that a
+later step trims or splits is not extruded with its final outline. A rule that is not complete, a
+rule of another kind, a design that stores states but not the one before the step, and a thin
+extrude of a face leave the step unmapped, and the reason says what is missing.
+
 On SolidCraft 0.69 and newer, face profiles can end at a resolved face or parallel work plane
 and start from a resolved face. A start at a parallel plane is a start offset, on every target.
 Object travel and plane start offsets stay in world space when replay mirrors the profile

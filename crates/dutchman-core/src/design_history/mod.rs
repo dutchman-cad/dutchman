@@ -72,6 +72,7 @@ mod profile_reference;
 mod reference;
 pub(crate) mod references;
 pub mod retention;
+mod ruled_profile;
 mod shape_binder;
 mod sheet;
 mod sheet_boundary;
