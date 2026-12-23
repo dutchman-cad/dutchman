@@ -5,7 +5,7 @@
 //! a splitting tool) refuses a 3D sketch here, so it stays `unread` instead of naming an id the
 //! reader can't find in `sketches`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
@@ -90,6 +90,10 @@ pub(super) fn curve(shape: &Value) -> Value {
             return json!({"kind": "unread", "source_kind": named,
                 "reason": "the file names this curve by the source's own kind and states no solved shape for it"});
         }
+        "not_carried" => {
+            let why = text(shape, "why").unwrap_or("the curve could not be read");
+            return json!({"kind": "unread", "source_kind": label, "reason": why});
+        }
         _ => {
             return json!({"kind": "unread", "source_kind": label,
                 "reason": "dutchman.history/1 has no description for this kind of 3D curve yet"})
@@ -114,7 +118,10 @@ fn constraint(design: &Value, values: &Values<'_>, row: &Value) -> Value {
     out.insert("id".into(), row.get("id").cloned().unwrap_or(Value::Null));
     let mut parameter = None;
     match native {
-        Some(name @ ("coincident" | "parallel" | "perpendicular" | "collinear" | "tangent")) => {
+        // A relation the row could not read keeps its kind and names no curves.
+        Some(name @ ("coincident" | "parallel" | "perpendicular" | "collinear" | "tangent"))
+            if on.len() == 2 =>
+        {
             out.insert("kind".into(), json!(name));
         }
         Some("line_length") => {
@@ -184,6 +191,14 @@ pub(super) fn sketch_rows(
             ))
         })
         .collect();
+    let included: BTreeSet<&str> = rows(design, "spatial_sketch_entities")
+        .filter(|row| {
+            row.pointer("/definition/value/form/value/mode/kind")
+                .and_then(Value::as_str)
+                == Some("include")
+        })
+        .filter_map(|row| text(row, "id"))
+        .collect();
     let mut curves: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for row in rows(projected, "spatial_sketch_entities") {
         let (Some(sketch), Some(id)) = (text(row, "sketch"), text(row, "id")) else {
@@ -204,7 +219,7 @@ pub(super) fn sketch_rows(
                 fields.insert("roles".into(), json!(roles));
             }
             // The solved shape is handed over, not the curves it was included from.
-            if row.get("design_derivation").is_some() {
+            if included.contains(id) {
                 fields.insert("derived".into(), json!("include"));
             }
         }
@@ -425,5 +440,31 @@ mod tests {
             let why = super::super::bodies::split_body(source, "step", &row, &raw).unwrap_err();
             assert!(why.contains("3D sketch"), "{why}");
         });
+    }
+
+    #[test]
+    fn a_row_left_out_says_why_and_an_include_is_marked_from_the_design() {
+        let design = json!({"spatial_sketch_entities":[
+            {"id":"a","definition":{"kind":"defined","value":{
+                "form":{"kind":"derived","value":{"mode":{"kind":"include"}}}}}},
+            {"id":"b"}]});
+        let projected = json!({"spatial_sketches":[{"id":"s"}],
+            "spatial_sketch_entities":[
+                {"id":"a","sketch":"s",
+                 "geometry":{"kind":"line","start":at(0.0,0.0,0.0),"end":at(1.0,0.0,0.0)}},
+                {"id":"b","sketch":"s",
+                 "geometry":{"kind":"not_carried","why":"ellipses are not supported yet"}}],
+            "spatial_sketch_constraints":[
+                {"id":"k","sketch":"s","definition":{"kind":"coincident"}}]});
+        let out = sketch_rows(&[], &design, &BTreeMap::new(), &projected);
+        assert_eq!(out[0]["curves"][0]["derived"], "include");
+        assert!(out[0]["curves"][1].get("derived").is_none());
+        assert_eq!(out[0]["curves"][1]["kind"], "unread");
+        assert_eq!(
+            out[0]["curves"][1]["reason"],
+            "ellipses are not supported yet"
+        );
+        assert_eq!(out[0]["constraints"][0]["kind"], "unread");
+        assert_eq!(out[0]["constraints"][0]["source_kind"], "coincident");
     }
 }

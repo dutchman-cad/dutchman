@@ -771,7 +771,7 @@
             "kind": {"const": "sweep"},
             "section": {"type": "object", "oneOf": [
               {"required": ["kind", "profile"], "properties": {"kind": {"const": "profile"}, "profile": {"$ref": "#/$defs/profile"}}},
-              {"required": ["kind", "diameter"], "properties": {"kind": {"const": "circle"}, "diameter": {"$ref": "#/$defs/dimension"}}}
+              {"required": ["kind", "diameter", "center"], "properties": {"kind": {"const": "circle"}, "diameter": {"$ref": "#/$defs/dimension"}, "center": {"const": "not_stated"}}}
             ]},
             "path": {"$ref": "#/$defs/path"},
             "path_extent": {"oneOf": [{"$ref": "#/$defs/path_extent"}, {"type": "null"}]},

@@ -111,6 +111,9 @@ For the last two: in a file with only one component, a single body in `bodies_be
 that one. With several components it isn't certain, because a step can change a body of another
 component.
 
+A step whose file doesn't state which body it joins has `not_stated` and `bodies` `no`, also where our own
+conversion starts a new body and checks it against the finished shape.
+
 ### Steps on whole bodies
 
 Everywhere below, a set of bodies is `{"stated": …}` as in [What happens to which bodies](#what-happens-to-which-bodies):
@@ -567,11 +570,11 @@ helix. `axis`, `pitch`, `height`, `turns`, `stated`, and `hand` read like a coil
 starts where the profile lies, so its radius is the distance of the profile from the axis, and it
 advances from there along `axis.direction`. A helix that widens or narrows is `unread`.
 
-A sweep's `section` is a `profile`, or `{"kind": "circle", "diameter": …}`: a circle of that diameter
-centered on the path, which the source gives by its size with no sketch. A coil of a tube has the
-section `{"kind": "hollow_circle", "diameter": …, "inner_diameter": …}`, both across the wall that
-`circle` would fill. A thin-walled loft, and a loft or sweep whose file states neither a solid nor a
-surface, are `unread`.
+A sweep's `section` is a `profile`, or `{"kind": "circle", "diameter": …}`: a circle of that diameter, which
+the source gives by its size with no sketch. `center` is `not_stated`: we don't know where the circle's
+center lies or how its plane stands to the path. A coil of a tube has the section `{"kind": "hollow_circle",
+"diameter": …, "inner_diameter": …}`, both across the wall that `circle` would fill. A thin-walled loft, and
+a loft or sweep whose file states neither a solid nor a surface, are `unread`.
 
 ## Picked edges and faces
 
@@ -639,7 +642,8 @@ not where it came from.
 `constraints` has every constraint and dimension of the sketch, and one we can't describe is `unread` with
 a `source_kind`. `on` lists the curves it acts on. A `length` is the length of one line and a `distance` the
 distance between two points, each with its `value` (a size) and `drives`. `parallel_to_direction` has a
-`direction` of length 1. `coincident`, `parallel`, `perpendicular`, `collinear`, and `tangent` have two curves.
+`direction` of length 1. `coincident`, `parallel`, `perpendicular`, `collinear`, and `tangent` have two curves. One
+the file doesn't give both curves of is `unread`.
 `active: false` marks a constraint that is switched off.
 
 `notes` doesn't say that construction is unstated, because `null` says it.

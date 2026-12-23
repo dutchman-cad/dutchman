@@ -1560,4 +1560,34 @@ mod tests {
         let step = described(pattern(bodies, layout));
         assert_eq!(step["kind"], "unread");
     }
+
+    #[test]
+    fn an_onshape_direction_against_what_is_picked_stays_unread() {
+        let step = "onshape:model:feature#2";
+        let why = |reversed: bool| {
+            let raw = json!({"kind": "pattern", "value": {"layout": {"kind": "linear",
+                "value": {"first": {"direction": {"reversed": reversed}}}}}});
+            let mut plan = super::super::bare_plan();
+            plan.features.insert(
+                step.to_owned(),
+                Box::leak(Box::new(
+                    json!({"id": step, "definition": {"operation": raw}}),
+                )),
+            );
+            let design = json!({});
+            let values = std::collections::BTreeMap::new();
+            let unmoved = |_: &str, _: &str| false;
+            let source = super::super::Source {
+                design: &design,
+                plan: &plan,
+                unmoved: &unmoved,
+                sketches: Default::default(),
+                curves: Default::default(),
+                values: &values,
+            };
+            super::variant(&source, step, &raw).unwrap_err()
+        };
+        assert!(why(true).contains("runs against what is picked"));
+        assert!(!why(false).contains("runs against what is picked"));
+    }
 }

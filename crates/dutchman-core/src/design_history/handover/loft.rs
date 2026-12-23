@@ -259,14 +259,16 @@ fn sweep_section(
             };
             Ok(json!({"kind": "profile", "profile": steps::profile(source, id, &profile)?}))
         }
-        // A circle about the path, given by its size in place of a sketch.
+        // A circle given by its size in place of a sketch. Neither the row nor the source
+        // model says where its center lies.
         Some("generated")
             if payload(section).get("kind").and_then(Value::as_str) == Some("circle") =>
         {
             let diameter = number(payload(section), "diameter")
                 .ok_or("the diameter of its section is not a number")?;
             Ok(json!({"kind": "circle",
-                "diameter": source.dimension(diameter, "mm", stated_diameter)}))
+                "diameter": source.dimension(diameter, "mm", stated_diameter),
+                "center": "not_stated"}))
         }
         _ => Err("a section the source gives by size has no description in \
             dutchman.history/1 yet"
@@ -846,7 +848,8 @@ pub(super) mod tests {
         let out = run_sweep(&swept).unwrap();
         assert_eq!(
             out["section"],
-            json!({"kind": "circle", "diameter": {"value": 4.0, "unit": "mm"}})
+            json!({"kind": "circle", "diameter": {"value": 4.0, "unit": "mm"},
+                "center": "not_stated"})
         );
     }
 }
