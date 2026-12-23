@@ -1,4 +1,5 @@
-//! Assembly3 and Assembly4 files: `fixtures/freecad-assembly-addons.py` makes both documents.
+//! Assembly3 and Assembly4 files. We have no file from either add-on:
+//! `fixtures/freecad-assembly-addons.py` makes the documents.
 #![cfg(feature = "freecad")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use std::io::{Read, Write};
@@ -235,4 +236,96 @@ fn containers_that_hold_each_other_are_named_and_the_parts_still_convert() {
         "{:?}",
         report.losses()
     );
+}
+
+/// How many bodies the converted design shows.
+fn shown_bodies(model: &Model) -> usize {
+    fn walk(assembly: &Assembly) -> usize {
+        assembly
+            .placements
+            .iter()
+            .filter(|placement| !placement.hidden)
+            .map(|placement| {
+                let part = &assembly.parts[placement.part];
+                part.ir.geometry.bodies.len() + part.assembly.as_ref().map_or(0, walk)
+            })
+            .sum()
+    }
+    model
+        .assembly
+        .as_ref()
+        .map_or(model.ir.geometry.bodies.len(), walk)
+}
+
+/// The report names why the containers of `name` were not followed.
+fn assert_not_applied(report: &Report, name: &str) {
+    let why = format!("because {name} stores a shape of its own");
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains(&why)),
+        "{:?}",
+        report.losses()
+    );
+}
+
+#[test]
+fn an_assembly_with_a_shape_of_its_own_keeps_hidden_parts_hidden() {
+    let (model, report) = converted(&fixture("freecad-assembly3-shaped.FCStd"));
+    assert_not_applied(&report, "Assembly");
+    // The compound the assembly stores is all that FreeCAD's visibility shows.
+    assert_eq!(shown_bodies(&model), 1, "{:?}", report.losses());
+}
+
+#[test]
+fn a_shaped_assembly_used_through_a_link_is_not_written_twice() {
+    let (model, report) = converted(&fixture("freecad-assembly3-linked.FCStd"));
+    assert_not_applied(&report, "Lid");
+    if let Some(assembly) = &model.assembly {
+        assert!(assembly.parts.iter().all(|part| part.assembly.is_none()));
+    }
+}
+
+#[test]
+fn an_ordinary_draft_link_array_is_not_taken_for_an_assembly() {
+    let (model, report) = converted(&fixture("freecad-draft-link-array.FCStd"));
+    assert!(
+        !report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("freecad/assembly-workbench") || loss.subject == "assembly"
+        }),
+        "{:?}",
+        report.losses()
+    );
+    let assembly = model.assembly.as_ref().unwrap();
+    // The array's three elements and the peg stay at the top, in no component of the array.
+    assert_eq!(assembly.placements.len(), 4);
+    assert!(assembly.parts.iter().all(|part| part.assembly.is_none()));
+}
+
+#[test]
+fn a_part_listed_many_times_has_short_identities() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("assembly.FCStd");
+    let repeated = format!(
+        "<Link value=\"Lid\"/>{}",
+        "<Link value=\"Plate\"/>".repeat(499)
+    );
+    changed(
+        "freecad-assembly3.FCStd",
+        &[
+            ("<LinkList count=\"4\">", "<LinkList count=\"503\">"),
+            ("<Link value=\"Lid\"/>", &repeated),
+        ],
+        &path,
+    );
+    let (model, _) = converted(&path);
+    let occurrences = &model.ir.model.occurrences;
+    assert!(occurrences.len() > 500, "{}", occurrences.len());
+    assert!(occurrences.iter().all(|row| row.id.as_str().len() < 200));
+    let plates = tree(&model)
+        .into_iter()
+        .filter(|row| row.0 == "Assembly/Plate")
+        .count();
+    assert_eq!(plates, 500);
 }

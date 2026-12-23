@@ -2,11 +2,14 @@
 # Neither add-on is installed or read: the script sets the properties their files carry.
 # Run: flatpak run --command=FreeCADCmd org.freecad.FreeCAD freecad-assembly-addons.py < /dev/null
 # Optional output folder: DUTCHMAN_FIXTURE_OUT.
-# Each file holds three parts (a plate, a pin, and a cap). The pin is used twice, and the cap
-# sits in a nested sub-assembly.
+# Each add-on file holds three parts (a plate, a pin, and a cap). The pin is used twice, and
+# the cap sits in a nested sub-assembly. Two more Assembly3 files have a container that stores a
+# shape of its own, and one ordinary document holds a Draft link array and no add-on.
 import os
 
+import Draft
 import FreeCAD as App
+import Part
 
 out = os.environ.get("DUTCHMAN_FIXTURE_OUT", os.path.dirname(os.path.abspath(__file__)))
 os.makedirs(out, exist_ok=True)
@@ -106,7 +109,9 @@ class Container:
         return None
 
 
-def assembly3():
+def assembly3(file, shaped=None):
+    """`shaped` names the assembly that stores a compound of its parts, as a shape of its own.
+    A shaped lid is used twice, the second time through a link."""
     doc = App.newDocument("Assembly3Fixture")
 
     def container(kind, name, members, shown=None):
@@ -142,13 +147,42 @@ def assembly3():
     pin.Visibility = False
     cap.Placement = at(1, 2, 3)
     pins = [link(doc, "Pin_1", pin, at(10, 5, 5)), link(doc, "Pin_2", pin, at(30, 5, 5, QUARTER))]
+    # A part with a choice named Type of its own, which makes it no constraint.
+    plate.addProperty("App::PropertyEnumeration", "Type", "Base")
+    plate.Type = ["Sheet"]
     lid = assembly("Lid", [cap])
     lid.Placement = at(0, 0, 35, QUARTER)
-    top = assembly("Assembly", [plate, *pins, lid], [True, True, False, True], [constraint("Seat", "PlaneCoincident")])
+    members, shown = [plate, *pins, lid], [True, True, False, True]
+    if shaped == "Lid":
+        members.append(link(doc, "Lid_2", lid, at(0, 40, 35)))
+        shown.append(True)
+    top = assembly("Assembly", members, shown, [constraint("Seat", "PlaneCoincident")])
     top.Placement = at(100, 0, 0)
-    save(doc, "freecad-assembly3.FCStd")
+    if shaped:
+        doc.recompute()
+        holder, held = (lid, [cap]) if shaped == "Lid" else (top, [plate, pins[0]])
+        compound = Part.makeCompound([Part.getShape(member).copy() for member in held])
+        compound.Placement = holder.Placement
+        holder.Shape = compound
+    save(doc, file)
+
+
+def draft_link_array():
+    doc = App.newDocument("DraftLinkArrayFixture")
+    peg = box(doc, "Peg", (4, 4, 30))
+    array = Draft.make_ortho_array(
+        peg, v_x=App.Vector(20, 0, 0), v_y=App.Vector(0, 20, 0), v_z=App.Vector(0, 0, 20),
+        n_x=3, n_y=1, n_z=1, use_link=True,
+    )
+    peg.Visibility = False
+    # With its elements as objects of their own, the array lists them and which it shows.
+    array.ExpandArray = True
+    save(doc, "freecad-draft-link-array.FCStd")
 
 
 assembly4()
-assembly3()
+assembly3("freecad-assembly3.FCStd")
+assembly3("freecad-assembly3-shaped.FCStd", shaped="Assembly")
+assembly3("freecad-assembly3-linked.FCStd", shaped="Lid")
+draft_link_array()
 os._exit(0)
