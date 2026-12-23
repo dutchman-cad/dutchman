@@ -330,6 +330,9 @@ fn project_operation(
                 .ok_or("its native record class is missing")?;
             Err(format!("InventorClass:{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"))
         }
+        Some("native") if text(payload(operation), "kind") == Some("onshape:assignVariable") => {
+            parameter_step(feature, plan)
+        }
         // Report the typed kind, never the editable feature name.
         Some("native") => Err(super::json::kind_reason(
             "the source states only its own kind",
@@ -383,6 +386,53 @@ fn project_operation(
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
     }
+}
+
+/// Variable assignments carry their meaning in the parameter arena, not native options.
+fn parameter_step(feature: &str, plan: &Plan) -> Projection {
+    let scope = plan
+        .order
+        .scopes
+        .iter()
+        .find(|scope| scope.members.iter().any(|id| id == feature))
+        .ok_or("the variable assignment has no ordered design scope")?;
+    let position = scope
+        .members
+        .iter()
+        .position(|id| id == feature)
+        .and_then(|position| u64::try_from(position).ok());
+    let parameters: Vec<_> = super::json::rows(&plan.design, "parameters")
+        .filter(|row| text(row, "scope") == Some(scope.definition.as_str()))
+        .collect();
+    let assigned: Vec<_> = parameters
+        .iter()
+        .copied()
+        .filter(|row| {
+            row.pointer("/owner/kind").and_then(Value::as_str) == Some("feature")
+                && row.pointer("/owner/value").and_then(Value::as_str) == Some(feature)
+                || row.get("owner").is_none_or(Value::is_null)
+                    && position.is_some()
+                    && row.get("position").and_then(Value::as_u64) == position
+        })
+        .collect();
+    if assigned.is_empty() {
+        return Err("this variable assignment has no decoded design parameter at its history position; keep the original geometry".into());
+    }
+    for row in assigned {
+        let name = text(row, "name").ok_or("this variable assignment has no parameter name")?;
+        if parameters
+            .iter()
+            .filter(|other| text(other, "name") == Some(name))
+            .count()
+            > 1
+        {
+            return Err("position-scoped variable reassignment is not supported yet: SolidCraft's parameter table has one value per name; keep the original geometry".into());
+        }
+        if row.pointer("/definition/kind").and_then(Value::as_str) != Some("expression") {
+            return Err("this variable assignment has no decoded parameter expression; keep the original geometry".into());
+        }
+    }
+    Ok((json!({"kind":"tree_node","value":{}}), Vec::new()))
 }
 
 /// What a placement states beyond the occurrence it names, each refused by name.
@@ -613,7 +663,17 @@ pub(super) fn carrier<'a>(
     sketches: &Sketches<'_>,
 ) -> Result<&'a str, String> {
     let carrier = plan.sketch_features.get(sketch).ok_or_else(|| {
-        "carrying this profile sketch from outside the history is not supported yet".to_owned()
+        if sketches.stated(sketch) {
+            format!(
+                "its profile sketch {sketch} is not part of the history (the design holds the \
+                 sketch, but no step of this history carries it)"
+            )
+        } else {
+            format!(
+                "its profile sketch {sketch} is not part of the history (the sketch was not read \
+                 from the source design)"
+            )
+        }
     })?;
     // An input selection can only see a preceding sketch, including a sketch
     // synthesized immediately before its owner. Never turn a forward reference
@@ -2576,7 +2636,101 @@ fn revolve(
     if let Some(targets) = boolean_subset(&output, feature, plan)? {
         row.insert("targets".into(), targets);
     }
+    if let Some(producer) = plan.axis_producers.get(feature) {
+        dependencies.retain(|id| id != producer);
+        dependencies.insert(0, producer.clone());
+    }
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
+}
+
+/// Recover provenance only for one input line and a witnessed creation transition.
+/// A resolved absolute axis alone does not name whichever feature preceded it.
+pub(super) fn input_axis_producer(feature: &str, plan: &Plan, states: &[Value]) -> Option<String> {
+    if !feature.starts_with("onshape:") {
+        return None;
+    }
+    let operation = plan
+        .features
+        .get(feature)?
+        .pointer("/definition/operation")?;
+    if kind(operation) != Some("revolve") {
+        return None;
+    }
+    let axis = operation.pointer("/value/axis")?;
+    if !axis.get("inputs")?.as_array()?.is_empty() {
+        return None;
+    }
+    let origin = vector(axis.pointer("/resolved/origin")?)?;
+    let direction = vector(axis.pointer("/resolved/direction")?)?;
+    let norm = direction.iter().map(|x| x * x).sum::<f64>();
+    if norm <= 1e-20 || !norm.is_finite() {
+        return None;
+    }
+    let on_axis = |point: &Value| -> Option<bool> {
+        let point = vector(point)?;
+        let delta: Vec<_> = point.iter().zip(origin).map(|(p, o)| p - o).collect();
+        let t = delta.iter().zip(direction).map(|(p, d)| p * d).sum::<f64>() / norm;
+        Some(
+            delta
+                .iter()
+                .zip(direction)
+                .all(|(p, d)| (p - t * d).abs() <= 1e-7),
+        )
+    };
+    let input = states
+        .iter()
+        .find(|s| text(s, "input_of") == Some(feature))?;
+    let matches: Vec<_> = input
+        .get("edge_geometry")?
+        .as_array()?
+        .iter()
+        .filter(|edge| text(edge, "curve_kind") == Some("line"))
+        .filter(|edge| {
+            edge.get("start").and_then(&on_axis) == Some(true)
+                && edge.get("end").and_then(&on_axis) == Some(true)
+        })
+        .collect();
+    let [edge] = matches.as_slice() else {
+        return None;
+    };
+    let edge_id = edge.get("edge")?;
+    let before = *plan.positions.get(feature)?;
+    let mut absent = None;
+    for state in states {
+        let position = *plan.positions.get(text(state, "input_of")?)?;
+        if position > before {
+            continue;
+        }
+        let present = state.get("edges")?.as_array()?.contains(edge_id);
+        if !present {
+            absent = Some(position);
+        } else {
+            let start = absent?;
+            let candidates: Vec<_> = plan
+                .order
+                .members
+                .iter()
+                .skip(start)
+                .take(position.checked_sub(start)?)
+                .filter(|id| {
+                    plan.features.get(*id).is_some_and(|f| {
+                        !super::timeline::independent_group_feature(f)
+                            && f.pointer("/definition/operation/kind")
+                                .and_then(Value::as_str)
+                                != Some("datum")
+                    })
+                })
+                .collect();
+            let [producer] = candidates.as_slice() else {
+                return None;
+            };
+            if plan.order.refusals.contains_key(*producer) {
+                return None;
+            }
+            return Some((*producer).clone());
+        }
+    }
+    None
 }
 
 /// The sketch curves a revolve's axis names, with their sketch and the row that carries it.
@@ -2860,7 +3014,7 @@ fn blend(
                 refuse_blend_stated(kind, section, &["size", "weight", "profile"], &[])?;
                 if section
                     .get("profile")
-                    .is_some_and(|v| super::json::kind(v) != Some("circular"))
+                    .is_some_and(|v| !v.is_null() && super::json::kind(v) != Some("circular"))
                 {
                     return Err("its blend profile is not supported yet".into());
                 }
@@ -3062,6 +3216,9 @@ fn blend(
                 "edges",
             )?,
         };
+        if lists_only_its_picks(group.get("edges")) {
+            row.insert("tangent_chain".to_owned(), json!(false));
+        }
         row.insert("edges".to_owned(), edges);
         let key = if kind == "fillet" { "radius" } else { "spec" };
         let dimension = group
@@ -3091,10 +3248,11 @@ fn blend(
             let stations = dimension
                 .get("stations")
                 .ok_or("its variable radius stations are missing")?;
-            converted.insert(
-                "stations".to_owned(),
-                variable_stations(stations, group.get("edges"), binder)?,
-            );
+            let mut stations = variable_stations(stations, group.get("edges"), binder)?;
+            if let Some(edges) = row.get("edges") {
+                chain_of_one_edge(&mut stations, group.get("edges"), edges, topologies);
+            }
+            converted.insert("stations".to_owned(), stations);
         }
         row.insert(key.to_owned(), Value::Object(converted));
         if let Some(weight) = group.get("tangency_weight").filter(|v| !v.is_null()) {
@@ -3243,6 +3401,85 @@ fn variable_stations(
     Ok(Value::Object(out))
 }
 
+/// A law that runs along the set's one picked edge is a law along a chain of that edge. It
+/// starts where the edge's own direction starts, which is the first end of the pick's witness.
+/// Anything else stays as stated, for the writer to refuse by name.
+fn chain_of_one_edge(
+    stations: &mut Value,
+    picked: Option<&Value>,
+    edges: &Value,
+    states: &[Value],
+) {
+    let Some(start) = one_edge_start(stations, picked, edges, states) else {
+        return;
+    };
+    let Some(fields) = stations.as_object_mut() else {
+        return;
+    };
+    if let Some(points) = fields.get_mut("points").and_then(Value::as_array_mut) {
+        for point in points {
+            if let Some(along) = point.pointer_mut("/at/value/along") {
+                *along = json!({"kind":"chain"});
+            }
+        }
+    }
+    fields.insert("chain_start".to_owned(), json!({"vertex": start}));
+}
+
+/// The vertex at the start of the one edge that every station runs along.
+fn one_edge_start(
+    stations: &Value,
+    picked: Option<&Value>,
+    edges: &Value,
+    states: &[Value],
+) -> Option<String> {
+    if stations.get("chain_start").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let picks = blend_picks(picked?).ok()?;
+    let [pick] = picks.as_slice() else {
+        return None;
+    };
+    let points = stations.get("points")?.as_array()?;
+    let along_pick = |point: &Value| {
+        point
+            .pointer("/at/value/along")
+            .filter(|along| kind(along) == Some("edge"))
+            .and_then(|along| blend_picks(payload(along)).ok())
+            .is_some_and(|along| matches!(along.as_slice(), [other] if other == pick))
+    };
+    if points.is_empty() || !points.iter().all(along_pick) {
+        return None;
+    }
+    let [edge] = edges.pointer("/value/edges")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let state = edges.pointer("/value/state")?;
+    let sample = states
+        .iter()
+        .find(|row| row.get("id") == Some(state))?
+        .get("edge_geometry")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("edge") == Some(edge))?;
+    let from = vector(pick.pointer("/witness/endpoints/0")?)?;
+    let near = |end: &str| {
+        sample
+            .get(end)
+            .and_then(vector)
+            .is_some_and(|at| at.iter().zip(from).all(|(a, b)| (a - b).abs() <= 1e-8))
+    };
+    let end = match (near("start"), near("end")) {
+        (true, false) => "start",
+        (false, true) => "end",
+        _ => return None,
+    };
+    sample
+        .pointer(&format!("/ends_vertices/{end}"))?
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// The one vertex a chain start picks, in the same state as the set's edges.
 fn stated_vertex(start: &Value, edges: Option<&Value>) -> Option<String> {
     if start.get("at")? != edges?.get("at")? {
@@ -3335,6 +3572,23 @@ fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
         return Err(EMPTY.to_owned());
     }
     Ok(picks)
+}
+
+/// Whether the source states that the blend stops at its picks: a rule whose every term has
+/// propagation off. SolidCraft otherwise runs a blend on along tangent edges.
+fn lists_only_its_picks(selection: Option<&Value>) -> bool {
+    selection
+        .filter(|selection| {
+            selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule")
+        })
+        .and_then(|selection| selection.pointer("/picks/value/terms"))
+        .and_then(Value::as_array)
+        .is_some_and(|terms| {
+            !terms.is_empty()
+                && terms.iter().all(|term| {
+                    term.pointer("/propagation/kind").and_then(Value::as_str) == Some("off")
+                })
+        })
 }
 
 /// The seeds of a rule that states no result, where they are the whole selection.
@@ -3579,6 +3833,13 @@ pub(super) fn resolve_blend_edge<'a>(
         return Err(refusal.into());
     }
     let target = pick.get("target").ok_or(refusal)?;
+    // An Onshape native id alone proves membership, not an unambiguous producer.
+    if kind(target) == Some("native")
+        && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape")
+        && target.pointer("/value/within/kind").and_then(Value::as_str) != Some("feature")
+    {
+        return Err("its native edge has no proved producing feature".into());
+    }
     let resolved = pick.get("resolved").and_then(Value::as_array);
     if let Some(rows) = resolved {
         if rows.len() > 256 {
@@ -3757,6 +4018,42 @@ pub(super) fn blend_witness_compares(witness: &Value, sample: &Value) -> Option<
             .iter()
             .all(|key| stated(sample, key)))
     .then(|| blend_witness_matches(witness, sample))
+}
+
+/// The one input edge a whole-edge pick's stored geometry matches: its ends, its midpoint,
+/// and its direction. For a consumer that needs the edge and not the step that made it.
+pub(super) fn witnessed_edge<'a>(
+    pick: &Value,
+    state: &Value,
+    members: &'a [Value],
+) -> Result<&'a str, String> {
+    if ["context", "domain"]
+        .iter()
+        .any(|key| pick.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return Err("its edge pick is not a whole edge, which is not supported yet".into());
+    }
+    let witness = pick
+        .get("witness")
+        .filter(|v| !v.is_null())
+        .ok_or("its edge pick states no geometry to find it in the model before it")?;
+    let samples = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .ok_or("its input topology has no edge geometry")?;
+    let mut matches = members.iter().filter_map(Value::as_str).filter(|id| {
+        samples.iter().any(|sample| {
+            sample.get("edge").and_then(Value::as_str) == Some(*id)
+                && blend_witness_matches(witness, sample)
+        })
+    });
+    let first = matches
+        .next()
+        .ok_or("its edge pick matches no edge of the model before it")?;
+    if matches.next().is_some() {
+        return Err("its edge pick matches more than one edge of the model before it".into());
+    }
+    Ok(first)
 }
 
 fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
@@ -4198,6 +4495,96 @@ mod blend_tests {
     }
 
     #[test]
+    fn a_blend_with_propagation_off_stops_at_its_listed_edges() {
+        let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
+        let seed = json!({"target":{"kind":"edge","value":"edge"}});
+        let rule = |propagations: &[Value]| {
+            let terms: Vec<Value> = propagations
+                .iter()
+                .map(|value| json!({"rule":{"kind":"explicit"},"seeds":[seed],"propagation":value}))
+                .collect();
+            json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":terms,"excluded":[]}}})
+        };
+        let off = json!({"kind":"off"});
+        let connected = json!({"kind":"connected","value":{}});
+        let named = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[seed]}});
+        for (edges, listed) in [
+            (rule(std::slice::from_ref(&off)), Some(false)),
+            (rule(std::slice::from_ref(&connected)), None),
+            (rule(&[off, connected]), None),
+            (named, None),
+        ] {
+            for (kind, set) in [
+                (
+                    "fillet",
+                    json!({"kind":"edges","edges":edges,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":2.0}}},"hold":[null,null]}),
+                ),
+                (
+                    "chamfer",
+                    json!({"edges":edges,"size":{"kind":"distance","value":{"kind":"literal","value":2.0}}}),
+                ),
+            ] {
+                let (row, _) = blend(
+                    kind,
+                    &json!({"sets":[set]}),
+                    "blend",
+                    std::slice::from_ref(&state),
+                    false,
+                    &Binder::new(&Value::Null),
+                )
+                .unwrap();
+                assert_eq!(
+                    row["value"]["groups"][0]
+                        .get("tangent_chain")
+                        .and_then(Value::as_bool),
+                    listed,
+                    "{kind}: {edges}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_law_along_the_one_picked_edge_starts_at_the_edges_own_start() {
+        let xyz = |x: f64| json!({"x":x,"y":0.,"z":0.});
+        let sample = json!({"edge":"e1","start":xyz(0.),"end":xyz(10.),"interior":xyz(5.),"tangent":xyz(1.),
+            "curve_kind":"line","ends_vertices":{"start":"low","end":"high"}});
+        let state =
+            json!({"id":"before","input_of":"blend","edges":["e1"],"edge_geometry":[sample]});
+        // The source edge runs from x = 10 to x = 0, against the stored edge of the input.
+        let pick = json!({"target":{"kind":"native","value":{"within":{"kind":"feature","value":"p"}}},
+            "native":{"codec":"onshape","value":{"kind":"text","value":"JK"}},
+            "witness":{"point":xyz(5.),"direction":xyz(-1.),"endpoints":[xyz(10.),xyz(0.)]}});
+        let edges = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[
+            {"rule":{"kind":"explicit"},"seeds":[pick.clone()],"propagation":{"kind":"off"}}]}}});
+        let along = json!({"kind":"edge","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}}});
+        let station = |fraction: f64, radius: f64| {
+            json!({"at":{"kind":"parameter","value":{"along":along.clone(),
+                "fraction":{"kind":"literal","value":fraction}}},
+                "value":{"kind":"literal","value":radius}})
+        };
+        let set = json!({"kind":"edges","edges":edges,"hold":[null,null],"section":{"profile":{"kind":"circular"},
+            "size":{"kind":"variable","value":{"points":[station(0., 2.), station(1., 4.)],"law":{"kind":"linear"}}}}});
+        let (row, _) = blend(
+            "fillet",
+            &json!({"sets":[set]}),
+            "blend",
+            std::slice::from_ref(&state),
+            false,
+            &Binder::new(&Value::Null),
+        )
+        .unwrap();
+        let stations = &row["value"]["groups"][0]["radius"]["stations"];
+        assert_eq!(stations["chain_start"], json!({"vertex":"high"}));
+        for (index, fraction, radius) in [(0, 0., 2.), (1, 1., 4.)] {
+            let point = &stations["points"][index];
+            assert_eq!(point["at"]["value"]["along"], json!({"kind":"chain"}));
+            assert_eq!(point["at"]["value"]["fraction"], fraction);
+            assert_eq!(point["value"], radius);
+        }
+    }
+
+    #[test]
     fn blend_rules_without_a_stated_result_read_only_what_they_state() {
         let sample = |id: &str, x: f64| json!({"edge":id,"start":{"x":x,"y":0.,"z":0.},"end":{"x":x+1.,"y":0.,"z":0.},"interior":{"x":x+0.5,"y":0.,"z":0.},"tangent":{"x":1.,"y":0.,"z":0.},"curve_kind":"line"});
         let state = json!({"id":"before","input_of":"blend","edges":["e1","e2"],"edge_geometry":[sample("e1",0.),sample("e2",5.)]});
@@ -4438,6 +4825,33 @@ mod blend_tests {
             .unwrap();
             assert_eq!(mapped, row);
         }
+        // Optional section fields can be explicit nulls on the design wire.
+        // Absence of a profile must retain the ordinary circular fillet.
+        let mut nullable = operation.clone();
+        nullable["sets"][0]["section"]["profile"] = Value::Null;
+        let (mapped, _) = blend(
+            "fillet",
+            &nullable,
+            "blend",
+            std::slice::from_ref(&state),
+            false,
+            &Binder::new(&Value::Null),
+        )
+        .unwrap();
+        assert_eq!(mapped, row);
+        nullable["sets"][0]["section"]["profile"] = json!({"kind":"conic"});
+        assert_eq!(
+            blend(
+                "fillet",
+                &nullable,
+                "blend",
+                std::slice::from_ref(&state),
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap_err(),
+            "its blend profile is not supported yet"
+        );
         // Legacy groups have a separate stated-field gate from typed sets.
         let mut legacy = json!({"groups":[{
             "edges":operation["sets"][0]["edges"],

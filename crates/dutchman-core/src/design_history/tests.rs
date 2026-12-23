@@ -3435,6 +3435,34 @@ fn origin_neutral_tapers_keep_each_side_and_signed_angle() {
 }
 
 #[test]
+fn a_profile_sketch_no_step_carries_is_named_by_why_it_is_missing() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Sketch",
+            json!({"kind":"sketch","value":sketch_id(1)}),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    let mut orphan = design["sketches"][0].clone();
+    orphan["id"] = json!(sketch_id(8));
+    orphan["owner"] = json!(feature_id(8));
+    design["sketches"].as_array_mut().unwrap().push(orphan);
+    let plan = super::Plan::new(&design).unwrap();
+    let sketches = super::sketch::Sketches::new(&design);
+    for (sketch, why) in [
+        (8, "no step of this history carries it"),
+        (9, "was not read from the source design"),
+    ] {
+        let reason =
+            super::ops::carrier(&sketch_id(sketch), &feature_id(1), &plan, &sketches).unwrap_err();
+        assert!(reason.contains(why), "{reason}");
+    }
+}
+
+#[test]
 fn non_origin_taper_neutral_planes_remain_refused() {
     let mut op = extrude(1, Some(blind(3.0)), new_body());
     op["value"]["draft"] =
@@ -5731,6 +5759,133 @@ fn solidworks_imported_accounts_for_complete_mixed_output() {
                 rows["features"][0]["definition"]["value"]["kind"],
                 "base_feature"
             );
+        }
+    }
+}
+
+#[test]
+fn named_source_boundary_refuses_only_the_middle_feature() {
+    let ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(2.0)), new_body())),
+            feature(2, "Middle", extrude(2, Some(blind(3.0)), new_body())),
+            feature(3, "Last", extrude(3, Some(blind(4.0)), new_body())),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    let mut report = Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "onshape/history.evaluation-boundary-partial",
+        "no proven input state; subject: Middle",
+    );
+    let (model, _) = super::project(&ir, &mut report).unwrap();
+    let features = model["features"].as_array().unwrap();
+    let operation = |id: String| {
+        features
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()
+            .pointer("/definition/value/kind")
+            .unwrap()
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(operation(feature_id(1)), "extrude");
+    assert_eq!(operation(feature_id(2)), "native");
+}
+
+#[test]
+fn unscoped_source_boundary_keeps_editable_history() {
+    let ir = block(Some(blind(2.0)));
+    let mut report = Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "onshape/history.evaluation-boundary-partial",
+        "some historical states have no rollback evidence",
+    );
+    let (_, projected) = super::project(&ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 0);
+    assert!(projected.features > 0);
+}
+
+#[test]
+fn source_boundary_prefers_identity_and_declines_ambiguous_display_names() {
+    let ir = design_only(
+        vec![
+            feature(1, "Shared", extrude(1, Some(blind(2.0)), new_body())),
+            feature(2, "Shared", extrude(2, Some(blind(3.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    for (subject, refused) in [(feature_id(2), true), ("Shared".to_owned(), false)] {
+        let mut report = Report::default();
+        report.push_coded(
+            crate::Severity::Degraded,
+            "history",
+            "onshape/history.evaluation-boundary-partial",
+            format!("no proven input state; subject: {subject}"),
+        );
+        let (model, projected) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(projected.unprojected, usize::from(refused));
+        let features = model["features"].as_array().unwrap();
+        for (id, expected) in [
+            (feature_id(1), "extrude"),
+            (feature_id(2), if refused { "native" } else { "extrude" }),
+        ] {
+            let row = features.iter().find(|row| row["id"] == id).unwrap();
+            assert_eq!(row["definition"]["value"]["kind"], expected);
+        }
+    }
+}
+
+#[test]
+fn onshape_variable_step_keeps_parameter_bound_design_history() {
+    for reassign in [false, true] {
+        let mut parameter = length_parameter(1, "Depth", Some(7.5));
+        parameter["position"] = json!(0);
+        parameter["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
+            "value":{"text":"7.5[mm]","refs":[],"measures":[]}}});
+        let mut parameters = vec![parameter.clone()];
+        let mut features = vec![feature(2, "Assignment", native("onshape:assignVariable"))];
+        if reassign {
+            parameter["id"] = json!("test:design:parameter#2");
+            parameter["position"] = json!(1);
+            parameters.push(parameter);
+            features.push(feature(
+                3,
+                "Assignment again",
+                native("onshape:assignVariable"),
+            ));
+        }
+        features.push(feature(
+            1,
+            "Block",
+            extrude(1, Some(blind_to(bound(1))), new_body()),
+        ));
+        let mut ir = design_with_parameters(features, vec![square_sketch(1, 1)], None, parameters);
+        let mut report = Report::default();
+        let projected = project(&mut ir, &mut report).unwrap();
+        let rows = rows(&ir);
+        if reassign {
+            assert!(projected.unprojected > 0);
+            assert!(serde_json::to_string(&rows)
+                .unwrap()
+                .contains("position-scoped variable reassignment"));
+        } else {
+            assert_eq!(projected.unprojected, 0);
+            assert_eq!(operation(&rows[0])["kind"], "tree_node");
+            assert!(serde_json::to_string(&rows).unwrap().contains("Depth"));
+            let parameters = super::parameters(&ir);
+            assert_eq!(parameters[0].entry.expression, "7.5 mm");
         }
     }
 }

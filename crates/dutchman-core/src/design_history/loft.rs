@@ -293,6 +293,15 @@ fn drop_default_conditions(operation: &mut Value) {
     }
 }
 
+/// `value` without the settings that state what the plain loft does.
+fn without_plain(value: &Value, plain: impl Fn(&str, &Value) -> bool) -> Value {
+    let mut value = value.clone();
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|key, stated| !plain(key, stated));
+    }
+    value
+}
+
 /// Refuses the first of `keys` that `value` states, by its name.
 fn absent(value: &Value, part: &str, keys: &[&str]) -> Result<(), String> {
     if let Some(key) = keys.iter().find(|k| value.get(k).is_some()) {
@@ -317,10 +326,21 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     {
         return Err("cross loft sections are not supported yet".into());
     }
-    absent(value, "vertex", &["correspondence"])?;
+    let coupled = without_plain(value, |key, stated| {
+        key == "correspondence"
+            && stated.get("mode").is_none()
+            && stated
+                .get("connectors")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+    });
+    absent(&coupled, "vertex", &["correspondence"])?;
     let mut sections = Vec::new();
     let point = |p: &Value| -> Result<Value, String> {
-        absent(p, "point", &["condition"])?;
+        let sharp = without_plain(p, |key, stated| {
+            key == "condition" && kind(stated) == Some("sharp")
+        });
+        absent(&sharp, "point", &["condition"])?;
         let p = p.get("point").ok_or("a loft point is missing")?;
         if p.get("resolved_in")
             .and_then(Value::as_object)
@@ -345,8 +365,13 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         .and_then(Value::as_array)
         .ok_or("loft sections are missing")?
     {
+        let plain = without_plain(section, |key, stated| match key {
+            "flip" | "trim_support" => literal(stated).and_then(Value::as_bool) == Some(false),
+            "condition" => kind(stated) == Some("free"),
+            _ => false,
+        });
         absent(
-            section,
+            &plain,
             "section",
             &["flip", "seam", "condition", "trim_support", "spine_point"],
         )?;
@@ -375,7 +400,7 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     if value
         .get("source_settings")
         .and_then(Value::as_object)
-        .is_some_and(|m| !m.is_empty())
+        .is_some_and(|m| m.keys().any(|key| !super::json::records_dependencies(key)))
     {
         return Err("loft native options are not supported yet".into());
     }
@@ -383,8 +408,11 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     let shape = value
         .get("shape")
         .ok_or("loft shape controls are missing")?;
+    let smoothed = without_plain(shape, |key, stated| {
+        key == "smoothing" && stated.as_object().is_some_and(|set| set.is_empty())
+    });
     absent(
-        shape,
+        &smoothed,
         "shape",
         &["style", "rebuild", "smoothing", "section_law"],
     )?;
@@ -433,17 +461,19 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         _ => "unresolved",
     };
     object.insert("op".into(), json!(op));
-    let guides = value
-        .get("guides")
-        .and_then(Value::as_array)
-        .ok_or("loft guides are missing")?;
     let mut rails = Vec::new();
     for guide in guides {
-        absent(guide, "guide", &["tangency", "influence"])?;
+        let plain = without_plain(guide, |key, stated| match key {
+            "tangency" => matches!(kind(stated), Some("free" | "default")),
+            "influence" => stated.as_str() == Some("global"),
+            _ => false,
+        });
+        absent(&plain, "guide", &["tangency", "influence"])?;
         rails.push(selections.selection(guide.get("path").ok_or("a loft path is missing")?, true)?);
     }
+    // A spine changes the surface between the sections.
     if value.get("spine").is_some() {
-        return Err("lofts along a centerline are not mapped yet".into());
+        return Err("its loft spine control is not supported yet".into());
     }
     if !rails.is_empty() {
         object.insert("guidance".into(), json!({"kind":"guides","value":rails}));

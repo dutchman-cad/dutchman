@@ -49,8 +49,8 @@ pub(super) fn project(
     refuse_stated(operation, HOLE_KEYS, &[("series", "a series of stages")])?;
     // Recover an explicitly unread target only with unique input-body or
     // rebuilt entry-face proof, never by selecting every input body.
-    let design_body = design_target_body(operation, feature, plan)?;
     let infer_body = unread_target_body(operation.get("targets"), feature, plan)?;
+    let design_body = !infer_body && design_target_body(operation, feature, plan)?;
     let infer_target = !infer_body
         && operation.pointer("/targets/kind").and_then(Value::as_str) == Some("selected")
         && operation
@@ -655,7 +655,7 @@ fn points(
         return Err("a whole sketch beside other picks is not projected yet".to_owned());
     }
     let carrier = carrier(sketch, feature, plan, sketches)?.to_owned();
-    sketches
+    let (_, geometry, _) = sketches
         .build(sketch)
         .map_err(|reason| format!("its sketch {sketch} is not projected: {reason}"))?;
     if whole {
@@ -663,7 +663,12 @@ fn points(
             "profile".to_owned(),
             json!({"kind": "sketch", "value": sketch}),
         );
+        let point_only = !geometry.is_empty()
+            && geometry.iter().all(|entity| {
+                entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("point")
+            });
         let filter = centers(positions.get("centers"))?
+            .or_else(|| (positions.get("centers").is_none() && point_only).then_some("points"))
             .ok_or("it does not state which geometry of its sketch gives its positions")?;
         row.insert("profile_filter".to_owned(), json!(filter));
     } else {
@@ -1167,6 +1172,12 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
     if let Some(hand) = thread.get("hand").and_then(Value::as_str) {
         spec.insert("hand".to_owned(), json!(hand));
     }
+    if let Some(cosmetic) = operation.pointer("/native_options/onshape:thread_cosmetic/value") {
+        let state = literal(cosmetic)
+            .and_then(Value::as_bool)
+            .ok_or("its cosmetic thread state is not resolved")?;
+        spec.insert("cosmetic".to_owned(), json!(state));
+    }
     if let Some(modeled) = thread.get("modeled") {
         let state = literal(modeled)
             .and_then(Value::as_bool)
@@ -1264,11 +1275,14 @@ mod native_reason_tests {
     }
 }
 
-/// A native body pick within the sole earlier body producer needs no cached evaluation.
+/// A points-based hole in a sole earlier extrusion can prove its target by replay.
 /// The writer still has to prove a bounded cap and its inward direction.
 fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<bool, String> {
     if kind(operation.get("positions").unwrap_or(&Value::Null)) != Some("points")
-        || operation.pointer("/extent/kind").and_then(Value::as_str) != Some("through_all")
+        || !matches!(
+            operation.pointer("/extent/kind").and_then(Value::as_str),
+            Some("through_all" | "amount")
+        )
         || operation.pointer("/shape/kind").and_then(Value::as_str) != Some("bore")
         || operation.get("start").is_some_and(|v| !v.is_null())
         || operation.get("direction").is_some_and(|v| !v.is_null())
@@ -1282,37 +1296,45 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
     let Some(targets) = operation.get("targets") else {
         return Ok(false);
     };
-    if kind(targets) != Some("selected")
-        || targets.get("at") != Some(&json!({"kind":"input"}))
-        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
-    {
-        return Ok(false);
-    }
-    let Some([pick]) = targets
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-    else {
-        return Ok(false);
-    };
-    if pick.pointer("/target/kind").and_then(Value::as_str) != Some("native")
-        || pick
-            .pointer("/target/value/within/kind")
-            .and_then(Value::as_str)
-            != Some("feature")
-        || pick.get("native").is_none()
-        || ["context", "domain", "witness", "resolved"]
-            .iter()
-            .any(|k| pick.get(*k).is_some())
-    {
+    if kind(targets) != Some("selected") || targets.get("at") != Some(&json!({"kind":"input"})) {
         return Ok(false);
     }
     super::ops::refuse_stated(targets, &["kind", "at", "picks"], &[])?;
-    super::ops::refuse_stated(pick, &["target", "native"], &[])?;
-    let producer = pick
-        .pointer("/target/value/within/value")
-        .and_then(Value::as_str)
-        .ok_or("its target producer is missing")?;
+    let producer = if targets.get("picks") == Some(&json!({"kind":"unread"})) {
+        if !feature.starts_with("onshape:") {
+            return Ok(false);
+        }
+        None
+    } else {
+        if targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+            return Ok(false);
+        }
+        let Some([pick]) = targets
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        else {
+            return Ok(false);
+        };
+        if pick.pointer("/target/kind").and_then(Value::as_str) != Some("native")
+            || pick
+                .pointer("/target/value/within/kind")
+                .and_then(Value::as_str)
+                != Some("feature")
+            || pick.get("native").is_none()
+            || ["context", "domain", "witness", "resolved"]
+                .iter()
+                .any(|k| pick.get(*k).is_some())
+        {
+            return Ok(false);
+        }
+        super::ops::refuse_stated(pick, &["target", "native"], &[])?;
+        Some(
+            pick.pointer("/target/value/within/value")
+                .and_then(Value::as_str)
+                .ok_or("its target producer is missing")?,
+        )
+    };
     let before = plan
         .positions
         .get(feature)
@@ -1326,15 +1348,22 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
                 && !matches!(
                     row.pointer("/definition/operation/kind")
                         .and_then(Value::as_str),
-                    Some("sketch" | "datum")
+                    Some("sketch" | "datum" | "hole")
                 )
         })
         .collect();
+    // Only a named through hole stops here. The other forms fall back to the ordinary
+    // target rules, which decide and name their own reason.
+    let required = producer.is_some()
+        && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all");
     if bodies.len() != 1 {
+        if !required {
+            return Ok(false);
+        }
         return Err("its target body is ambiguous before the hole".into());
     }
     let (id, row) = bodies.first().ok_or("its target body is missing")?;
-    if id.as_str() != producer
+    if producer.is_some_and(|producer| id.as_str() != producer)
         || row
             .pointer("/definition/operation/kind")
             .and_then(Value::as_str)
@@ -1344,6 +1373,9 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
             .and_then(Value::as_str)
             != Some("new_body")
     {
+        if !required {
+            return Ok(false);
+        }
         return Err("its target is not the unique earlier extrusion body".into());
     }
     Ok(true)

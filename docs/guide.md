@@ -1177,7 +1177,9 @@ Older targets keep the previous point-only representation.
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and one earlier named body. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
-faces cannot establish which face existed before shelling.
+faces cannot establish which face existed before shelling. A face that the source names only
+by its own identity is found by the plane or cylinder that the pick states, when exactly one
+face of the input lies on it.
 
 Some files (Creo parts) store no model before a shell and name the removed face only by the
 feature that made it. Dutchman rebuilds such a shell when the only step before it that builds
@@ -1685,7 +1687,8 @@ a proven chain direction: their radius stations are not bound to a source start 
 which is not supported yet`. Mapping a radius law requires
 an ordered, directed input chain with its radius positions bound to that traversal.
 Carrier sample order alone does not supply that binding. The editable prefix and original
-final geometry are retained when the direction is unresolved.
+final geometry are retained when the direction is unresolved. A radius law that runs along
+one picked edge needs no separate start: it starts where the edge's own direction starts.
 
 The SolidCraft plugin checks estimated memory and time before native decoding. When it
 says the design is too large to open inside SolidCraft, use the

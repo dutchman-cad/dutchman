@@ -454,6 +454,9 @@ fn native_options(op: &Value) -> Result<(), String> {
             .and_then(Value::as_object)
             .ok_or("its sweep options are unreadable")?;
         for (key, option) in options {
+            if arena == "source_settings" && super::json::records_dependencies(key) {
+                continue;
+            }
             let value = option
                 .get("value")
                 .and_then(super::json::literal)

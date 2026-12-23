@@ -801,6 +801,11 @@ impl<'a> Sketches<'a> {
         Ok(())
     }
 
+    /// Whether the design holds a sketch with this id.
+    pub(super) fn stated(&self, sketch: &str) -> bool {
+        self.sketches.contains_key(sketch)
+    }
+
     /// The name the design gives a sketch.
     pub(super) fn name(&self, sketch: &str) -> Option<&'a str> {
         text(self.sketches.get(sketch)?, "name")

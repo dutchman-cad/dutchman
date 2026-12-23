@@ -20,6 +20,15 @@ pub(super) fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
+/// Whether a source setting only records which source features or operations a step refers to.
+/// It states no option of the step.
+pub(super) fn records_dependencies(key: &str) -> bool {
+    matches!(
+        key,
+        "onshape:dependency_feature_ids" | "onshape:dependency_operation_ids"
+    )
+}
+
 /// The variant name of a tagged value.
 pub(super) fn kind(value: &Value) -> Option<&str> {
     value.get("kind").and_then(Value::as_str)

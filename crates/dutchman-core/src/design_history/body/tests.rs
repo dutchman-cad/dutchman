@@ -1757,3 +1757,16 @@ fn a_face_split_names_an_extension_that_is_not_read() {
     let why = normalize(&operation).unwrap_err();
     assert!(why.contains("split method"), "{why}");
 }
+
+#[test]
+fn only_recorded_dependencies_are_no_boolean_option() {
+    let ids = json!({"onshape:dependency_feature_ids":{"kind":"list","value":[]}});
+    let op = |arena: &str| {
+        let mut op = json!({"kind":"combine","value":{"tools_after":"kept","op":{"kind":"cut"},
+            "native_options":{},"source_settings":{}}});
+        op["value"][arena] = ids.clone();
+        normalize(&op)
+    };
+    assert!(op("source_settings").is_ok());
+    assert!(op("native_options").is_err());
+}

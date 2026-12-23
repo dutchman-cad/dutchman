@@ -69,6 +69,38 @@ pub(super) fn project(
     Ok((json!({"kind": "pattern", "value": value}), dependencies))
 }
 
+/// Whether an Onshape diagnostic only says that the reader's replay of stored geometry has no
+/// pattern or mirror, about a feature whose design operation reads it completely.
+pub(crate) fn restates_note(detail: &str, feature: &Value) -> bool {
+    ["linearPattern", "circularPattern", "mirror"]
+        .iter()
+        .any(|kind| {
+            detail
+                .strip_prefix(kind)
+                .is_some_and(|rest| rest.starts_with(" features are not supported yet; kept "))
+        })
+        && feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            == Some("pattern")
+        && feature.get("unstated").is_none()
+        // The pinned reader states the direction of the selected reference for a reversed
+        // run or axis, so such a step keeps the note.
+        && !feature
+            .pointer("/definition/operation/value/layout")
+            .is_some_and(reverses)
+}
+
+fn reverses(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| key == "reversed" && value == &json!(true) || reverses(value)),
+        Value::Array(items) => items.iter().any(reverses),
+        _ => false,
+    }
+}
+
 /// The seeds as the row states them, and the feature rows they read.
 fn seeds(
     seeds: Option<&Value>,
@@ -1191,6 +1223,25 @@ mod tests {
         first["direction"]["resolved"] = xyz([1.0, 0.0, 0.0]);
         let result = project(json!({"kind": "linear", "value": {"first": first}})).unwrap();
         assert_eq!(result["pattern"]["direction"], xyz([1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn only_the_replay_note_of_a_read_pattern_is_set_aside() {
+        let note =
+            "mirror features are not supported yet; kept the final STEP geometry; subject: M";
+        let feature = json!({"definition": {"operation": {"kind": "pattern"}}});
+        assert!(super::restates_note(note, &feature));
+        let other = "reapplyFeatures requires an instance evaluation order; subject: M";
+        assert!(!super::restates_note(other, &feature));
+        let unread = json!({"definition": {"operation": {"kind": "unresolved"}}});
+        assert!(!super::restates_note(note, &unread));
+        let mut partial = feature.clone();
+        partial["unstated"] = json!({});
+        assert!(!super::restates_note(note, &partial));
+        let mut reversed = feature.clone();
+        reversed["definition"]["operation"]["value"] =
+            json!({"layout": {"value": {"axis": {"inputs": [{"reversed": true}]}}}});
+        assert!(!super::restates_note(note, &reversed));
     }
 
     #[test]

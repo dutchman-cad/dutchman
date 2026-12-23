@@ -537,7 +537,10 @@ pub(super) fn readable(operation: &Value) -> Result<(), String> {
     if operation
         .get("source_settings")
         .and_then(Value::as_object)
-        .is_none_or(|m| m.keys().any(|key| key != "fcstd:Tolerance"))
+        .is_none_or(|m| {
+            m.keys()
+                .any(|key| key != "fcstd:Tolerance" && !super::json::records_dependencies(key))
+        })
     {
         return Err("helix source_settings are not supported yet".into());
     }
