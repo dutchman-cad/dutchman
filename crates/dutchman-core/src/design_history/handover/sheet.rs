@@ -840,7 +840,7 @@ mod tests {
         let mut plan = plan(true);
         plan.features.insert(
             STEP.to_owned(),
-            json!({"id":STEP,"definition":{"operation":raw}}),
+            json!({"id":STEP,"definition":{"operation":&raw}}),
         );
         with_source(&plan, |s| hem(s, STEP, &raw))
     }

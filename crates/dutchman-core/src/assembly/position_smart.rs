@@ -186,12 +186,13 @@ pub(super) fn admit(
             if row.get("suppressed").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
-            if joint(
+            if sides(
                 row,
                 &trial.paths,
                 &wire_worlds,
                 &inserted_designs(&occurrences),
             )
+            .and_then(|sides| joint(row, &sides, &trial.paths, &wire_worlds))
             .is_ok()
             {
                 continue;

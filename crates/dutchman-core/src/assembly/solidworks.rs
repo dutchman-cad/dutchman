@@ -120,6 +120,10 @@ fn own_bodies(model: &Model) -> Result<Option<Assembly>, String> {
         left_out: Vec::new(),
         held: Vec::new(),
         joint_notes: Vec::new(),
+        recorded_joints: recorded::unread_in(
+            &model.ir,
+            "the joints and mates of this format can't be read yet",
+        ),
         stored_placements: Vec::new(),
         identities: vec![None],
         definitions: vec![None],

@@ -13480,12 +13480,10 @@ mod tests {
         // codec's drive-law representation. Missing connectors deliberately refuse joints.
         let row = json!({"drives": [{"id": "synthetic:drive#1"}, {},
             {"name": "Travel"}]});
-        let (kept, notes) = joints(
-            &[&row],
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
+        let rows = [&row];
+        let nothing = (BTreeMap::new(), BTreeMap::new());
+        let connected = joint_sides(&rows, &nothing.0, &nothing.1, &BTreeMap::new());
+        let (kept, notes) = joints(&rows, &connected, &nothing.0, &nothing.1);
         assert!(kept.is_empty());
         assert_eq!(notes.len(), 4);
         assert!(notes[0].text.contains("drive 1 \"synthetic:drive#1\""));

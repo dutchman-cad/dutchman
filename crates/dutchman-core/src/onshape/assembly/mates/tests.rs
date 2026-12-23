@@ -109,7 +109,7 @@ fn placed(ir: &CadIr, b: Placement3x4) -> (Mates, [Placement; 2]) {
             )
         })
         .collect();
-    let mates = read(ir, &[ROOT], &sites);
+    let mates = read(ir, &records(ir), &[ROOT], &sites);
     for joint in &mates.joints {
         // Every joint closes at the saved positions, so opening the design moves nothing.
         let at = |path: &[usize]| path.first().map_or(IDENTITY, |i| placements[*i].transform);

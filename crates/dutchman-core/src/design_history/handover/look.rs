@@ -468,9 +468,8 @@ mod tests {
 
     fn cube() -> CadIr {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic_cube.ipt");
-        let mut ir = crate::read(Format::InventorPart, &path, &mut Report::default())
-            .unwrap()
-            .ir;
+        let model = crate::read(Format::InventorPart, &path, &mut Report::default()).unwrap();
+        let mut ir: CadIr = (*model.ir).clone();
         // Only what a test states itself.
         ir.model.appearances.clear();
         ir.model.appearance_bindings.clear();
