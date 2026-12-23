@@ -113,6 +113,12 @@ pub(super) fn coil(
     // of a triangle lies on the helix when it is inside or outside (section 6.3 of its cadir-v11
     // document), so only a centered triangle can be rebuilt.
     let (section, plane) = match kind(built_section) {
+        // A hollow section is its own kind: a reader of the plain circle would fill it.
+        Some("circular") if built_section.get("inner_diameter").is_some() => (
+            json!({"kind": "hollow_circle", "diameter": size("diameter")?,
+                "inner_diameter": size("inner_diameter")?}),
+            "not_stated",
+        ),
         Some("circular") => (
             json!({"kind": "circle", "diameter": size("diameter")?}),
             "not_stated",
@@ -459,5 +465,14 @@ mod tests {
         let mut row = helix_row();
         row["construction"]["profile"] = json!({"kind": "sketch", "value": "missing"});
         assert!(run_helix(&row, &helix_raw()).is_err());
+    }
+
+    #[test]
+    fn a_hollow_round_section_is_not_handed_over_as_a_full_one() {
+        let mut row = coil_row();
+        row["construction"]["section"]["inner_diameter"] = json!(0.5);
+        let out = run_coil(&row, &coil_raw()).unwrap();
+        assert_eq!(out["section"]["kind"], "hollow_circle");
+        assert_eq!(out["section"]["inner_diameter"]["value"], 0.5);
     }
 }

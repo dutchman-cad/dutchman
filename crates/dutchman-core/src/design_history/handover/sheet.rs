@@ -29,6 +29,12 @@ fn complete(row: &Value) -> Result<(), String> {
                 .to_owned(),
         );
     }
+    if row.get("miter_gap").is_some() {
+        return Err(
+            "its walls are mitered at their corners, which dutchman.history/1 has no description for yet"
+                .to_owned(),
+        );
+    }
     Ok(())
 }
 
@@ -77,7 +83,15 @@ fn side(row: &Value) -> Result<&'static str, String> {
 /// The edges a step is built on. Each must be found on the stored shape before the step.
 fn edges(source: &Source<'_>, id: &str, selection: Option<&Value>) -> Result<Vec<Value>, String> {
     let selection = selection.ok_or("its edges are not stated")?;
-    all_stored(picks::of_row(source, id, selection, "edge"))
+    let found = picks::of_row(source, id, selection, "edge");
+    // Edges the file gives by their ends are whole, though no stored shape holds them.
+    if kind(selection) == Some("stored_edges")
+        && !found.is_empty()
+        && found.iter().all(|e| text(e, "known") == Some("described"))
+    {
+        return Ok(found);
+    }
+    all_stored(found)
 }
 
 fn all_stored(found: Vec<Value>) -> Result<Vec<Value>, String> {
@@ -216,7 +230,8 @@ pub(super) fn edge_flange(
     };
     let position = match text(row, "bend_position") {
         Some("inside") => "material_inside",
-        Some("outside") => "material_outside",
+        Some("outside" | "material_outside") => "material_outside",
+        Some("at_edge") => "at_edge",
         _ => return Err("where its bend lies against the picked edge is not stated".to_owned()),
     };
     if row.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
@@ -232,6 +247,40 @@ pub(super) fn edge_flange(
         "thickness": optional(source, row, "thickness", "mm", None),
         "k_factor": number(row, "neutral_factor")});
     Ok(with_rule(out, given))
+}
+
+/// A corner break of a sheet, which the projection gives as a fillet or a chamfer of the edges
+/// that cross its thickness.
+pub(super) fn corner_break(
+    source: &Source<'_>,
+    id: &str,
+    family: &str,
+    row: &Value,
+    raw: &Value,
+) -> Result<Value, String> {
+    complete(row)?;
+    let stated = given(raw).get("size");
+    let sets = rows(row, "groups")
+        .map(|group| {
+            let (kind_of_size, value) = if family == "fillet" {
+                ("radius", group.pointer("/radius/radius"))
+            } else {
+                ("distance", group.pointer("/spec/distance"))
+            };
+            let value = value
+                .and_then(Value::as_f64)
+                .ok_or("its size is not a number")?;
+            let mut size = Map::new();
+            size.insert("kind".into(), json!(kind_of_size));
+            size.insert(kind_of_size.into(), source.dimension(value, "mm", stated));
+            Ok(json!({"edges": edges(source, id, group.get("edges"))?,
+                "along_tangent_edges": false, "size": size}))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if sets.is_empty() {
+        return Err("its corners are not stated".to_owned());
+    }
+    Ok(json!({"kind": family, "sets": sets}))
 }
 
 /// A sheet from an open profile: a bend at each of its corners, extruded along the sketch normal
@@ -259,6 +308,13 @@ pub(super) fn contour_flange(
     } else {
         "not_stated"
     };
+    if row.get("edges").is_some() {
+        return Err(
+            "it is attached to edges of the sheet and runs their length, which \
+            dutchman.history/1 has no description for yet"
+                .to_owned(),
+        );
+    }
     let direction = field3(row, "direction").ok_or("the way it is extruded is not resolved")?;
     let side = match text(row, "side") {
         Some(side @ ("left" | "right")) => side,
@@ -499,10 +555,8 @@ mod tests {
 
     const STEP: &str = "step";
 
-    fn plan(with_edge: bool) -> Plan {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
-        .unwrap();
+    fn plan(with_edge: bool) -> Plan<'static> {
+        let mut plan = super::super::bare_plan();
         let mut state = json!({"id":"state","input_of":STEP,"edges":["e1"]});
         if with_edge {
             state["edge_geometry"] = json!([{"edge":"e1","curve_kind":"line",
@@ -920,5 +974,50 @@ mod tests {
         assert_eq!(out["side"], "symmetric");
         assert_eq!(out["thickness"]["value"], 2.0);
         assert_eq!(out["edges"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_edge_flange_takes_the_newer_bend_positions_and_refuses_a_miter() {
+        let raw = raw("flange", json!({}));
+        for position in ["material_outside", "at_edge"] {
+            let mut row = flange_row();
+            row["bend_position"] = json!(position);
+            let out = with_source(&plan(true), |s| edge_flange(s, STEP, &row, &raw)).unwrap();
+            assert_eq!(out["bend_position"], position);
+        }
+        let mut row = flange_row();
+        row["miter_gap"] = json!(0.5);
+        let why = with_source(&plan(true), |s| edge_flange(s, STEP, &row, &raw)).unwrap_err();
+        assert!(why.contains("mitered"), "{why}");
+    }
+
+    #[test]
+    fn a_flange_edge_given_by_its_ends_is_described() {
+        let mut row = flange_row();
+        row["edges"] = json!({"kind":"stored_edges","value":[
+            {"start":{"x":0.0,"y":0.0,"z":0.0},"end":{"x":10.0,"y":0.0,"z":0.0}}]});
+        let raw = raw("flange", json!({}));
+        let out = with_source(&plan(false), |s| edge_flange(s, STEP, &row, &raw)).unwrap();
+        assert_eq!(out["edges"][0]["known"], "described");
+        assert_eq!(out["edges"][0]["edge"]["middle"], json!([5.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_corner_break_is_handed_over_as_its_blend() {
+        let edges = json!({"kind":"historical","value":{"state":"state","edges":["e1"]}});
+        let row = json!({"groups":[{"edges":edges,"radius":{"kind":"constant","radius":1.5}}]});
+        let raw = raw("break_corner", json!({"size":lit(1.5)}));
+        let out =
+            with_source(&plan(true), |s| corner_break(s, STEP, "fillet", &row, &raw)).unwrap();
+        assert_eq!(out["kind"], "fillet");
+        assert_eq!(out["sets"][0]["edges"][0]["known"], "stored");
+        assert_eq!(out["sets"][0]["size"]["kind"], "radius");
+        assert_eq!(out["sets"][0]["size"]["radius"]["value"], 1.5);
+        let row = json!({"groups":[{"edges":edges,"spec":{"kind":"distance","distance":2.0}}]});
+        let out = with_source(&plan(true), |s| {
+            corner_break(s, STEP, "chamfer", &row, &raw)
+        })
+        .unwrap();
+        assert_eq!(out["sets"][0]["size"]["distance"]["value"], 2.0);
     }
 }

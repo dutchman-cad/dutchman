@@ -5,6 +5,8 @@
 //! it would build the wrong shape. So each has a kind of its own (`thin_extrude`, `thin_revolve`,
 //! `variable_fillet`), which such a reader takes as `unread`.
 
+use std::borrow::Cow;
+
 use serde_json::{json, Value};
 
 use super::super::json::{kind, payload, rows, text};
@@ -250,7 +252,7 @@ struct StoredEnds {
 }
 
 /// The stored shape before step `id` that `selection` reads.
-fn input_state<'a>(source: &Source<'a>, id: &str, selection: &Value) -> Option<&'a Value> {
+fn input_state<'a>(source: &Source<'a>, id: &str, selection: &Value) -> Option<Cow<'a, Value>> {
     let at = selection.get("at");
     let pinned = at.and_then(|at| at.get("kind")).and_then(Value::as_str) == Some("pinned");
     let mut states = source.plan.input_topologies.iter().filter(|state| {
@@ -261,7 +263,9 @@ fn input_state<'a>(source: &Source<'a>, id: &str, selection: &Value) -> Option<&
                 state.get("selection_at").is_none()
             }
     });
-    states.next().filter(|_| states.next().is_none())
+    let state = states.next().filter(|_| states.next().is_none())?;
+    // Large lists are stored apart, shared between steps.
+    Some(source.plan.whole(state))
 }
 
 /// What the stored edge behind `edge`, a pick of `selection`, says about its direction.
@@ -277,7 +281,7 @@ fn stored_ends(
     let state = input_state(source, id, selection)?;
     let edge_id = text(edge, "id")?;
     let sample =
-        rows(state, "edge_geometry").find(|sample| text(sample, "edge") == Some(edge_id))?;
+        rows(&state, "edge_geometry").find(|sample| text(sample, "edge") == Some(edge_id))?;
     // The file's start and end are the positions of the edge's start and end vertices.
     let (start, end) = (field3(sample, "start")?, field3(sample, "end")?);
     let shown = field3(edge.get("edge")?, "start")?;
@@ -349,7 +353,7 @@ fn chain_start(
         .and_then(|edges| input_state(source, id, edges))
         .ok_or("the file stores no shape from before this step")?;
     // The stored edges are in the model's frame, and each names the vertex at either end.
-    let point = rows(state, "edge_geometry").find_map(|sample| {
+    let point = rows(&state, "edge_geometry").find_map(|sample| {
         let ends = sample.get("ends_vertices")?;
         let end = if text(ends, "start") == Some(vertex.as_str()) {
             "start"
@@ -368,16 +372,13 @@ fn chain_start(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use cadmpeg_ir::CadIr;
 
-    use super::super::super::spatial_profiles::Profiles;
     use super::super::super::tests::{
         blind, design_only, extrude, feature, feature_id, new_body, revolve, square_sketch,
     };
-    use super::super::super::timeline::Order;
-    use super::super::super::Plan;
     use super::super::history;
     use super::*;
     use crate::Report;
@@ -393,28 +394,8 @@ mod tests {
     /// A source with nothing but the shapes stored before steps.
     fn with_source<T>(states: Vec<Value>, test: impl FnOnce(&Source<'_>) -> T) -> T {
         let design = json!({});
-        let plan = Plan {
-            design: json!({}),
-            references: BTreeMap::new(),
-            spatial_profiles: Profiles::new(&design),
-            input_topologies: states,
-            proven_joins: BTreeMap::new(),
-            target_producers: BTreeMap::new(),
-            datum_inputs: BTreeSet::new(),
-            unevaluated_blends: BTreeSet::new(),
-            result_topologies: Vec::new(),
-            order: Order {
-                members: Vec::new(),
-                refusals: BTreeMap::new(),
-                rolled_back: BTreeSet::new(),
-                scopes: Vec::new(),
-            },
-            features: BTreeMap::new(),
-            sketch_features: BTreeMap::new(),
-            owned: BTreeMap::new(),
-            positions: BTreeMap::new(),
-            owners: BTreeMap::new(),
-        };
+        let mut plan = super::super::bare_plan();
+        plan.input_topologies = states;
         let unmoved = |_: &str, _: &str| true;
         let values = BTreeMap::new();
         let source = Source {
@@ -789,5 +770,33 @@ mod tests {
         ));
         assert_eq!(step["kind"], "unread");
         assert!(step["reason"].as_str().unwrap().contains("left or right"));
+    }
+
+    #[test]
+    fn a_stored_shape_with_shared_lists_still_places_the_radius() {
+        let mut plan = super::super::bare_plan();
+        let mut state = edge_state();
+        plan.parts.share(&mut state);
+        plan.input_topologies = vec![state];
+        let design = json!({});
+        let unmoved = |_: &str, _: &str| true;
+        let values = BTreeMap::new();
+        let source = Source {
+            design: &design,
+            plan: &plan,
+            unmoved: &unmoved,
+            sketches: BTreeMap::new(),
+            curves: BTreeMap::new(),
+            values: &values,
+        };
+        let vertex = json!({"at": {"kind": "input"}, "picks": {"kind": "named",
+            "value": [{"target": {"kind": "vertex", "value": "v1"}}]}});
+        let size = json!({"kind": "variable", "value": {"chain_start": vertex,
+            "points": [along_chain(0.0, 2.0), along_chain(1.0, 5.0)]}});
+        let out = variable_radius(&source, "blend", Some(&edges()), &size).unwrap();
+        assert_eq!(
+            out["start"],
+            json!({"kind": "vertex", "at": [10.0, 0.0, 0.0]})
+        );
     }
 }

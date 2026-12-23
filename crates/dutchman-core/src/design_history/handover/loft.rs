@@ -53,6 +53,12 @@ pub(super) fn loft(
     raw: &Value,
 ) -> Result<Value, String> {
     let raw = payload(raw);
+    stated_body(row)?;
+    if row.get("wall").is_some() {
+        return Err(
+            "it lofts a thin wall, which dutchman.history/1 has no description for yet".to_owned(),
+        );
+    }
     let sections = rows(row, "sections")
         .map(|section| loft_section(source, id, section))
         .collect::<Result<Vec<_>, _>>()?;
@@ -223,7 +229,12 @@ fn extent(row: Option<&Value>) -> Value {
     })
 }
 
-fn sweep_section(source: &Source<'_>, id: &str, section: Option<&Value>) -> Result<Value, String> {
+fn sweep_section(
+    source: &Source<'_>,
+    id: &str,
+    section: Option<&Value>,
+    stated_diameter: Option<&Value>,
+) -> Result<Value, String> {
     let section = section.ok_or("its section is not stated")?;
     match kind(section) {
         Some("profile") => {
@@ -248,10 +259,27 @@ fn sweep_section(source: &Source<'_>, id: &str, section: Option<&Value>) -> Resu
             };
             Ok(json!({"kind": "profile", "profile": steps::profile(source, id, &profile)?}))
         }
+        // A circle about the path, given by its size in place of a sketch.
+        Some("generated")
+            if payload(section).get("kind").and_then(Value::as_str) == Some("circle") =>
+        {
+            let diameter = number(payload(section), "diameter")
+                .ok_or("the diameter of its section is not a number")?;
+            Ok(json!({"kind": "circle",
+                "diameter": source.dimension(diameter, "mm", stated_diameter)}))
+        }
         _ => Err("a section the source gives by size has no description in \
             dutchman.history/1 yet"
             .to_owned()),
     }
+}
+
+/// A body form the source does not state is taken as a solid only for a writer that proves it.
+fn stated_body(row: &Value) -> Result<(), String> {
+    if row.get("unstated_body").is_some() {
+        return Err("whether it makes a solid or a surface is not stated".to_owned());
+    }
+    Ok(())
 }
 
 pub(super) fn sweep(
@@ -261,6 +289,7 @@ pub(super) fn sweep(
     raw: &Value,
 ) -> Result<Value, String> {
     let raw = payload(raw);
+    stated_body(row)?;
     let shape = row.get("shape").ok_or("its shape is not stated")?;
     let solid = match text(shape, "kind") {
         Some("solid") => true,
@@ -296,7 +325,12 @@ pub(super) fn sweep(
     out.insert("kind".into(), json!("sweep"));
     out.insert(
         "section".into(),
-        sweep_section(source, id, shape.get("section"))?,
+        sweep_section(
+            source,
+            id,
+            shape.get("section"),
+            raw.pointer("/section/shape/value/diameter"),
+        )?,
     );
     out.insert("path".into(), way);
     out.insert("path_extent".into(), extent(partial));
@@ -373,36 +407,14 @@ pub(super) fn sweep(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 pub(super) mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use super::*;
-    use crate::design_history::{timeline::Order, Plan};
 
     /// A source with circle sketches `s1` and `s2`, a sketch `s3` of the line `l1`, and a sketch
     /// `s4` of two lines. The parameter `w` is 2.
     pub(in super::super) fn with_source<R>(run: impl FnOnce(&Source<'_>) -> R) -> R {
-        let plan = Plan {
-            design: json!({}),
-            references: BTreeMap::new(),
-            spatial_profiles: Default::default(),
-            input_topologies: Vec::new(),
-            proven_joins: BTreeMap::new(),
-            target_producers: BTreeMap::new(),
-            datum_inputs: BTreeSet::new(),
-            unevaluated_blends: BTreeSet::new(),
-            result_topologies: Vec::new(),
-            order: Order {
-                members: Vec::new(),
-                refusals: BTreeMap::new(),
-                rolled_back: BTreeSet::new(),
-                scopes: Vec::new(),
-            },
-            features: BTreeMap::new(),
-            sketch_features: BTreeMap::new(),
-            owned: BTreeMap::new(),
-            positions: BTreeMap::new(),
-            owners: BTreeMap::new(),
-        };
+        let plan = super::super::bare_plan();
         let design = json!({});
         let sketch = |id: &str, curve: &str| json!({"id": id, "profiles": [[{"entity": curve}]]});
         let circle = |id: &str, sketch: &str, radius: f64| {
@@ -801,6 +813,40 @@ pub(super) mod tests {
             run_sweep(&row).unwrap_err(),
             "a part of its path, a twist, or an end scale depends on which way the \
             path runs, and that is not stated for this path"
+        );
+    }
+
+    #[test]
+    fn a_thin_loft_and_an_unstated_body_form_are_unread() {
+        for (key, value, word) in [
+            (
+                "wall",
+                json!({"thickness": 1.0, "side": "left"}),
+                "thin wall",
+            ),
+            ("unstated_body", json!(true), "solid or a surface"),
+        ] {
+            let mut lofted = row();
+            lofted[key] = value;
+            let why = run_loft(&lofted, &raw(&solid_new())).unwrap_err();
+            assert!(why.contains(word), "{why}");
+        }
+        let mut swept = sweep_row();
+        swept["unstated_body"] = json!(true);
+        assert!(run_sweep(&swept)
+            .unwrap_err()
+            .contains("solid or a surface"));
+    }
+
+    #[test]
+    fn a_sweep_of_a_circle_given_by_size_states_its_diameter() {
+        let mut swept = sweep_row();
+        swept["shape"]["section"] =
+            json!({"kind": "generated", "value": {"kind": "circle", "diameter": 4.0}});
+        let out = run_sweep(&swept).unwrap();
+        assert_eq!(
+            out["section"],
+            json!({"kind": "circle", "diameter": {"value": 4.0, "unit": "mm"}})
         );
     }
 }

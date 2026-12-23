@@ -156,6 +156,10 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
             .map(|sketch| json!({"kind": "sketch", "sketch": sketch}))
             .ok_or_else(|| "its sketch is not resolved".to_owned()),
         Some("spatial_sketch") => spatial::step(source, value),
+        // A reader of the plain `extrude` or `revolve` would build the first sketch only.
+        Some("extrude" | "revolve") if value.get("additional_sweeps").is_some() => {
+            sweeps_together(source, id, row, raw)
+        }
         // A wall about the profile is its own kind: a reader of the plain `extrude` or `revolve`
         // would build a solid.
         Some("extrude") if dress::is_thin(raw) => dress::thin_extrude(source, id, value, raw),
@@ -176,6 +180,10 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         ) =>
         {
             faces::step(source, id, raw)
+        }
+        // A sheet's corner break is projected as the blend it is.
+        Some(family @ ("fillet" | "chamfer")) if kind(raw) == Some("sheet_metal") => {
+            sheet::corner_break(source, id, family, value, raw)
         }
         // The projection refuses every hem, but the design states its form and sizes.
         _ if sheet::is_hem(raw) => sheet::hem(source, id, raw),
@@ -214,9 +222,9 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
             .ok_or_else(|| "its point is not resolved".to_owned()),
         Some("block" | "sphere" | "torus" | "primitive") => primitive(source, id, row, raw),
         Some("stored_geometry" | "base_feature") => Ok(json!({"kind": "stored_shape"})),
-        Some("tree_node" | "assembly_joint" | "insert_component" | "datum_frame") => {
-            Ok(no_shape(raw))
-        }
+        Some(
+            "tree_node" | "assembly_joint" | "insert_component" | "datum_frame" | "reference_image",
+        ) => Ok(no_shape(raw)),
         Some("native") => Err(text(value, "projection_reason")
             .unwrap_or("only the source's own name for it is known")
             .to_owned()),
@@ -325,6 +333,12 @@ pub(super) fn profile(source: &Source<'_>, id: &str, row: &Value) -> Result<Valu
             let sketch = text(value, "sketch").ok_or("its profile sketch is not stated")?;
             let areas = rows(value, "regions")
                 .map(|region| {
+                    if kind(region) == Some("unresolved") {
+                        return Err(text(region, "reason")
+                            .or_else(|| text(payload(region), "reason"))
+                            .unwrap_or("one of its profile areas is not resolved")
+                            .to_owned());
+                    }
                     let (outer, holes) = if kind(region) == Some("trimmed") {
                         (
                             region
@@ -356,6 +370,42 @@ pub(super) fn profile(source: &Source<'_>, id: &str, row: &Value) -> Result<Valu
         }
         _ => Err("the profile it uses is not known".to_owned()),
     }
+}
+
+/// Refuses what an extrusion or a revolve leaves for its writer to settle.
+fn settled(row: &Value) -> Result<(), String> {
+    if row.get("open_side").is_some() {
+        return Err(
+            "its profile is open and takes the material to one side of it, which \
+            dutchman.history/1 has no description for yet"
+                .to_owned(),
+        );
+    }
+    // The angle is a reading to be proven on the rebuilt body.
+    if row.get("draft_proof").is_some() {
+        return Err("the way its draft angle runs is not stated".to_owned());
+    }
+    Ok(())
+}
+
+/// One step that sweeps several sketches: the row is the first sweep, and lists the others.
+fn sweeps_together(
+    source: &Source<'_>,
+    id: &str,
+    row: &Value,
+    raw: &Value,
+) -> Result<Value, String> {
+    let value = payload(row);
+    let one = |row: &Value, value: &Value| match kind(row) {
+        Some("extrude") => extrude(source, id, value, raw),
+        Some("revolve") => revolve(source, id, value, raw),
+        _ => Err("one of its sweeps is of a kind that is not known".to_owned()),
+    };
+    let mut sweeps = vec![one(row, value)?];
+    for more in rows(value, "additional_sweeps") {
+        sweeps.push(one(more, payload(more))?);
+    }
+    Ok(json!({"kind": "sweeps_together", "sweeps": sweeps}))
 }
 
 /// The plane an extrusion ends at, moved by the offset the end states along its `travel`.
@@ -401,6 +451,17 @@ fn end(
         .ok_or("where it ends is not stated")?;
     if stop.get("offset_side").is_some() {
         return Err("the side its end offset runs to is not stated".to_owned());
+    }
+    if stop.get("extend").and_then(Value::as_bool) == Some(true) {
+        return Err("it continues the face it ends at past its edges, which \
+            dutchman.history/1 has no description for yet"
+            .to_owned());
+    }
+    // An end offset is along the travel. One measured square to the face is another place.
+    if stop.get("offset_kind").is_some() && number(stop, "offset").is_some_and(|by| by != 0.0) {
+        return Err("its end offset is measured square to the face, which \
+            dutchman.history/1 has no description for yet"
+            .to_owned());
     }
     let amount = stated
         .filter(|limit| kind(limit) == Some("amount"))
@@ -448,6 +509,10 @@ pub(super) fn extrude(
     raw: &Value,
 ) -> Result<Value, String> {
     let raw = payload(raw);
+    settled(row)?;
+    if text(row, "inner_wire_taper") == Some("unstated") {
+        return Err("whether its holes taper with its outside is not stated".to_owned());
+    }
     let outside = row.get("outside").filter(|outside| !outside.is_null());
     if outside.is_some_and(|outside| super::super::json::literal(outside) != Some(&json!(false))) {
         return Err(
@@ -613,6 +678,7 @@ pub(super) fn revolve(
     raw: &Value,
 ) -> Result<Value, String> {
     let raw = payload(raw);
+    settled(row)?;
     let built = row
         .pointer("/construction/value")
         .ok_or("its construction is not stated")?;
@@ -737,15 +803,16 @@ fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
             return Err("which edges it runs on along is not completely known".to_owned());
         }
     }
-    only(
-        operation,
-        &["sets", "controls", "native_options", "source_settings"],
-    )?;
+    let mut known = vec!["sets", "controls", "native_options", "source_settings"];
+    let rolls = |stated: &Value| stated.get("corner_style").and_then(kind) == Some("rolling_ball");
+    if family == "fillet" && rolls(operation) {
+        known.push("corner_style");
+    }
+    only(operation, &known)?;
     if let Some(controls) = operation.get("controls").filter(|v| !v.is_null()) {
         let mut known = Vec::new();
         // The plain treatment of corners and of running over an edge is what a fillet does.
-        if family == "fillet" && controls.get("corner_style").and_then(kind) == Some("rolling_ball")
-        {
+        if family == "fillet" && rolls(controls) {
             known.push("corner_style");
         }
         if controls.get("overflow").and_then(kind) == Some("default") {
@@ -778,7 +845,12 @@ fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
                 }
                 only(set, &["kind", "edges", "section", "hold"])?;
             } else {
-                only(set, &["edges", "size", "flip"])?;
+                let mut known = vec!["edges", "size", "flip"];
+                // Distances along the faces are what `size` means.
+                if set.get("measure").and_then(kind) == Some("along_faces") {
+                    known.push("measure");
+                }
+                only(set, &known)?;
             }
             let edges = set.get("edges").ok_or("its edges are not stated")?;
             let (edges, spreads) = picks::blend_edges(source, id, edges);
@@ -865,6 +937,21 @@ fn hole(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value
     if row.get("taper_angle").is_some_and(|angle| !angle.is_null()) {
         return Err(
             "its bore is tapered, and the design does not state at which end of the bore its diameter is measured"
+                .to_owned(),
+        );
+    }
+    if row.get("both_sides").is_some() {
+        return Err(
+            "it drills to both sides of its sketch, which dutchman.history/1 has no description for yet"
+                .to_owned(),
+        );
+    }
+    if row.get("direction_assumed").is_some() {
+        return Err("which way it is drilled is not stated".to_owned());
+    }
+    if row.get("start").is_some() {
+        return Err(
+            "it starts on a plane apart from its sketch, which dutchman.history/1 has no description for yet"
                 .to_owned(),
         );
     }
@@ -1048,6 +1135,13 @@ fn shell(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Valu
         .get("outward")
         .and_then(Value::as_bool)
         .ok_or("which side it thickens is not stated")?;
+    // Any other selection names several faces at once, and would be handed over as one.
+    if row
+        .get("removed_faces")
+        .is_some_and(|faces| !matches!(kind(faces), Some("historical" | "faces")))
+    {
+        return Err("the faces it opens are not listed one by one".to_owned());
+    }
     let removed = row
         .get("removed_faces")
         .map(|faces| picks::of_row(source, id, faces, "face"))
@@ -1391,14 +1485,11 @@ fn acted_on(value: &Value, on: &mut Vec<Value>) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use super::super::super::Plan;
     use super::*;
 
     #[test]
     fn a_tapered_bore_is_unread_until_the_end_of_its_diameter_is_stated() {
-        let plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
-        .unwrap();
+        let plan = super::super::bare_plan();
         let design = Value::Null;
         let values = BTreeMap::new();
         let unmoved = |_: &str, _: &str| false;
@@ -1453,5 +1544,85 @@ mod tests {
         assert!(end_plane(&stop(up, Some(2.0)), None).is_err());
         let slanted = stop([0.0, 0.6, 0.8], Some(2.0));
         assert!(end_plane(&slanted, Some(up)).is_err());
+    }
+
+    use super::super::loft::tests::with_source;
+
+    fn swept(sketch: &str, op: &str) -> Value {
+        json!({"profile": {"kind": "sketch", "value": sketch},
+            "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+            "extent": {"kind": "one_sided",
+                "side": {"termination": {"kind": "blind", "length": 3.0}}},
+            "op": op})
+    }
+
+    fn extruded(value: &Value) -> Value {
+        let row = json!({"kind": "extrude", "value": value});
+        let raw = json!({"kind": "extrude", "value": {}});
+        with_source(|source| operation(source, "f1", &row, &raw))
+    }
+
+    #[test]
+    fn several_sketches_in_one_step_are_all_handed_over() {
+        let mut row = swept("s1", "new_body");
+        row["additional_sweeps"] = json!([{"kind": "extrude", "value": swept("s2", "join")}]);
+        let out = extruded(&row);
+        assert_eq!(out["kind"], "sweeps_together");
+        assert_eq!(out["sweeps"][0]["profile"]["sketch"], "s1");
+        assert_eq!(out["sweeps"][1]["profile"]["sketch"], "s2");
+        assert_eq!(out["sweeps"][1]["effect"]["result"], "join");
+    }
+
+    #[test]
+    fn an_extrusion_left_for_its_writer_to_settle_is_unread() {
+        assert_eq!(extruded(&swept("s1", "new_body"))["kind"], "extrude");
+        for (key, value, word) in [
+            ("open_side", json!("left"), "open"),
+            ("draft_proof", json!("stored_result"), "draft"),
+            ("inner_wire_taper", json!("unstated"), "holes"),
+        ] {
+            let mut row = swept("s1", "new_body");
+            row[key] = value;
+            let out = extruded(&row);
+            assert_eq!(out["kind"], "unread", "{key}");
+            assert!(out["reason"].as_str().unwrap().contains(word), "{out}");
+        }
+        for (stop, word) in [
+            (json!({"kind": "to_face", "extend": true}), "past its edges"),
+            (
+                json!({"kind": "to_face", "offset": 1.0, "offset_kind": "distance"}),
+                "square to the face",
+            ),
+        ] {
+            let mut row = swept("s1", "new_body");
+            row["extent"]["side"]["termination"] = stop;
+            let out = extruded(&row);
+            assert!(out["reason"].as_str().unwrap().contains(word), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_hole_or_a_shell_the_document_cannot_state_is_refused() {
+        let raw = json!({"kind": "hole", "value": {}});
+        for (key, word) in [
+            ("both_sides", "both sides"),
+            ("direction_assumed", "which way"),
+            ("start", "starts on a plane"),
+        ] {
+            let why = with_source(|source| hole(source, "f1", &json!({ key: true }), &raw));
+            assert!(why.unwrap_err().contains(word), "{key}");
+        }
+        let row = json!({"thickness": 1.0, "outward": false,
+            "removed_faces": {"kind": "produced", "value": {}}});
+        let why = with_source(|source| shell(source, "f1", &row, &json!({})));
+        assert!(why.unwrap_err().contains("one by one"));
+    }
+
+    #[test]
+    fn an_unresolved_area_gives_its_own_reason() {
+        let row = json!({"kind": "sketch_regions", "value": {"sketch": "s1",
+            "regions": [{"kind": "unresolved", "reason": "the area is open"}]}});
+        let why = with_source(|source| profile(source, "f1", &row));
+        assert_eq!(why.unwrap_err(), "the area is open");
     }
 }

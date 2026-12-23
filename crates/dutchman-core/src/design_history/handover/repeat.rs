@@ -14,7 +14,7 @@ use std::f64::consts::{PI, TAU};
 use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, literal, payload, rows, text, vector};
-use super::super::{ops, pattern};
+use super::super::{ops, pattern, pick as pick_keys};
 use super::geometry::{self, field3, number};
 use super::{faces as face_steps, loft, picks, spatial, Source};
 
@@ -163,7 +163,7 @@ fn faces(source: &Source<'_>, id: &str, seeds: &Value) -> Result<Vec<Value>, Str
         .get("faces")
         .filter(|v| v.is_object())
         .unwrap_or(seeds);
-    ops::refuse_stated(selection, &["kind", "at", "picks"], &[])?;
+    ops::refuse_stated(selection, &["kind", "at", "picks", "native"], &[])?;
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return Err("its faces are read in a state other than its input".to_owned());
     }
@@ -183,7 +183,7 @@ fn faces(source: &Source<'_>, id: &str, seeds: &Value) -> Result<Vec<Value>, Str
         .ok_or("the shape before it holds no faces")?;
     let mut ids = Vec::with_capacity(named.len());
     for pick in named {
-        ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        ops::refuse_stated(pick, pick_keys::WITH_RESOLVED, &[])?;
         let identity = match pick.get("resolved").and_then(Value::as_array) {
             Some(resolved) => match resolved.as_slice() {
                 [only] => only,
@@ -538,6 +538,14 @@ pub(super) fn variant(source: &Source<'_>, id: &str, raw: &Value) -> Result<Valu
         &[],
     )?;
     face_steps::all_read(stated)?;
+    // The row turns such a direction against what is picked. This reads the design as stored.
+    if pattern::reverses_a_pick(raw, id) {
+        return Err(
+            "a direction of it runs against what is picked for it, which is not \
+            described yet"
+                .to_owned(),
+        );
+    }
     let (seeds, _) = pattern::seeds(stated.get("seeds"), id, source.plan)?;
     let mut out = Map::new();
     out.insert("kind".into(), json!("pattern"));
@@ -597,7 +605,7 @@ fn variant_layout(source: &Source<'_>, layout: &Value) -> Result<(Value, Vec<Rea
         Some("points") => points(source, body),
         Some("table") => table(source, body),
         Some("mirror") => {
-            ops::refuse_stated(body, &["plane", "stitch_tolerance"], &[])?;
+            ops::refuse_stated(body, &["plane", "stitch_tolerance", "native"], &[])?;
             let plane = face_steps::resolved(body.get("plane"), "its mirror plane")?;
             let mut out = Map::new();
             out.insert("kind".into(), json!("mirror"));
@@ -700,7 +708,7 @@ fn arms(source: &Source<'_>, run: Option<&Value>, unit: &str) -> Result<(Value, 
     let run = run.ok_or("its run is not stated")?;
     ops::refuse_stated(
         run,
-        &["spacing", "sides", "seed"],
+        &["spacing", "sides", "seed", "native"],
         &[("increments", "changes of the original's sizes along a run")],
     )?;
     let spacing = run.get("spacing").ok_or("its run states no spacing")?;
@@ -831,14 +839,14 @@ fn both_ways(
 }
 
 fn linear_arms(source: &Source<'_>, body: &Value) -> Result<(Value, Vec<Reach>), String> {
-    ops::refuse_stated(body, &["first", "second", "seed_only"], &[])?;
+    ops::refuse_stated(body, &["first", "second", "seed_only", "native"], &[])?;
     let mut runs = Vec::new();
     let mut reach = Vec::new();
     for key in ["first", "second"] {
         let Some(run) = body.get(key).filter(|run| !run.is_null()) else {
             continue;
         };
-        ops::refuse_stated(run, &["direction", "run"], &[])?;
+        ops::refuse_stated(run, &["direction", "run", "native"], &[])?;
         let stated = run.get("direction");
         let direction = if stated.is_some_and(|d| d.get("resolved").is_none()) {
             stated.and_then(pattern::stated_direction)
@@ -875,7 +883,7 @@ fn linear_arms(source: &Source<'_>, body: &Value) -> Result<(Value, Vec<Reach>),
 fn circular_arms(source: &Source<'_>, body: &Value) -> Result<(Value, Vec<Reach>), String> {
     ops::refuse_stated(
         body,
-        &["axis", "angular", "orientation"],
+        &["axis", "angular", "orientation", "native"],
         &[("radial", "a radial run")],
     )?;
     let axis = face_steps::resolved(body.get("axis"), "its axis")?;
@@ -899,7 +907,7 @@ fn circular_arms(source: &Source<'_>, body: &Value) -> Result<(Value, Vec<Reach>
 }
 
 fn path_arms(source: &Source<'_>, body: &Value) -> Result<(Value, Vec<Reach>), String> {
-    ops::refuse_stated(body, &["path", "run", "orientation"], &[])?;
+    ops::refuse_stated(body, &["path", "run", "orientation", "native"], &[])?;
     let selection = body.get("path").ok_or("its path is not stated")?;
     ops::refuse_stated(selection, &["at", "picks"], &[])?;
     let picks = selection
