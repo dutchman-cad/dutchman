@@ -1,5 +1,4 @@
 //! Bodies that open empty, or that only can't be measured.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::*;
 use crate::SolidCraftWriter;
