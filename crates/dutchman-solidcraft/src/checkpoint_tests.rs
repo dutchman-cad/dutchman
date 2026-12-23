@@ -678,6 +678,30 @@ fn confirmed(walk: &StateWalk) -> Vec<usize> {
 }
 
 #[test]
+fn a_step_that_may_fill_a_hole_is_kept_only_when_a_stored_volume_proves_it() {
+    // The replay holds 1000 mm3, the filled shape. A source that stored less there had a hole.
+    for (volume, kept) in [(Some(1000.0), true), (Some(900.0), false), (None, false)] {
+        let (model, step, mut history) = stated_fixture();
+        set_volume(&mut history, 1, volume);
+        history.holes_unknown.insert(3);
+        let (found, _) = walk(&model, &history, &step, false, Fault::None);
+        let mut mapping =
+            history::map(&model, &mut Report::default(), SolidCraftVersion::default());
+        mapping.result = Ok(history);
+        assert_eq!(stop_unproven_holes(&mut mapping, Some(&found)), !kept);
+        let left: Vec<u64> = mapping
+            .result
+            .unwrap()
+            .features
+            .iter()
+            .filter_map(|feature| feature["id"].as_u64())
+            .collect();
+        let expected: &[u64] = if kept { &[1, 2, 3, 4] } else { &[1, 2] };
+        assert_eq!(left, expected, "{volume:?}");
+    }
+}
+
+#[test]
 fn a_replay_is_compared_with_the_states_the_source_stores() {
     let (model, step, history) = stated_fixture();
     for batch in [false, true] {

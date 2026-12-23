@@ -1220,6 +1220,33 @@ impl SolidCraftWriter {
         Some(results.first()?.get("profiles")?.as_array()?.len())
     }
 
+    /// A complete history whose final shape could not be compared keeps a step that may fill a
+    /// hole only when the state the source stores after it proves it.
+    fn stop_unverified_holes(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        checked: Option<&verify::Outcome>,
+        stored: &DesignStates<'_>,
+        step: &str,
+    ) {
+        let unproven = mapping.result.as_ref().is_ok_and(|history| {
+            history.stop.is_none() && history.first_unproven_holes(&Default::default()).is_some()
+        });
+        if !unproven || !matches!(checked, Some(verify::Outcome::Unverified(_))) {
+            return;
+        }
+        if self.selected_evaluator(&self.verification).is_ok() {
+            history::stored_states::measure(mapping, stored, model);
+        }
+        let walk = mapping
+            .result
+            .as_ref()
+            .ok()
+            .map(|history| self.state_walk(model, history, step));
+        stop_unproven_holes(mapping, walk.as_ref());
+    }
+
     /// Takes the source's stored states for a history [`Self::partial`] is about to check.
     fn measure_states(
         &self,
@@ -1387,6 +1414,9 @@ impl SolidCraftWriter {
         while let Ok(history) = &mapping.result {
             let summary = partial_summary(history);
             if let Some(why) = self.memory_refusal() {
+                if stop_unproven_holes(mapping, walked.as_ref()) {
+                    continue;
+                }
                 return Ok(Check::Partial(format!(
                     "{summary}; prefix unverified: {why}"
                 )));
@@ -1394,9 +1424,12 @@ impl SolidCraftWriter {
             let cli = match &cli {
                 Ok(cli) => cli,
                 Err(why) => {
+                    if stop_unproven_holes(mapping, walked.as_ref()) {
+                        continue;
+                    }
                     return Ok(Check::Partial(format!(
                         "{summary}; prefix unverified: {why}"
-                    )))
+                    )));
                 }
             };
             if let Err(why) = work.charge() {
@@ -1470,6 +1503,10 @@ impl SolidCraftWriter {
                     // its own: a later one that agrees says nothing about a region before it.
                     let rows = walked.as_ref().map(|walk| walk.confirmed.clone());
                     if !confirmed && unconfirmed_stop(mapping, &rows.unwrap_or_default()) {
+                        continue;
+                    }
+                    // Stored centers can't show a filled hole: only the walk's volumes do.
+                    if stop_unproven_holes(mapping, walked.as_ref()) {
                         continue;
                     }
                     let Ok(history) = &mapping.result else { break };
@@ -1546,9 +1583,16 @@ impl SolidCraftWriter {
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
+                    // The steps' own states may still prove what the whole replay can't.
+                    let own = (walked.is_none()
+                        && history.first_unproven_holes(&Default::default()).is_some())
+                    .then(|| self.state_walk(model, history, step));
+                    if stop_unproven_holes(mapping, walked.as_ref().or(own.as_ref())) {
+                        continue;
+                    }
                     return Ok(Check::Partial(format!(
                         "{summary}; prefix unverified: {why}"
-                    )))
+                    )));
                 }
                 verify::Outcome::Differs(why) => {
                     if !self.stop_replay(mapping, &why, report) {
@@ -2567,6 +2611,22 @@ fn unconfirmed_stop(
     true
 }
 
+/// Cuts the history before its first step that may fill a hole of its sketch and that no
+/// stored state, in `walk`, proves. False when it has none.
+fn stop_unproven_holes(mapping: &mut history::Mapping, walk: Option<&StateWalk>) -> bool {
+    let proven = walk.map(|walk| walk.confirmed.clone()).unwrap_or_default();
+    let Some((source, why)) = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.first_unproven_holes(&proven))
+    else {
+        return false;
+    };
+    history::shorten(mapping, source, why);
+    true
+}
+
 fn partial_summary(history: &history::History) -> String {
     format!(
         "history stopped at {} ({} of {} features rebuilt); the rest is the imported final shape",
@@ -3261,6 +3321,7 @@ impl SolidCraftWriter {
                     checked = Some(verify::Outcome::Matches);
                 }
             }
+            self.stop_unverified_holes(model, &mut mapping, checked.as_ref(), &stored, &step);
             self.measure_states(&mut mapping, checked.as_ref(), &stored, model);
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
                 Some(self.partial(

@@ -17,7 +17,7 @@ pub(super) const COINCIDENT: f64 = 1e-6;
 /// The widest gap between two source points that are still one point: Fusion's modeling
 /// tolerance. An arc's end comes from its angles and can miss the line that meets it by this
 /// much, and SolidCraft cannot extrude a profile left open there.
-const GAP: f64 = 1e-4;
+pub(super) const GAP: f64 = 1e-4;
 
 /// Directions closer than this are the same axis.
 pub(super) const PARALLEL: f64 = 1e-9;

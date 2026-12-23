@@ -138,6 +138,10 @@ pub(crate) struct History {
     /// profile. Which of them it takes isn't stated, so each is kept only when SolidCraft's
     /// check confirms the replay ([`History::first_unconfirmed`]).
     pub(crate) unconfirmed: BTreeSet<u64>,
+    /// Ids of extrudes and revolves that take a whole sketch whose holes aren't known. SolidCraft
+    /// would fill them, so each is kept only when the source's bodies prove the result
+    /// ([`History::first_unproven_holes`]).
+    pub(crate) holes_unknown: BTreeSet<u64>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -702,6 +706,27 @@ impl History {
         self.stored_bodies
             .get(&last.get("id").and_then(Value::as_u64)?)
             .map(Vec::as_slice)
+    }
+
+    /// The source row of the first kept feature that may fill a hole of its sketch, and why it
+    /// is refused. `proven`: the rows after which the source's stored bodies agree with the
+    /// replay in number and volume.
+    pub(crate) fn first_unproven_holes(&self, proven: &BTreeSet<usize>) -> Option<(usize, String)> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            let row = *self.sources.get(&id)?;
+            if !self.holes_unknown.contains(&id) || proven.contains(&row) {
+                return None;
+            }
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            Some((
+                row,
+                format!(
+                    "feature \"{name}\": its sketch doesn't say which of its loops are holes, \
+                     and nothing stored proves the result"
+                ),
+            ))
+        })
     }
 
     /// The source row of the first kept feature whose selection needs confirmation,
@@ -1315,6 +1340,9 @@ pub(crate) struct Context<'a> {
     profile_unverified: bool,
     /// Set by the feature being mapped: its profile region disagrees with the source.
     profile_mismatch: bool,
+    /// Set by the feature being mapped: it takes a whole sketch that may hold a hole nothing
+    /// states.
+    holes_unknown: bool,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
@@ -1397,6 +1425,7 @@ impl<'a> Context<'a> {
             sole_builder: false,
             profile_unverified: false,
             profile_mismatch: false,
+            holes_unknown: false,
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
@@ -2702,6 +2731,7 @@ fn map_into(
             }
         }
         let measured = ctx.measured.take();
+        let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
         // the feature then splits) are not checkpoints.
@@ -2715,6 +2745,14 @@ fn map_into(
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {
                     history.measured.insert(id, kind);
+                }
+                if holes_unknown
+                    && matches!(
+                        emitted.get("type").and_then(Value::as_str),
+                        Some("extrude" | "revolve")
+                    )
+                {
+                    history.holes_unknown.insert(id);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {

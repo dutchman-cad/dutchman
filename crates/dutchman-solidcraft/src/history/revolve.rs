@@ -94,7 +94,18 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 None,
             )?
         }
-        (None, None) => profile(construction.get("profile"), ctx)?,
+        (None, None) => {
+            let (sketch, mut selection) = profile(construction.get("profile"), ctx)?;
+            if !surface {
+                super::profile::keep_holes(
+                    construction.get("profile").map(super::profile::planar),
+                    &sketch,
+                    &mut selection,
+                    ctx,
+                );
+            }
+            (sketch, selection)
+        }
     };
     let sketch = ctx
         .sketches

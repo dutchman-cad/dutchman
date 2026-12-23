@@ -111,6 +111,15 @@ pub(crate) fn map(
             }
         })?
     };
+    // An outside cut states its own region and proves its own result.
+    let outside = definition.get("outside").is_some_and(|value| {
+        !value.is_null()
+            && value != &json!(false)
+            && value != &json!({"kind":"literal","value":false})
+    });
+    if !(surface || face_profile || spatial_profile || outside || thin.is_some()) {
+        super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
+    }
     let profile_sketch = if surface || face_profile || thin.is_some() {
         None
     } else {
@@ -124,11 +133,7 @@ pub(crate) fn map(
     let mut sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let mut outside_proof = false;
     let mut outside_bounds = None;
-    if definition.get("outside").is_some_and(|value| {
-        !value.is_null()
-            && value != &json!(false)
-            && value != &json!({"kind":"literal","value":false})
-    }) {
+    if outside {
         if definition.get("outside") != Some(&json!(true))
             && definition.get("outside") != Some(&json!({"kind":"literal","value":true}))
         {
