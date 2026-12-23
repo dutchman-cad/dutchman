@@ -87,20 +87,6 @@ pub(super) fn expand(
             "the block has more than one insertion point; expansion is not supported yet".into(),
         );
     }
-    let (angle, scale, tx, ty) = placement(design, form, insertion)?;
-    let moved =
-        angle.sin().abs() > 1e-12 || angle.cos() < 0.0 || scale != 1.0 || tx != 0.0 || ty != 0.0;
-    // The sketch's origin and axes, and model geometry, stay where they are when a block moves.
-    if moved
-        && rows(design, "sketch_constraints")
-            .filter(|r| text(r, "sketch") == Some(block))
-            .any(|r| r.get("relation").is_some_and(leaves_block))
-    {
-        return Err(
-            "a constraint inside the block holds it to something outside it; expansion is not supported yet"
-                .into(),
-        );
-    }
     let mut entities = Vec::new();
     let mut constraints = super::constraints_base(design, &[json!({"id":block})]);
     for relation in rows(design, "sketch_constraints").filter(|r| text(r, "sketch") == Some(block))
@@ -190,6 +176,37 @@ pub(super) fn expand(
     if placed.keys().any(|of| !names.contains_key(*of)) {
         return Err(
             "the sketch shows an entity its block definition does not have; expansion is not supported yet"
+                .into(),
+        );
+    }
+    // With every member shown by the sketch, the curves are the source's own solved ones and no
+    // placement moves them. A constraint would still rest on the placement, so there is none.
+    let shown_only = constraints.is_empty()
+        && insertion.is_some()
+        && number(design, form.get("angle"), "rotation").is_ok()
+        && number(design, form.get("scale"), "uniform scale").is_ok_and(|scale| scale != 0.0)
+        && names.keys().all(|old| placed.contains_key(old.as_str()));
+    let (angle, scale, tx, ty) = match placement(design, form, insertion) {
+        Ok(found) => found,
+        Err(_) if shown_only => (0.0, 1.0, 0.0, 0.0),
+        Err(why) => return Err(why),
+    };
+    let moved =
+        angle.sin().abs() > 1e-12 || angle.cos() < 0.0 || scale != 1.0 || tx != 0.0 || ty != 0.0;
+    // The sketch's origin and axes, and model geometry, stay where they are when a block moves.
+    if moved
+        && rows(design, "sketch_constraints")
+            .filter(|r| text(r, "sketch") == Some(block))
+            .filter_map(|r| r.get("relation"))
+            .any(|relation| {
+                // An angle to an axis is measured from its direction, which a half turn reverses.
+                let reversed =
+                    kind(relation) == Some("angle") && angle.cos() < 0.0 && leaves_block(relation);
+                reversed || moves_off(relation, angle, tx, ty)
+            })
+    {
+        return Err(
+            "a constraint inside the block holds it to something outside it (the sketch's axes or origin, or model geometry) that the placement moves it off; expansion is not supported yet"
                 .into(),
         );
     }
@@ -289,7 +306,8 @@ pub(super) fn expand(
                 .ok_or("an instanced member has no geometry")?;
             // A curve that can't be moved here is taken as the sketch states it.
             let mut drawn = geometry.clone();
-            if transform(&mut drawn, angle, scale, tx, ty).is_ok()
+            if !shown_only
+                && transform(&mut drawn, angle, scale, tx, ty).is_ok()
                 && !same_curve("", stated, &drawn)
             {
                 return Err(
@@ -405,6 +423,29 @@ fn same_curve(field: &str, stated: &Value, drawn: &Value) -> bool {
                     .all(|(key, a)| b.get(key).is_some_and(|b| same_curve(key, a, b)))
         }
         _ => stated == drawn,
+    }
+}
+
+/// Whether the placement moves the block off something a relation holds it to outside it. A
+/// relation to the sketch's origin still holds when the origin stays put, and one to an axis
+/// when the placement maps that axis onto itself. Model geometry can't be checked.
+fn moves_off(value: &Value, angle: f64, tx: f64, ty: f64) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(|v| moves_off(v, angle, tx, ty)),
+        Value::Object(fields) => match kind(value) {
+            Some("model") => true,
+            Some("frame") => {
+                let straight = angle.sin().abs() <= 1e-12;
+                !match payload(value).as_str() {
+                    Some("origin") => tx == 0.0 && ty == 0.0,
+                    Some("x_axis") => straight && ty == 0.0,
+                    Some("y_axis") => straight && tx == 0.0,
+                    _ => false,
+                }
+            }
+            _ => fields.values().any(|v| moves_off(v, angle, tx, ty)),
+        },
+        _ => false,
     }
 }
 
@@ -661,6 +702,63 @@ mod tests {
             .build("host")
             .unwrap_err()
             .contains("outside it"));
+    }
+
+    #[test]
+    fn a_block_held_to_an_axis_or_origin_it_stays_on_converts() {
+        for (operand, angle, u, v, holds) in [
+            ("origin", std::f64::consts::FRAC_PI_2, 0.0, 0.0, true),
+            ("origin", 0.0, 10.0, 0.0, false),
+            ("x_axis", 0.0, 10.0, 0.0, true),
+            ("x_axis", 0.0, 0.0, 20.0, false),
+            ("x_axis", std::f64::consts::FRAC_PI_2, 0.0, 0.0, false),
+            ("y_axis", std::f64::consts::PI, 0.0, 20.0, true),
+            ("y_axis", 0.0, 10.0, 0.0, false),
+        ] {
+            let mut design = design();
+            design["sketch_entities"][0]["definition"]["value"]["form"]["value"]["angle"]
+                ["value"] = json!(angle);
+            design["sketch_entities"][1]["definition"]["value"]["value"] = json!({"u":u,"v":v});
+            design["sketch_constraints"][0]["relation"]["value"]["b"] =
+                json!({"kind":"frame","value":operand});
+            let built = Sketches::new(&design).build("host");
+            match built {
+                Ok(_) => assert!(holds, "{operand} {angle} {u} {v}"),
+                Err(why) => assert!(!holds && why.contains("moves it off"), "{operand}: {why}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_shown_whole_without_constraints_keeps_its_shown_curves() {
+        // Mirrored: no placement read here could draw it.
+        let mut design = design();
+        design["sketch_entities"][0]["definition"]["value"]["form"]["value"]["placement"] =
+            json!([[0.0, 2.0, 10.0], [2.0, 0.0, 20.0]]);
+        for (of, radius) in [("a", 6.0), ("b", 2.0)] {
+            design["sketch_entities"].as_array_mut().unwrap().push(json!({"id":format!("shown-{of}"),"sketch":"host","construction":false,
+                "definition":{"kind":"defined","value":{"form":{"kind":"instanced","value":{"instance":"instance","of":of}},
+                "solved":{"kind":"circle","value":{"center":{"u":10.0,"v":18.0},"radius":radius}}}}}));
+        }
+        // A constraint still rests on the placement, which is not one that can be read.
+        assert!(Sketches::new(&design)
+            .build("host")
+            .unwrap_err()
+            .contains("mirrored"));
+        design["sketch_constraints"] = json!([]);
+        let (_, entities, _) = Sketches::new(&design).build("host").unwrap();
+        // Both members and the insertion point.
+        assert_eq!(entities.len(), 3);
+        assert_eq!(
+            entities[0]["geometry"]["center"],
+            json!({"u":10.0,"v":18.0})
+        );
+        // One member left to the placement is a guess.
+        design["sketch_entities"].as_array_mut().unwrap().pop();
+        assert!(Sketches::new(&design)
+            .build("host")
+            .unwrap_err()
+            .contains("mirrored"));
     }
 
     #[test]
