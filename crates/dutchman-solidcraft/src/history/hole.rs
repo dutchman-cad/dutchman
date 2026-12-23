@@ -408,6 +408,13 @@ pub(crate) fn map(
             "This hole points away from the material and changes nothing",
         );
     }
+    if definition.get("plane_end").and_then(Value::as_bool) == Some(true) {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            "it ends at a plane in the source; that end is now a fixed depth and no longer follows the plane",
+        );
+    }
     if let Some(note) = thread_note {
         report.push(Severity::Degraded, describe(feature), note);
     }
@@ -1015,6 +1022,11 @@ fn placement(
                 let inferred = definition.get("infer_target_face").and_then(Value::as_bool)
                     == Some(true)
                     && ctx.target_version >= crate::SolidCraftVersion::V0_60_0;
+                // A start away from the sketch is written `from_position`, which keeps the
+                // stated direction and takes no sketch points.
+                if super::placed_start::applies(feature, definition) {
+                    return Ok((position, direction, None));
+                }
                 if inferred
                     || (datum_start
                         && crate::VersionGate::DirectedThroughHoleSide

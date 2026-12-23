@@ -1214,6 +1214,37 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_plane_that_states_its_parents_stays_at_its_stored_frame() {
+        let parent = json!({"kind":"picks","value":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"principal",
+                "value":{"entity":"xy_plane"}}}]}}});
+        for (relation, value) in [
+            (
+                "offset",
+                json!({"kind":"length","value":{"kind":"literal","value":4.0}}),
+            ),
+            (
+                "angle",
+                json!({"kind":"angle","value":{"kind":"literal","value":0.5}}),
+            ),
+            ("coincident", Value::Null),
+        ] {
+            let mut input = json!({"role":{"subject":"whole","relation":{"kind":relation}},
+                "reference":parent});
+            if !value.is_null() {
+                input["value"] = value;
+            }
+            let mut wire = feature("plane", plane());
+            wire["definition"]["operation"]["value"]["element"]["value"]["inputs"] = json!([input]);
+            assert_eq!(
+                project(&wire).unwrap()["value"]["frame"]["origin"],
+                plane()["origin"],
+                "{relation}"
+            );
+        }
+    }
+
+    #[test]
     fn built_plane_preserves_stored_frame_without_solving() {
         let mut wire = principal("xy_plane");
         let path = "/definition/operation/value/element/value";

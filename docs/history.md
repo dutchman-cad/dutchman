@@ -1553,6 +1553,13 @@ sides can run through all, or to the next face when the stored cylindrical walls
 each side ends; a side without a wall gets no hole. A fixed depth to both sides, an end at a
 chosen face, and older targets keep the original geometry, with a reason.
 
+A Solid Edge hole that starts away from its sketch starts at the point the file states, for
+SolidCraft 0.60 and newer: Dutchman writes one hole for each point and measures its depth from
+there. Where a point already lies on a face, the replay shows it and the hole is written as a
+plain hole there. Without a replay the history stops at the hole. A hole that ends on a plane
+square to its axis gets the depth to that plane, which then no longer follows the plane; a
+slanted plane keeps the original geometry.
+
 Planar solid cuts with a stated left or right open profile material side use tangent
 extensions and helper boundary lines to close one chain of lines, arcs, and splines. A
 profile with separate lines or chains becomes one cut for each of them: every chain cuts

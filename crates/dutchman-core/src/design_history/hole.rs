@@ -263,7 +263,30 @@ pub(super) fn project(
         .map(|diameter| binder.number(diameter))
         .transpose()?;
     let drill = drill_point(bore.get("bottom"), binder)?;
-    let (extent, face) = extent(operation.get("extent"), binder)?;
+    let plane_end = operation
+        .get("extent")
+        .filter(|limit| kind(limit) == Some("to_plane"));
+    let (extent, face) = match plane_end {
+        Some(limit) => {
+            if both_sides {
+                return Err(
+                    "a hole to both sides of its sketch that ends at a plane is not supported yet"
+                        .to_owned(),
+                );
+            }
+            if !matches!(drill, Drill::Flat | Drill::None) {
+                return Err(
+                    "a hole that ends at a plane with a drill point or a trimmed bottom is not supported yet"
+                        .to_owned(),
+                );
+            }
+            let length = plane_depth(limit, positions, &row, direction, sketches)?;
+            // The row keeps a fixed depth, so the writer says that the plane no longer drives it.
+            row.insert("plane_end".to_owned(), json!(true));
+            (Some(json!({"kind": "blind", "length": length})), None)
+        }
+        None => extent(operation.get("extent"), binder)?,
+    };
     if both_sides && extent.as_ref().and_then(kind) == Some("blind") {
         return Err("a hole of fixed depth to both sides of its sketch is not supported yet: the file does not settle how the depth divides between the two sides".to_owned());
     }
@@ -1275,6 +1298,93 @@ fn form(bore: &Value, drill: &Drill, binder: &Binder<'_>) -> Result<Value, Strin
     }
 }
 
+/// The depth of a hole that ends on a plane: the distance along its axis from where each of
+/// its positions starts to that plane. Only a plane square to the axis gives the flat end
+/// that a hole of one depth has.
+fn plane_depth(
+    limit: &Value,
+    positions: &Value,
+    row: &Map<String, Value>,
+    direction: Option<[f64; 3]>,
+    sketches: &Sketches<'_>,
+) -> Result<f64, String> {
+    const UNPLACED: &str = "the plane its hole ends at has no resolved position";
+    let construction = payload(limit);
+    if construction
+        .get("resolved_in")
+        .and_then(Value::as_object)
+        .is_some_and(|configured| !configured.is_empty())
+    {
+        return Err("its configured end plane is not supported yet".to_owned());
+    }
+    let part = |plane: &Value, key: &str| plane.get(key).and_then(vector);
+    let plane = construction.get("resolved").ok_or(UNPLACED)?;
+    let origin = part(plane, "origin").ok_or(UNPLACED)?;
+    let normal = part(plane, "normal").and_then(unit).ok_or(UNPLACED)?;
+    let axis = direction
+        .and_then(unit)
+        .ok_or("its hole ends at a plane, and its drilling direction is not stated")?;
+    let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let cos = dot(normal, axis);
+    if cos.abs() <= 1e-9 {
+        return Err("its end plane is parallel to the hole axis".to_owned());
+    }
+    if cos.abs() < 1.0 - 1e-9 {
+        return Err(
+            "its end plane is aslant to the hole axis, so the bore ends slanted; not supported yet"
+                .to_owned(),
+        );
+    }
+    let starts: Vec<[f64; 3]> = match kind(positions) {
+        Some("placed") => payload(positions)
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|placement| {
+                placement
+                    .get("resolved")
+                    .and_then(vector)
+                    .ok_or("a placed position is not resolved")
+            })
+            .collect::<Result<_, _>>()?,
+        Some("points") => {
+            const SKETCH: &str =
+                "its hole ends at a plane, and the plane of its sketch is not resolved";
+            let sketch = row
+                .get("profile")
+                .and_then(|profile| {
+                    let value = profile.get("value")?;
+                    value.as_str().or_else(|| value.get("sketch")?.as_str())
+                })
+                .ok_or(SKETCH)?;
+            let (record, _, _) = sketches.build(sketch)?;
+            let frame = record.pointer("/placement/frame").ok_or(SKETCH)?;
+            let start = part(frame, "origin").ok_or(SKETCH)?;
+            let square = part(frame, "normal").and_then(unit).ok_or(SKETCH)?;
+            if dot(square, axis).abs() < 1.0 - 1e-9 {
+                return Err("its hole ends at a plane and is aslant to its sketch, so its depths differ; not supported yet".to_owned());
+            }
+            vec![start]
+        }
+        _ => return Err("its positions are malformed".to_owned()),
+    };
+    let depths: Vec<f64> = starts
+        .iter()
+        .map(|start| (dot(origin, normal) - dot(*start, normal)) / cos)
+        .collect();
+    let first = depths.first().copied().ok_or("it states no positions")?;
+    if !depths
+        .iter()
+        .all(|depth| depth.is_finite() && *depth > 1e-9)
+    {
+        return Err("its end plane is not ahead of the hole".to_owned());
+    }
+    if depths.iter().any(|depth| (depth - first).abs() > 1e-7) {
+        return Err("its positions start at different distances from its end plane".to_owned());
+    }
+    Ok(first)
+}
+
 /// The extent of a hole, and the face a hole ending at a face names.
 fn extent(
     limit: Option<&Value>,
@@ -1295,7 +1405,6 @@ fn extent(
         Some("next") => Ok(ends("to_first")),
         Some("last") => Ok(ends("to_last")),
         Some("to_point") => Ok(ends("to_vertex")),
-        Some("to_plane") => Ok(ends("to_shape")),
         Some("to_geometry") => {
             let body = payload(limit);
             let selection = body.get("target").unwrap_or(&Value::Null);

@@ -46,6 +46,7 @@ pub(crate) mod order;
 pub(crate) mod params;
 mod part_split;
 mod pattern;
+mod placed_start;
 mod primitive;
 mod produced;
 mod profile;
@@ -4475,6 +4476,8 @@ pub(crate) fn prove_blends(
     // Strip private source geometry before any render or replay. It is kept only for the
     // proofs, paired with the exact emitted result checkpoint.
     let checks = take_result_samples(mapping);
+    let mut pending = placed_start::take(mapping);
+    let mut refused = placed_start::settle(mapping, &mut pending, &mut replay);
     let mut stop = hole_sides::settle(mapping, &mut replay);
     prove_inputs(
         mapping,
@@ -4489,6 +4492,12 @@ pub(crate) fn prove_blends(
         .or_else(|| hole_sides::settle(mapping, &mut replay))
         .or_else(|| hole_sides::unsettled(mapping));
     hole_sides::stop_at(mapping, stop);
+    refused.extend(placed_start::settle(mapping, &mut pending, &mut replay));
+    refused.extend(placed_start::unsettled(pending));
+    // Each stop ends the history before its step, so the earliest one holds.
+    for stop in refused {
+        hole_sides::stop_at(mapping, Some(stop));
+    }
     next_end::prove(mapping, &mut result);
     late_join::prove(mapping, &mut result);
 }
@@ -6809,6 +6818,9 @@ fn map_feature(
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("hole") if definition.get("both_sides").is_some() => {
             hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)
+        }
+        Some("hole") if placed_start::applies(feature, definition) => {
+            placed_start::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding, report),

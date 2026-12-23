@@ -222,7 +222,7 @@ fn same_depth(a: Option<f64>, b: Option<f64>) -> bool {
     }
 }
 
-fn vector(value: Option<&Value>) -> Option<V3> {
+pub(super) fn vector(value: Option<&Value>) -> Option<V3> {
     let [x, y, z] = value?.as_array()?.as_slice() else {
         return None;
     };
@@ -401,7 +401,7 @@ pub(super) fn unsettled(mapping: &Mapping) -> Option<Stop> {
 
 /// Where an edge lies from the sketch plane, seen along the stated drilling direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Side {
+pub(super) enum Side {
     Along,
     Against,
     /// On the plane, or on both sides of it.
@@ -409,9 +409,9 @@ enum Side {
 }
 
 /// An edge by its place in nanometers, with the side it lies on.
-type Edge = (Side, [i64; 10]);
+pub(super) type Edge = (Side, [i64; 10]);
 
-fn edges(replay: &crate::verify::Replay, position: V3, direction: V3) -> BTreeSet<Edge> {
+pub(super) fn edges(replay: &crate::verify::Replay, position: V3, direction: V3) -> BTreeSet<Edge> {
     let height = |point: V3| dot(point, direction) - dot(position, direction);
     #[allow(clippy::cast_possible_truncation)]
     let rounded = |value: f64| (value * 1e6).round() as i64;
@@ -438,7 +438,7 @@ fn edges(replay: &crate::verify::Replay, position: V3, direction: V3) -> BTreeSe
 
 /// Whether a step made an edge that lies wholly on `side`. An edge it only cut short ends at
 /// the plane.
-fn made(before: &BTreeSet<Edge>, after: &BTreeSet<Edge>, side: Side) -> bool {
+pub(super) fn made(before: &BTreeSet<Edge>, after: &BTreeSet<Edge>, side: Side) -> bool {
     after.difference(before).any(|(lies, _)| *lies == side)
 }
 
