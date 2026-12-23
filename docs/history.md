@@ -32,10 +32,17 @@ no stored body between the steps. Dutchman follows those bodies through the time
 - When the design does not state what an earlier step does to the bodies, the history stops at
   the step with the list, and the reason names the earlier step.
 
-One case is not a use. An extrusion that ends at a surface body ends at the plane of that body
-when the body is flat and is the offset of the faces that exactly one earlier step copies. The
-report says that the end no longer follows the offset. An end at a curved surface body, at
-faces on several planes, or at a body that no earlier offset makes is refused.
+One case is not a use. An extrusion that ends at a surface body is rebuilt when the body is the
+offset of the faces that exactly one earlier step copies:
+
+- A flat copy ends at the plane of the body. The report says that the end no longer follows the
+  offset.
+- A copy of one cylindrical, spherical or toroidal face ends at that face with the offset
+  distance (SolidCraft's To Object with an offset), so the end follows the face. This needs
+  SolidCraft 0.65 or newer. SolidCraft refuses a profile that reaches past the offset surface.
+
+An end at a free-form or cone body, at a copy of several different faces, or at a body that no
+earlier offset makes is refused.
 
 ## What maps
 

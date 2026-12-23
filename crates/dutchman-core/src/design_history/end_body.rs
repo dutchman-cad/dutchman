@@ -1,8 +1,8 @@
 //! An extrusion that ends at a whole surface body.
 //!
-//! SolidCraft ends an extrusion on one face, not on a body. A flat offset copy is one plane, so an
-//! extrusion can end at that plane, when the stored body is the offset of the faces that one
-//! earlier step copies. Every other end at a body is refused.
+//! SolidCraft ends an extrusion on one face, not on a body. The end is rebuilt when the stored body
+//! is the offset of the faces that one earlier step copies: a flat copy ends at its plane, and any
+//! other copy ends at its offset from those faces. Every other end at a body is refused.
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -26,73 +26,220 @@ struct Flat {
     x_axis: [f64; 3],
 }
 
-/// The faces one offset step copies, `None` for one that is not flat, and how far it moves them.
+/// A surface that stays in its family when it is offset.
+#[derive(Debug, Clone, Copy)]
+enum Surface {
+    Plane(Flat),
+    Cylinder {
+        origin: [f64; 3],
+        axis: [f64; 3],
+        radius: f64,
+    },
+    Sphere {
+        center: [f64; 3],
+        radius: f64,
+    },
+    Torus {
+        center: [f64; 3],
+        axis: [f64; 3],
+        major: f64,
+        minor: f64,
+    },
+}
+
+/// One face of a copy or of an end body: its surface, and the surface row it was read from.
+#[derive(Debug, Clone)]
+struct Carrier {
+    surface: Surface,
+    row: Value,
+}
+
+/// The faces one offset step copies, `None` for one that is not analytic, and how far it moves
+/// them.
 #[derive(Debug)]
 struct OffsetCopy {
-    faces: Vec<Option<Flat>>,
+    faces: Vec<Option<Carrier>>,
     distance: f64,
+}
+
+/// A face of an end body.
+#[derive(Debug)]
+struct EndFace {
+    id: String,
+    carrier: Option<Carrier>,
+}
+
+/// How an extrusion that ends at a surface body is rebuilt.
+#[derive(Debug)]
+enum End {
+    /// At the plane of a flat copy.
+    Plane(Flat),
+    /// At `distance` from the faces the copy was made of. Each entry is a face of the end body and
+    /// the surface that it is the offset of.
+    Offset {
+        faces: Vec<(String, Value)>,
+        distance: f64,
+    },
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-fn flat(surface: &Value) -> Option<Flat> {
-    let surface = surface
+fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = dot(v, v).sqrt();
+    (length.is_finite() && length > 0.0).then(|| v.map(|v| v / length))
+}
+
+fn carrier(row: &Value) -> Option<Carrier> {
+    let row = row
         .get("value")
-        .filter(|_| kind(surface) == Some("solved"))
-        .unwrap_or(surface);
-    if kind(surface) != Some("plane") {
-        return None;
-    }
-    let read = |key: &str| surface.get(key).and_then(vector);
-    let normal = read("normal")?;
-    let length = dot(normal, normal).sqrt();
-    if !(length.is_finite() && length > 0.0) {
-        return None;
-    }
-    Some(Flat {
-        origin: read("origin")?,
-        normal: normal.map(|v| v / length),
-        x_axis: read("u_axis")?,
+        .filter(|_| kind(row) == Some("solved"))
+        .or_else(|| row.pointer("/value/cache"))
+        .unwrap_or(row);
+    let point = |key: &str| row.get(key).and_then(vector);
+    let length = |key: &str| row.get(key).and_then(Value::as_f64);
+    let surface = match kind(row)? {
+        "plane" => Surface::Plane(Flat {
+            origin: point("origin")?,
+            normal: unit(point("normal")?)?,
+            x_axis: point("u_axis")?,
+        }),
+        "cylinder" => Surface::Cylinder {
+            origin: point("origin")?,
+            axis: unit(point("axis")?)?,
+            radius: length("radius")?.abs(),
+        },
+        "sphere" => Surface::Sphere {
+            center: point("center")?,
+            radius: length("radius")?.abs(),
+        },
+        "torus" => Surface::Torus {
+            center: point("center")?,
+            axis: unit(point("axis")?)?,
+            major: length("major_radius")?,
+            minor: length("minor_radius")?.abs(),
+        },
+        _ => return None,
+    };
+    Some(Carrier {
+        surface,
+        row: row.clone(),
     })
 }
 
-/// Whether `copy` lies `distance` to either side of `source`. The stored surface normal does not
-/// say which side the source program counts as positive.
-fn offset_of(copy: &Flat, source: &Flat, distance: f64) -> bool {
-    if dot(copy.normal, source.normal).abs() < 1.0 - 1e-9 {
-        return false;
+/// Whether `copy` lies `distance` to either side of `source`. A stored surface does not say which
+/// side the source program counts as positive.
+fn offset_of(copy: &Surface, source: &Surface, distance: f64) -> bool {
+    let apart = |a: f64, b: f64| ((a - b).abs() - distance.abs()).abs() <= SAME;
+    let along = |a: [f64; 3], b: [f64; 3]| dot(a, b).abs() >= 1.0 - 1e-9;
+    let together = |a: [f64; 3], b: [f64; 3]| dot(minus(a, b), minus(a, b)).sqrt() <= SAME;
+    match (copy, source) {
+        (Surface::Plane(copy), Surface::Plane(source)) => {
+            along(copy.normal, source.normal)
+                && apart(dot(minus(copy.origin, source.origin), source.normal), 0.0)
+        }
+        (
+            Surface::Cylinder {
+                origin,
+                axis,
+                radius,
+            },
+            Surface::Cylinder {
+                origin: from,
+                axis: from_axis,
+                radius: from_radius,
+            },
+        ) => {
+            let between = minus(*origin, *from);
+            let height = dot(between, *from_axis);
+            let foot: [f64; 3] = std::array::from_fn(|i| from[i] + height * from_axis[i]);
+            along(*axis, *from_axis) && together(*origin, foot) && apart(*radius, *from_radius)
+        }
+        (
+            Surface::Sphere { center, radius },
+            Surface::Sphere {
+                center: from,
+                radius: from_radius,
+            },
+        ) => together(*center, *from) && apart(*radius, *from_radius),
+        (
+            Surface::Torus {
+                center,
+                axis,
+                major,
+                minor,
+            },
+            Surface::Torus {
+                center: from,
+                axis: from_axis,
+                major: from_major,
+                minor: from_minor,
+            },
+        ) => {
+            along(*axis, *from_axis)
+                && together(*center, *from)
+                && (major - from_major).abs() <= SAME
+                && apart(*minor, *from_minor)
+        }
+        _ => false,
     }
-    let between: [f64; 3] = std::array::from_fn(|i| copy.origin[i] - source.origin[i]);
-    (dot(between, source.normal).abs() - distance.abs()).abs() <= SAME
 }
 
-/// The plane a body of `faces` lies on, when one of `copies` makes exactly that body.
-fn plane_of(faces: &[Option<Flat>], copies: &[OffsetCopy]) -> Result<Flat, &'static str> {
-    const CURVED: &str = "it ends at a surface body with curved faces, which is not supported yet: SolidCraft ends an extrude on one face and cannot trim it by a whole surface";
-    let faces: Vec<Flat> = faces.iter().copied().collect::<Option<_>>().ok_or(CURVED)?;
-    let first = *faces.first().ok_or("it ends at a body without faces")?;
-    if !faces.iter().all(|face| offset_of(face, &first, 0.0)) {
-        return Err("it ends at a surface body with faces on several planes, which is not supported yet: SolidCraft ends an extrude on one face");
+/// The source row behind each face of the body, when `copy` makes exactly that body.
+fn sources(faces: &[(&str, &Carrier)], copy: &OffsetCopy) -> Option<Vec<(String, Value)>> {
+    if copy.faces.len() != faces.len() {
+        return None;
     }
-    let mut fits = copies.iter().filter(|copy| {
-        let mut left = copy.faces.clone();
-        copy.faces.len() == faces.len()
-            && faces.iter().all(|face| {
-                let found = left.iter().position(|source| {
-                    source.is_some_and(|source| offset_of(face, &source, copy.distance))
-                });
-                found.map(|at| left.swap_remove(at)).is_some()
-            })
-    });
-    if fits.next().is_none() {
-        return Err("it ends at a surface body that no feature before it makes, so the end cannot be rebuilt");
-    }
+    let mut left = copy.faces.clone();
+    faces
+        .iter()
+        .map(|(id, face)| {
+            let at = left.iter().position(|source| {
+                source
+                    .as_ref()
+                    .is_some_and(|source| offset_of(&face.surface, &source.surface, copy.distance))
+            })?;
+            let source = left.swap_remove(at)?;
+            Some(((*id).to_owned(), source.row))
+        })
+        .collect()
+}
+
+/// How to rebuild the end at a body of `faces`, when one of `copies` makes exactly that body.
+fn end_of(faces: &[EndFace], copies: &[OffsetCopy]) -> Result<End, &'static str> {
+    let faces: Vec<(&str, &Carrier)> = faces
+        .iter()
+        .map(|face| Some((face.id.as_str(), face.carrier.as_ref()?)))
+        .collect::<Option<_>>()
+        .ok_or("it ends at a surface body with free-form or cone faces, which is not supported yet: the offset that made it cannot be proven")?;
+    let (_, first) = faces.first().ok_or("it ends at a body without faces")?;
+    let mut fits = copies
+        .iter()
+        .filter_map(|copy| Some((sources(&faces, copy)?, copy.distance.abs())));
+    let (sources, distance) = fits.next().ok_or(
+        "it ends at a surface body that no feature before it makes, so the end cannot be rebuilt",
+    )?;
     if fits.next().is_some() {
         return Err("it ends at a surface body that more than one offset before it could make");
     }
-    Ok(first)
+    Ok(match first.surface {
+        Surface::Plane(plane)
+            if faces
+                .iter()
+                .all(|(_, face)| offset_of(&face.surface, &first.surface, 0.0)) =>
+        {
+            End::Plane(plane)
+        }
+        _ => End::Offset {
+            faces: sources,
+            distance,
+        },
+    })
 }
 
 /// The body that a limit picks as a whole.
@@ -112,7 +259,7 @@ fn picked_body(limit: &Value) -> Option<&str> {
         .flatten()
 }
 
-/// The flat copies that the offset steps before `position` make.
+/// The copies that the offset steps before `position` make.
 fn copies(plan: &Plan, position: usize, binder: &Binder<'_>) -> Vec<OffsetCopy> {
     plan.features
         .iter()
@@ -134,7 +281,7 @@ fn copies(plan: &Plan, position: usize, binder: &Binder<'_>) -> Vec<OffsetCopy> 
                 .pointer("/faces/picks/value")?
                 .as_array()?
                 .iter()
-                .map(|pick| pick.pointer("/witness/surface").and_then(flat))
+                .map(|pick| pick.pointer("/witness/surface").and_then(carrier))
                 .collect();
             Some(OffsetCopy {
                 faces,
@@ -144,8 +291,8 @@ fn copies(plan: &Plan, position: usize, binder: &Binder<'_>) -> Vec<OffsetCopy> 
         .collect()
 }
 
-/// The faces of the sheet body `id`, as the planes they lie on.
-fn sheet_faces(ir: &CadIr, id: &str) -> Option<Result<Vec<Option<Flat>>, &'static str>> {
+/// The faces of the sheet body `id`.
+fn sheet_faces(ir: &CadIr, id: &str) -> Option<Result<Vec<EndFace>, &'static str>> {
     let body = ir.geometry.bodies.iter().find(|b| b.id.as_str() == id)?;
     if body.kind != BodyKind::Sheet || body.transform.is_some() {
         return Some(Err("it ends at a whole body, which is not supported yet: SolidCraft ends an extrude on one face"));
@@ -156,20 +303,23 @@ fn sheet_faces(ir: &CadIr, id: &str) -> Option<Result<Vec<Option<Flat>>, &'stati
         .faces
         .iter()
         .filter(|face| held.contains(face.id.as_str()))
-        .map(|face| {
-            ir.geometry
+        .map(|face| EndFace {
+            id: face.id.as_str().to_owned(),
+            carrier: ir
+                .geometry
                 .surfaces
                 .iter()
                 .find(|surface| surface.id == face.surface)
                 .and_then(|surface| serde_json::to_value(&surface.geometry).ok())
                 .as_ref()
-                .and_then(flat)
+                .and_then(carrier),
         })
         .collect()))
 }
 
-/// Replaces each extrusion end at a flat offset copy by the plane of the copy, and refuses the
-/// extrusions that end at another body. Returns the names of the extrusions that were changed.
+/// Replaces each extrusion end at an offset copy by the plane of the copy or by its offset from the
+/// copied faces, and refuses the extrusions that end at another body. Returns the names of the
+/// extrusions that now end at a fixed plane.
 pub(super) fn resolve<'a>(
     ir: &CadIr,
     plan: &mut Plan<'a>,
@@ -198,8 +348,8 @@ pub(super) fn resolve<'a>(
             let Some(faces) = sheet_faces(ir, body) else {
                 continue;
             };
-            match faces.and_then(|faces| plane_of(&faces, &copies(plan, *position, &binder))) {
-                Ok(plane) => changes.push((id.clone(), side, plane)),
+            match faces.and_then(|faces| end_of(&faces, &copies(plan, *position, &binder))) {
+                Ok(end) => changes.push((id.clone(), side, end)),
                 Err(reason) => refusals.push((id.clone(), reason)),
             }
         }
@@ -212,7 +362,7 @@ pub(super) fn resolve<'a>(
     }
     let mut names = Vec::new();
     let mut records = BTreeMap::new();
-    for (id, side, plane) in changes {
+    for (id, side, end) in changes {
         let Some(original) = plan.features.get(&id) else {
             continue;
         };
@@ -221,13 +371,26 @@ pub(super) fn resolve<'a>(
             .or_insert_with(|| Value::clone(original));
         let name = text(feature, "name").unwrap_or(&id).to_owned();
         let pointer = format!("/definition/operation/value/span/{side}");
-        if let Some(limit) = feature.pointer_mut(&pointer) {
-            let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
-            *limit = json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
-                "resolved": {"origin": xyz(plane.origin), "normal": xyz(plane.normal),
-                    "x_axis": xyz(plane.x_axis)}}});
-            names.push(name);
-        }
+        let Some(limit) = feature.pointer_mut(&pointer) else {
+            continue;
+        };
+        *limit = match end {
+            End::Plane(plane) => {
+                names.push(name);
+                let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+                json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
+                    "resolved": {"origin": xyz(plane.origin), "normal": xyz(plane.normal),
+                        "x_axis": xyz(plane.x_axis)}}})
+            }
+            End::Offset { faces, distance } => {
+                let faces: Vec<Value> = faces
+                    .into_iter()
+                    .map(|(face, source)| json!({"face": face, "source": source}))
+                    .collect();
+                json!({"kind": "to_offset_surface",
+                    "value": {"faces": faces, "distance": distance}})
+            }
+        };
     }
     for (id, record) in rewritten.get_or_init(|| records) {
         plan.features.insert(id.clone(), record);

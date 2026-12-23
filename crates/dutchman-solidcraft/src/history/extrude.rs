@@ -6,6 +6,7 @@ use super::profile::profile;
 use super::sketch::{dot, number, unit, v3, V3};
 use super::{name, Context};
 
+mod offset_end;
 pub(super) mod open_join;
 mod planes;
 
@@ -2180,6 +2181,9 @@ fn side(
             // Keep the same face proof and replay checks as a ToFace termination.
             Ok(Side::ToObject(point, number(termination.get("offset"))))
         }
+        Some("to_offset_surface") => offset_end::side(termination, ctx, travel)
+            .map(|(point, offset)| Side::ToObject(point, Some(offset)))
+            .inspect_err(|_| ctx.curved_end = true),
         Some("to_plane") => {
             let plane = termination.get("plane").ok_or("its terminating plane is missing")?;
             let plane_normal = v3(plane.get("normal"))

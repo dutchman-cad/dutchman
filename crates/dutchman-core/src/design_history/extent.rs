@@ -970,7 +970,12 @@ pub(super) fn extrude_selected(
 ) -> Result<(Value, bool), String> {
     let start = span.get("start").unwrap_or(&Value::Null);
     let stop = span.get("end").unwrap_or(&Value::Null);
-    let object = |v: &Value| matches!(kind(v), Some("to_geometry" | "to_plane" | "to_point"));
+    let object = |v: &Value| {
+        matches!(
+            kind(v),
+            Some("to_geometry" | "to_plane" | "to_point" | "to_offset_surface")
+        )
+    };
     if !object(start) && !object(stop) {
         return extrude(span, binder);
     }
@@ -978,6 +983,11 @@ pub(super) fn extrude_selected(
         return Err("its object span is malformed".into());
     }
     let side = |limit: &Value| -> Result<Value, String> {
+        if kind(limit) == Some("to_offset_surface") {
+            let value = payload(limit);
+            return Ok(json!({"termination": {"kind": "to_offset_surface",
+                "faces": value.get("faces"), "distance": value.get("distance")}}));
+        }
         if matches!(kind(limit), Some("to_plane" | "to_point")) {
             let construction = payload(limit);
             super::ops::refuse_stated(
@@ -1464,6 +1474,22 @@ mod object_tests {
 #[cfg(test)]
 mod constructed_limit_tests {
     use super::*;
+
+    #[test]
+    fn an_offset_surface_limit_keeps_its_faces_and_distance() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let faces = json!([{"face": "f", "source": {"kind": "cylinder"}}]);
+        let span = json!({"kind": "between", "start": {"kind": "at_origin"},
+            "end": {"kind": "to_offset_surface", "value": {"faces": faces, "distance": 3.0}}});
+        let (row, against) =
+            extrude_selected(&span, &binder, |_| Err("not a face".into())).unwrap();
+        assert!(!against);
+        assert_eq!(
+            row["side"]["termination"],
+            json!({"kind": "to_offset_surface", "faces": faces, "distance": 3.0})
+        );
+    }
 
     #[test]
     fn constructed_planes_keep_both_sides_and_the_full_frame() {

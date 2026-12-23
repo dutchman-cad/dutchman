@@ -768,6 +768,8 @@ pub enum VersionGate {
     CircularFaceExtent,
     /// Resolved analytic curved faces used as extrude ends.
     CurvedTerminalFace,
+    /// To Object with an offset from a curved face.
+    OffsetSurfaceEnd,
     /// To Object on a whole cylindrical terminal face.
     CylindricalTerminalFace,
     /// Removals of whole bodies (`remove`).
@@ -855,6 +857,7 @@ impl VersionGate {
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
             Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
+            Self::OffsetSurfaceEnd => SolidCraftVersion::V0_65_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
@@ -989,6 +992,8 @@ impl SolidCraftVersion {
 
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
+    /// SolidCraft 0.65.0.
+    pub const V0_65_0: Self = Self([0, 65, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
