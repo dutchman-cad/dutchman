@@ -71,12 +71,16 @@ container.
   them. It becomes a component that holds its parts, and its own list of visible parts decides
   which are hidden. A hidden original that a link places isn't placed a second time. Folders and
   settings objects hold no shape, so they aren't written as components. A linked file that isn't
-  there is named, as above.
-  The document converts as it would without this support, and the report names the object and
-  why, when an assembly or something in it can't be followed: an object lists others as a
-  container does but isn't recognized, a container holds itself, has a placement we can't read,
-  or lists too much, or a container stores a shape of its own beside its parts. Ordinary
-  documents, such as one with a Draft link array, aren't affected.
+  there is named, as above. A member with a shape that isn't put into its assembly, such as a
+  sketch, is named and stays where it is stored.
+  The structure isn't applied, and the report says why, when something can't be followed: an
+  object lists others and says which it shows but isn't recognized, a container holds itself,
+  has a placement we can't read, lists or repeats too much, lists a group, or stores a shape of
+  its own beside its parts. A file saved by Assembly3 may well store such a shape on its
+  assemblies; we haven't been able to check. The parts and their positions then convert as they
+  would without this support, no attachment becomes a joint, and the report has added lines.
+  A Draft link array is not taken for an assembly. Another add-on's object that lists others and
+  says which it shows gets a report line.
   An Assembly4 attachment becomes a rigid joint when both coordinate systems are in the file
   and they put the part exactly where it is stored. Any other attachment is named, as is one
   whose part isn't written as a component, and the part stays where it is stored.
