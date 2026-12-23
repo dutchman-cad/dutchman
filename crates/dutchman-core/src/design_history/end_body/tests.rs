@@ -120,26 +120,35 @@ fn only_a_whole_body_pick_is_read_as_a_body_end() {
 }
 
 #[test]
-fn a_stated_place_is_kept_only_by_a_body_of_one_flat_face() {
-    let limit = |far: Value| json!({"kind": "to_geometry", "value": {"far": far}});
-    let unstated = json!({"kind": "to_geometry", "value": {}});
-    let flat = [face("f", level(5.0, UP))];
-    let flat_copy = [copy(&[level(2.0, UP)], 3.0)];
-    let curved = [face("f", round(0.0, 13.0))];
-    let curved_copy = [copy(&[round(0.0, 10.0)], 3.0)];
-    let pair = [face("a", level(5.0, UP)), face("b", level(5.0, UP))];
-    let pair_copy = [copy(&[level(2.0, UP), level(2.0, UP)], 3.0)];
-    for (body, copies, kept) in [
-        (&flat[..], &flat_copy, true),
-        (&curved[..], &curved_copy, false),
-        (&pair[..], &pair_copy, false),
+fn a_stated_place_goes_with_a_curved_body_and_not_with_a_flat_one() {
+    let level_body =
+        |ids: &[&str]| -> Vec<EndFace> { ids.iter().map(|id| face(id, level(5.0, UP))).collect() };
+    let end =
+        |body: &[EndFace], copies: &[OffsetCopy], far| rebuilt(end_of(body, copies).unwrap(), far);
+    // One flat face, and two on one plane.
+    for (body, source) in [
+        (level_body(&["a"]), vec![level(2.0, UP)]),
+        (
+            level_body(&["a", "b"]),
+            vec![level(2.0, UP), level(2.0, UP)],
+        ),
     ] {
-        let end = end_of(body, copies).unwrap();
-        assert_eq!(keeps_place(&unstated, body, &end), Ok(()));
+        let copies = [copy(&source, 3.0)];
+        let plain = end(&body, &copies, None);
+        assert_eq!(plain["kind"], "to_plane");
         for far in [true, false] {
-            let stated = limit(json!({"kind": "literal", "value": far}));
-            assert_eq!(keeps_place(&stated, body, &end).is_ok(), kept);
+            assert_eq!(end(&body, &copies, Some(far)), plain);
         }
-        assert!(keeps_place(&limit(json!("far")), body, &end).is_err());
+    }
+    let body = [face("f", round(0.0, 13.0))];
+    let copies = [copy(&[round(0.0, 10.0)], 3.0)];
+    let plain = end(&body, &copies, None);
+    assert_eq!(plain["kind"], "to_offset_surface");
+    assert!(plain["value"].get("far").is_none());
+    for far in [true, false] {
+        let mut placed = end(&body, &copies, Some(far));
+        let stated = placed["value"].as_object_mut().unwrap().remove("far");
+        assert_eq!(stated, Some(json!(far)));
+        assert_eq!(placed, plain);
     }
 }

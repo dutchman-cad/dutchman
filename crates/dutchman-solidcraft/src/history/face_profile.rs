@@ -2361,12 +2361,15 @@ fn unique_axial_cap(caps: &[f64], agreement: &[f64]) -> Result<f64, &'static str
 }
 
 /// A cylindrical terminal face, admitted only after its complete boundary and
-/// carrier are found uniquely in the replay before the extrusion.
+/// carrier are found uniquely in the replay before the extrusion. The point lies on the half that
+/// the sweep leaves the cylinder by. With `starts`, points around the profile where a sweep to the
+/// nearest place starts, it lies on the half the sweep enters by, if that is ahead of them all.
 pub(super) fn cylinder_end(
     feature: &Value,
     value: &Value,
     ctx: &mut Context,
     direction: V3,
+    starts: &[V3],
 ) -> Result<V3, String> {
     if !crate::VersionGate::CylindricalTerminalFace.supported(ctx.target_version) {
         return Err("a curved terminal face needs SolidCraft 0.51.2 or newer; not supported yet on this target".to_owned());
@@ -2384,12 +2387,33 @@ pub(super) fn cylinder_end(
         scale(cylinder.axis, dot(direction, cylinder.axis)),
     ))
     .ok_or("an extrude along its terminal cylinder axis is not supported yet")?;
+    let enters = !starts.is_empty()
+        && starts.iter().all(|start| {
+            let from = sub(*start, cylinder.origin);
+            let along = dot(from, radial);
+            let across = sub(
+                from,
+                add(
+                    scale(cylinder.axis, dot(from, cylinder.axis)),
+                    scale(radial, along),
+                ),
+            );
+            let depth = (cylinder.radius * cylinder.radius - dot(across, across)).max(0.0);
+            along < -depth.sqrt() - NEAR
+        });
     let point = add(
         add(
             cylinder.origin,
             scale(cylinder.axis, (cylinder.low + cylinder.high) / 2.0),
         ),
-        scale(radial, cylinder.radius),
+        scale(
+            radial,
+            if enters {
+                -cylinder.radius
+            } else {
+                cylinder.radius
+            },
+        ),
     );
     face.area = TAU * cylinder.radius * (cylinder.high - cylinder.low);
     ctx.terminal_faces.push(wall_proof(point, face.clone()));
@@ -2430,7 +2454,7 @@ pub(super) fn axial_end_plane(
     let (center, _, start, _) = *cylinder.curved.first()?;
     // This point only identifies the carrier for the prior-state replay; it is
     // never emitted as a To Object end or used to infer the extrusion depth.
-    cylinder_end(feature, value, ctx, unit(sub(start, center))?).ok()?;
+    cylinder_end(feature, value, ctx, unit(sub(start, center))?, &[]).ok()?;
     Some(add(end.origin, scale(end.normal, height)))
 }
 
@@ -5306,20 +5330,31 @@ mod tests {
         let selection = json!({"kind": "historical", "value": value});
         let mut ctx = Context::testing(&model);
         ctx.target_version = "0.51.2".parse().unwrap();
-        assert!(cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0]).is_ok());
+        assert!(cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0], &[]).is_ok());
         assert_eq!(ctx.terminal_faces.len(), 1);
         // Mapping a terminal must not create a blend with placeholder bookkeeping.
         assert!(ctx.blends.is_empty());
-        let positive = cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0]).unwrap();
-        let negative = cylinder_end(&feature, &value, &mut ctx, [-1.0, 0.0, 0.0]).unwrap();
+        let positive = cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0], &[]).unwrap();
+        let negative = cylinder_end(&feature, &value, &mut ctx, [-1.0, 0.0, 0.0], &[]).unwrap();
         assert!(positive[0] > 0.0 && negative[0] < 0.0);
-        assert!(cylinder_end(&feature, &value, &mut ctx, [0.6, 0.0, 0.8]).is_ok());
+        // The half entered first is taken only where the whole profile starts before it.
+        for (starts, x) in [
+            (vec![[-9.0, -1.0, 4.0], [-9.0, 4.9, 4.0]], -5.0),
+            (vec![[0.0, 0.0, 4.0]], 5.0),
+            (vec![[-9.0, 0.0, 4.0], [0.0, 0.0, 4.0]], 5.0),
+            (vec![[-5.0, 0.0, 4.0]], 5.0),
+            (Vec::new(), 5.0),
+        ] {
+            let end = cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0], &starts).unwrap();
+            assert!((end[0] - x).abs() < 1e-9, "{starts:?}: {end:?}");
+        }
+        assert!(cylinder_end(&feature, &value, &mut ctx, [0.6, 0.0, 0.8], &[]).is_ok());
         assert!(ctx.terminal_faces[0].cylindrical_terminal);
         // A generator parallel to the cylinder either never meets it or lies on it:
         // neither case supplies a unique terminal depth. Keep the named loss.
         for direction in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
             let count = ctx.terminal_faces.len();
-            let reason = cylinder_end(&feature, &value, &mut ctx, direction).unwrap_err();
+            let reason = cylinder_end(&feature, &value, &mut ctx, direction, &[]).unwrap_err();
             assert!(reason.starts_with("an extrude along its terminal cylinder axis"));
             assert_eq!(ctx.terminal_faces.len(), count);
             let older = axial_cylinder_end(&feature, &value, &ctx, direction).unwrap_err();
@@ -5346,9 +5381,11 @@ mod tests {
         assert!(reason.contains("not planar") && reason.contains("not supported yet"));
         assert!(!crate::VersionGate::CylindricalTerminalFace.supported("0.51.1".parse().unwrap()));
         ctx.target_version = "0.18.2".parse().unwrap();
-        assert!(cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0])
-            .unwrap_err()
-            .contains("0.51.2"));
+        assert!(
+            cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0], &[])
+                .unwrap_err()
+                .contains("0.51.2")
+        );
     }
 
     #[test]
@@ -5412,7 +5449,7 @@ mod tests {
             assert_eq!(ctx.terminal_faces.len(), usize::from(expected.is_some()));
             if expected.is_none() {
                 assert!(
-                    cylinder_end(&feature, &selection, &mut ctx, [0.0, 0.0, 1.0])
+                    cylinder_end(&feature, &selection, &mut ctx, [0.0, 0.0, 1.0], &[])
                         .unwrap_err()
                         .contains("along its terminal cylinder axis")
                 );

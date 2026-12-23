@@ -8140,14 +8140,21 @@ mod tests {
             against: dutchman_core::InferredAgainst::OriginalShape,
             deviation: None,
         });
-        for (kind, refusal, fit, kept) in ["distance", "translated"]
+        for (kind, refusal, fit, kept) in ["distance", "translated", "farthest", "nearest"]
             .into_iter()
-            .zip([extrude::CURVED_DISTANCE, extrude::CURVED_TRANSLATION])
+            .zip([
+                extrude::CURVED_DISTANCE,
+                extrude::CURVED_TRANSLATION,
+                extrude::CURVED_FARTHEST,
+                extrude::CURVED_NEAREST,
+            ])
             .flat_map(|(kind, refusal)| {
                 [
-                    (matches.clone(), true),
-                    (infer::Fit::Differs("another volume".to_owned()), false),
-                    (infer::Fit::Unknown, false),
+                    (Ok(matches.clone()), true),
+                    (Ok(infer::Fit::Differs("another volume".to_owned())), false),
+                    (Ok(infer::Fit::Unknown), false),
+                    // No stored result, or no replay to compare it with.
+                    (Err("no stored result".to_owned()), false),
                 ]
                 .map(|(fit, kept)| (kind, refusal, fit, kept))
             })
@@ -8195,7 +8202,7 @@ mod tests {
                 |_, _| infer::Fit::Unknown,
                 |_, id, last, check| {
                     assert_eq!((id, last, check), (2, true, ResultCheck::Shape));
-                    Ok(fit.take().unwrap())
+                    fit.take().unwrap()
                 },
                 |_, _, _| Ok(infer::Fit::Unknown),
                 |_, _| Err(String::new()),
