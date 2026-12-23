@@ -71,6 +71,7 @@ mod profile_reference;
 #[cfg(feature = "onshape")]
 mod reference;
 pub(crate) mod references;
+mod restored_outline;
 pub mod retention;
 mod ruled_profile;
 mod shape_binder;
@@ -256,6 +257,9 @@ pub const CODE_ONLY_BODY: &str = "design-history/target-body-inferred";
 pub const CODE_INFERRED_TARGET: &str = CODE_ONLY_BODY;
 /// The regions an extrude used, proved from the bodies stored around it.
 pub const CODE_STORED_REGION: &str = "design-history/profile-region-from-body";
+/// The outline of an extrude, taken from the bodies stored around it because the design no
+/// longer holds its sketch or doesn't state the letters of its text.
+pub const CODE_OUTLINE_FROM_SHAPE: &str = "design-history/outline-from-shape";
 /// A removed face of a shell that no input state holds, found by its producer and surface.
 pub const CODE_PRODUCED_FACE: &str = "design-history/face-from-producer";
 /// Final body identities that could not be attached to timeline producers.
@@ -490,6 +494,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
 struct Rewritten {
     flat_ends: OnceCell<BTreeMap<String, Value>>,
     every_body: OnceCell<BTreeMap<String, Value>>,
+    /// The design with the outlines the stored bodies gave for lost sketches.
+    outlines: OnceCell<restored_outline::Restored>,
 }
 
 /// [`project_design`], with the plan the rows were built from. A design saved without history
@@ -507,6 +513,10 @@ fn project_planned<'a>(
     if ir.design.features.is_empty() {
         return None;
     }
+    let outlines = rewritten
+        .outlines
+        .get_or_init(|| restored_outline::restore(ir, design));
+    let design = outlines.design.as_ref().unwrap_or(design);
     let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -521,6 +531,7 @@ fn project_planned<'a>(
             return None;
         }
     };
+    plan.outlines = Some(outlines);
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
@@ -998,6 +1009,8 @@ struct Plan<'a> {
     /// The sketch regions of each extrude whose picks name none, or why the stored bodies
     /// settle no single choice.
     stored_regions: BTreeMap<String, Result<Vec<Value>, String>>,
+    /// The extrudes whose outline comes from the stored bodies, and why others keep none.
+    outlines: Option<&'a restored_outline::Restored>,
 }
 
 impl<'a> Plan<'a> {
@@ -1458,6 +1471,7 @@ impl<'a> Plan<'a> {
             owners,
             saved_solids_only: false,
             stored_regions: BTreeMap::new(),
+            outlines: None,
         })
     }
 
@@ -2114,7 +2128,14 @@ impl<'a> Plan<'a> {
                 }
                 Ok((definition, dependencies))
             })
-            .map_err(|reason| self.with_left_out(feature, sketches, reason));
+            .map_err(|reason| self.with_left_out(feature, sketches, reason))
+            .map_err(|reason| {
+                self.outlines
+                    .filter(|_| !self.order.refusals.contains_key(id))
+                    .and_then(|outlines| outlines.refused.get(id))
+                    .cloned()
+                    .unwrap_or(reason)
+            });
         let built = self
             .body_targets
             .restrict(id, built, &self.result_topologies);
@@ -2169,6 +2190,14 @@ impl<'a> Plan<'a> {
                     &header.name,
                     CODE_STORED_REGION,
                     "the file doesn't say which part of the sketch it uses; Dutchman found the one choice that matches the body stored right after this step",
+                );
+            }
+            if let Some(lost) = self.outlines.and_then(|outlines| outlines.steps.get(id)) {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_OUTLINE_FROM_SHAPE,
+                    lost.note(),
                 );
             }
             if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {
@@ -2245,6 +2274,10 @@ impl<'a> Plan<'a> {
             };
             report.push_coded(Severity::Info, &header.name, CODE_ONLY_BODY, what);
         }
+        let outline = built
+            .is_ok()
+            .then(|| self.outlines?.steps.get(id).copied())
+            .flatten();
         report_sheet_cut_options(operation, &header.name, report);
         let linked = built
             .is_ok()
@@ -2261,6 +2294,15 @@ impl<'a> Plan<'a> {
                 .and_then(Value::as_object_mut),
         ) {
             properties.insert("only_body".into(), json!(only.property()));
+        }
+        if let (Some(lost), Some(properties)) = (
+            outline,
+            out.features
+                .last_mut()
+                .and_then(|row| row.get_mut("source_properties"))
+                .and_then(Value::as_object_mut),
+        ) {
+            properties.insert("outline_from_shape".into(), json!(lost.property()));
         }
         if let (Some(reference), Some(properties)) = (
             linked,

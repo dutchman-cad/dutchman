@@ -202,6 +202,9 @@ impl SolidCraftWriter {
             || history.timeline_marker().is_some()
             || history.first_unconfirmed(&Default::default()).is_some()
             || history.first_unproven_holes(&Default::default()).is_some()
+            || history
+                .first_unproven_outline(&Default::default())
+                .is_some()
         {
             return None;
         }

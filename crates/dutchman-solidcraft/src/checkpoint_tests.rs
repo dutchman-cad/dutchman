@@ -713,6 +713,29 @@ fn a_step_that_may_fill_a_hole_is_kept_only_when_a_stored_volume_proves_it() {
 }
 
 #[test]
+fn an_outline_from_the_finished_shape_is_kept_only_when_a_stored_body_confirms_the_step() {
+    let kept = |stored: bool, compared: bool| -> Vec<u64> {
+        let (model, step, mut history) = stated_fixture();
+        if !stored {
+            history.stored_states.remove(&1);
+        }
+        history.outlines.insert(3, "its sketch is gone");
+        let (found, _) = walk(&model, &history, &step, false, Fault::None);
+        let mut mapping =
+            history::map(&model, &mut Report::default(), SolidCraftVersion::default());
+        mapping.result = Ok(history);
+        let cut = stop_unproven_outlines(&mut mapping, compared.then_some(&found));
+        assert_eq!(cut, !(stored && compared));
+        let history = mapping.result.unwrap();
+        let ids = history.features.iter();
+        ids.filter_map(|feature| feature["id"].as_u64()).collect()
+    };
+    assert_eq!(kept(true, true), [1, 2, 3, 4]);
+    assert_eq!(kept(false, true), [1, 2]);
+    assert_eq!(kept(true, false), [1, 2]);
+}
+
+#[test]
 fn a_replay_is_compared_with_the_states_the_source_stores() {
     let (model, step, history) = stated_fixture();
     for batch in [false, true] {

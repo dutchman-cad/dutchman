@@ -1746,6 +1746,38 @@ impl SolidCraftWriter {
         stop_unproven_holes(mapping, walk.as_ref())
     }
 
+    /// A complete history keeps a step whose outline was read from the stored bodies only when
+    /// the body it makes is the one the source stores right after it. The finished shape alone
+    /// doesn't say so: a later step can hide what was wrong. True when the history was cut.
+    fn stop_unverified_outlines(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        checked: Option<&verify::Outcome>,
+        stored: &DesignStates<'_>,
+        step: &str,
+    ) -> bool {
+        let unproven = mapping.result.as_ref().is_ok_and(|history| {
+            history.stop.is_none()
+                && history
+                    .first_unproven_outline(&Default::default())
+                    .is_some()
+        });
+        // A replay that differs is cut by the partial history's own check.
+        if !unproven || matches!(checked, Some(verify::Outcome::Differs(_))) {
+            return false;
+        }
+        if self.selected_evaluator(&self.verification).is_ok() {
+            history::stored_states::measure(mapping, stored, model);
+        }
+        let walk = mapping
+            .result
+            .as_ref()
+            .ok()
+            .map(|history| self.state_walk(model, history, step));
+        stop_unproven_outlines(mapping, walk.as_ref())
+    }
+
     /// Whether the finished history gives the source's solids face for face, so no hole of a
     /// sketch was filled. The ordinary check of a replay doesn't compare face counts.
     fn final_shape_proves_holes(
@@ -2045,7 +2077,7 @@ impl SolidCraftWriter {
                 if unsided_stop(mapping, None) {
                     continue;
                 }
-                if stop_unproven_holes(mapping, walked.as_ref()) {
+                if stop_unproven(mapping, walked.as_ref()) {
                     continue;
                 }
                 return Ok(Check::Partial(format!(
@@ -2058,7 +2090,7 @@ impl SolidCraftWriter {
                     if unsided_stop(mapping, None) {
                         continue;
                     }
-                    if stop_unproven_holes(mapping, walked.as_ref()) {
+                    if stop_unproven(mapping, walked.as_ref()) {
                         continue;
                     }
                     return Ok(Check::Partial(format!(
@@ -2090,7 +2122,7 @@ impl SolidCraftWriter {
                 if unsided_stop(mapping, None) {
                     continue;
                 }
-                if stop_unproven_holes(mapping, walked.as_ref()) {
+                if stop_unproven(mapping, walked.as_ref()) {
                     continue;
                 }
                 return Ok(Check::Partial(format!("{summary}; {why}")));
@@ -2196,7 +2228,7 @@ impl SolidCraftWriter {
                         continue;
                     }
                     // Stored centers can't show a filled hole: only the walk's volumes do.
-                    if stop_unproven_holes(mapping, walked.as_ref()) {
+                    if stop_unproven(mapping, walked.as_ref()) {
                         continue;
                     }
                     let Ok(history) = &mapping.result else { break };
@@ -2285,7 +2317,10 @@ impl SolidCraftWriter {
                     // The steps' own states may still prove what the whole replay can't.
                     let own = (unproven.is_none()
                         && walked.is_none()
-                        && history.first_unproven_holes(&Default::default()).is_some())
+                        && (history.first_unproven_holes(&Default::default()).is_some()
+                            || history
+                                .first_unproven_outline(&Default::default())
+                                .is_some()))
                     .then(|| self.state_walk(model, history, step));
                     if let Some(difference) = unproven {
                         Self::stop_geometry_difference(mapping, difference);
@@ -2294,7 +2329,7 @@ impl SolidCraftWriter {
                     if unsided_stop(mapping, None) {
                         continue;
                     }
-                    if stop_unproven_holes(mapping, walked.as_ref().or(own.as_ref())) {
+                    if stop_unproven(mapping, walked.as_ref().or(own.as_ref())) {
                         continue;
                     }
                     return Ok(Check::Partial(format!(
@@ -3551,7 +3586,9 @@ impl SolidCraftWriter {
                 checked = outcome;
             }
         }
-        if self.stop_unverified_holes(model, &mut mapping, checked.as_ref(), stored, step) {
+        if self.stop_unverified_holes(model, &mut mapping, checked.as_ref(), stored, step)
+            || self.stop_unverified_outlines(model, &mut mapping, checked.as_ref(), stored, step)
+        {
             checked = None;
         }
         self.measure_states(&mut mapping, checked.as_ref(), stored, model);
@@ -3842,6 +3879,12 @@ impl history::infer::Host for Measuring<'_, '_> {
 
     fn remedies(&self) -> history::remedy::Remedies {
         self.remedies.clone()
+    }
+
+    fn compares_states(&self) -> bool {
+        self.writer
+            .selected_evaluator(&self.writer.verification)
+            .is_ok()
     }
 
     fn sketch_time(&mut self) -> Duration {
@@ -4373,6 +4416,28 @@ fn stop_unproven_holes(mapping: &mut history::Mapping, walk: Option<&StateWalk>)
     };
     history::shorten(mapping, source, why);
     true
+}
+
+/// Cuts the history before its first step whose outline was read from the stored bodies and
+/// whose own result no stored state, in `walk`, confirms. False when it has none.
+fn stop_unproven_outlines(mapping: &mut history::Mapping, walk: Option<&StateWalk>) -> bool {
+    let proven = walk.map(|walk| walk.confirmed.clone()).unwrap_or_default();
+    let Some((source, why)) = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.first_unproven_outline(&proven))
+    else {
+        return false;
+    };
+    history::shorten(mapping, source, why);
+    true
+}
+
+/// Cuts the history before a step that only a stored state can prove, where `walk` holds no
+/// such proof.
+fn stop_unproven(mapping: &mut history::Mapping, walk: Option<&StateWalk>) -> bool {
+    stop_unproven_holes(mapping, walk) || stop_unproven_outlines(mapping, walk)
 }
 
 fn note_listed_only(report: &mut Report, name: &str) {

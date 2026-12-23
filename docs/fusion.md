@@ -886,7 +886,35 @@ can take letters.
 
 Where a design's own history doesn't state the place of a text, the text is left out of its
 sketch with a degraded note that names what is missing, and the other curves stay. A step that
-takes the letters is not converted. An extrude of a region picked beside the text still is.
+takes the letters is not converted, unless their outline can be taken from the
+[finished shape](#extrudes-whose-sketch-was-deleted). An extrude of a region picked beside the
+text still is.
+
+## Extrudes whose sketch was deleted
+
+Fusion lets you delete a sketch after an extrude has used it. The extrude keeps its shape, but
+the file no longer has the outline. Dutchman can take it from the finished shape, because Fusion
+stores the bodies right before and right after most steps. It does the same for an extrude of
+sketch text whose letters the file doesn't state as curves.
+
+The outline is used only when all of this holds:
+
+- The extrude states a plain distance (one side, two sides, or symmetric) and no draft.
+- It makes a new body, joins, or cuts, and the finished shape has one flat end face, or one set of
+  them in a plane, at exactly that distance from where the step starts. A new body needs both ends,
+  with the same outline.
+- Every edge of the end face meets a new wall that stands straight on it, and the step changed
+  nothing else.
+- SolidCraft is available, and the body it builds matches the one stored right after the step.
+
+Otherwise the history stops before the extrude, and the message says why. A cut all the way
+through leaves no end face, so it isn't rebuilt. Neither is a join that runs into a face already
+at its end height, because that face can hide a part of the outline.
+
+The new sketch is named after the extrude, with "outline (from the finished shape)" added. Its
+curves are fixed and have no dimensions, since the file no longer has them. It lies at one end of
+the extrude; the file doesn't say at which end the deleted sketch was. The report has
+`design-history/outline-from-shape` for each such extrude.
 
 ## Sketches without a timeline row
 

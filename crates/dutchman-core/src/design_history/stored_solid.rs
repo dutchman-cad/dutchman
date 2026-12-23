@@ -40,7 +40,7 @@ pub(super) fn cross(a: V, b: V) -> V {
 pub(super) fn norm(a: V) -> f64 {
     dot(a, a).sqrt()
 }
-fn unit(a: V) -> Option<V> {
+pub(super) fn unit(a: V) -> Option<V> {
     let size = norm(a);
     (size.is_finite() && size > 1e-9).then(|| a.map(|x| x / size))
 }

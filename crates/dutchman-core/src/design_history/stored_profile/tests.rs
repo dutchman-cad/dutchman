@@ -75,7 +75,7 @@ pub(in crate::design_history) fn together(bodies: &[Value]) -> Value {
     out
 }
 
-fn state(n: u32, feature: u32, bodies: &[Value]) -> Value {
+pub(in crate::design_history) fn state(n: u32, feature: u32, bodies: &[Value]) -> Value {
     json!({"id": format!("test:design:evaluation#{n}"),
         "scope": "test:design:product-definition#1", "status": "current",
         "of": {"kind": "state", "value": {"kind": "after",
@@ -145,7 +145,7 @@ fn cut_from(shapes: &[[f64; 4]], after: &[Value]) -> CadIr {
     stored(&ir, [state(1, 1, &before), state(2, 2, after)].into_iter())
 }
 
-fn stored(ir: &CadIr, states: impl Iterator<Item = Value>) -> CadIr {
+pub(in crate::design_history) fn stored(ir: &CadIr, states: impl Iterator<Item = Value>) -> CadIr {
     let mut wire = crate::ir_wire::to_value(ir).unwrap();
     wire["design"]["evaluations"] = json!(states.collect::<Vec<_>>());
     crate::ir_wire::from_str(&wire.to_string()).unwrap()

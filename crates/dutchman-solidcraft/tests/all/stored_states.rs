@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dutchman_core::{FeatureStatus, Format, Model, Report, Writer};
+use dutchman_core::{FeatureStatus, Format, Model, Report, Severity, Writer};
 use dutchman_solidcraft::{SolidCraftEvaluator, SolidCraftWriter, Verification};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -275,6 +275,212 @@ fn solidcraft_finds_a_step_whose_body_is_displaced() {
     assert_displaced_step_stops(|_| {
         SolidCraftWriter::new().verification(Verification::With(cli.clone().into()))
     });
+}
+
+/// [`design`] whose second cube is a slab 4 mm high, and whose second step names a sketch that
+/// is no longer in the design.
+fn design_without_the_second_sketch() -> Model {
+    let mut model = design(50.0, &[1, 2]);
+    let source = model.ir.source.clone();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let of_slab = |row: &Value| row["id"].as_str().unwrap().starts_with("synthetic:second:");
+    let lower = |point: &mut Value| {
+        if point["z"].as_f64().unwrap() > 5.0 {
+            point["z"] = json!(4.0);
+        }
+    };
+    let geometry = &mut wire["geometry"];
+    for point in geometry["points"].as_array_mut().unwrap() {
+        if of_slab(point) {
+            lower(&mut point["position"]);
+        }
+    }
+    let mut upright = Vec::new();
+    for arena in ["curves", "surfaces"] {
+        for row in geometry[arena].as_array_mut().unwrap() {
+            if of_slab(row) {
+                let shape = &mut row["geometry"]["value"];
+                lower(&mut shape["origin"]);
+                if arena == "curves" && shape["direction"]["z"].as_f64().unwrap().abs() > 0.5 {
+                    upright.push(row["id"].clone());
+                }
+            }
+        }
+    }
+    for edge in geometry["edges"].as_array_mut().unwrap() {
+        if upright.contains(&edge["carrier"]["curve"]) {
+            edge["carrier"]["param_range"] = json!([0.0, 4.0]);
+        }
+    }
+    let design = &mut wire["design"];
+    let step = &mut design["features"][1]["definition"]["operation"]["value"];
+    step["span"]["end"]["value"]["value"] = json!(4.0);
+    step["profile"]["picks"]["value"] = json!([{"target": {"kind": "native", "value": {}},
+        "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}}}]);
+    let gone = "test:design:sketch#2";
+    for (arena, key) in [("sketches", "id"), ("sketch_entities", "sketch")] {
+        design[arena]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row[key] != gone);
+    }
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+    model
+}
+
+/// Answers as SolidCraft does for [`design_without_the_second_sketch`], with the slab built at
+/// `built`.
+#[derive(Debug)]
+struct CubeAndSlab {
+    built: f64,
+}
+
+impl SolidCraftEvaluator for CubeAndSlab {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let live = document(design)["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "extrude" && feature["suppressed"] != true)
+            .count();
+        let places = match live {
+            0 => vec![(0.0, 10.0), (50.0, 4.0)],
+            1 => vec![(0.0, 10.0)],
+            _ => vec![(0.0, 10.0), (self.built, 4.0)],
+        };
+        let bodies: Vec<Value> = places
+            .iter()
+            .map(|(x, high)| {
+                json!({"name": format!("Block at {x}"), "volume_mm3": 100.0 * high,
+                    "area_mm2": 200.0 + 40.0 * high,
+                    "faces": 6, "face_types": {"plane": 6}, "closed": true,
+                    "center_of_mass": [x + 5.0, 5.0, high / 2.0],
+                    "bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, high]}})
+            })
+            .collect();
+        Ok(json!({"bodies": bodies, "timeline": [], "total": {"faces": 6 * places.len()}}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("scripted host without commands".to_owned())
+    }
+}
+
+fn document(design: &[u8]) -> Value {
+    let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+    serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap()
+}
+
+/// The written design and its report. `absent`: the reader says that the sketch is gone.
+fn converted_without_the_second_sketch(writer: &SolidCraftWriter, absent: bool) -> (Value, Report) {
+    let mut report = Report::default();
+    if absent {
+        report.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.extrude-profile-sketch-absent",
+            "feature \"Second\": Profile sketch absent",
+        );
+    }
+    let mut bytes = Cursor::new(Vec::new());
+    writer
+        .write(&design_without_the_second_sketch(), &mut bytes, &mut report)
+        .unwrap();
+    (document(&bytes.into_inner()), report)
+}
+
+/// Whether the second step is an extrude of the written design.
+fn extrudes_the_slab(document: &Value) -> bool {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "extrude" && feature["name"] == "Second")
+}
+
+#[test]
+fn a_deleted_sketch_is_replaced_only_where_the_stored_body_confirms_the_step() {
+    let _integration_test = crate::parallel_test();
+    let writer = |built| SolidCraftWriter::new().evaluator(Arc::new(CubeAndSlab { built }));
+    let (document, report) = converted_without_the_second_sketch(&writer(50.0), true);
+    assert!(extrudes_the_slab(&document), "{report:?}");
+    let second = &report.outcome().unwrap().features[1];
+    assert_eq!(second.status, FeatureStatus::Mapped, "{report:?}");
+    assert!(!second.body_unchecked);
+    assert!(document["features"]
+        .to_string()
+        .contains("Second outline (from the finished shape)"));
+    assert!(report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("design-history/outline-from-shape")
+            && loss.subject.contains("Second")
+            && loss.detail.contains("it was deleted")
+    }));
+    // SolidCraft builds something else than the design stores after the step.
+    let (document, report) = converted_without_the_second_sketch(&writer(57.0), true);
+    assert!(!extrudes_the_slab(&document), "{report:?}");
+}
+
+#[test]
+fn an_outline_from_the_finished_shape_is_not_used_without_a_check() {
+    let _integration_test = crate::parallel_test();
+    let off = SolidCraftWriter::new().verification(Verification::Off);
+    for absent in [true, false] {
+        let (document, report) = converted_without_the_second_sketch(&off, absent);
+        assert!(!extrudes_the_slab(&document), "{report:?}");
+    }
+    // Nothing says that the sketch is gone, so the file may hold one that wasn't read.
+    let writer = SolidCraftWriter::new().evaluator(Arc::new(CubeAndSlab { built: 50.0 }));
+    let (document, report) = converted_without_the_second_sketch(&writer, false);
+    assert!(!extrudes_the_slab(&document), "{report:?}");
+    assert!(
+        format!("{report:?}").contains("doesn't say that its sketch is gone"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_text_without_letters_is_not_called_an_absent_sketch() {
+    let _integration_test = crate::parallel_test();
+    // No body is stored after the cut, so nothing gives the outline of its text either.
+    let mut model = design(50.0, &[]);
+    let source = model.ir.source.clone();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let design = &mut wire["design"];
+    let text = "test:design:sketch-entity#100";
+    design["sketch_entities"].as_array_mut().unwrap().push(
+        json!({"id": text, "sketch": "test:design:sketch#2", "definition": {"kind": "defined",
+            "value": {"form": {"kind": "native", "value": "f3d:text"}}},
+            "roles": [], "native_options": {}, "source_settings": {}}),
+    );
+    let step = &mut design["features"][1]["definition"]["operation"]["value"];
+    step["profile"]["picks"]["value"] =
+        json!([{"target": {"kind": "sketch_entity", "value": text}}]);
+    step["output"]["boolean"] = json!({"kind": "apply", "op": {"kind": "cut"}});
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+    let mut report = Report::default();
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
+    let second = &report.outcome().unwrap().features[1];
+    assert_eq!(second.status, FeatureStatus::Blocked, "{report:?}");
+    let why = second.reason.as_deref().unwrap();
+    assert!(!why.contains("absent from this design"), "{why}");
+    assert!(why.contains("doesn't state the shape of a text"), "{why}");
+}
+
+#[test]
+fn solidcraft_confirms_an_outline_from_the_finished_shape() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os("SOLIDCRAFT_CLI") else {
+        eprintln!("skipped: set SOLIDCRAFT_CLI to replay the design in SolidCraft");
+        return;
+    };
+    let writer = SolidCraftWriter::new().verification(Verification::With(cli.into()));
+    let (document, report) = converted_without_the_second_sketch(&writer, true);
+    assert!(extrudes_the_slab(&document), "{report:?}");
 }
 
 /// `wire` with the ids its sketches would have from the Fusion reader.

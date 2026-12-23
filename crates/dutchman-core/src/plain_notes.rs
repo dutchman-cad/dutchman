@@ -250,6 +250,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "design-history/outline-from-shape",
+        "The file doesn't have the outline a feature was made from, because its sketch was deleted or its text isn't stored as curves, so Dutchman took it from the finished shape; the new sketch has no dimensions.",
+        Shown::Yes,
+    ),
+    coded(
         "design-history/face-from-producer",
         "Dutchman worked out which face a shell removes from the feature that made the face, because the file doesn't store the model before that step; check it if the shape looks wrong.",
         Shown::Yes,

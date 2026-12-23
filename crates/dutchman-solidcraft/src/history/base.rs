@@ -318,27 +318,86 @@ pub(super) fn missing_input(
     references
         .into_iter()
         .any(|reference| absent_reference(reference, ctx))
-        || (super::operation_kind(feature) == Some("extrude")
-            && losses.iter().any(|loss| {
-                loss.code
-                    .as_deref()
-                    .is_some_and(|code| code.ends_with("/feature.extrude-profile-sketch-absent"))
-                    && (loss.subject == describe(feature)
-                        || loss.detail.contains(&format!("{}:", describe(feature)))
-                        // Some decode losses identify no feature by name. With only
-                        // one extrude in this model there is no other possible owner.
-                        // Count suppressed rows too: their losses remain in the report.
-                        // cadmpeg names an extrude whose sketch is in another design only
-                        // by its scope record; that must resolve to exactly this feature.
-                        || scope_record(&loss.detail).is_some_and(|record| {
-                            owns_scope_record(feature, record, ctx)
-                        })
-                        || (!loss.detail.contains("feature \"")
-                            && !loss.subject.starts_with("feature \"")
-                            && ctx.arena("features").iter().filter(|row| {
-                                super::operation_kind(row) == Some("extrude")
-                            }).count() == 1))
-            }))
+        || lost_sketch(feature, ctx, losses)
+}
+
+/// Whether the source reader found that `feature`, an extrude, names a sketch the design does
+/// not hold: it was deleted, or belongs to another design.
+fn lost_sketch(feature: &Value, ctx: &Context, losses: &[dutchman_core::Loss]) -> bool {
+    super::operation_kind(feature) == Some("extrude")
+        && losses.iter().any(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.ends_with("/feature.extrude-profile-sketch-absent"))
+                && (loss.subject == describe(feature)
+                    || loss.detail.contains(&format!("{}:", describe(feature)))
+                    // Some decode losses identify no feature by name. With only
+                    // one extrude in this model there is no other possible owner.
+                    // Count suppressed rows too: their losses remain in the report.
+                    // cadmpeg names an extrude whose sketch is in another design only
+                    // by its scope record; that must resolve to exactly this feature.
+                    || scope_record(&loss.detail)
+                        .is_some_and(|record| owns_scope_record(feature, record, ctx))
+                    || (!loss.detail.contains("feature \"")
+                        && !loss.subject.starts_with("feature \"")
+                        && ctx
+                            .arena("features")
+                            .iter()
+                            .filter(|row| super::operation_kind(row) == Some("extrude"))
+                            .count()
+                            == 1))
+        })
+}
+
+/// Why an extrude whose outline was read from the stored bodies cannot be tried: nothing says
+/// that its sketch is gone, or nothing can compare its result with the body stored after it.
+pub(super) fn untried_outline(
+    feature: &Value,
+    ctx: &Context,
+    losses: &[dutchman_core::Loss],
+    check: &dyn super::infer::Host,
+) -> Option<String> {
+    let outline = super::outline_from_shape(feature)?;
+    // A plan has neither the reader's notes nor SolidCraft, and says that a check is needed.
+    if check.assumes_match() {
+        return None;
+    }
+    if outline == super::Outline::Sketch && !lost_sketch(feature, ctx, losses) {
+        return Some(
+            "the sketch or face its profile names couldn't be read, and the file doesn't say \
+             that its sketch is gone; taking its outline from the finished shape is not \
+             supported yet for such a step"
+                .to_owned(),
+        );
+    }
+    (!check.compares_states()).then(|| {
+        format!(
+            "{}, and SolidCraft isn't available to compare the result with the body stored \
+             after this step",
+            outline.why()
+        )
+    })
+}
+
+/// What `feature` lacks when [`missing_input`] holds: the design can hold its sketch and still
+/// not state the curve or text the profile takes.
+pub(super) fn missing_what(feature: &Value, ctx: &Context) -> &'static str {
+    let profile = super::operation(feature)
+        .get("profile")
+        .map_or(&Value::Null, super::profile::planar);
+    let held = profile
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind.starts_with("sketch_"))
+        && profile
+            .pointer("/value/sketch")
+            .and_then(Value::as_str)
+            .is_some_and(|id| ctx.row("sketches", id).is_some());
+    if held {
+        "the source doesn't state the shape of a text or curve its profile takes from its sketch"
+    } else {
+        "the source states no sketch for its profile (it is absent from this design)"
+    }
 }
 
 /// The scope record number an "Extrude scope record N" loss detail names.

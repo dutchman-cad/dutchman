@@ -94,6 +94,11 @@ pub(crate) trait Host {
         false
     }
 
+    /// Whether a step's result can be compared with the bodies the source stores after it.
+    fn compares_states(&self) -> bool {
+        false
+    }
+
     /// Begin a search over several candidates for one feature. Until the next search begins
     /// its candidates share one allowance of counted work and one evaluation of the original.
     /// `false` when this host can't measure anything.

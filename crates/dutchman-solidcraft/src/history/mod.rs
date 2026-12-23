@@ -211,6 +211,10 @@ pub(crate) struct History {
     /// Ids of thin walls whose side at a region's holes the source does not settle. Each is
     /// kept only when the source's bodies prove the result, like `holes_unknown`.
     pub(crate) wall_sides_unknown: BTreeSet<u64>,
+    /// Why each extrude whose outline was read from the stored bodies can't stay unproven. Each
+    /// is kept only when its result is the body the source stores right after it
+    /// ([`History::first_unproven_outline`]).
+    pub(crate) outlines: BTreeMap<u64, &'static str>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -751,6 +755,38 @@ fn only_body(feature: &Value) -> Option<&'static str> {
     }
 }
 
+/// What the source lacks of an extrude whose outline was read from the stored bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outline {
+    Sketch,
+    Text,
+}
+
+impl Outline {
+    fn why(self) -> &'static str {
+        match self {
+            Self::Sketch => {
+                "its sketch is no longer in the design, so its outline comes from the finished \
+                 shape"
+            }
+            Self::Text => {
+                "the file doesn't state the letters of its sketch text as curves, so their \
+                 outline comes from the finished shape"
+            }
+        }
+    }
+}
+
+fn outline_from_shape(feature: &Value) -> Option<Outline> {
+    match feature
+        .pointer("/source_properties/outline_from_shape")
+        .and_then(Value::as_str)?
+    {
+        "text" => Some(Outline::Text),
+        _ => Some(Outline::Sketch),
+    }
+}
+
 /// Whether `feature` is a flat sheet that states no side of its sketch for its thickness.
 fn unsided_sheet(feature: &Value) -> bool {
     operation_kind(feature) == Some("sheet_metal_base_flange")
@@ -997,6 +1033,30 @@ impl History {
         self.stored_bodies
             .get(&last.get("id").and_then(Value::as_u64)?)
             .map(Vec::as_slice)
+    }
+
+    /// The source row of the first kept feature whose outline was read from the stored bodies
+    /// and whose own result is not in `proven`, and why it is refused.
+    pub(crate) fn first_unproven_outline(
+        &self,
+        proven: &BTreeSet<usize>,
+    ) -> Option<(usize, String)> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            let why = self.outlines.get(&id)?;
+            let row = *self.sources.get(&id)?;
+            if proven.contains(&row) {
+                return None;
+            }
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            Some((
+                row,
+                format!(
+                    "feature \"{name}\": {why}, and SolidCraft's check couldn't confirm the \
+                     result against the body stored after this step"
+                ),
+            ))
+        })
     }
 
     /// The source row of the first kept feature that may fill a hole of its sketch, and why it
@@ -3455,6 +3515,7 @@ fn map_into(
             .clone()
             .or_else(|| base::undecoded_wall(feature, source_losses))
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
+            .or_else(|| base::untried_outline(feature, &ctx, source_losses, &*check))
             .or_else(|| assumed.clone().filter(|_| !judged))
         {
             Err(reason)
@@ -3557,11 +3618,10 @@ fn map_into(
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
             history.features.truncate(before);
+            let missing = base::missing_what(feature, &ctx);
             let imported = base::fallback(feature, &mut ctx).map_err(|why| {
                 if absent {
-                    format!(
-                        "{reason}; the source states no sketch for its profile (it is absent from this design), and {why}"
-                    )
+                    format!("{reason}; {missing}, and {why}")
                 } else {
                     reason.clone()
                 }
@@ -4066,6 +4126,9 @@ fn map_into(
                 }
                 if !imported_body && !profiles_measured && whole_of_several(feature, &ctx) {
                     history.unconfirmed.insert(id);
+                }
+                if let Some(outline) = outline_from_shape(feature).filter(|_| !imported_body) {
+                    history.outlines.insert(id, outline.why());
                 }
                 if let Some(why) = only_body(feature) {
                     history.unconfirmed.insert(id);

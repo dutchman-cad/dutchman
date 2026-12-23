@@ -854,6 +854,7 @@ mod history_tests {
             unsided: Default::default(),
             holes_unknown: Default::default(),
             wall_sides_unknown: Default::default(),
+            outlines: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,
