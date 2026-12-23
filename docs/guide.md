@@ -2261,10 +2261,15 @@ STEP from the program that made it to get the whole shape." We don't compare the
 preview may show something else, such as another configuration or hidden bodies.
 
 A solid can also have every face and still be wrong, for example when a face is trimmed on the
-wrong side. So for a single part, we compare the volume SolidCraft measures with the source
-file's own: a volume stated for checking, or a closed display mesh of the same shape. When they
-clearly disagree, the report names the solid with both volumes, the design is still written, and
-the exit code is 3. Compare that solid with your source before using it.
+wrong side. So for a single part or a part of an assembly, we compare the volume SolidCraft
+measures with the source file's own: a volume stated for checking, or a closed display mesh of
+the same shape. When they clearly disagree, the report names the solid with both volumes, the
+design is still written, and the exit code is 3. Compare that solid with your source before
+using it.
+
+In an assembly, the parts are first looked for in the opened assembly. A part that can't be told
+apart there is opened once by itself, which makes the conversion take longer. The parts that
+weren't compared are named together, with the reason.
 
 Many files have nothing reliable to compare with: no such volume, or a mesh that is open, too
 coarse, or perhaps older than the model. The JSON report and `--verbose` then say that the shape

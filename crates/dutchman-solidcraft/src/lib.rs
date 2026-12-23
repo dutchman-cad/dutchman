@@ -61,8 +61,8 @@ use std::time::Duration;
 
 use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::{
-    Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, Report, Severity, Stage,
-    Writer,
+    Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, Report, Severity,
+    SourceShape, Stage, Writer,
 };
 use serde_json::{json, Value};
 
@@ -3755,8 +3755,9 @@ impl SolidCraftWriter {
         }
     }
 
-    /// Judges the parts of an assembly one by one, when the opened design leaves a doubt.
-    /// Each distinct part is opened once, within the time of the opening check.
+    /// Judges the parts of an assembly one by one: all of them when the opened design leaves
+    /// a doubt, and otherwise those whose source volume its solids don't show. Each distinct
+    /// part is opened once at most, within the time of the opening check.
     fn check_parts(
         &self,
         assembly: &dutchman_core::Assembly,
@@ -3768,29 +3769,83 @@ impl SolidCraftWriter {
         let mut parts = Vec::new();
         repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
         parts.retain(|part| !part.ir.geometry.bodies.is_empty());
+        let sources: Vec<_> = parts
+            .iter()
+            .map(|part| SourceShape::of_part(part, report))
+            .collect();
+        let mut uncompared = shape::Uncompared::default();
         let (Some(opened), Some(cli)) = (opened, evaluator) else {
-            for part in parts {
+            let compares = !matches!(self.verification, Verification::Off);
+            for (part, source) in parts.iter().zip(&sources) {
                 missing::unchecked(part, report);
+                if compares && source.is_ok() {
+                    uncompared.add(&part.name, "SolidCraft did not open the result");
+                }
             }
+            uncompared.report(report);
             return;
         };
-        if !missing::parts_in_doubt(&parts, placed_sheets(assembly, 0), opened, report) {
-            return;
-        }
+        let counts = repeats::placed(assembly, &repeats);
+        let placed: Vec<repeats::Placed> = parts
+            .iter()
+            .map(|&part| {
+                let count = counts.get(&std::ptr::from_ref(part));
+                count.copied().unwrap_or_default()
+            })
+            .collect();
+        let doubt = missing::parts_in_doubt(&parts, placed_sheets(assembly, 0), opened, report);
+        let settled = if doubt {
+            vec![false; parts.len()]
+        } else {
+            let wanted: Vec<_> = sources
+                .iter()
+                .zip(&placed)
+                .map(|(source, placed)| (source.as_ref().ok(), placed.total))
+                .collect();
+            shape::settle(&wanted, &opened.solids)
+        };
+        let mut checks: Vec<_> = parts
+            .iter()
+            .zip(&sources)
+            .zip(placed.iter().zip(&settled))
+            .map(|((&part, source), (&placed, &settled))| {
+                // The original of a partly kept history was opened when the part was prepared.
+                let judged = report.parts().iter().any(|known| {
+                    known.name == part.name && matches!(known.check, Check::Partial(_))
+                });
+                (judged, part, source, placed, settled)
+            })
+            .collect();
+        // What is only compared comes after what still has to be checked for missing geometry.
+        checks.sort_by_key(|check| check.0);
         let started = dutchman_core::time::Instant::now();
         let budget = self.opening_budget();
-        for part in parts {
-            // The original of a partly kept history was opened when the part was prepared.
-            let judged = report
-                .parts()
-                .iter()
-                .any(|known| known.name == part.name && matches!(known.check, Check::Partial(_)));
-            if judged {
+        let mut alone = Vec::new();
+        for &(judged, part, source, placed, settled) in &checks {
+            let record = missing::record(part);
+            let known = judged
+                && report
+                    .missing_geometry()
+                    .any(|known| known.same_part(&record) && known.volumes.is_empty());
+            let compare = source
+                .as_ref()
+                .ok()
+                .filter(|_| placed.total > 0 && !settled && !known);
+            let judge = !judged && (doubt || compare.is_some());
+            if !judge && compare.is_none() {
                 continue;
             }
             let remaining = budget.saturating_sub(started.elapsed());
             if remaining.is_zero() || self.memory_refusal().is_some() {
-                missing::unchecked(part, report);
+                if judge {
+                    missing::unchecked(part, report);
+                }
+                if compare.is_some() {
+                    uncompared.add(
+                        &part.name,
+                        "there was no time or memory left to open it by itself",
+                    );
+                }
                 continue;
             }
             let mut notes = Report::default();
@@ -3808,14 +3863,48 @@ impl SolidCraftWriter {
                         }
                     }
                     match opened {
-                        Some(opened) => missing::opened(part, &opened, report),
-                        None => missing::unchecked(part, report),
+                        Some(opened) => {
+                            if judge {
+                                missing::opened(part, &opened, report);
+                            }
+                            if let Some(source) = compare {
+                                alone.push((part, source, placed.mirrored > 0, opened));
+                            }
+                        }
+                        None => {
+                            if judge {
+                                missing::unchecked(part, report);
+                            }
+                            if compare.is_some() {
+                                uncompared.add(&part.name, "SolidCraft did not open it by itself");
+                            }
+                        }
                     }
                 }
                 // It could not be written, so the assembly lacks it.
-                Err(_) => missing::left_out(part, report),
+                Err(_) if judge => missing::left_out(part, report),
+                Err(_) => uncompared.add(&part.name, "it could not be written by itself"),
             }
         }
+        // After every part was judged: a part's record replaces one of the same name and counts.
+        for (part, source, mirrored, opened) in alone {
+            if let Some(why) = shape::compare_part(part, &opened, source, mirrored, report) {
+                uncompared.add(&part.name, why);
+            }
+        }
+        for &(_, part, source, placed, _) in &checks {
+            let Err(why) = source else {
+                continue;
+            };
+            let record = missing::record(part);
+            let reported = report
+                .missing_geometry()
+                .any(|known| known.same_part(&record));
+            if placed.total > 0 && !reported {
+                uncompared.add(&part.name, why.as_str());
+            }
+        }
+        uncompared.report(report);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3967,9 +4056,6 @@ impl SolidCraftWriter {
                 &model.name,
                 final_evaluator.as_ref(),
             );
-            if opened.is_some() {
-                shape::not_compared(report, "the parts of an assembly are not compared yet");
-            }
             self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
             let bytes = self.with_thumbnail(bytes, report);
             if let Some(p) = progress {

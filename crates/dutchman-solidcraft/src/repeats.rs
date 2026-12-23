@@ -158,6 +158,64 @@ pub(crate) fn find(assembly: &Assembly) -> BTreeMap<PartPath, PartPath> {
     walk.repeats
 }
 
+/// How often a leaf part is placed in the whole assembly, and how often by a reflection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Placed {
+    pub total: usize,
+    pub mirrored: usize,
+}
+
+/// How often each written leaf part is placed, through every sub-assembly, by the part's
+/// address. A placement that is no rigid one, reflected or not, is left out, as it is written.
+pub(crate) fn placed(
+    assembly: &Assembly,
+    repeats: &BTreeMap<PartPath, PartPath>,
+) -> BTreeMap<*const Model, Placed> {
+    let mut counts = BTreeMap::new();
+    count(assembly, assembly, &[], false, repeats, &mut counts);
+    counts
+}
+
+fn count(
+    root: &Assembly,
+    assembly: &Assembly,
+    path: &[usize],
+    reflected: bool,
+    repeats: &BTreeMap<PartPath, PartPath>,
+    counts: &mut BTreeMap<*const Model, Placed>,
+) {
+    if path.len() > dutchman_core::MAX_DEPTH {
+        return;
+    }
+    for placement in &assembly.placements {
+        let Ok((_, mirrored)) = dutchman_core::placement::rigid(&placement.transform) else {
+            continue;
+        };
+        let mut at = path.to_vec();
+        at.push(placement.part);
+        let at = repeats.get(&at).cloned().unwrap_or(at);
+        let Some(part) = part_at(root, &at) else {
+            continue;
+        };
+        match &part.assembly {
+            Some(sub) => count(root, sub, &at, reflected ^ mirrored, repeats, counts),
+            None => {
+                let placed = counts.entry(std::ptr::from_ref(part)).or_default();
+                placed.total += 1;
+                placed.mirrored += usize::from(reflected ^ mirrored);
+            }
+        }
+    }
+}
+
+fn part_at<'a>(mut assembly: &'a Assembly, path: &[usize]) -> Option<&'a Model> {
+    let (&last, holders) = path.split_last()?;
+    for &index in holders {
+        assembly = assembly.parts.get(index)?.assembly.as_ref()?;
+    }
+    assembly.parts.get(last)
+}
+
 /// The leaf parts that are written, in the order they are written.
 pub(crate) fn leaves<'a>(
     assembly: &'a Assembly,

@@ -20,6 +20,9 @@ const NOT_COMPARED: &str = "geometry/shape-not-compared";
 /// The display mesh and the result differ in size, so either could be wrong.
 const OTHER_SIZE: &str = "geometry/mesh-size-differs";
 
+const OTHER_SIZE_WHY: &str = "its display mesh has another size than the converted solid, so \
+    the mesh may be older than the model; check the size of the result";
+
 /// What a comparison finds.
 #[derive(Debug, PartialEq)]
 enum Found {
@@ -50,19 +53,7 @@ pub(crate) fn compare(model: &Model, opened: &Opened, report: &mut Report) {
     match found {
         Found::Same => {}
         Found::Differs(volumes) => {
-            for volume in &volumes {
-                report.push_coded_at(
-                    Stage::SolidCraft,
-                    Severity::Degraded,
-                    GEOMETRY,
-                    DIFFERS,
-                    format!(
-                        "{}; compare it with your source before using it",
-                        volume.words(&format!("\"{}\"", model.name))
-                    ),
-                );
-            }
-            report.record_missing_geometry(MissingGeometry { volumes, ..record });
+            differs(model, volumes, report);
         }
         Found::NotCompared(why) => not_compared(report, &why),
         Found::OtherSize => report.push_coded_at(
@@ -70,10 +61,268 @@ pub(crate) fn compare(model: &Model, opened: &Opened, report: &mut Report) {
             Severity::Info,
             GEOMETRY,
             OTHER_SIZE,
-            "the shape was not compared with the source file: its display mesh has another size \
-             than the converted solid, so the mesh may be older than the model; check the size \
-             of the result",
+            format!("the shape was not compared with the source file: {OTHER_SIZE_WHY}"),
         ),
+    }
+}
+
+/// Reports each of `volumes` and records them as what the part lacks. Another part of the same
+/// name and counts shares the record, so its volumes stay in it.
+fn differs(model: &Model, volumes: Vec<VolumeDifference>, report: &mut Report) {
+    for volume in &volumes {
+        report.push_coded_at(
+            Stage::SolidCraft,
+            Severity::Degraded,
+            GEOMETRY,
+            DIFFERS,
+            format!(
+                "{}; compare it with your source before using it",
+                volume.words(&format!("\"{}\"", model.name))
+            ),
+        );
+    }
+    let record = missing::record(model);
+    let mut all = report
+        .missing_geometry()
+        .find(|known| known.same_part(&record))
+        .map(|known| known.volumes.clone())
+        .unwrap_or_default();
+    all.extend(volumes);
+    report.record_missing_geometry(MissingGeometry {
+        volumes: all,
+        ..record
+    });
+}
+
+/// Compares a part of an assembly, opened by itself, with its `source`. Returns why it stays
+/// uncompared, if it does. A part already reported as lacking something is left at that.
+pub(crate) fn compare_part(
+    model: &Model,
+    opened: &Opened,
+    source: &SourceShape,
+    mirrored: bool,
+    report: &mut Report,
+) -> Option<String> {
+    let record = missing::record(model);
+    if report
+        .missing_geometry()
+        .any(|known| known.same_part(&record) && known.volumes.is_empty())
+    {
+        return None;
+    }
+    if !missing::whole(model, opened) {
+        return Some("SolidCraft opens less of it by itself than was read".to_owned());
+    }
+    match judge(source, &opened.solids) {
+        // The part is right, but that says nothing of the copy written for a reflection.
+        Found::Same => mirrored
+            .then(|| "its mirrored copy could not be matched with it in the assembly".to_owned()),
+        Found::Differs(volumes) => {
+            differs(model, volumes, report);
+            None
+        }
+        Found::NotCompared(why) => Some(why),
+        Found::OtherSize => Some(OTHER_SIZE_WHY.to_owned()),
+    }
+}
+
+/// Which parts of an assembly its opened `solids` already show right. Each of `parts` has its
+/// source volumes, when it has them, and how often it is placed. A part is settled when there
+/// is a solid of its volume and box for each of its solids in each placement, and no part that
+/// lacks one could claim the same solid.
+pub(crate) fn settle(parts: &[(Option<&SourceShape>, usize)], solids: &[Solid]) -> Vec<bool> {
+    let mut demands = Vec::new();
+    for (part, (source, placed)) in parts.iter().enumerate() {
+        let Some(source) = source.filter(|_| *placed > 0) else {
+            continue;
+        };
+        for wanted in &source.solids {
+            let candidates: Vec<usize> = solids
+                .iter()
+                .enumerate()
+                .filter(|(_, solid)| {
+                    same_size(wanted, solid)
+                        && difference(source.source, wanted, solid.volume, solid.slack).is_none()
+                })
+                .map(|(slot, _)| slot)
+                .collect();
+            demands.push(Demand {
+                part,
+                units: *placed,
+                candidates,
+            });
+        }
+    }
+    let mut owners = vec![None; solids.len()];
+    let mut doubted = vec![false; demands.len()];
+    for (demand, wanted) in demands.iter().enumerate() {
+        if !(0..wanted.units).all(|_| claim(demand, &demands, &mut owners)) {
+            if let Some(doubt) = doubted.get_mut(demand) {
+                *doubt = true;
+            }
+        }
+    }
+    // Which of two parts lacks a solid both could claim cannot be told, so doubt spreads to
+    // every demand that shares a candidate, and to the other solids of its part.
+    let mut wanting: Vec<Vec<usize>> = vec![Vec::new(); solids.len()];
+    let mut of_part: Vec<Vec<usize>> = vec![Vec::new(); parts.len()];
+    for (demand, wanted) in demands.iter().enumerate() {
+        for &slot in &wanted.candidates {
+            if let Some(list) = wanting.get_mut(slot) {
+                list.push(demand);
+            }
+        }
+        if let Some(list) = of_part.get_mut(wanted.part) {
+            list.push(demand);
+        }
+    }
+    let mut spread: Vec<usize> = doubted
+        .iter()
+        .enumerate()
+        .filter_map(|(demand, doubt)| doubt.then_some(demand))
+        .collect();
+    let mut followed = vec![false; solids.len()];
+    while let Some(wanted) = spread.pop().and_then(|demand| demands.get(demand)) {
+        let mut next: Vec<usize> = of_part.get(wanted.part).cloned().unwrap_or_default();
+        for &slot in &wanted.candidates {
+            if let (Some(followed), Some(list)) = (followed.get_mut(slot), wanting.get(slot)) {
+                if !std::mem::replace(followed, true) {
+                    next.extend(list);
+                }
+            }
+        }
+        for demand in next {
+            if let Some(doubt) = doubted.get_mut(demand) {
+                if !std::mem::replace(doubt, true) {
+                    spread.push(demand);
+                }
+            }
+        }
+    }
+    of_part
+        .iter()
+        .map(|own| !own.is_empty() && own.iter().all(|&d| doubted.get(d) == Some(&false)))
+        .collect()
+}
+
+/// One source solid of a part, wanted once for each placement.
+struct Demand {
+    part: usize,
+    units: usize,
+    /// The opened solids that could be it.
+    candidates: Vec<usize>,
+}
+
+/// Gives `demand` one more solid, moving other demands to other candidates of theirs where
+/// that frees one. `owners` says which demand has each solid.
+fn claim(demand: usize, demands: &[Demand], owners: &mut [Option<usize>]) -> bool {
+    let Some(own) = demands.get(demand) else {
+        return false;
+    };
+    if let Some(&slot) = own
+        .candidates
+        .iter()
+        .find(|&&slot| owners.get(slot) == Some(&None))
+    {
+        if let Some(owner) = owners.get_mut(slot) {
+            *owner = Some(demand);
+        }
+        return true;
+    }
+    // Breadth first: who asked for each solid, and which solid each demand would give up.
+    let mut asked: Vec<Option<usize>> = vec![None; owners.len()];
+    let mut gives: Vec<Option<usize>> = vec![None; demands.len()];
+    let mut queue = vec![demand];
+    let mut next = 0;
+    while let Some(&from) = queue.get(next) {
+        next += 1;
+        let Some(wanted) = demands.get(from) else {
+            continue;
+        };
+        for &slot in &wanted.candidates {
+            let Some(asker) = asked.get_mut(slot).filter(|asker| asker.is_none()) else {
+                continue;
+            };
+            *asker = Some(from);
+            match owners.get(slot).copied().flatten() {
+                Some(owner) => {
+                    let unseen = owner != demand && gives.get(owner) == Some(&None);
+                    if let Some(gives) = gives.get_mut(owner).filter(|_| unseen) {
+                        *gives = Some(slot);
+                        queue.push(owner);
+                    }
+                }
+                None => {
+                    let mut free = Some(slot);
+                    while let Some(slot) = free {
+                        let taker = asked.get(slot).copied().flatten();
+                        if let Some(owner) = owners.get_mut(slot) {
+                            *owner = taker;
+                        }
+                        free = taker.and_then(|taker| gives.get(taker).copied().flatten());
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The most parts one reason names.
+const NAMED: usize = 20;
+
+/// The parts of an assembly that were compared with nothing, by the reason.
+#[derive(Default)]
+pub(crate) struct Uncompared(Vec<(String, Vec<String>)>);
+
+impl Uncompared {
+    pub(crate) fn add(&mut self, name: &str, why: impl Into<String>) {
+        let why = why.into();
+        let name = name.to_owned();
+        match self.0.iter_mut().find(|(known, _)| *known == why) {
+            Some((_, names)) => names.push(name),
+            None => self.0.push((why, vec![name])),
+        }
+    }
+
+    /// Says all of it in one note.
+    pub(crate) fn report(self, report: &mut Report) {
+        let count: usize = self.0.iter().map(|(_, names)| names.len()).sum();
+        if count == 0 {
+            return;
+        }
+        let groups: Vec<String> = self
+            .0
+            .iter()
+            .map(|(why, names)| {
+                let mut said = names
+                    .iter()
+                    .take(NAMED)
+                    .map(|name| format!("\"{name}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if names.len() > NAMED {
+                    said.push_str(&format!(" and {} more", names.len() - NAMED));
+                }
+                format!("{said}: {why}")
+            })
+            .collect();
+        let parts = if count == 1 {
+            "1 part was".to_owned()
+        } else {
+            format!("{count} parts were")
+        };
+        report.push_coded_at(
+            Stage::SolidCraft,
+            Severity::Info,
+            GEOMETRY,
+            NOT_COMPARED,
+            format!(
+                "the shape of {parts} not compared with the source file: {}",
+                groups.join("; ")
+            ),
+        );
     }
 }
 
