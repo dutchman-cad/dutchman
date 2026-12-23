@@ -1104,7 +1104,8 @@ An extrude or a revolve can take two or more whole sketches as its profile. Dutc
 one sweep for each sketch. They share the depth parameters, and the report counts them as the
 one source feature that they come from. The last sweep keeps the source name. A new body
 becomes one new body that the later sweeps join. A pattern or a mirror of the source feature
-repeats all of its sweeps.
+repeats all of its sweeps, except when the feature makes a new body: that is not supported
+yet.
 
 The sketches must lie in one plane with the same normal, and an extrude needs a blind,
 symmetric, or through-all end. The history stops there, with the reason, for:
