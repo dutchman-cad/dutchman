@@ -3,6 +3,8 @@ use crate::{Report, Severity};
 use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
+mod bindings;
+
 pub(crate) fn record(ir: &CadIr, report: &mut Report) {
     let Some(native) = ir.native.namespace("fcstd") else {
         return;
@@ -10,6 +12,8 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
     let Some(objects) = native.arenas().get("objects") else {
         return;
     };
+    // Read the design's parameters once, and only for a document that has expressions.
+    let mut links = None;
     for object in objects {
         let name = object
             .field("name")
@@ -51,7 +55,25 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
             }
             match property_name.as_str() {
                 Some("ExternalGeometry" | "CarbonCopy") => emit("freecad/sketch-reference", "associative sketch reference (external geometry or carbon copy)"),
-                Some("ExpressionEngine") => emit("freecad/expression-binding", "source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert"),
+                Some("ExpressionEngine") => {
+                    let paths = property
+                        .field("values")
+                        .filter(bindings::has_expressions)
+                        .map_or_else(Vec::new, |values| {
+                            links
+                                .get_or_insert_with(|| bindings::Bindings::new(ir))
+                                .left_out(object.id(), &values)
+                        });
+                    if !paths.is_empty() {
+                        emit(
+                            "freecad/expression-binding",
+                            &format!(
+                                "the expressions that set {} (we keep the saved values)",
+                                bindings::listed(&paths)
+                            ),
+                        );
+                    }
+                }
                 Some("AssemblyType" | "SolverId" | "AttachedBy" | "Assembly3Version") => emit("freecad/assembly-workbench", "Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert"),
                 _ => {}
             }
