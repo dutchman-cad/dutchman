@@ -10,7 +10,7 @@
 //! holding the final body. Any other later change (a move, a blend, a deleted face) would apply
 //! twice, so such a base feature is refused, naming the feature that changes its body.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -41,6 +41,77 @@ pub(super) fn holds_none(definition: &Value) -> bool {
             .pointer("/value/bodies")
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty)
+}
+
+/// For stored geometry none of whose bodies has a face: the identities a later step would use
+/// it by. There is no solid or surface in it for SolidCraft to import.
+pub(super) fn unheld(feature: &Value, ctx: &Context) -> Option<BTreeSet<String>> {
+    if super::operation_kind(feature) != Some("stored_geometry")
+        || feature
+            .pointer("/source_properties/design_reference")
+            .is_some()
+    {
+        return None;
+    }
+    let bodies: BTreeSet<&str> = feature
+        .get("outputs")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if bodies.is_empty() {
+        return None;
+    }
+    let geometry = &ctx.source?.ir.geometry;
+    let regions: HashSet<&str> = geometry
+        .regions
+        .iter()
+        .filter(|region| bodies.contains(region.body.as_str()))
+        .map(|region| region.id.as_str())
+        .collect();
+    let shells: Vec<_> = geometry
+        .shells
+        .iter()
+        .filter(|shell| regions.contains(shell.region.as_str()))
+        .collect();
+    let owners: HashSet<&str> = shells.iter().map(|shell| shell.id.as_str()).collect();
+    if geometry
+        .faces
+        .iter()
+        .any(|face| owners.contains(face.shell.as_str()))
+    {
+        return None;
+    }
+    let mut ids: BTreeSet<String> = bodies.iter().map(|id| (*id).to_owned()).collect();
+    ids.extend(feature.get("id").and_then(Value::as_str).map(str::to_owned));
+    for shell in shells {
+        if let Ok(members) = serde_json::to_value(&shell.members) {
+            identities(&members, &mut ids);
+        }
+    }
+    Some(ids)
+}
+
+/// The strings in `value` that are record identities.
+fn identities(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::String(id) if id.contains('#') => {
+            out.insert(id.clone());
+        }
+        Value::Array(values) => values.iter().for_each(|value| identities(value, out)),
+        Value::Object(fields) => fields.values().for_each(|value| identities(value, out)),
+        _ => {}
+    }
+}
+
+/// Whether `value` names one of the identities `ids` anywhere in it.
+pub(super) fn names_any<T>(value: &Value, ids: &BTreeMap<String, T>) -> Option<String> {
+    match value {
+        Value::String(id) => ids.contains_key(id).then(|| id.clone()),
+        Value::Array(values) => values.iter().find_map(|value| names_any(value, ids)),
+        Value::Object(fields) => fields.values().find_map(|value| names_any(value, ids)),
+        _ => None,
+    }
 }
 
 /// Maps a base feature whose operation is `definition`.
@@ -1556,6 +1627,15 @@ pub(crate) fn store(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn a_step_uses_left_out_geometry_wherever_it_names_it() {
+        let ids = BTreeMap::from([("model:body#wire".to_owned(), ())]);
+        let user = json!({"definition": {"operation": {"bodies": ["model:body#wire"]}}});
+        assert_eq!(names_any(&user, &ids), Some("model:body#wire".to_owned()));
+        let other = json!({"definition": {"operation": {"bodies": ["model:body#solid"]}}});
+        assert_eq!(names_any(&other, &ids), None);
+    }
 
     #[test]
     fn claimed_names_take_the_first_free_suffix() {
