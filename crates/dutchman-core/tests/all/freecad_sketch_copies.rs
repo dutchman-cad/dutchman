@@ -72,7 +72,9 @@ fn codes(report: &Report, subject: &str) -> Vec<String> {
 #[test]
 fn every_copied_dimension_follows_the_sketch_it_came_from() {
     for name in DOCUMENTS {
-        let (model, report) = read(&fixture(name));
+        let (model, mut report) = read(&fixture(name));
+        // As an output that holds the parameters does.
+        report.parameters_written();
         for (copy, source) in [("BossCopy", "Boss"), ("SlotCopy", "Slot")] {
             let copied: BTreeMap<_, _> = expressions(&model, copy)
                 .into_iter()
@@ -105,7 +107,9 @@ fn a_copy_follows_its_source_by_object_name_when_the_source_is_relabeled() {
         r#"<String value="Boss"/>"#,
         r#"<String value="Raised outline"/>"#,
     );
-    let (model, report) = read(&bytes);
+    let (model, mut report) = read(&bytes);
+    // As an output that holds the parameters does.
+    report.parameters_written();
     let rows = design_history::parameters(&model.ir);
     let copied = rows
         .iter()
