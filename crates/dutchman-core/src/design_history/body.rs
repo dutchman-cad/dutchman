@@ -468,6 +468,8 @@ pub(super) fn historical(
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
+    let state = plan.whole(state);
+    let state: &Value = &state;
     // The source record of a pick is provenance. Its resolved face or its unique surface
     // witness, both at the input state, identify the operand.
     let recorded = |pick: &Value| {
@@ -611,14 +613,15 @@ pub(super) fn require_planar(selection: &Value, feature: &str, plan: &Plan) -> R
     let state = plan
         .input_topologies
         .iter()
-        .find(|state| text(state, "input_of") == Some(feature));
+        .find(|state| text(state, "input_of") == Some(feature))
+        .map(|state| plan.whole(state));
     let curved = selection
         .pointer("/value/faces")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter_map(|face| input_surface(state?, face))
+        .filter_map(|face| input_surface(state.as_deref()?, face))
         .any(|surface| {
             matches!(
                 kind(surface),
@@ -1022,7 +1025,9 @@ fn picked_bodies(
     plan: &Plan,
     list: bool,
 ) -> Result<Vec<String>, String> {
-    let (state, held, picks) = input_picks(value, feature, plan)?;
+    let (row, held, picks) = input_picks(value, feature, plan)?;
+    let state = plan.whole(row);
+    let state: &Value = &state;
     let refusal = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
     let mut bodies = Vec::new();
     let mut seen = BTreeSet::new();

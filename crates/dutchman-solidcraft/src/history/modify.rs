@@ -950,10 +950,8 @@ pub(super) fn split_face(
 fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<String> {
     let value = value?;
     let state = value.get("state")?;
-    let owners = ctx
-        .row("feature_input_topologies", state.as_str()?)?
-        .get("face_owners")?
-        .as_array()?;
+    let row = ctx.whole(ctx.row("feature_input_topologies", state.as_str()?)?);
+    let owners = row.get("face_owners")?.as_array()?;
     let mut owner: Option<&Value> = None;
     for face in value.get("faces")?.as_array()? {
         let mut found = owners.iter().filter(|row| row.get("face") == Some(face));

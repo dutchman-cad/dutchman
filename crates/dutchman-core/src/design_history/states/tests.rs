@@ -164,7 +164,12 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
     let mut written = input.clone();
     let proof = written.as_object_mut().unwrap().remove("shell_complete");
     assert_eq!(proof, Some(json!(true)));
-    assert_eq!(view["model"]["feature_input_topologies"], json!([written]));
+    let mut unshared = view.clone();
+    crate::state_parts::unshare(&mut unshared);
+    assert_eq!(
+        unshared["model"]["feature_input_topologies"],
+        json!([written])
+    );
     let again = crate::ir_wire::from_value(view).unwrap();
     assert_eq!(
         input_topology(&again, &feature_id(2)),
@@ -678,7 +683,10 @@ fn replace_faces_uses_the_previous_recorded_state_and_refuses_two_candidates() {
         assert_eq!(inputs.len(), usize::from(!ambiguous), "{rows}");
         let wire = crate::ir_wire::to_value(&ir).unwrap();
         let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
-        plan.input_topologies = inputs.clone();
+        plan.input_topologies = inputs
+            .iter()
+            .map(|row| crate::state_parts::whole(&rows, row).into_owned())
+            .collect();
         let result = crate::design_history::body::historical(Some(&faces), &feature_id(2), &plan);
         if ambiguous {
             assert_eq!(result.unwrap_err(), "its input topology is missing");
@@ -2360,4 +2368,47 @@ fn a_saved_free_edge_is_no_body_that_a_hole_changes() {
         "synthetic:earlier:body#0"
     );
     assert!(index.input_wires(&feature_id(2)).is_empty());
+}
+
+#[test]
+fn steps_on_an_unchanged_body_share_the_entries_of_their_input_rows() {
+    const STEPS: u32 = 8;
+    let design = design_only(
+        (1..=STEPS)
+            .map(|step| feature(step, "Cut", extrude(step, Some(blind(2.0)), cut())))
+            .collect(),
+        (1..=STEPS).map(|step| square_sketch(step, step)).collect(),
+        None,
+    );
+    let body = elsewhere(&design);
+    let mut wire = crate::ir_wire::to_value(&design).unwrap();
+    wire["design"]["evaluations"] = (1..=STEPS).map(|step| state(step, step, &body)).collect();
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (model, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let rows = model["feature_input_topologies"].as_array().unwrap();
+    assert!(rows.len() >= 6, "{rows:?}");
+    let mut held = None;
+    for row in rows {
+        let feature = row["input_of"].as_str().unwrap();
+        let sampled = input_topology(&ir, feature).unwrap();
+        // A reader sees the row as it was sampled.
+        assert_eq!(*crate::state_parts::whole(&model, row), sampled);
+        let entries: usize = [
+            "edge_geometry",
+            "entity_names",
+            "face_geometry",
+            "face_owners",
+        ]
+        .iter()
+        .map(|key| sampled[*key].as_array().unwrap().len())
+        .sum();
+        assert_eq!(*held.get_or_insert(entries), entries);
+    }
+    // One state's entries, however many steps read it.
+    assert!(held.is_some_and(|entries| entries > 0));
+    assert_eq!(
+        model[crate::state_parts::ARENA].as_array().map(Vec::len),
+        held
+    );
 }

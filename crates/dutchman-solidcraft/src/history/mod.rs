@@ -1997,6 +1997,11 @@ impl<'a> Context<'a> {
         name
     }
 
+    /// A sampled topology row with every list in place.
+    fn whole<'v>(&self, row: &'v Value) -> std::borrow::Cow<'v, Value> {
+        dutchman_core::state_parts::whole(self.model, row)
+    }
+
     /// The rows of a CADIR arena.
     fn arena(&self, name: &str) -> &'a [Value] {
         debug_assert!(

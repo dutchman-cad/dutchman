@@ -71,6 +71,7 @@ pub mod safe_output;
 pub mod source;
 mod source_errors;
 mod source_version;
+pub mod state_parts;
 #[cfg(test)]
 mod test_products;
 pub mod time;

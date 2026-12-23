@@ -1599,6 +1599,8 @@ pub(super) fn axial_cylinder_end(
         .iter()
         .find(|s| s.get("id") == value.get("state"))
         .ok_or(why)?;
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let caps = new_caps(feature, state, ctx, start, direction)
         .map_err(|reason| format!("{why}: {reason}"))?;
     let agreement = state
@@ -1632,6 +1634,8 @@ pub(super) fn offset_end_plane(
     if states.next().is_some() {
         return Err("more than one body is stored before the step".to_owned());
     }
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let caps = new_caps(feature, state, ctx, start, direction)?;
     let height = dot(sub(target, start), direction);
     let height = offset_side(&caps, height, amount)?;
@@ -1955,6 +1959,8 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let ids = value
         .get("faces")
         .and_then(Value::as_array)
