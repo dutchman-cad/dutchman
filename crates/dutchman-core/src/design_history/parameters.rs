@@ -301,6 +301,26 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
     Ok(out)
 }
 
+/// The parameters `row` names, by identity, when the complete read can take the row: it states a
+/// name, and a definition and an amount that are supported. `None` otherwise.
+pub(crate) fn readable(row: &Value) -> Option<Vec<String>> {
+    text(row, "name").filter(|name| name.len() <= MAX_TEXT)?;
+    amount(row).ok()?;
+    let definition = row.get("definition")?;
+    match kind(definition)? {
+        "expression" => {
+            let (pieces, mut named) = pieces(payload(definition)).ok()?;
+            named.extend(pieces.into_iter().filter_map(|piece| match piece {
+                Piece::Parameter(id) => Some(id),
+                Piece::Text(_) | Piece::External(_) => None,
+            }));
+            Some(named)
+        }
+        "driven" | "unset" => Some(Vec::new()),
+        _ => None,
+    }
+}
+
 /// Whether a parameter is left out on its own: a Creo file states dimensions of a kind that is
 /// not read, and relations of quantities no parameter here can hold, beside parameters and
 /// formulas that are complete. Any other source's parameters are stated all or none.

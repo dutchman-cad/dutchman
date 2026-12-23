@@ -105,6 +105,7 @@ use crate::{Report, Severity};
 
 use json::{kind, payload, text};
 
+pub(crate) use parameters::readable as readable_parameter;
 pub use parameters::Parameter;
 pub(crate) use split::{
     CONSUMED as SPLIT_TOOLS_CONSUMED, CONSUMED_CODE as SPLIT_TOOLS_CONSUMED_CODE,
