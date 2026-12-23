@@ -4250,11 +4250,12 @@ fn split_box_native_options_do_not_prove_the_kept_side() {
 
 #[test]
 fn a_body_split_with_unread_options_names_them_for_the_writer() {
-    let picks = |target: Value| {
+    let picks = |pick: Value| {
         json!({"at":{"kind":"input"},
-            "picks":{"kind":"named","value":[{"target":target}]}})
+            "picks":{"kind":"named","value":[pick]}})
     };
-    let body = json!({"kind":"body","value":"synthetic:cube:body#0"});
+    let body = json!({"target":{"kind":"feature_result","value":feature_id(1)},
+        "resolved":[{"kind":"body","value":"synthetic:cube:body#0"}]});
     let plane = datum(
         1,
         "Split plane",
@@ -4267,7 +4268,7 @@ fn a_body_split_with_unread_options_names_them_for_the_writer() {
         let split = json!({"kind":"split","value":{"native_options":options,
             "source_settings":settings,"mode":{"kind":"by_tools","targets":picks(target),
                 "tools":{"kind":"geometry",
-                    "tools":picks(json!({"kind":"feature_result","value":feature_id(1)})),
+                    "tools":picks(json!({"target":{"kind":"feature_result","value":feature_id(1)}})),
                     "extend":{"kind":"off"}},"method":{"kind":"intersect"}}}});
         let mut ir = design_only(
             vec![plane.clone(), feature(2, "Split", split)],
