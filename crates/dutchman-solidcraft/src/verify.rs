@@ -8,7 +8,7 @@ use crate::SolidCraftEvaluator;
 pub(crate) mod checkpoints;
 mod evidence;
 mod regions;
-pub(crate) mod steps;
+pub(crate) mod states;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
 #[cfg(not(target_family = "wasm"))]

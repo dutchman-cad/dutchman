@@ -151,6 +151,49 @@ stored body needs a replayed body whose box center is within the larger of 0.5 m
 replayed box diagonal when the stored box is the solid's own, or 1 mm and 2% when it is a box
 over sampled points. More replayed bodies than the source lists is not a difference.
 
+**States a Fusion design stores after its steps** (a partial history against each of them):
+
+| Measure | Allowed difference |
+|---|---|
+| Both corners of each body's box | 0.5 mm, or 1% of the replayed box diagonal if larger. A source box known only between two bounds allows anything between them. |
+| Volume of each solid | 1e-4 of the volume, or the replayed area times SolidCraft's mesh chord if larger. The error stated for the source's volume is added. |
+| Center of mass of each solid | 0.01 mm, or 2e-4 of the replayed box diagonal if larger, plus what the allowed difference in volume can shift it. The error stated for the source's center is added. |
+| Face count, with adjacent pieces of one surface counted once | A different count alone is no difference, because two kernels can cut one shape into faces in their own ways. The step then isn't confirmed. Not compared when either body has a face that isn't a plane, cylinder, cone, or sphere. |
+
+A step is confirmed when the list of stored bodies is known to be complete, every one of them has
+a replayed one that agrees in its box and face count (where both are known), and the replay has no
+other body. Volumes then have to agree within 1e-4 and centers of mass within 0.01 mm, or 2e-4 of
+the box diagonal if larger: on a thin part, the wider allowances of the table could hide a hole in
+the wrong place. An extra body in the replay is no difference, because the source's list can leave
+one out. A stored body of several separate pieces can't show a difference: STEP brings each piece
+in as a body of its own.
+
+Not every step can be compared. A state is unknown, neither a match nor a difference, where the
+file stores none, where cadmpeg reports that it inferred the state, or where a body can't be
+measured. None is used where cadmpeg could not read part of the stored history or tell where the
+timeline marker stands. Bodies cadmpeg placed in a state on an assumption are left out, and then
+the number of bodies isn't compared either. After a step whose own state could not be read, only
+bodies the finished design still has are compared. A Base Feature's step is compared once a state
+holds every body it brought in. A body the history holds from the start as the design ends with
+it is compared from its last change on. In a very large design, the later steps are measured first,
+and some may be left out.
+
+A component's bodies are measured in the component itself, so moving, joining, or copying
+components later in the timeline doesn't matter. A body that may have been moved into the
+component later is compared only when one of the component's own features built it.
+
+A step that differs stops the history after the last step that was compared and didn't conflict. A
+later step that agrees doesn't excuse it: a wrong depth can be trimmed away and still be wrong.
+Fusion can store a pattern, a mirror, or an import of several bodies without its last changes, so
+a difference there counts only if the next step compared differs too. Otherwise the step stays,
+marked `body_unchecked`, and the reason states the measured difference. A stored volume whose own
+error is above 1e-4 can show a difference but can't confirm a shape. When only the whole replay
+differs, the history stops after the last confirmed step. If that is the last step of all, it is
+given up, and the history stops after the confirmed one before it.
+
+The stored states of a design are measured once, the first time a partial history or an
+unresolved profile needs them. A history that maps and matches without them doesn't measure them.
+
 **Geometry written as an import:** a solid body with a volume below 1e-6 mm³ counts as having
 none. For a single solid body with multiple regions, every imported region must have
 volume. There is no independent source measurement to compare with; SolidCraft's warnings
@@ -605,7 +648,12 @@ corner that cadmpeg proves leaves its body unchanged (a single flange's corner, 
 relieve) needs no SolidCraft feature and is counted as not needed. Contour flanges map when
 cadmpeg supplies one open chain of sketch lines and arcs, one blind distance along the sketch
 normal, and material on the left or right. Thickness,
-inside bend radius and any supplied K-factor become a separate sheet rule. Centered,
+inside bend radius and any supplied K-factor become a separate sheet rule. A flange that states its
+own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
+only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
+with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
+with SolidCraft's own bend radius in its rule.
+Centered,
 symmetric, two-sided, drafted, object-ended, oblique, and closed-profile contour flanges keep
 the source geometry and report the reason. Unfold/refold history and corner relief that
 changes geometry are not supported yet; sheet rules keep SolidCraft's defaults for relief
@@ -680,29 +728,26 @@ discovery, mapping, and measurements share one 120 s feature deadline; late resu
 
 ## Each step against its stored solid
 
-SolidWorks files can store the solid of a part after each feature. Where one does, SolidCraft's
-timeline is rolled back to each kept feature in an extra run per part, and its bodies are compared
-with that solid by the same volume, area, box, and position tolerances as the finished shape. The
-stored solid is measured from its exact faces. A feature that differs stops the history before it,
-whether or not a later feature stops it too and whether or not the finished shape matches, and the
-reason gives the measures of both.
+SolidWorks and Fusion files can store the bodies of a part after its features. A step is compared
+with them in the way [the tolerances table](#verification-tolerances) states for a Fusion design:
+the boxes, volumes, centers of mass, and face counts, after rolling SolidCraft's timeline back to
+the step. A step that differs stops the history after the last step that was compared and didn't
+conflict.
 
-Each row says how it compared in `shape_check`, and why in `shape_check_reason` when it was not
-compared (see [json.md](json.md)). Not compared is not a fault and stops nothing. Where some
-step of a file was or could have been compared, the summary counts the features that were not,
-and the report has the note `history/steps-not-compared`. Fusion, FreeCAD, and Inventor rows
-are left out of both, since none of them can be compared yet. A feature is not compared when:
+- **SolidWorks.** A stored state is the whole part, so each kept step is compared in every history,
+  whole or kept in part, whether or not the finished shape matches. This takes an extra SolidCraft
+  run per part. The steps of a part share one time allowance, the SolidCraft time limit; the stored
+  solids are measured in at most half of it.
+- **Fusion.** Steps are compared in a history kept in part, as described above, where the reader
+  vouches for the stored state.
+- **FreeCAD and Inventor.** They store states too, but nothing says which bodies each one holds
+  completely, so a right step could differ from one. They are not compared.
 
-- the file stores no solid for it, or one that cannot be measured;
-- the file is a Fusion, FreeCAD, or Inventor file. They store states too, but the reader does not
-  say which bodies each state holds completely, so a right step could differ from one;
-- a base feature holds its body as the design ends, so no earlier state matches the rebuilt part;
-- the step is an imported body, re-applies to a body that already holds its result, or is past the
-  rollback bar;
-- SolidCraft is not there, cannot measure each step (the plugin, and versions before 0.52.0), or
-  gives no measure of the step;
-- the time allowed for comparing a part's steps (the SolidCraft time limit, once per part) ran
-  out.
+Each row of the JSON report says how it compared in `shape_check`, and why in
+`shape_check_reason` when it was not compared (see [json.md](json.md)). Not compared is not a
+fault and stops nothing. A SolidWorks step is also not compared when a base feature holds its body
+as the design ends, or when the step is an imported body, re-applies to a body that already holds
+its result, or is past the rollback bar.
 
 ## Stored body fallback
 

@@ -1,32 +1,133 @@
-//! Compares every kept step that changes a body with the solid the source stores right after
-//! it, and cuts the history before the first that differs.
+//! What SolidWorks files add to the step-by-step check, and how every kept step that builds a
+//! body says whether it was compared.
 //!
-//! The finished shape cannot do this: a partial history ends in the imported final shape, and
-//! later features can hide an earlier wrong one.
+//! The comparison itself is the one of stored states ([`SolidCraftWriter::walk_states`]). It
+//! runs on a Fusion history that is kept in part. A SolidWorks state is the whole part, so its
+//! history is checked whole or in part, before the finished shape decides anything.
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use cadmpeg_ir::design::evaluation::EvaluationStatus;
 use cadmpeg_ir::design::ids::EvaluationId;
 use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+use dutchman_core::design_history::states::measures::{whole_step, Memo, StoredStep};
 use dutchman_core::time::Instant;
 use dutchman_core::{
     FeatureOutcome, FeatureStatus, Model, Report, Severity, ShapeCheck, NO_STORED_SOLID,
-    UNPROVEN_STORED_STATE,
 };
 use serde_json::Value;
 
-use crate::verify::steps::{self, Measures, StepShape};
-use crate::{history, through_last, Live, SolidCraftWriter};
+use crate::verify::states::Agreement;
+use crate::{history, SolidCraftEvaluator, SolidCraftWriter};
 
+const UNPROVEN: &str =
+    "it is not proven that the stored state of this kind of file holds every body";
+const FUSION_IN_PART: &str =
+    "a Fusion step is compared only in a history kept in part, where its stored state can be read";
 const NO_SINGLE_STATE: &str = "the file stores no single current solid for this step";
 const BASE_FINAL: &str = "a base feature holds its body as the design ends";
 const REAPPLIED: &str = "the feature re-applies to a body that already holds its result";
 const IMPORTED: &str = "the step is an imported body";
 const ROLLED_BACK: &str = "the step is past the rollback bar";
 const NO_CLI: &str = "SolidCraft was not available to check the step";
-const NO_ROLLBACKS: &str = "this SolidCraft cannot measure each step here";
 const NO_MEMORY: &str = "there is not enough memory to compare the steps";
-const NOT_WRITTEN: &str = "the steps could not be written for SolidCraft";
+const UNMEASURED: &str = "the stored solid could not be measured";
+const NO_ANSWER: &str = "the stored and rebuilt bodies could not be compared";
+const OUT_OF_TIME: &str = "the time allowed for comparing steps ran out";
+const LOOSE: &str = "nothing differs, but not closely enough to call it equal";
+const UNSURE_DIFFERENCE: &str = "the difference does not count: the stored state may be short";
+
+/// How steps compared, by source row.
+pub(crate) type Checks = Vec<(usize, ShapeCheck)>;
+
+pub(crate) fn mark(mapping: &mut history::Mapping, checks: &[(usize, ShapeCheck)]) {
+    for &(row, check) in checks {
+        if let Some(feature) = mapping.features.get_mut(row) {
+            feature.shape_check = Some(check);
+        }
+    }
+}
+
+/// The kept rows whose step is equal to its stored state.
+pub(crate) fn equal_rows(mapping: &history::Mapping) -> impl Iterator<Item = usize> + '_ {
+    mapping
+        .features
+        .iter()
+        .enumerate()
+        .filter(|(_, feature)| {
+            feature.status == FeatureStatus::Mapped
+                && feature.shape_check == Some(ShapeCheck::Equal)
+        })
+        .map(|(row, _)| row)
+}
+
+/// What the report says of each of `steps` that has a stored state. `differs` is the step the
+/// history stops for.
+pub(crate) fn checks(
+    steps: &[(u64, usize)],
+    stored: &BTreeMap<usize, StoredStep>,
+    agreements: &[Agreement],
+    differs: Option<usize>,
+) -> Checks {
+    steps
+        .iter()
+        .zip(agreements)
+        .enumerate()
+        .filter(|(_, ((_, row), _))| stored.contains_key(row))
+        .map(|(at, ((_, row), agreement))| {
+            let check = match agreement {
+                Agreement::Matches { shape: true } => ShapeCheck::Equal,
+                Agreement::Matches { shape: false } | Agreement::Compatible => {
+                    ShapeCheck::NotCompared(LOOSE)
+                }
+                Agreement::Unknown => ShapeCheck::NotCompared(NO_ANSWER),
+                Agreement::Differs(_) if differs == Some(at) => ShapeCheck::Differs,
+                Agreement::Differs(_) => ShapeCheck::NotCompared(UNSURE_DIFFERENCE),
+            };
+            (*row, check)
+        })
+        .collect()
+}
+
+/// An evaluator whose launches all end by `deadline`.
+#[derive(Debug)]
+pub(crate) struct Until<'a> {
+    pub(crate) evaluator: &'a dyn SolidCraftEvaluator,
+    pub(crate) deadline: Instant,
+}
+
+impl Until<'_> {
+    fn left(&self, timeout: Duration) -> Result<Duration, String> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(OUT_OF_TIME.to_owned())
+        } else {
+            Ok(left.min(timeout))
+        }
+    }
+}
+
+impl SolidCraftEvaluator for Until<'_> {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.evaluator.supports_measured_rollbacks()
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.evaluator.evaluate(design, self.left(timeout)?, label)
+    }
+    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.evaluator.measure(design, self.left(timeout)?, label)
+    }
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.evaluator
+            .run(design, commands, self.left(timeout)?, label)
+    }
+}
 
 /// A step to compare: the last feature its row emitted, and the state stored after it.
 type Step = (u64, EvaluationId);
@@ -84,28 +185,17 @@ fn plan(
             body.then_some((row, feature, emitted, state))
         })
         .collect();
-    // A file with no state that could ever be compared says only that, row by row.
-    let comparable = rows.iter().any(
-        |row| !matches!(row.3, Err(why) if why == NO_STORED_SOLID || why == UNPROVEN_STORED_STATE),
-    );
     // A base body written as the design ends, and all built on it, hold later changes that
     // a state stored before them does not.
     let base_final = features.iter().any(|feature| feature.final_body);
     rows.into_iter()
         .map(|(row, feature, (live, last), state)| {
-            let step = if let (false, Err(why)) = (comparable, &state) {
-                Err(*why)
-            } else if base_final {
-                Err(BASE_FINAL)
-            } else if !live {
-                Err(ROLLED_BACK)
-            } else if feature.reapplied {
-                Err(REAPPLIED)
-            } else {
-                match last {
-                    None => Err(IMPORTED),
-                    Some(id) => state.map(|state| (id, state)),
-                }
+            let step = match state {
+                Err(why) => Err(why),
+                Ok(_) if base_final => Err(BASE_FINAL),
+                Ok(_) if !live => Err(ROLLED_BACK),
+                Ok(_) if feature.reapplied => Err(REAPPLIED),
+                Ok(state) => last.map(|id| (id, state)).ok_or(IMPORTED),
             };
             (row, step)
         })
@@ -113,7 +203,7 @@ fn plan(
 }
 
 /// The state the source stores right after its feature `source_id`, when it stores exactly
-/// one current one for the configuration being converted and it holds every body.
+/// one current one for the configuration being converted and it is known to hold every body.
 fn stored_state(ir: &cadmpeg_ir::CadIr, source_id: &str) -> Result<EvaluationId, &'static str> {
     let mut found = ir.design.evaluations.iter().filter(|evaluation| {
         evaluation.content.is_some()
@@ -126,63 +216,27 @@ fn stored_state(ir: &cadmpeg_ir::CadIr, source_id: &str) -> Result<EvaluationId,
             })
     });
     let evaluation = found.next().ok_or(NO_STORED_SOLID)?;
+    match ir.source.as_ref().map(|source| source.format()) {
+        // A SolidWorks state is the whole partition at that point.
+        Some("sldprt") => {}
+        // Which Fusion states say enough is decided where they are compared.
+        Some("f3d") => return Err(FUSION_IN_PART),
+        _ => return Err(UNPROVEN),
+    }
     if found.next().is_some() || !matches!(evaluation.status, EvaluationStatus::Current) {
         return Err(NO_SINGLE_STATE);
     }
-    // A SolidWorks state is the whole partition at that point. A Fusion state can omit
-    // bodies, and a FreeCAD state is made of one Body's shape, so comparing either with the
-    // whole rebuilt design could fail a right step.
-    let whole = ir
-        .source
-        .as_ref()
-        .is_some_and(|source| source.format() == "sldprt");
-    if !whole || evaluation.native_ref.is_some() {
-        return Err(UNPROVEN_STORED_STATE);
+    if evaluation.native_ref.is_some() {
+        return Err(UNPROVEN);
     }
     Ok(evaluation.id.clone())
 }
 
-fn mark(mapping: &mut history::Mapping, row: usize, check: ShapeCheck) {
-    if let Some(feature) = mapping.features.get_mut(row) {
-        feature.shape_check = Some(check);
-    }
-}
-
-/// Says how many of the kept `features` were not compared, when some step of the file was
-/// or could have been. A step whose stored state is not proven whole is not counted.
-pub(crate) fn note_uncompared(features: &[FeatureOutcome], model: &Model, report: &mut Report) {
-    let could = features.iter().any(|feature| {
-        feature.shape_check.is_some_and(|check| {
-            !matches!(check, ShapeCheck::NotCompared(why)
-                if why == NO_STORED_SOLID || why == UNPROVEN_STORED_STATE)
-        })
-    });
-    let count = features
-        .iter()
-        .filter(|feature| {
-            feature.status == FeatureStatus::Mapped
-                && matches!(feature.shape_check, Some(ShapeCheck::NotCompared(why))
-                    if why != UNPROVEN_STORED_STATE)
-        })
-        .count();
-    if could && count > 0 {
-        report.push_coded(
-            Severity::Info,
-            model.name.as_str(),
-            "history/steps-not-compared",
-            format!(
-                "{count} kept feature{} not compared with the solids the file stores after \
-                 each step",
-                if count == 1 { " was" } else { "s were" }
-            ),
-        );
-    }
-}
-
 impl SolidCraftWriter {
-    /// Marks each kept step's [`ShapeCheck`] and, when one differs from its stored solid,
-    /// cuts the history before it. Returns whether it did. A step with no stored solid, or
-    /// that cannot be measured on either side, stops nothing.
+    /// Says of each kept step why it is not compared, and compares the steps of a SolidWorks
+    /// history with their stored solids, cutting it where one differs. Returns whether it did.
+    /// A Fusion history that is kept in part is compared later, which overwrites what is said
+    /// here.
     pub(crate) fn check_steps(
         &self,
         model: &Model,
@@ -198,112 +252,84 @@ impl SolidCraftWriter {
             stored_state(&model.ir, source)
         });
         let mut wanted = Vec::new();
+        let mut said = Checks::new();
         for (row, found) in planned {
             match found {
-                Ok((id, state)) => wanted.push((row, id, state)),
-                Err(why) => mark(mapping, row, ShapeCheck::NotCompared(why)),
+                Ok((_, state)) => {
+                    wanted.push((row, state));
+                    said.push((row, ShapeCheck::NotCompared(NO_CLI)));
+                }
+                Err(why) => said.push((row, ShapeCheck::NotCompared(why))),
             }
         }
-        if wanted.is_empty() {
+        mark(mapping, &said);
+        // Without SolidCraft there is no rebuilt solid to compare with.
+        if wanted.is_empty() || self.selected_evaluator(&self.verification).is_err() {
             return false;
         }
-        let rows: Vec<usize> = wanted.iter().map(|(row, ..)| *row).collect();
-        let all = |mapping: &mut history::Mapping, why: &'static str| {
-            for &row in &rows {
-                mark(mapping, row, ShapeCheck::NotCompared(why));
-            }
+        let all = |why| -> Checks {
+            wanted
+                .iter()
+                .map(|(row, _)| (*row, ShapeCheck::NotCompared(why)))
+                .collect()
         };
-        all(mapping, NO_CLI);
-        // Without SolidCraft there is no rebuilt solid to measure.
-        let Ok(cli) = self.selected_evaluator(&self.verification) else {
-            return false;
-        };
-        if !cli.supports_measured_rollbacks() {
-            all(mapping, NO_ROLLBACKS);
-            return false;
-        }
         if self.memory_refusal().is_some() {
-            all(mapping, NO_MEMORY);
+            mark(mapping, &all(NO_MEMORY));
             return false;
         }
         let _measuring = progress.map(|p| p.measuring());
-        // One allowance for all the steps: the stored solids and the rebuilt ones.
+        // One allowance for all the steps: the stored solids and the rebuilt ones. The stored
+        // solids take at most half, so that there is time to rebuild the steps.
         let deadline = Instant::now() + self.timeout;
-        // The stored solids take at most half, so that there is time to rebuild the steps.
         let measure_by = Instant::now() + self.timeout / 2;
         let limits = cadmpeg_core::decode::ResourceLimits::default();
-        let mut memo = Measures::default();
-        let mut stored = Vec::new();
-        for (row, id, state) in wanted {
-            let solids = if Instant::now() >= measure_by {
-                Err(steps::OUT_OF_TIME)
+        let mut memo = Memo::default();
+        let mut stored = BTreeMap::new();
+        for (row, state) in &wanted {
+            let measured = if Instant::now() >= measure_by {
+                Err(OUT_OF_TIME)
             } else {
-                match model.ir.resolved_evaluation_state(&state, &limits) {
+                match model.ir.resolved_evaluation_state(state, &limits) {
                     Ok(state) if state.poses().is_empty() && state.instance_bodies().is_empty() => {
-                        steps::measure_state(state.records(), model.ir.tolerances, &mut memo)
+                        whole_step(&model.ir, state.records(), &mut memo)
                     }
-                    _ => Err(steps::UNMEASURED),
+                    _ => Err(UNMEASURED),
                 }
             };
-            match solids {
-                Ok(solids) => stored.push((row, id, solids)),
-                Err(why) => mark(mapping, row, ShapeCheck::NotCompared(why)),
-            }
-        }
-        if stored.is_empty() {
-            return false;
-        }
-        if self.memory_refusal().is_some() {
-            all(mapping, NO_MEMORY);
-            return false;
-        }
-        let ids: Vec<u64> = stored.iter().map(|(_, id, _)| *id).collect();
-        let Ok(history) = &mapping.result else {
-            return false;
-        };
-        let prefix = through_last(history, &ids);
-        // The check that follows reports a history that cannot be written.
-        let Ok(design) = self.history_design(
-            model,
-            prefix.as_ref().unwrap_or(history),
-            step,
-            Live::History,
-            false,
-        ) else {
-            for (row, ..) in stored {
-                mark(mapping, row, ShapeCheck::NotCompared(NOT_WRITTEN));
-            }
-            return false;
-        };
-        let rebuilt = steps::rolled_back(cli.as_ref(), self.timeout, deadline, &design, &ids);
-        for (row, id, solids) in stored {
-            let shape = match rebuilt.get(&id) {
-                Some(Ok(inspected)) => steps::compare(&solids, inspected),
-                Some(Err(why)) => StepShape::NotCompared(*why),
-                None => StepShape::NotCompared(steps::NO_ANSWER),
-            };
-            match shape {
-                StepShape::Equal => mark(mapping, row, ShapeCheck::Equal),
-                StepShape::Differs(reason) => {
-                    let name = mapping
-                        .features
-                        .get(row)
-                        .and_then(|feature| feature.name.as_deref())
-                        .unwrap_or("Unnamed step");
-                    report.push_coded(
-                        Severity::Degraded,
-                        model.name.as_str(),
-                        "history/body-mismatch",
-                        format!("{name}: {reason}"),
-                    );
-                    history::shorten(mapping, row, reason);
-                    mark(mapping, row, ShapeCheck::Differs);
-                    return true;
+            match measured {
+                Ok(measured) => {
+                    stored.insert(*row, measured);
+                    mark(mapping, &[(*row, ShapeCheck::NotCompared(NO_ANSWER))]);
                 }
-                StepShape::NotCompared(why) => mark(mapping, row, ShapeCheck::NotCompared(why)),
+                Err(why) => mark(mapping, &[(*row, ShapeCheck::NotCompared(why))]),
             }
         }
-        false
+        let Ok(history) = &mut mapping.result else {
+            return false;
+        };
+        history.stored_states = stored;
+        let (walk, mut found) = self.walk_states(model, history, step, Some(deadline));
+        // Cutting the history changes none of the steps before the cut: they are compared once.
+        history.stored_states.clear();
+        if Instant::now() >= deadline {
+            for (_, check) in &mut found {
+                if *check == ShapeCheck::NotCompared(NO_ANSWER) {
+                    *check = ShapeCheck::NotCompared(OUT_OF_TIME);
+                }
+            }
+        }
+        mark(mapping, &found);
+        let Some((row, reason)) = walk.stop else {
+            return false;
+        };
+        report.push_coded(
+            Severity::Degraded,
+            model.name.as_str(),
+            "history/body-mismatch",
+            &reason,
+        );
+        history::shorten(mapping, row, reason);
+        true
     }
 }
 
@@ -377,47 +403,29 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_no_provable_state_says_so_on_every_row() {
-        let history = history(&["import", "extrude"]);
-        let rows = [row("1", true), row("2", false)];
+    fn a_step_is_equal_only_on_a_confirmed_match_and_differs_only_where_the_history_stops() {
+        let steps = [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4)];
+        let stored = [0, 1, 2, 3]
+            .into_iter()
+            .map(|row| (row, StoredStep::default()))
+            .collect();
+        let differs = || Agreement::Differs("box".to_owned());
+        let agreements = [
+            Agreement::Matches { shape: true },
+            Agreement::Matches { shape: false },
+            differs(),
+            differs(),
+            Agreement::Unknown,
+        ];
         assert_eq!(
-            reasons(plan(&history, &rows, |_| Err(UNPROVEN_STORED_STATE))),
-            [Some(UNPROVEN_STORED_STATE), Some(UNPROVEN_STORED_STATE)]
+            checks(&steps, &stored, &agreements, Some(3)),
+            [
+                (0, ShapeCheck::Equal),
+                (1, ShapeCheck::NotCompared(LOOSE)),
+                (2, ShapeCheck::NotCompared(UNSURE_DIFFERENCE)),
+                (3, ShapeCheck::Differs),
+            ]
         );
-    }
-
-    #[test]
-    fn the_note_counts_only_steps_that_could_be_compared() {
-        let model = Model {
-            ir: cadmpeg_ir::CadIr::empty(),
-            name: "part".to_owned(),
-            fidelity: None,
-            source_file: None,
-            assembly: None,
-            source_step: None,
-            merge_bodies: false,
-            openscad: None,
-            configuration_geometry: Default::default(),
-        };
-        let noted = |checks: &[ShapeCheck]| {
-            let rows: Vec<_> = checks
-                .iter()
-                .map(|&check| {
-                    let mut row = row("1", false);
-                    row.shape_check = Some(check);
-                    row
-                })
-                .collect();
-            let mut report = Report::default();
-            note_uncompared(&rows, &model, &mut report);
-            report.losses().first().map(|loss| loss.detail.clone())
-        };
-        let unproven = ShapeCheck::NotCompared(UNPROVEN_STORED_STATE);
-        let none = ShapeCheck::NotCompared(NO_STORED_SOLID);
-        assert_eq!(noted(&[unproven, none]), None);
-        assert_eq!(noted(&[ShapeCheck::Equal, unproven]), None);
-        let detail = noted(&[ShapeCheck::Equal, unproven, none]).unwrap();
-        assert!(detail.starts_with("1 kept feature was"), "{detail}");
     }
 
     #[test]

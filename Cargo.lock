@@ -1821,6 +1821,7 @@ dependencies = [
  "cadmpeg-codec-onshape",
  "cadmpeg-core",
  "cadmpeg-ir",
+ "cadmpeg-measure",
  "cadmpeg-registry",
  "dutchman-launcher",
  "flate2",
@@ -1955,7 +1956,6 @@ version = "0.6.2"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
- "cadmpeg-measure",
  "cadmpeg-registry",
  "dutchman-core",
  "serde",
