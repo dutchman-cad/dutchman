@@ -103,8 +103,20 @@ pub(super) fn coil(
         let value = number(built_section, key).ok_or("a size of its section is not a number")?;
         Ok(source.dimension(value, "mm", shape.get(key)))
     };
-    let section = match kind(built_section) {
-        Some("circular") => json!({"kind": "circle", "diameter": size("diameter")?}),
+    let placed = built
+        .get("section_placement")
+        .and_then(Value::as_str)
+        .filter(|placed| matches!(*placed, "inside" | "center" | "outside"))
+        .ok_or("where its section lies is not stated")?;
+    // The design states that a triangle lies in the plane of the helix axis (cadmpeg's
+    // `SectionShape::Triangle`), but not for a circle. It also says no file settles which point
+    // of a triangle lies on the helix when it is inside or outside (section 6.3 of its cadir-v11
+    // document), so only a centered triangle can be rebuilt.
+    let (section, plane) = match kind(built_section) {
+        Some("circular") => (
+            json!({"kind": "circle", "diameter": size("diameter")?}),
+            "not_stated",
+        ),
         Some("square") => {
             return Err("how a square section is turned about the helix is not stated".to_owned())
         }
@@ -116,7 +128,17 @@ pub(super) fn coil(
                     return Err("which way the apex of its triangle points is not stated".to_owned())
                 }
             };
-            json!({"kind": "triangle", "altitude": size("size")?, "apex": apex})
+            if placed != "center" {
+                return Err(
+                    "which point of its triangle lies on the helix is not stated when \
+                    the triangle lies inside or outside it"
+                        .to_owned(),
+                );
+            }
+            (
+                json!({"kind": "triangle", "altitude": size("size")?, "apex": apex}),
+                "through_axis",
+            )
         }
         _ => return Err("its section is of a form that is not known".to_owned()),
     };
@@ -143,13 +165,8 @@ pub(super) fn coil(
     out.extend(winding(source, values.0, values.1, law));
     out.insert("hand".into(), json!(hand));
     out.insert("section".into(), section);
-    out.insert(
-        "section_placement".into(),
-        built
-            .get("section_placement")
-            .cloned()
-            .ok_or("where its section lies is not stated")?,
-    );
+    out.insert("section_plane".into(), json!(plane));
+    out.insert("section_placement".into(), json!(placed));
     if let Some(solid) = solid_form(raw) {
         out.insert("solid".into(), json!(solid));
     }
@@ -308,6 +325,7 @@ mod tests {
             json!({"kind": "circle", "diameter": {"value": 1.0, "unit": "mm"}})
         );
         assert_eq!(out["section_placement"], "center");
+        assert_eq!(out["section_plane"], "not_stated");
         assert_eq!(out["solid"], true);
         assert_eq!(out["effect"], json!({"result": "new_body"}));
     }
@@ -337,6 +355,7 @@ mod tests {
         row["construction"]["section"] = json!({"kind": "square", "size": 2.0});
         assert!(run_coil(&row, &coil_raw()).unwrap_err().contains("square"));
         row["construction"]["section"] = json!({"kind": "internal_triangle", "size": 3.0});
+        row["construction"]["section_placement"] = json!("center");
         let mut raw = coil_raw();
         raw["value"]["section"]["shape"] =
             json!({"kind": "triangle", "value": {"size": literal(3.0), "apex": "inward"}});
@@ -346,6 +365,13 @@ mod tests {
             json!({"kind": "triangle", "altitude": {"value": 3.0, "unit": "mm"},
                 "apex": "inward"})
         );
+        assert_eq!(out["section_plane"], "through_axis");
+        // Where a triangle off center lies on the helix is not stated.
+        for placed in ["inside", "outside"] {
+            row["construction"]["section_placement"] = json!(placed);
+            assert!(run_coil(&row, &raw).unwrap_err().contains("which point"));
+        }
+        row["construction"]["section_placement"] = json!("center");
         // The row would call a missing apex an outward one.
         raw["value"]["section"]["shape"]["value"]
             .as_object_mut()
@@ -393,7 +419,7 @@ mod tests {
                 "value": {"pitch": literal(5.0), "turns": w()}}}}},
             "output": {"body": {"kind": "solid"},
                 "boolean": {"kind": "apply", "op": {"kind": "join"}}},
-            "native_options": {"fcstd:Tolerance": literal(0.01)}}})
+            "native_options": {}, "source_settings": {"fcstd:Tolerance": literal(0.01)}}})
     }
 
     fn run_helix(row: &Value, raw: &Value) -> Result<Value, String> {

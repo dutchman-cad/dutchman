@@ -549,12 +549,14 @@
             "closed": {"type": ["boolean", "null"]},
             "ruled": {"type": ["boolean", "null"]},
             "max_degree": {"type": ["integer", "null"]},
+            "merge_tangent_faces": {"type": ["boolean", "null"]},
+            "start_alignment": {"const": "not_stated"},
             "guides": {"type": "array", "items": {"type": "object", "required": ["path"], "properties": {"path": {"$ref": "#/$defs/path"}}}},
             "solid": {"type": "boolean"},
             "source_options": {"type": "array", "items": {"type": "string"}},
             "effect": {"$ref": "#/$defs/effect"}
           },
-          "required": ["sections", "closed", "ruled", "max_degree", "guides", "solid", "effect"]
+          "required": ["kind", "sections", "closed", "ruled", "max_degree", "merge_tangent_faces", "start_alignment", "guides", "solid", "effect"]
         },
         {
           "properties": {
@@ -576,9 +578,10 @@
               "properties": {"path": {"$ref": "#/$defs/path"}, "path_extent": {"oneOf": [{"$ref": "#/$defs/path_extent"}, {"type": "null"}]}}
             },
             "solid": {"type": "boolean"},
+            "source_options": {"type": "array", "items": {"type": "string"}},
             "effect": {"$ref": "#/$defs/effect"}
           },
-          "required": ["section", "path", "path_extent", "orientation", "twist", "end_scale", "transition", "solid", "effect"]
+          "required": ["kind", "section", "path", "path_extent", "orientation", "twist", "end_scale", "transition", "solid", "effect"]
         },
         {
           "properties": {
@@ -597,12 +600,13 @@
                 {"properties": {"kind": {"const": "triangle"}, "altitude": {"$ref": "#/$defs/dimension"}, "apex": {"enum": ["outward", "inward"]}}, "required": ["kind", "altitude", "apex"]}
               ]
             },
+            "section_plane": {"enum": ["through_axis", "not_stated"]},
             "section_placement": {"enum": ["inside", "center", "outside"]},
             "solid": {"type": "boolean"},
             "source_options": {"type": "array", "items": {"type": "string"}},
             "effect": {"$ref": "#/$defs/effect"}
           },
-          "required": ["axis", "start_direction", "diameter", "pitch", "height", "turns", "stated", "hand", "section", "section_placement", "effect"]
+          "required": ["kind", "axis", "start_direction", "diameter", "pitch", "height", "turns", "stated", "hand", "section", "section_plane", "section_placement", "effect"]
         },
         {
           "properties": {
@@ -618,7 +622,7 @@
             "source_options": {"type": "array", "items": {"type": "string"}},
             "effect": {"$ref": "#/$defs/effect"}
           },
-          "required": ["profile", "axis", "pitch", "height", "turns", "stated", "hand", "effect"]
+          "required": ["kind", "profile", "axis", "pitch", "height", "turns", "stated", "hand", "effect"]
         },
         {"properties": {"kind": {"const": "stored_shape"}}},
         {"properties": {"kind": {"const": "no_shape"}, "source_kind": {"type": "string"}}, "required": ["source_kind"]},
@@ -749,17 +753,21 @@
       "required": ["along_fraction", "against_fraction"],
       "properties": {"along_fraction": {"type": ["number", "null"]}, "against_fraction": {"type": ["number", "null"]}}
     },
+    "path_direction": {
+      "enum": ["as_listed", "not_stated"],
+      "description": "Which way a path runs. `as_listed`: from the first of its curves or edges toward the next. `not_stated`: a single curve or edge doesn't say it."
+    },
     "path": {
       "type": "object",
       "required": ["kind"],
       "oneOf": [
         {
-          "properties": {"kind": {"const": "curves"}, "sketch": {"$ref": "#/$defs/id"}, "curves": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}},
-          "required": ["sketch", "curves"]
+          "properties": {"kind": {"const": "curves"}, "sketch": {"$ref": "#/$defs/id"}, "curves": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}, "path_direction": {"$ref": "#/$defs/path_direction"}},
+          "required": ["sketch", "curves", "path_direction"]
         },
         {
-          "properties": {"kind": {"const": "edges"}, "edges": {"type": "array", "items": {"$ref": "#/$defs/pick"}}},
-          "required": ["edges"]
+          "properties": {"kind": {"const": "edges"}, "edges": {"type": "array", "items": {"$ref": "#/$defs/pick"}}, "path_direction": {"$ref": "#/$defs/path_direction"}},
+          "required": ["edges", "path_direction"]
         }
       ]
     },

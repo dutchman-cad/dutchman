@@ -2,17 +2,16 @@
 
 use serde_json::{json, Map, Value};
 
-use super::super::json::{kind, payload, rows, text, vector};
+use super::super::json::{kind, literal, payload, rows, text, vector};
 use super::geometry::number;
 use super::{picks, steps, Source};
 
-/// The names of the source's own options that the row keeps but does not describe.
+/// The names of the source's own options and settings that the row keeps but does not describe.
 pub(super) fn source_options(raw: &Value) -> Option<Vec<&str>> {
-    let names: Vec<&str> = raw
-        .get("native_options")?
-        .as_object()?
-        .keys()
-        .map(String::as_str)
+    let names: Vec<&str> = ["native_options", "source_settings"]
+        .into_iter()
+        .filter_map(|arena| raw.get(arena)?.as_object())
+        .flat_map(|options| options.keys().map(String::as_str))
         .collect();
     (!names.is_empty()).then_some(names)
 }
@@ -79,6 +78,19 @@ pub(super) fn loft(
         .map(|rail| Ok(json!({"path": path(source, id, rail)?.0})))
         .collect::<Result<Vec<_>, String>>()?;
     out.insert("guides".into(), json!(guides));
+    // The projection refuses a seam or a stated correspondence, so none is stated here, and the
+    // design's own rule is that an absent setting is one the source does not state.
+    out.insert("start_alignment".into(), json!("not_stated"));
+    out.insert(
+        "merge_tangent_faces".into(),
+        match raw.pointer("/shape/merge_tangent_faces") {
+            None => Value::Null,
+            Some(stated) => literal(stated)
+                .and_then(Value::as_bool)
+                .map(Value::Bool)
+                .ok_or("its setting for merging tangent faces is not a plain yes or no")?,
+        },
+    );
     out.insert(
         "solid".into(),
         json!(row
@@ -127,9 +139,20 @@ fn loft_section(source: &Source<'_>, id: &str, section: &Value) -> Result<Value,
 }
 
 /// A path or a guide, as the curves it runs along in path order. The flag says whether the way
-/// it runs is stated: it is for a single sketch curve, which runs from its start to its end.
+/// it runs is stated, and the row says so as `path_direction`.
+///
+/// The design states a path as picks "in path order" (cadmpeg `PathRef`), so a path of several
+/// picks runs from the first toward the next. Nothing in the design states the direction of a
+/// single curve, so a path of one curve has none.
 fn path(source: &Source<'_>, id: &str, row: &Value) -> Result<(Value, bool), String> {
     let value = payload(row);
+    let direction = |count: usize| {
+        if count > 1 {
+            ("as_listed", true)
+        } else {
+            ("not_stated", false)
+        }
+    };
     let along = |sketch: &str, curves: Vec<&str>| {
         if curves.is_empty() || !source.sketches.contains_key(sketch) {
             return Err("its path names curves of a sketch that is not handed over".to_owned());
@@ -142,9 +165,9 @@ fn path(source: &Source<'_>, id: &str, row: &Value) -> Result<(Value, bool), Str
         }) {
             return Err("its path names a curve its sketch does not hold".to_owned());
         }
-        let directed = curves.len() == 1;
+        let (named, directed) = direction(curves.len());
         Ok((
-            json!({"kind": "curves", "sketch": sketch, "curves": curves}),
+            json!({"kind": "curves", "sketch": sketch, "curves": curves, "path_direction": named}),
             directed,
         ))
     };
@@ -178,9 +201,11 @@ fn path(source: &Source<'_>, id: &str, row: &Value) -> Result<(Value, bool), Str
         }
         Some("historical_edges") => {
             let edges = json!({"kind": "historical", "value": value});
+            let (named, directed) = direction(rows(value, "edges").count());
             Ok((
-                json!({"kind": "edges", "edges": picks::of_row(source, id, &edges, "edge")}),
-                false,
+                json!({"kind": "edges", "edges": picks::of_row(source, id, &edges, "edge"),
+                    "path_direction": named}),
+                directed,
             ))
         }
         Some("spatial_sketch_curves") => {
@@ -254,7 +279,13 @@ pub(super) fn sweep(
         );
     }
     let partial = row.get("path_extent");
-    if !directed && (partial.is_some() || twist.is_some() || scale.is_some()) {
+    // What turns or scales along the path, or covers part of it, needs the way the path runs. A
+    // twist of zero and a scale of one change nothing and need no direction.
+    if !directed
+        && (partial.is_some()
+            || twist.is_some_and(|angle| angle != 0.0)
+            || scale.is_some_and(|factor| factor != 1.0))
+    {
         return Err(
             "a part of its path, a twist, or an end scale depends on which way the \
             path runs, and that is not stated for this path"
@@ -292,6 +323,8 @@ pub(super) fn sweep(
             },
         },
     );
+    // Positive is right-handed about the path's direction: cadmpeg's design model, "Twist and
+    // scaling" in section 6.3 of its cadir-v11 document, for `Twist::Angle`, the total twist.
     out.insert(
         "twist".into(),
         twist.map_or(Value::Null, |angle| source.dimension(angle, "rad", None)),
@@ -322,6 +355,9 @@ pub(super) fn sweep(
         );
     }
     out.insert("solid".into(), json!(solid));
+    if let Some(names) = source_options(raw) {
+        out.insert("source_options".into(), json!(names));
+    }
     out.insert(
         "effect".into(),
         steps::effect(
@@ -443,6 +479,8 @@ pub(super) mod tests {
         assert_eq!(out["ruled"], true);
         assert_eq!(out["max_degree"], Value::Null);
         assert_eq!(out["guides"], json!([]));
+        assert_eq!(out["start_alignment"], "not_stated");
+        assert_eq!(out["merge_tangent_faces"], Value::Null);
         assert_eq!(out["solid"], true);
         assert_eq!(out["effect"], json!({"result": "new_body"}));
         assert!(out.get("source_options").is_none());
@@ -453,6 +491,17 @@ pub(super) mod tests {
         let out = run_loft(&row(), &raw(&solid_new())).unwrap();
         assert_eq!(out["closed"], Value::Null);
         assert_eq!(out["ruled"], Value::Null);
+    }
+
+    #[test]
+    fn merging_tangent_faces_is_handed_over_and_must_be_plain() {
+        let mut raw = raw(&solid_new());
+        raw["value"]["shape"] = json!({"merge_tangent_faces": {"kind": "literal", "value": true}});
+        assert_eq!(run_loft(&row(), &raw).unwrap()["merge_tangent_faces"], true);
+        raw["value"]["shape"] = json!({"merge_tangent_faces": {"kind": "parameter", "value": "w"}});
+        assert!(run_loft(&row(), &raw)
+            .unwrap_err()
+            .contains("merging tangent faces"));
     }
 
     #[test]
@@ -525,7 +574,8 @@ pub(super) mod tests {
         let out = run_loft(&row, &raw(&solid_new())).unwrap();
         assert_eq!(
             out["guides"],
-            json!([{"path": {"kind": "curves", "sketch": "s3", "curves": ["l1"]}}])
+            json!([{"path": {"kind": "curves", "sketch": "s3", "curves": ["l1"],
+                "path_direction": "not_stated"}}])
         );
         row["guidance"]["value"] = json!([{"kind": "sketch", "value": "s4"}]);
         assert!(run_loft(&row, &raw(&solid_new()))
@@ -574,22 +624,31 @@ pub(super) mod tests {
         with_source(|source| sweep(source, "f1", row, &sweep_raw()))
     }
 
+    fn chain_row() -> Value {
+        let mut row = sweep_row();
+        row["path"] =
+            json!({"kind": "sketch_curves", "value": {"sketch": "s4", "curves": ["m1", "m2"]}});
+        row
+    }
+
     #[test]
     fn a_sweep_states_section_path_turns_scale_and_guide() {
-        let mut row = sweep_row();
+        let mut row = chain_row();
         row["path_extent"] = json!({"along_fraction": 0.75});
         row["orientation"] = json!({"kind": "corrected_frenet"});
         row["twist"] = json!(1.5);
         row["scale"] = json!(2.0);
         row["transition"] = json!("right_corner");
-        row["guide_rail"] = json!({"path": {"kind": "sketch", "value": "s3"},
+        row["guide_rail"] = json!({"path": {"kind": "sketch_curves",
+            "value": {"sketch": "s4", "curves": ["m2", "m1"]}},
             "extent": {"against_fraction": 0.25}});
         let out = run_sweep(&row).unwrap();
         assert_eq!(out["kind"], "sweep");
         assert_eq!(out["section"]["profile"]["kind"], "boundaries");
         assert_eq!(
             out["path"],
-            json!({"kind": "curves", "sketch": "s3", "curves": ["l1"]})
+            json!({"kind": "curves", "sketch": "s4", "curves": ["m1", "m2"],
+                "path_direction": "as_listed"})
         );
         assert_eq!(
             out["path_extent"],
@@ -599,7 +658,7 @@ pub(super) mod tests {
         assert_eq!(out["twist"], json!({"value": 1.5, "unit": "rad"}));
         assert_eq!(out["end_scale"], 2.0);
         assert_eq!(out["transition"], "mitre");
-        assert_eq!(out["guide"]["path"]["curves"], json!(["l1"]));
+        assert_eq!(out["guide"]["path"]["curves"], json!(["m2", "m1"]));
         assert_eq!(
             out["guide"]["path_extent"],
             json!({"along_fraction": null, "against_fraction": 0.25})
@@ -616,7 +675,9 @@ pub(super) mod tests {
         assert_eq!(out["twist"], Value::Null);
         assert_eq!(out["end_scale"], Value::Null);
         assert_eq!(out["transition"], Value::Null);
+        assert_eq!(out["path"]["path_direction"], "not_stated");
         assert!(out.get("guide").is_none());
+        assert!(out.get("source_options").is_none());
     }
 
     #[test]
@@ -641,29 +702,51 @@ pub(super) mod tests {
 
     #[test]
     fn what_depends_on_the_way_a_path_runs_needs_a_path_with_a_stated_way() {
-        let mut row = sweep_row();
-        row["path"] =
-            json!({"kind": "sketch_curves", "value": {"sketch": "s4", "curves": ["m1", "m2"]}});
-        let out = run_sweep(&row).unwrap();
-        assert_eq!(out["path"]["curves"], json!(["m1", "m2"]));
+        // A single curve states no direction, and neither does a lone edge.
+        let row = sweep_row();
+        assert_eq!(
+            run_sweep(&row).unwrap()["path"]["path_direction"],
+            "not_stated"
+        );
         for (key, value) in [
             ("twist", json!(0.5)),
             ("scale", json!(2.0)),
             ("path_extent", json!({"along_fraction": 0.5})),
         ] {
             let mut turned = row.clone();
-            turned[key] = value;
+            turned[key] = value.clone();
             assert!(
                 run_sweep(&turned).unwrap_err().contains("which way"),
                 "{key}"
             );
+            // Several curves run in the order listed.
+            let mut chain = chain_row();
+            chain[key] = value;
+            assert!(run_sweep(&chain).is_ok(), "{key}");
         }
+        // No twist and no scaling need no direction.
+        let mut plain = row.clone();
+        plain["twist"] = json!(0.0);
+        plain["scale"] = json!(1.0);
+        assert!(run_sweep(&plain).is_ok());
         let mut rail = sweep_row();
         rail["guide_rail"] = json!({"path": {"kind": "sketch_curves",
-            "value": {"sketch": "s4", "curves": ["m1", "m2"]}}, "extent": {"along_fraction": 0.5}});
+            "value": {"sketch": "s3", "curves": ["l1"]}}, "extent": {"along_fraction": 0.5}});
         assert!(run_sweep(&rail).unwrap_err().contains("guide"));
         rail["guide_rail"].as_object_mut().unwrap().remove("extent");
         assert!(run_sweep(&rail).is_ok());
+    }
+
+    #[test]
+    fn the_names_of_a_sweeps_unread_options_are_handed_over() {
+        let raw = json!({"kind": "sweep", "value": {"output": solid_new(),
+            "native_options": {"dutchman:linearize": {"kind": "literal", "value": false}},
+            "source_settings": {"dutchman:transformation": {"kind": "literal", "value": "constant"}}}});
+        let out = with_source(|source| sweep(source, "f1", &sweep_row(), &raw)).unwrap();
+        assert_eq!(
+            out["source_options"],
+            json!(["dutchman:linearize", "dutchman:transformation"])
+        );
     }
 
     #[test]
@@ -710,7 +793,14 @@ pub(super) mod tests {
         assert_eq!(out["path"]["kind"], "edges");
         assert_eq!(out["path"]["edges"][0]["of"], "edge");
         assert_eq!(out["path"]["edges"][0]["known"], "no");
+        assert_eq!(out["path"]["path_direction"], "as_listed");
         row["twist"] = json!(1.0);
-        assert!(run_sweep(&row).unwrap_err().contains("which way"));
+        assert!(run_sweep(&row).is_ok());
+        row["path"]["value"]["edges"] = json!(["e:1"]);
+        assert_eq!(
+            run_sweep(&row).unwrap_err(),
+            "a part of its path, a twist, or an end scale depends on which way the \
+            path runs, and that is not stated for this path"
+        );
     }
 }

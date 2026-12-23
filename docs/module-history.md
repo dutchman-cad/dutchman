@@ -323,27 +323,34 @@ step is `unread`.
 All four have `solid` (`true` for a solid, `false` for a surface; a coil has it only when the
 source states it) and an `effect`, as an extrude has. A step the source states more about than is
 described here is `unread`, with the reason. `source_options` lists the names of the source's own
-options that we kept without reading them.
+options and settings that we kept without reading them.
 
 A **path** is one of:
 
-- `{"kind": "curves", "sketch", "curves"}`: curves of a sketch in `sketches`, in path order. A
-  path of one curve runs from the start of the curve to its end, as
-  [Where a piece of a curve begins and ends](#where-a-piece-of-a-curve-begins-and-ends) says.
-  The way a path of several curves runs is not stated.
-- `{"kind": "edges", "edges"}`: picked edges of the stored shape, each with how well it is known.
-  The way they run is not stated.
+- `{"kind": "curves", "sketch", "curves", "path_direction"}`: curves of a sketch in `sketches`, in
+  path order.
+- `{"kind": "edges", "edges", "path_direction"}`: picked edges of the stored shape, each with how
+  well it is known, in path order.
+
+`path_direction` is `as_listed` when the path runs from the first of its curves or edges toward
+the next, which is the order the source states. A path of one curve or one edge is
+`not_stated`: the file doesn't say which way a single curve runs, so we don't say it runs from its
+start to its end.
 
 A path in a 3D sketch, and a path that is a whole sketch of several curves, are `unread`.
 
-**`loft`** passes through its `sections` in order.
+**`loft`** passes through its `sections` in the order the source states: a point section at the
+start first, then the profiles, then a point section at the end.
 
 - A section is `{"kind": "profile", "profile"}` (a [profile](#profiles)), `{"kind": "face",
   "faces"}` (picked faces: the section is the face itself), or `{"kind": "point", "at"}`. A point
   can only be the first or the last section.
 - `closed` is `true` when the loft joins its last section to its first. `ruled` is `true` when the
   surface between neighboring sections is ruled. `max_degree` is the source's limit for the degree
-  of the surface. Each is `null` when the source doesn't state it.
+  of the surface. `merge_tangent_faces` is `true` when faces of the result that meet tangentially
+  become one face. Each is `null` when the source doesn't state it.
+- `start_alignment` is always `not_stated`: how the start points of the sections line up is not
+  in the file, and a loft that states a seam or a correspondence is `unread`.
 - `guides` lists the curves the surface follows besides its sections, each as `{"path"}`.
 - A loft with an end condition on a section or a point, a centerline, a section put at a frame
   away from its sketch, sections in a second direction, a seam, a flipped section, a stated
@@ -354,11 +361,11 @@ A path in a 3D sketch, and a path that is a whole sketch of several curves, are 
 - `path_extent` is `null` when the source states none. Otherwise `along_fraction` and
   `against_fraction` are the fractions of the path the sweep covers from the section in the way
   the path runs and against it. Each is `null` when not stated.
-- `orientation.kind` is `minimum_twist` (the section turns as little as it can), `frenet` (it
+- `orientation.kind` is `minimum_twist` (a law the source documents as twist-minimizing), `frenet` (it
   follows the Frenet frame of the path), `follow_path` (it keeps its angle to the path's tangent),
   `fixed` (it keeps its orientation), or `not_stated`.
 - `twist` is the total twist over the whole path, in radians, positive right-handed about the way
-  the path runs. `end_scale` is the factor the section has at the end of the path: it is 1 at the
+  the path runs, as the design's rules state it. `end_scale` is the factor the section has at the end of the path: it is 1 at the
   start and changes linearly between. Each is `null` when not stated.
 - `transition` is how the sweep passes a sharp corner of its path: `carried` (the section crosses
   the corner without turning and nothing joins the pieces), `mitre` (the pieces swept along the two
@@ -366,8 +373,8 @@ A path in a 3D sketch, and a path that is a whole sketch of several curves, are 
   joins them), or `null`.
 - `guide` is only there when the source has a guide rail: its `path` and `path_extent`, which
   read like the path's.
-- A twist, an end scale, or a part of a path or guide needs a path whose way is stated. Without
-  that the step is `unread`. So is a sweep that tapers the section (the source states the angle but
+- A twist other than zero, an end scale other than 1, or a part of a path or guide needs a path
+  whose `path_direction` is `as_listed`. Without that the step is `unread`. So is a sweep that tapers the section (the source states the angle but
   not which way it narrows), that holds an axis of the section along a direction, that is
   oriented by a curve or by faces, that passes the corner with an open gap, or whose section is
   given by size instead of a profile.
@@ -385,15 +392,18 @@ A path in a 3D sketch, and a path that is a whole sketch of several curves, are 
   `through` + `r` (cos `t` · `start_direction` + sin `t` · (`direction` × `start_direction`)) +
   `pitch` · `t` / 2π · `direction`. A left-handed coil is the same with the sine term negated.
   `hand` says which one it is.
-- `section` is `{"kind": "circle", "diameter"}` or `{"kind": "triangle", "altitude", "apex"}`. It
-  lies in the plane through the axis and the start of the helix. A triangle has one side parallel
-  to the axis, and `apex` says whether the opposite vertex points `outward`, away from the axis, or
-  `inward`, toward it.
+- `section` is `{"kind": "circle", "diameter"}` or `{"kind": "triangle", "altitude", "apex"}`.
+  `section_plane` says how it lies: `through_axis` for a triangle, which lies in the plane of the
+  axis and the start of the helix with one side parallel to the axis. `apex` says whether the
+  opposite vertex points `outward`, away from the axis, or `inward`, toward it. For a circle
+  `section_plane` is `not_stated`: the file doesn't say which plane a circle lies in.
 - `section_placement` is `inside`, `center`, or `outside`: where the section lies relative to the
   helix, toward the axis, on the helix, or away from it. For a triangle, `center` puts the middle
   of its altitude on the helix.
 - A coil that widens or narrows, a flat spiral, a coil that starts at a point or on a circle, a
-  hollow section, a square section, and a triangle whose apex isn't stated are `unread`.
+  hollow section, a square section, a triangle whose apex isn't stated, and a triangle that lies
+  `inside` or `outside` the helix (the file doesn't say which point of it lies on the helix) are
+  `unread`.
 
 **`helical_sweep`** sweeps a sketch `profile` (every closed boundary of the sketch) along a
 helix. `axis`, `pitch`, `height`, `turns`, `stated`, and `hand` read like a coil's. The helix
