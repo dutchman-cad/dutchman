@@ -892,8 +892,14 @@ fn input_faces_in<'a>(
         let id = if let Some(id) = resolved.or(named).filter(|id| members.contains(id)) {
             id
         } else {
-            let witness = pick.get("witness").filter(|v| !v.is_null())
-                .ok_or("its extent face pick has no resolved input face or witness; this is not supported yet")?;
+            let witness = pick
+                .get("witness")
+                .filter(|v| !v.is_null())
+                .ok_or(if resolved.is_some() {
+                    "its extent face is not a unique member of the input topology; this is not supported yet"
+                } else {
+                    "its extent face pick has no resolved input face or witness; this is not supported yet"
+                })?;
             super::ops::refuse_stated(witness, &["surface"], &[])?;
             let surface = witness
                 .get("surface")
@@ -918,6 +924,20 @@ fn input_faces_in<'a>(
             }
             id
         };
+        // `members` is a set, so a face the state lists twice is counted in the state.
+        let listed = state.get("faces").and_then(Value::as_array);
+        if listed
+            .into_iter()
+            .flatten()
+            .filter(|v| v.as_str() == Some(id))
+            .count()
+            != 1
+        {
+            return Err(
+                "its extent face is not a unique member of the input topology; this is not supported yet"
+                    .into(),
+            );
+        }
         if ids.iter().any(|held| held == id) {
             return Err("its extent repeats a face identity".into());
         }
@@ -1862,6 +1882,21 @@ mod input_proof_tests {
             run(plane(0, 9)).unwrap()["value"]["faces"],
             json!(["sampled"])
         );
+    }
+
+    // Before, the first case blamed a missing resolution and the second was accepted.
+    #[test]
+    fn to_face_names_a_resolved_face_that_is_not_one_unique_input_member() {
+        for members in [json!(["other-face"]), json!(["face", "face"])] {
+            let states = [json!({"id":"input","input_of":"f","faces":members,"face_geometry":[]})];
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native"},"resolved":[{"kind":"face","value":"face"}]}]}});
+            let reason = input_faces(&selection, "f", &states).unwrap_err();
+            assert!(
+                reason.contains("not a unique member of the input topology"),
+                "{reason}"
+            );
+        }
     }
 }
 

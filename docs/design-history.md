@@ -241,6 +241,9 @@ names do not prove geometry: every resolved edge must belong to exactly one
 captured input state for the consuming feature. Missing or ambiguous states and
 foreign edges retain their named refusals.
 
+The projection reads the timeline and the operations without the geometry of the stored
+states. A step's stored input and result are read from the decoded document instead.
+
 Attached sheet-metal bends read the design schema's separate `transition_form`
 and `transition_radius` fields and retain both in the projected transition.
 Repeated resolved body picks keep a plain-language refusal even when typed
