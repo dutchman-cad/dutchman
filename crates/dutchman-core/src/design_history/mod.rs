@@ -42,6 +42,7 @@ mod carrier;
 mod coil;
 pub(crate) mod configuration;
 mod construction;
+mod consumed_faces;
 mod consumed_picks;
 pub(crate) mod datum;
 mod dress_up;

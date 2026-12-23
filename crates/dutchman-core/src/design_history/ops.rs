@@ -110,7 +110,8 @@ fn project_operation(
     // Every reader of this feature's input rows takes them whole.
     let inputs = plan.whole_inputs(feature);
     let normalized = super::native_picks::normalize(operation, feature, &inputs);
-    let settled = super::consumed_picks::settle(&normalized, feature, &inputs);
+    let settled = super::consumed_picks::settle(&normalized, feature, &inputs)
+        .or_else(|| super::consumed_faces::settle(&normalized, feature, &inputs, binder));
     let operation = settled.as_ref().unwrap_or(&normalized);
     if kind(operation) == Some("native")
         && text(payload(operation), "kind") == Some("dutchman:validation-refused")

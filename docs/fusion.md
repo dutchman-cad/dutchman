@@ -1620,6 +1620,14 @@ pick with no candidate takes what is left of the input edges. Otherwise the feat
 and the reason gives the number of candidates. Lines and circles are compared; other curves prove
 nothing, and nothing is read without both states.
 
+A Delete Face pick can name no face at all, and so can some picks of an extrude that starts from
+several faces. Dutchman compares the stored states before and after the feature here too. The faces
+that are gone are the picked ones when there are exactly as many of them as picks, every pick that
+does name a face is among them, and every other face keeps its identity and surface. A Delete Face
+may add no face. The faces an extrude starts from must lie in one plane, and each must have a cap at
+the stated distance: outside the body for a join, inside it for a cut. Any other change, and a
+design without both states, leaves the feature blocked.
+
 When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
 come from an earlier stored state. Every state in between must record that nothing changed; a
 changed body, name, or placement ends the search, and an ambiguous match is still refused.

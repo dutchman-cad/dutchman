@@ -2927,7 +2927,7 @@ impl<'a> StateIndex<'a> {
         self.sampled_after(feature, 1)
     }
 
-    /// The sampled shape just after a fillet or chamfer, with all its bodies.
+    /// The sampled shape just after a step that uses up edges or faces, with all its bodies.
     pub(super) fn blend_result(&self, feature: &str) -> Option<Value> {
         self.sampled_after(feature, SAMPLED_EDGES)
     }

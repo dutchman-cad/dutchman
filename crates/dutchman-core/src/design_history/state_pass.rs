@@ -16,7 +16,7 @@ use crate::state_parts::Parts;
 use super::json::{kind, payload, state_input_after, text};
 use super::states::StateIndex;
 use super::{
-    body, construction, consumed_picks, extent, hole, imported, loft, ops, pattern,
+    body, construction, consumed_faces, consumed_picks, extent, hole, imported, loft, ops, pattern,
     pinned_selections, Plan, EXTRUDE_FACE_SELECTIONS,
 };
 
@@ -127,7 +127,9 @@ pub(super) fn read(
         if operation(plan, id).and_then(kind) == Some("shell") {
             reads.push((index.after_visit(id), Read::ShellResult(at)));
         }
-        if operation(plan, id).is_some_and(consumed_picks::needed) {
+        if operation(plan, id).is_some_and(|operation| {
+            consumed_picks::needed(operation) || consumed_faces::needed(operation)
+        }) {
             reads.push((index.after_visit(id), Read::BlendResult(at)));
         }
     }
