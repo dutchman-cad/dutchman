@@ -51,6 +51,8 @@ pub(super) struct Evidence {
     normal: Vector,
     /// The origin and direction of the axis a revolve turns about.
     axis: Option<(Vector, Vector)>,
+    /// Whether a revolve goes all the way round, so that it starts at no plane of its own.
+    full_turn: bool,
     /// Whether the step states points or directions besides its sketch. They stay as they are
     /// when the sketch is moved, so such a step has to be drawn where the body is.
     fixed: bool,
@@ -128,6 +130,7 @@ impl Evidence {
             origin,
             normal: unit(cross(x, y))?,
             axis,
+            full_turn: turns_fully(operation, design),
             fixed: states_a_vector(operation),
             curves,
             faces: faces(body, records)?,
@@ -202,24 +205,17 @@ impl Evidence {
                         if parallel(*normal, axis) && dot(minus(*start, *at), axis).abs() <= NEAR)
                 });
         }
-        // A part turn ends in flat faces through the axis, and starts on the sketch's plane.
-        let through: Vec<Vector> = self
-            .faces
-            .iter()
-            .filter_map(|face| match face {
-                Face::Plane { origin: at, normal }
-                    if square(axis, *normal) && dot(minus(origin, *at), *normal).abs() <= NEAR =>
-                {
-                    Some(*normal)
-                }
-                _ => None,
-            })
-            .collect();
+        // A part turn starts at a flat face on the sketch's plane.
+        let started = self.faces.iter().any(|face| {
+            matches!(face, Face::Plane { origin: at, normal }
+                if parallel(*normal, self.normal)
+                    && dot(minus(origin, *at), *normal).abs() <= NEAR)
+        });
         round
             && flat
             && square(axis, self.normal)
             && dot(minus(origin, self.origin), self.normal).abs() <= NEAR
-            && (through.is_empty() || through.iter().any(|normal| parallel(*normal, self.normal)))
+            && (self.full_turn || started)
     }
 
     /// Whether a plane face square to the sketch holds the line from `start` to `end`.
@@ -246,6 +242,24 @@ impl Evidence {
 /// Whether two unit vectors are square to each other.
 fn square(a: Vector, b: Vector) -> bool {
     dot(a, b).abs() <= super::primitive_frame::PARALLEL
+}
+
+/// Whether a revolve turns by a full circle from its sketch.
+fn turns_fully(operation: &Value, design: &Design) -> bool {
+    let end = operation.pointer("/span/end");
+    let amount = end
+        .filter(|end| end.get("kind").and_then(Value::as_str) == Some("amount"))
+        .and_then(|end| end.pointer("/value/value"))
+        .and_then(Value::as_str);
+    operation
+        .pointer("/span/start/kind")
+        .and_then(Value::as_str)
+        == Some("at_origin")
+        && amount
+            .and_then(|id| design.parameters.iter().find(|row| row.id.as_str() == id))
+            .and_then(|row| serde_json::to_value(&row.value).ok())
+            .and_then(|value| value.get("value")?.as_f64())
+            .is_some_and(|angle| (angle.abs() - std::f64::consts::TAU).abs() <= NEAR)
 }
 
 /// Whether anything in `value` is a point or a direction.
@@ -365,6 +379,7 @@ mod tests {
             origin: [0.0, 0.0, 1.0],
             normal: UP,
             axis: None,
+            full_turn: false,
             fixed: false,
             curves: vec![
                 Curve::Line(a, b),
@@ -439,6 +454,7 @@ mod tests {
             origin: [0.0; 3],
             normal: UP,
             axis: Some(([0.0; 3], ALONG)),
+            full_turn: true,
             fixed: true,
             curves: vec![
                 Curve::Line(a, b),
@@ -468,8 +484,10 @@ mod tests {
         slid.faces.drain(..2);
         slid.faces.push(plane([2.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
         assert!(!slid.fits(&IDENTITY));
-        // The flat ends of a part turn show the plane it started from.
+        // Only a flat face on the sketch's plane shows where a part turn started.
         let mut part_turn = disc();
+        part_turn.full_turn = false;
+        assert!(!part_turn.fits(&IDENTITY));
         part_turn.faces.push(plane([0.0; 3], [0.0, 1.0, 0.0]));
         assert!(!part_turn.fits(&IDENTITY));
         part_turn.faces.push(plane([0.0; 3], UP));
@@ -490,6 +508,7 @@ mod tests {
             origin: [0.0; 3],
             normal: UP,
             axis: None,
+            full_turn: false,
             fixed: false,
             curves: vec![Curve::Round([3.0, 4.0, 0.0], 1.5)],
             faces: vec![

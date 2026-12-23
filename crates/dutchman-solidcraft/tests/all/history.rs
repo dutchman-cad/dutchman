@@ -25283,24 +25283,7 @@ fn face_extrudes_on_imported_history_bases_require_matching_results() {
         (true, true, true),
         (true, false, true),
     ] {
-        let mut model = face_extrude(false, |definition| {
-            definition["extent"]["side"]["termination"]["length"] = json!(3.0);
-            if inward {
-                definition["direction"] = json!({"kind": "reversed_profile_normal"});
-            }
-        });
-        let mut wire = unshared_value(&model.ir).unwrap();
-        let body = wire["geometry"]["bodies"][0]["id"].clone();
-        let base = &mut wire["model"]["features"][1];
-        base["definition"] = json!({"kind": "operation", "value": {
-            "kind": "base_feature", "value": {"bodies": {"kind": "resolved", "value": {
-                "bodies": [body], "native": "synthetic:base#1"
-            }}}
-        }});
-        let nests = based_cube_changed_later_fixture(true).1;
-        wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
-        wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
-        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let mut model = face_extrude_on_an_imported_base(inward);
         let writer = SolidCraftWriter::new()
             .replay(Verification::With(cli.clone()))
             .verification(if checked {
@@ -25358,6 +25341,54 @@ fn face_extrudes_on_imported_history_bases_require_matching_results() {
             .iter()
             .all(|feature| { feature.get("_base_face_result").is_none() }));
     }
+}
+
+/// [`face_extrude`] of the bottom face by 3 mm, on a cube that comes from a base feature.
+fn face_extrude_on_an_imported_base(inward: bool) -> Model {
+    let mut model = face_extrude(false, |definition| {
+        definition["extent"]["side"]["termination"]["length"] = json!(3.0);
+        if inward {
+            definition["direction"] = json!({"kind": "reversed_profile_normal"});
+        }
+    });
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let base = &mut wire["model"]["features"][1];
+    base["definition"] = json!({"kind": "operation", "value": {
+        "kind": "base_feature", "value": {"bodies": {"kind": "resolved", "value": {
+            "bodies": [body], "native": "synthetic:base#1"
+        }}}
+    }});
+    let nests = based_cube_changed_later_fixture(true).1;
+    wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
+    wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn an_assumed_face_on_an_imported_base_is_not_written_without_solidcraft() {
+    let _integration_test = crate::parallel_test();
+    let mut model = face_extrude_on_an_imported_base(true);
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert_assumed_face(&mut model, &writer);
+    let outcome = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Face extrude"))
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["name"] == "Face extrude"));
 }
 
 /// `convert` for an extrude whose face the source names in its own way, and whose decode
