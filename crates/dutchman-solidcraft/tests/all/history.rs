@@ -10593,6 +10593,31 @@ fn a_feature_pattern_names_its_seed() {
     assert_eq!(pattern["features"], json!(["Block"]));
 }
 
+/// A skipped copy is absent from SolidCraft's own pattern, at the position the design counts.
+#[test]
+fn solidcraft_leaves_out_a_skipped_pattern_copy() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let mut model = patterned(
+        json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 3, "omitted_instances": [], "symmetric": false}),
+    );
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let copies = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    copies["definition"]["operation"]["value"]["instances"] =
+        json!({"kind": "implicit", "value": [{"index": [1], "change": {"kind": "skipped"}}]});
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let mut starts: Vec<f64> = bounds(&cli, &written(&model).0)
+        .iter()
+        .map(|(min, _)| min[0])
+        .collect();
+    starts.sort_by(f64::total_cmp);
+    assert_eq!(starts, [0.0, 40.0]);
+}
+
 #[test]
 fn solidcraft_replays_feature_patterns() {
     let _integration_test = crate::parallel_test();

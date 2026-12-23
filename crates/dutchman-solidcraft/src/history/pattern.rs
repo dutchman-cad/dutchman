@@ -4,6 +4,7 @@
 //! uses the same total span and instance count: partial spans include both ends, while a
 //! full turn spaces the instances around the circle without repeating the original.
 
+use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 use serde_json::{json, Value};
@@ -175,7 +176,8 @@ pub(crate) fn map(
         }));
     }
     let layout = mapped_layout(pattern, ctx)?;
-    if repeated_endpoint(pattern) {
+    // A wrongly numbered skip would leave out another copy: only the replay shows it.
+    if repeated_endpoint(pattern) || layout.get("skip").is_some() {
         ctx.pattern_replay_required = true;
     }
     let id = ctx.id();
@@ -312,7 +314,7 @@ fn repeated_endpoint(pattern: Option<&Value>) -> bool {
                 .get("angles")
                 .and_then(Value::as_array)
                 .and_then(|angles| number(angles.last()))
-                .is_some_and(|last| (last - TAU).abs() <= FULL_TURN)
+                .is_some_and(|last| (last.abs() - TAU).abs() <= FULL_TURN)
     })
 }
 
@@ -338,8 +340,55 @@ fn mapped_layout(pattern: Option<&Value>, ctx: &Context) -> Result<Value, String
             }
             composite_layout(pattern)
         }
-        _ => layout(Some(pattern)),
+        _ => {
+            let mapped = layout(Some(pattern))?;
+            if mapped.get("skip").is_some()
+                && !crate::VersionGate::PatternSkip.supported(ctx.target_version)
+            {
+                return Err(format!(
+                    "patterns that skip positions need SolidCraft 0.60 or newer (target {})",
+                    ctx.target_version.minor()
+                ));
+            }
+            Ok(mapped)
+        }
     }
+}
+
+/// The skipped positions as SolidCraft saves them: `[[0, i, j]]` for the copy that stands
+/// `i` steps along the first direction and `j` along the second, both counted from the
+/// original. SolidCraft drops a bare instance number from a saved design without a message.
+fn skipped(pattern: &Value, counts: &[u64]) -> Result<Option<Value>, String> {
+    let Some(omitted) = pattern
+        .get("omitted_instances")
+        .and_then(Value::as_array)
+        .filter(|omitted| !omitted.is_empty())
+    else {
+        return Ok(None);
+    };
+    let mut positions = BTreeSet::new();
+    for index in omitted {
+        let index = index
+            .as_array()
+            .filter(|index| index.len() == counts.len())
+            .and_then(|index| {
+                index
+                    .iter()
+                    .zip(counts)
+                    .map(|(at, count)| at.as_u64().filter(|at| at < count))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .filter(|index| index.iter().any(|at| *at != 0))
+            .ok_or("a skipped position is not one of its copies")?;
+        let at = |run: usize| index.get(run).copied().unwrap_or(0);
+        positions.insert((at(0), at(1)));
+    }
+    Ok(Some(
+        positions
+            .into_iter()
+            .map(|(i, j)| json!([[0, i, j]]))
+            .collect(),
+    ))
 }
 
 /// Resolve only bodies whose earlier history actually assigned a SolidCraft name. A body
@@ -493,18 +542,6 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
             Err(format!("cadmpeg does not decode its {} pattern layout yet", form.replace('_', " ")))
         }
         Some("linear") => {
-            // SolidCraft's rectangular pattern fills its whole grid; building it would add
-            // the instances the source suppressed.
-            if let Some(omitted) = pattern
-                .get("omitted_instances")
-                .and_then(Value::as_array)
-                .filter(|omitted| !omitted.is_empty())
-            {
-                return Err(format!(
-                    "patterns that skip grid positions are not supported yet: SolidCraft's rectangular pattern fills the whole grid ({} skipped)",
-                    omitted.len()
-                ));
-            }
             let dir = v3(pattern.get("direction"))
                 .and_then(unit)
                 .ok_or("its direction is not resolved")?;
@@ -553,15 +590,43 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
             if count1.saturating_mul(count2) > MAX_INSTANCES {
                 return Err("patterns with more than 10000 instances are not supported yet".to_owned());
             }
+            let second = pattern.get("second").filter(|second| !second.is_null());
+            let counts: &[u64] = if second.is_some() {
+                &[count1, count2]
+            } else {
+                &[count1]
+            };
+            if let Some(skip) = skipped(pattern, counts)? {
+                if symmetric(pattern) || second.is_some_and(symmetric) {
+                    return Err("patterns that skip positions of a centered direction are not supported yet".to_owned());
+                }
+                if let Some(fields) = out.as_object_mut() {
+                    fields.insert("skip".to_owned(), skip);
+                }
+            }
             Ok(out)
         }
         Some("linear_offsets") => {
             let (count, spacing) = regular_locations(pattern.get("offsets"), "linear offsets")?;
             layout(Some(&json!({"kind": "linear", "direction": pattern.get("direction"),
-                "spacing": spacing, "count": count})))
+                "spacing": spacing, "count": count,
+                "omitted_instances": pattern.get("omitted_instances")})))
         }
         Some("circular_angles") => {
-            let (mut count, spacing) = regular_locations(pattern.get("angles"), "circular angles")?;
+            // Angles that run against the axis are the same places about the turned axis.
+            let mut axis_dir = pattern.get("axis_dir").cloned().unwrap_or(Value::Null);
+            let mut angles = pattern.get("angles").cloned().unwrap_or(Value::Null);
+            if number(angles.get(1)).is_some_and(|second| second < 0.0) {
+                if let Some(turned) = v3(Some(&axis_dir)) {
+                    axis_dir = json!({"x": -turned[0], "y": -turned[1], "z": -turned[2]});
+                }
+                for angle in angles.as_array_mut().into_iter().flatten() {
+                    if let Some(value) = number(Some(angle)) {
+                        *angle = json!(-value);
+                    }
+                }
+            }
+            let (mut count, spacing) = regular_locations(Some(&angles), "circular angles")?;
             let span = spacing * (count.saturating_sub(1) as f64);
             if count > 1 && (span - TAU).abs() <= FULL_TURN {
                 // The endpoint coincides with the seed. SolidCraft's full-turn layout
@@ -574,7 +639,8 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
                 span
             };
             layout(Some(&json!({"kind": "circular", "axis_origin": pattern.get("axis_origin"),
-                "axis_dir": pattern.get("axis_dir"), "angle": angle, "count": count})))
+                "axis_dir": axis_dir, "angle": angle, "count": count,
+                "omitted_instances": pattern.get("omitted_instances")})))
         }
         Some("circular") => {
             let origin = v3(pattern.get("axis_origin")).ok_or("its axis is malformed")?;
@@ -595,13 +661,18 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
             if !degrees.is_finite() {
                 return Err("its angle is malformed".to_owned());
             }
-            Ok(json!({
+            let count = instance_count(pattern.get("count"))?;
+            let mut out = json!({
                 "type": "circular",
                 "origin": origin,
                 "axis": axis,
-                "count": instance_count(pattern.get("count"))?.to_string(),
+                "count": count.to_string(),
                 "angle": format!("{degrees} deg"),
-            }))
+            });
+            if let (Some(skip), Some(fields)) = (skipped(pattern, &[count])?, out.as_object_mut()) {
+                fields.insert("skip".to_owned(), skip);
+            }
+            Ok(out)
         }
         Some("composite") => composite_layout(pattern),
         Some("scale") => Err("progressively scaled patterns are not supported yet: SolidCraft pattern commands have no scale option".to_owned()),
@@ -659,6 +730,8 @@ fn composite_layout(pattern: &Value) -> Result<Value, String> {
                 && second.get("type").and_then(Value::as_str) == Some("rectangular")
                 && first.get("dir2").is_none()
                 && second.get("dir2").is_none()
+                && first.get("skip").is_none()
+                && second.get("skip").is_none()
             {
                 let count1 = first
                     .get("count1")
@@ -857,11 +930,89 @@ mod tests {
         let mut skipping = linear.clone();
         skipping["omitted_instances"] = json!([[1, 1], [2, 0]]);
         assert_eq!(
-            layout(Some(&skipping)).unwrap_err(),
-            "patterns that skip grid positions are not supported yet: SolidCraft's rectangular pattern fills the whole grid (2 skipped)"
+            layout(Some(&skipping)).unwrap()["skip"],
+            json!([[[0, 1, 1]], [[0, 2, 0]]])
         );
+        // The original, a position outside the grid and a one-number position are refused.
+        for wrong in [json!([[0, 0]]), json!([[3, 0]]), json!([[1]])] {
+            skipping["omitted_instances"] = wrong;
+            assert_eq!(
+                layout(Some(&skipping)).unwrap_err(),
+                "a skipped position is not one of its copies"
+            );
+        }
+        skipping["omitted_instances"] = json!([[1, 0]]);
+        skipping["symmetric"] = json!(true);
+        assert!(layout(Some(&skipping))
+            .unwrap_err()
+            .contains("centered direction"));
+        skipping["symmetric"] = json!(false);
         skipping["omitted_instances"] = json!([]);
         assert_eq!(layout(Some(&skipping)), layout(Some(&linear)));
+    }
+
+    #[test]
+    fn circular_and_listed_layouts_keep_their_skipped_positions() {
+        let axis = |z: f64| json!({"x": 0.0, "y": 0.0, "z": z});
+        let angles = json!({"kind": "circular_angles", "axis_origin": axis(0.0),
+            "axis_dir": axis(1.0), "angles": [0.0, -0.5, -1.0, -1.5], "omitted_instances": [[2]]});
+        let mapped = layout(Some(&angles)).unwrap();
+        assert_eq!(mapped["axis"], json!([0.0, 0.0, -1.0]));
+        assert_eq!(mapped["count"], "4");
+        assert_eq!(mapped["skip"], json!([[[0, 2, 0]]]));
+        let listed = json!({"kind": "linear_offsets", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "offsets": [0.0, 4.0, 8.0], "omitted_instances": [[1]]});
+        assert_eq!(layout(Some(&listed)).unwrap()["skip"], json!([[[0, 1, 0]]]));
+    }
+
+    #[test]
+    fn a_skip_needs_a_target_that_saves_it_and_a_replay() {
+        let model = json!({});
+        let definition = json!({"seeds": [{"kind": "feature", "value": "seed"}],
+            "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "spacing": 7.0, "count": 3, "omitted_instances": [[1]]}});
+        for (target, accepted) in [
+            (crate::SolidCraftVersion::V0_60_0, true),
+            (crate::SolidCraftVersion::V0_54_1, false),
+        ] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target;
+            ctx.feature_names.insert("seed".into(), "Seed".into());
+            let mapped = map(
+                &json!({"name": "Grid"}),
+                &definition,
+                &mut ctx,
+                &mut Vec::new(),
+            );
+            if accepted {
+                assert_eq!(mapped.unwrap()["pattern"]["skip"], json!([[[0, 1, 0]]]));
+                assert!(ctx.pattern_replay_required);
+            } else {
+                assert!(mapped.unwrap_err().contains("need SolidCraft 0.60"));
+            }
+        }
+    }
+
+    /// A mirror whose seed is a pattern repeats the pattern's copies only, as SolidCraft's
+    /// own mirror of a pattern feature does, so the pattern is named and its seed is not.
+    #[test]
+    fn a_mirror_of_a_pattern_names_the_pattern_alone() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.feature_names.insert("grid".into(), "Grid".into());
+        let definition = json!({"seeds": [{"kind": "feature", "value": "grid"}],
+            "pattern": {"kind": "mirror", "plane_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}});
+        let mut preceding = vec![json!({"type": "pattern", "name": "Grid", "features": ["Bore"]})];
+        let mapped = map(
+            &json!({"name": "Copy"}),
+            &definition,
+            &mut ctx,
+            &mut preceding,
+        )
+        .unwrap();
+        assert_eq!(mapped["features"], json!(["Grid"]));
     }
 
     #[test]

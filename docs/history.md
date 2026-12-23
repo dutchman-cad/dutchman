@@ -786,12 +786,18 @@ map to an ordered chain: each stage repeats the preceding stage's entire instanc
 Chained stages require a target of SolidCraft 0.25 patch 1 or newer; older targets report
 `needs SolidCraft 0.25 patch 1 or newer` and keep the original geometry. Single-stage mirrors
 and patterns still map on every supported target.
+A mirror of a pattern feature repeats the copies of that pattern and not its seed, as
+SolidCraft's mirror of a pattern does. Copies that a linear or circular pattern skips stay
+skipped in SolidCraft's pattern, counted from the original along each direction. This needs a
+target of SolidCraft 0.60 or newer and a replay that can finish; a skip in a centered
+direction is not supported yet. Circular angles that run against their axis are the same
+angles about the turned axis.
 Full-turn circular angles that repeat the seed endpoint keep only the distinct locations.
 Composite mirror chains allow up to 32 stages; patterns are limited to 10,000 instances,
 including the product of the counts in a chain. For mirror chains and repeated full-turn
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
-why; turning verification off, or having no usable CLI, still writes unverified history. Nonuniform or
-skipped instances, progressive scaling, face seeds, and unresolved body or path references
+why; turning verification off, or having no usable CLI, still writes unverified history. Nonuniform
+spacing, progressive scaling, face seeds, and unresolved body or path references
 stop editable body-building history with a specific reason. This CADIR version has no solid-pattern symmetry
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.

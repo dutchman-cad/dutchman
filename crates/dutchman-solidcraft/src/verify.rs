@@ -843,6 +843,9 @@ pub enum VersionGate {
     /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
     /// window.
     HollowCoil,
+    /// Patterns that leave out positions (`skip`). New work, so it starts at the default
+    /// target, inside the support window.
+    PatternSkip,
 }
 
 impl VersionGate {
@@ -891,7 +894,8 @@ impl VersionGate {
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
             | Self::FlangeMaterialOutside
-            | Self::HollowCoil => SolidCraftVersion::V0_60_0,
+            | Self::HollowCoil
+            | Self::PatternSkip => SolidCraftVersion::V0_60_0,
         }
     }
 
