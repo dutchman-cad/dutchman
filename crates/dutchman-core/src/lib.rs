@@ -11,6 +11,8 @@ extern crate self as dutchman_core;
 pub use dutchman_launcher::{background_command, background_command_with_flags};
 
 pub mod activity;
+mod after_state;
+pub use after_state::state_after;
 mod alibre_companions;
 mod assembly;
 /// The file name of a bulk export's manifest.
@@ -26,6 +28,7 @@ pub use decode::{body_owners, mesh_only_refusal, omit_bodies};
 pub use decode::{read_onshape_codec, read_onshape_in_tree};
 pub mod design_history;
 pub mod drawing;
+mod edge_repair;
 mod error;
 pub mod estimate;
 mod export_folder;
@@ -36,7 +39,7 @@ mod hidden;
 mod input_edges;
 
 #[doc(hidden)]
-pub use input_edges::resolved_blend_input;
+pub use input_edges::{resolved_blend_input, FeatureOrder};
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
@@ -45,6 +48,9 @@ mod joints;
 mod locate;
 mod memory;
 pub mod module;
+pub mod module_host;
+pub mod module_package;
+mod module_process;
 mod names;
 #[cfg(feature = "onshape")]
 mod onshape;
@@ -56,6 +62,8 @@ pub mod parts;
 pub mod placement;
 mod plain_notes;
 pub mod preflight;
+mod preview;
+pub use preview::{Preview, PREVIEW_CORNER_MM};
 mod progress;
 pub mod progress_words;
 mod refusal;
@@ -81,8 +89,8 @@ pub mod repro;
 use std::path::Path;
 
 pub use assembly::{
-    frame_aligned, local_assembly, local_assembly_with_positions, Assembly, Joint, JointNote,
-    LeftOut, Motion, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
+    frame_aligned, local_assembly, local_assembly_with_positions, unclaimed_steps, Assembly, Joint,
+    JointNote, LeftOut, Motion, Parts, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
@@ -121,6 +129,9 @@ pub struct Model {
     /// Resolved configuration geometry retained before selecting the saved state.
     pub configuration_geometry:
         std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>>,
+    /// The measures of the part's display mesh, taken before the mesh was released; see
+    /// [`Model::display_preview`].
+    pub preview: Option<Preview>,
 }
 
 impl Model {
@@ -208,10 +219,10 @@ impl Model {
 }
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::{
-    AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
-    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry, Mode,
-    Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
-    HISTORY_CUT,
+    AppearanceLoss, Area, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput,
+    FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss,
+    MissingGeometry, Mode, Outcome, OutputMatch, PartHistory, PreviewArea, PreviewSize, Report,
+    RestImported, Severity, Size, SourceError, Stage, HISTORY_CUT,
 };
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
@@ -1053,6 +1064,13 @@ fn convert_impl(
     let output_name = output.file_name().map(|name| name.to_string_lossy());
     let _writing = progress.map(|p| p.step(StepKind::Writing, output_name.as_deref(), None, None));
     let companions = writer.companion_files(&bytes)?;
+    write_companions(output, companions)?;
+    write_output(output, &bytes, replace)?;
+    Ok(report)
+}
+
+/// Writes the files an output needs beside it, never over a file with other content.
+pub fn write_companions(output: &Path, companions: Vec<(String, Vec<u8>)>) -> Result<(), Error> {
     let parent = output.parent().unwrap_or(Path::new("."));
     let mut pending = Vec::new();
     let mut names = std::collections::BTreeSet::new();
@@ -1097,8 +1115,7 @@ fn convert_impl(
     for (path, data) in pending {
         companion::write(&path, &data)?;
     }
-    write_output(output, &bytes, replace)?;
-    Ok(report)
+    Ok(())
 }
 
 fn companion_conflict(path: &Path) -> Error {
@@ -1771,3 +1788,6 @@ mod missing_links_tests {
 
 mod plurals;
 pub use plurals::counted_text;
+
+#[doc(hidden)]
+pub mod spline;

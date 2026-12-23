@@ -1622,6 +1622,27 @@ mod tests {
     }
 
     #[test]
+    fn separate_loops_recorded_material_side_must_match_nesting() {
+        let disk = |name: &str, radius: f64, side: i64| {
+            let mut edge = edge(
+                name,
+                json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":radius}),
+            );
+            edge.side = side;
+            edge
+        };
+        assert!(region(vec![disk("outline", 5.0, 1), disk("hole", 1.0, -1)]).is_ok());
+        assert!(
+            region(vec![disk("outline", 5.0, -1), disk("hole", 1.0, -1)])
+                .unwrap_err()
+                .contains("outer boundary has a contradictory material side")
+        );
+        assert!(region(vec![disk("outline", 5.0, 1), disk("hole", 1.0, 1)])
+            .unwrap_err()
+            .contains("hole boundary has a contradictory material side"));
+    }
+
+    #[test]
     fn curved_endpoint_height_crossings_agree_with_lines_and_reversed_uses() {
         for ellipse in [false, true] {
             for reverse in [false, true] {

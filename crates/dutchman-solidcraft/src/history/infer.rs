@@ -9,11 +9,14 @@ use crate::work::Budget;
 use std::time::Duration;
 
 use super::{describe, map_feature, profile, stored_body_centers, Context, History, Mapped};
-use dutchman_core::{Inferred, InferredAgainst, InferredSelection, Report, Severity};
+use dutchman_core::{Inferred, InferredAgainst, InferredSelection, Model, Report, Severity};
 use serde_json::{json, Value};
 
 #[path = "infer_line_rings.rs"]
 pub(super) mod line_rings;
+#[path = "infer_split.rs"]
+mod split;
+pub(super) use split::REFUSAL as SPLIT_OPTIONS;
 
 /// What measuring one candidate's replay against the source found.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +50,12 @@ pub(crate) trait Host {
         Fit::Unknown
     }
 
+    /// Compare every replayed body's count, box, center, volume, and area with `recorded`, the
+    /// bodies the source holds at the same point. Only a measured shape is `Differs`.
+    fn recorded_fit(&mut self, _prefix: &History, _recorded: &Model) -> Fit {
+        Fit::Unknown
+    }
+
     fn fit(
         &mut self,
         prefix: &History,
@@ -64,6 +73,17 @@ pub(crate) trait Host {
         _budget: Duration,
     ) -> Fit {
         self.fit(prefix, stored, final_state, true)
+    }
+
+    /// The stored state right after one step as an original of its own, from `records`.
+    fn checkpoint(&mut self, _records: cadmpeg_ir::document::Topology) -> Option<Checkpoint> {
+        None
+    }
+
+    /// The complete body measurements and surface comparison of `fit_bounded`, against the
+    /// state stored right after the step instead of the final shape.
+    fn checkpoint_fit(&mut self, _: &Checkpoint, _prefix: &History, _budget: Duration) -> Fit {
+        Fit::Unknown
     }
 
     /// Count SolidCraft's regions in one discovery proof step.
@@ -94,6 +114,12 @@ impl Host for Unmeasured {
     }
 }
 
+/// The one body stored right after a step, ready to compare a candidate with.
+pub(crate) struct Checkpoint {
+    pub(crate) model: dutchman_core::Model,
+    pub(crate) step: String,
+}
+
 /// The measuring host, as the mapper takes it.
 pub(crate) type Check<'a> = dyn Host + 'a;
 
@@ -120,6 +146,43 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    // Datum frames are resolved entirely from source data. In particular a
+    // principal plane must never enter candidate replay, even at the end of a
+    // long timeline. Leave validation and frame registration to datum::map.
+    if matches!(
+        super::operation_kind(feature),
+        Some("datum_principal_plane" | "datum_plane" | "datum_offset_plane")
+    ) {
+        return None;
+    }
+    if super::operation_kind(feature) == Some("shell")
+        && super::operation(feature)
+            .get("direction_unstated")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return Some(shell_direction(
+            feature,
+            ctx,
+            report,
+            history,
+            params,
+            final_state,
+            check,
+        ));
+    }
+    if split::has_unread_options(feature) {
+        let recorded = split::recorded(feature, ctx, final_state);
+        return Some(split::map(
+            feature,
+            ctx,
+            report,
+            history,
+            params,
+            recorded.as_ref(),
+            check,
+        ));
+    }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
             return Some(found);
@@ -209,6 +272,17 @@ pub(super) fn map(
                 .map(|candidate| (candidate, None)),
         )
         .collect();
+    // A center alone fits any region around the same point, so every reading is tried and a
+    // second match keeps the step stopped.
+    let center_only = inferred_profile
+        && !final_state
+        && stored.as_ref().is_some_and(|bodies| {
+            bodies
+                .iter()
+                .all(|body| body.volume.is_none() && body.faces.is_none())
+        });
+    let mut center_matches = Vec::new();
+    let mut center_unknown = 0usize;
     for (candidate, targets) in trials {
         let Some(trial) = Trial::map(
             candidate,
@@ -220,6 +294,23 @@ pub(super) fn map(
         ) else {
             continue;
         };
+        if inferred_profile && candidates.len() == 1 && trial.ctx.profile_exact {
+            let mapped = trial.admit(
+                ctx,
+                history,
+                report,
+                Measure {
+                    against: InferredAgainst::OriginalShape,
+                    deviation: None,
+                },
+                1,
+                1,
+            );
+            report.push_coded(Severity::Degraded, describe(feature),
+                "history/profile-region-inferred",
+                "Dutchman inferred the profile region; its straight boundary matches the stored end cap within tolerance");
+            return Some(Ok(mapped));
+        }
         tried += 1;
         let measure = match check.fit(&trial.prefix, stored.as_deref(), final_state, false) {
             Fit::Matches(measure) => measure,
@@ -228,8 +319,15 @@ pub(super) fn map(
                 continue;
             }
             Fit::Exhausted(why) => return Some(Err(why)),
-            Fit::Unknown => continue,
+            Fit::Unknown => {
+                center_unknown += 1;
+                continue;
+            }
         };
+        if center_only {
+            center_matches.push((trial, measure));
+            continue;
+        }
         if spatial {
             if targets.is_some() {
                 report.push_coded(
@@ -272,13 +370,41 @@ pub(super) fn map(
         }
         return Some(Ok(mapped));
     }
+    if center_only && !center_matches.is_empty() {
+        let remaining = center_matches.len() + center_unknown;
+        if remaining != 1 {
+            return Some(Err(format!(
+                "its inferred profile region is ambiguous: {remaining} candidates remain, and the \
+                 source stores only the body's center after this step"
+            )));
+        }
+        if let Some((trial, measure)) = center_matches.pop() {
+            let mapped = trial.admit(ctx, history, report, measure, tried, 1);
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/profile-region-inferred",
+                "Dutchman inferred the profile region from the sketch selection; the source body check confirmed it",
+            );
+            return Some(Ok(mapped));
+        }
+    }
     // Scope trials cannot replace ordinary mapping without confirmation.
     if !inferred_profile && !spatial {
         return None;
     }
     if !spatial {
-        if let Some(found) = measured(feature, ctx, report, history, params, final_state, check) {
+        let measured_result = measured(feature, ctx, report, history, params, final_state, check);
+        let measured_failure = match measured_result {
+            Some(Ok(mapped)) => return Some(Ok(mapped)),
+            Some(Err(why)) => Some(why),
+            None => None,
+        };
+        if let Some(found) = cap_confirmed(feature, ctx, report, history, params) {
             return Some(found);
+        }
+        if let Some(why) = measured_failure {
+            return Some(Err(why));
         }
     }
     if let Some(why) = difference.filter(|why| {
@@ -298,6 +424,69 @@ pub(super) fn map(
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
+}
+
+/// Both readings must be measured: an unavailable second reading cannot prove uniqueness.
+fn shell_direction(
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    final_state: bool,
+    check: &mut Check<'_>,
+) -> Result<Mapped, String> {
+    const UNRESOLVED: &str = "its shell direction is not resolved";
+    if ctx.target_version < crate::SolidCraftVersion::V0_58_3 {
+        return Err(UNRESOLVED.to_owned());
+    }
+    let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
+    if let Some(bodies) = stored.as_mut() {
+        super::stored_body_faces(feature, ctx, bodies);
+    }
+    let work = Budget::new(MAX_CANDIDATES, "shell direction inference");
+    let mut winner = None;
+    let mut matches = 0usize;
+    for outward in [false, true] {
+        work.charge().map_err(|_| UNRESOLVED.to_owned())?;
+        let mut candidate = feature.clone();
+        let mut definition = super::operation(feature).clone();
+        let fields = definition.as_object_mut().ok_or(UNRESOLVED)?;
+        fields.insert("outward".to_owned(), json!(outward));
+        fields.remove("direction_unstated");
+        *candidate.get_mut("definition").ok_or(UNRESOLVED)? =
+            json!({"kind": "operation", "value": {"kind": "shell", "value": definition}});
+        let trial =
+            Trial::map(&candidate, None, ctx, history, params, &mut None).ok_or(UNRESOLVED)?;
+        match check.fit_bounded(
+            &trial.prefix,
+            stored.as_deref(),
+            final_state,
+            MEASURE_BUDGET,
+        ) {
+            Fit::Matches(measure) => {
+                matches += 1;
+                winner = Some((trial, measure));
+            }
+            Fit::Differs(_) => {}
+            Fit::Unknown | Fit::Exhausted(_) => return Err(UNRESOLVED.to_owned()),
+        }
+    }
+    if matches != 1 {
+        return Err(UNRESOLVED.to_owned());
+    }
+    let (trial, measure) = winner.ok_or(UNRESOLVED)?;
+    let mapped = trial.admit(ctx, history, report, measure, 2, 1);
+    if let Some(inferred) = ctx.inferred.as_mut() {
+        inferred.selection = InferredSelection::ShellDirection;
+    }
+    report.push_coded(
+        Severity::Degraded,
+        describe(feature),
+        "history/shell-direction-inferred",
+        "its direction is not stated in the file; Dutchman used the one that gives the original shape",
+    );
+    Ok(mapped)
 }
 
 fn circular_start(
@@ -404,6 +593,7 @@ impl<'a> Trial<'a> {
         mapping_failure: &mut Option<String>,
     ) -> Option<Self> {
         let mut trial = ctx.clone();
+        trial.profile_exact = false;
         let mut notes = Report::default();
         let mut preceding = history.features.clone();
         let mut mapped = match map_feature(candidate, &mut trial, &mut notes, &mut preceding) {
@@ -414,6 +604,13 @@ impl<'a> Trial<'a> {
             }
             Ok(_) => return None,
         };
+        // Target bodies the typed record states win: an inferred scope that names other
+        // bodies is not tried, leaving the trial without a scope or the ordinary mapping.
+        if let (Some(targets), Some(stored)) = (targets, mapped.get("targets")) {
+            if *stored != json!(targets) {
+                return None;
+            }
+        }
         if let (Some(targets), Some(fields)) = (targets, mapped.as_object_mut()) {
             fields.insert("targets".to_owned(), json!(targets));
             // A split extrude must apply both sweeps to the same confirmed scope.
@@ -503,11 +700,15 @@ fn measured(
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
     let stored = stored_body_centers(feature);
-    // Stored body centers cannot prove an unrecorded region's shape. New measured
-    // selections require the source's final solid; the earlier two readings stay unchanged.
-    if !final_state {
-        return None;
-    }
+    // Before a later step, only the one complete body stored right after this one can prove an
+    // unrecorded region's shape: never its center, and never the final body.
+    let checkpoint = if final_state {
+        None
+    } else {
+        let states = ctx.states()?;
+        let body = states.sole_result(feature.get("id")?.as_str()?)?;
+        Some(check.checkpoint(states.topology(&body)?)?)
+    };
     let discovery = Budget::new(1, "profile region discovery");
     let features = match discover(&discovery, MEASURE_BUDGET, |_| {
         regions(feature, ctx, history, params, check)
@@ -518,6 +719,7 @@ fn measured(
     let total = features.len();
     let mut found: Vec<(Trial, Measure)> = Vec::new();
     let mut measured = 0usize;
+    let mut ruled_out = 0usize;
     let mut unknown = false;
     // The refusal of the candidate that passed the most checks, and how far it got.
     let mut difference: Option<(u8, String)> = None;
@@ -534,17 +736,28 @@ fn measured(
         }
         let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut mapping_failure)
         else {
+            if checkpoint.is_some() {
+                unknown = true;
+                break;
+            }
             continue;
         };
         let remaining = MEASURE_BUDGET;
         measured += 1;
-        let fit = check.fit_bounded(&trial.prefix, stored.as_deref(), final_state, remaining);
+        let fit = match &checkpoint {
+            Some(checkpoint) => check.checkpoint_fit(checkpoint, &trial.prefix, remaining),
+            None => check.fit_bounded(&trial.prefix, stored.as_deref(), final_state, remaining),
+        };
         match fit {
             Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 found.push((trial, measure));
             }
-            Fit::Differs(why) => keep(crate::verify::mismatch_stage(&why), why),
+            Fit::Differs(why) => {
+                ruled_out += 1;
+                keep(crate::verify::mismatch_stage(&why), why);
+            }
             Fit::Matches(measure) => {
+                ruled_out += 1;
                 if let Some(deviation) = measure.deviation {
                     let faces = match deviation.faces {
                         Some((got, want)) => format!("; face count is {got}, the source’s {want}"),
@@ -559,16 +772,22 @@ fn measured(
             }
             // Nothing measured at all (planning, or no SolidCraft): the earlier refusal stands.
             Fit::Exhausted(why) => return Some(Err(why)),
-            Fit::Unknown if measured == 1 => return None,
-            Fit::Unknown => unknown = true,
+            Fit::Unknown if measured == 1 && checkpoint.is_none() => return None,
+            // One candidate without a measurement already leaves no match provably the only one,
+            // so the rest of the step's time is not spent.
+            Fit::Unknown => {
+                unknown = true;
+                break;
+            }
         }
     }
     if unknown {
-        return Some(Err(
+        let left = total.saturating_sub(ruled_out);
+        return Some(Err(format!(
             "its profile region could not be inferred: some candidate regions could not be \
-             measured in SolidCraft, so no match is shown to be the only one"
-                .to_owned(),
-        ));
+             measured in SolidCraft, so no match is shown to be the only one; {left} of {total} \
+             candidates remain"
+        )));
     }
     let matches = found.len();
     if matches > 1 {
@@ -617,6 +836,66 @@ fn measured(
         ),
     );
     Some(Ok(mapped))
+}
+
+/// Confirm the remaining straight-cap cases only after existing replay admissions.
+fn cap_confirmed(
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+) -> Option<Result<Mapped, String>> {
+    if super::operation_kind(feature) != Some("extrude")
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("new_body")
+    {
+        return None;
+    }
+    let discovery = Budget::new(1, "profile region discovery");
+    let features = match discover(&discovery, MEASURE_BUDGET, |_| {
+        regions(feature, ctx, history, params, &mut Unmeasured)
+    })? {
+        Ok(features) => features,
+        Err(why) => return Some(Err(why)),
+    };
+    let work = Budget::new(MAX_CANDIDATES, "profile cap confirmation");
+    // Inspect every discovered candidate before admitting a boundary match. A tie
+    // remains a refusal, even when each candidate has the same area.
+    let mut exact = Vec::new();
+    for candidate in &features {
+        if let Err(why) = work.charge() {
+            return Some(Err(why));
+        }
+        if let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut None) {
+            if trial.ctx.profile_exact {
+                exact.push(trial);
+            }
+        }
+    }
+    if exact.len() > 1 {
+        return Some(Err(
+            "its inferred profile is ambiguous: several candidate regions match the stored end cap"
+                .to_owned(),
+        ));
+    }
+    if let Some(trial) = exact.pop() {
+        let mapped = trial.admit(
+            ctx,
+            history,
+            report,
+            Measure {
+                against: InferredAgainst::OriginalShape,
+                deviation: None,
+            },
+            features.len(),
+            1,
+        );
+        report.push_coded(Severity::Degraded, describe(feature),
+            "history/profile-region-inferred",
+            "Dutchman inferred the profile region; its straight boundary matches the stored end cap within tolerance");
+        return Some(Ok(mapped));
+    }
+    None
 }
 
 /// Discovery costs one proof step; host speed cannot discard a completed answer.
@@ -846,7 +1125,22 @@ fn body_scope(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
     {
         return None;
     }
-    let outputs = feature.get("outputs")?.as_array()?;
+    let mut outputs = feature.get("outputs")?.as_array()?.clone();
+    // A checkpoint can expose a newly added body while the name table also
+    // identifies modified existing bodies. Neither is the complete target set
+    // alone; only a complete source comparison can admit their union.
+    if ctx.target_version >= crate::SolidCraftVersion::V0_60_0 {
+        if let Some(named) = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.states().map(|states| states.named_outputs(id)))
+        {
+            outputs.extend(named.into_iter().map(Value::String));
+            outputs.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            outputs.dedup();
+        }
+    }
+
     if outputs.is_empty() {
         return None;
     }
@@ -1022,6 +1316,92 @@ mod tests {
     use super::{choices, choose_extent_candidate, discover, Fit, Measure, MAX_CANDIDATES};
     use crate::work::Budget;
     use std::time::Duration;
+
+    #[derive(Default)]
+    struct CountingHost(usize);
+
+    impl super::Host for CountingHost {
+        fn fit(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            self.0 += 1;
+            Fit::Unknown
+        }
+        fn extent_fit(&mut self, _: &super::History, _: Duration) -> Fit {
+            self.0 += 1;
+            Fit::Unknown
+        }
+        fn regions(&mut self, _: &super::History, _: u64, _: Duration) -> Option<usize> {
+            self.0 += 1;
+            None
+        }
+    }
+
+    #[test]
+    fn principal_plane_histories_request_no_evaluator_work() {
+        for count in [1, 10_000] {
+            use crate::testing::design;
+
+            // History view rows are derived on read; build the actual design timeline.
+            let mut features = vec![design::feature(
+                count,
+                "Synthetic block",
+                serde_json::json!({"kind":"primitive","value":{
+                    "shape":{"kind":"box","value":{"size":[
+                        {"kind":"literal","value":1.0},
+                        {"kind":"literal","value":1.0},
+                        {"kind":"literal","value":1.0}]}},
+                    "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
+                    "native_options":{},"source_settings":{}}}),
+            )];
+            features.extend((0..count)
+                .map(|i| {
+                    design::feature(
+                        i,
+                        "Synthetic principal plane",
+                        serde_json::json!({"kind":"datum","value":{
+                            "element":{"kind":"plane","value":{
+                                "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+                                    "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                                        "picks":{"kind":"named","value":[{"target":{"kind":"principal",
+                                            "value":{"entity":"xy_plane"}}}]}}}}],
+                                "after":[],"resolved_in":{}}},
+                            "native_options":{},"source_settings":{}}}),
+                    )
+                })
+            );
+            let model = design::with_design(crate::testing::cube(), features, vec![], vec![]);
+            let mut host = CountingHost::default();
+            let mapping = crate::history::map_with_profile_check(
+                &model,
+                &mut dutchman_core::Report::default(),
+                crate::SolidCraftVersion::V0_52_0,
+                true,
+                &mut host,
+                None,
+            );
+            assert!(
+                mapping.result.is_ok(),
+                "{:?}",
+                mapping.result.as_ref().err()
+            );
+            assert_eq!(mapping.features.len(), count as usize + 1);
+            assert_eq!(
+                mapping.features[0].status,
+                dutchman_core::FeatureStatus::Mapped
+            );
+            assert!(mapping
+                .features
+                .iter()
+                .skip(1)
+                .all(|feature| feature.status == dutchman_core::FeatureStatus::NotNeeded));
+            assert_eq!(host.0, 0);
+        }
+    }
 
     fn extent_match() -> Fit {
         Fit::Matches(Measure {

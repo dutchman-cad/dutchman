@@ -12,12 +12,12 @@ pub(super) fn project(
 ) -> Result<(Value, Vec<String>), String> {
     let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the loft is not completely readable: {e}"))?;
-    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
-        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+    let sketches_rows: Vec<Value> = super::json::rows(plan.design, "sketches")
+        .chain(super::json::rows(plan.design, "spatial_sketches"))
         .cloned()
         .collect();
-    let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
-        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+    let entity_rows: Vec<Value> = super::json::rows(plan.design, "sketch_entities")
+        .chain(super::json::rows(plan.design, "spatial_sketch_entities"))
         .cloned()
         .collect();
     let sketches = index(&sketches_rows)?;
@@ -29,6 +29,9 @@ pub(super) fn project(
         .collect();
     let faces = |selection: &Value| super::body::historical(Some(selection), feature, plan);
     let profile = |selection: &Value| {
+        let held = json!({"at": selection.get("at"), "picks": selection.get("picks")});
+        let normalized = super::ops::native_sketch_profile(&held, feature, plan, _sketches)?;
+        let selection = normalized.as_ref().unwrap_or(selection);
         let (sketch, _) = super::ops::profile(Some(selection), feature, plan, _sketches)?;
         let selection = _sketches.profile_selection(selection, sketch)?;
         Ok(_sketches.selected(&selection, sketch))
@@ -45,8 +48,19 @@ pub(super) fn project(
             .get(feature)
             .ok_or("a loft has no timeline position")?,
         input_after: plan.input_after(feature),
+        own: plan.owned.get(feature).map_or(&[][..], Vec::as_slice),
     };
-    let row = normalize(operation, &selections)?;
+    let mut operation = operation.clone();
+    if let Some(output) = operation.get("output") {
+        let first = super::ops::first_body_output(output, feature, plan);
+        if let Some(fields) = operation.as_object_mut() {
+            fields.insert("output".into(), first);
+        }
+    }
+    if feature.starts_with("onshape:") {
+        drop_default_conditions(&mut operation);
+    }
+    let row = normalize(&operation, &selections)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
@@ -73,6 +87,9 @@ struct Selections<'a> {
     consumer: usize,
     /// The feature the consumer's stored input state follows.
     input_after: Option<&'a str>,
+    /// The sketches the consumer owns that no timeline feature carries. Each gets its own row,
+    /// written just before the consumer.
+    own: &'a [String],
 }
 
 impl Selections<'_> {
@@ -82,6 +99,9 @@ impl Selections<'_> {
             .get(id)
             .ok_or("a loft section or path sketch is missing")?;
         let owner = text(row, "owner").ok_or("a loft sketch owner is missing")?;
+        if self.own.iter().any(|own| own == id) {
+            return Ok(());
+        }
         let producer = self
             .positions
             .get(owner)
@@ -134,7 +154,21 @@ impl Selections<'_> {
             .as_array()
             .filter(|p| !p.is_empty())
             .ok_or("a loft selection is empty")?;
-        if !path && picks.iter().any(|pick| pick.get("resolved").is_some()) {
+        // A sketch pick becomes a body face only when the source states that face.
+        let stated = picks.iter().any(|pick| pick.get("resolved").is_some());
+        if !path
+            && !stated
+            && picks.iter().any(|pick| {
+                pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                    && pick
+                        .pointer("/target/value/within/kind")
+                        .and_then(Value::as_str)
+                        == Some("sketch")
+            })
+        {
+            return (self.profile)(selection);
+        }
+        if !path && stated {
             // A face section keeps its input membership proof; the replay proves the face.
             let held = json!({"at": selection.get("at"), "picks": selection.get("picks")});
             let mut row = (self.faces)(&held)?;
@@ -155,6 +189,18 @@ impl Selections<'_> {
         }
         let mut sketch = None;
         let mut curves = Vec::new();
+        // A sole native section the source did not resolve may carry the source's own
+        // name for it. It stays a native section, which the mapper refuses as one.
+        if let [pick] = picks.as_slice() {
+            if !path
+                && pick.get("target").and_then(kind) == Some("native")
+                && pick
+                    .as_object()
+                    .is_some_and(|p| p.keys().all(|k| k == "target" || k == "native"))
+            {
+                return Ok(json!({"kind":"native","value":"design native section"}));
+            }
+        }
         for pick in picks {
             if pick.as_object().is_none_or(|p| p.len() != 1) {
                 return Err("loft selection contexts are not supported yet".into());
@@ -169,9 +215,9 @@ impl Selections<'_> {
                 if picks.iter().any(|p| {
                     p.pointer("/target/value/region/holes")
                         .and_then(Value::as_array)
-                        .is_none_or(|holes| !holes.is_empty())
+                        .is_none()
                 }) {
-                    return Err("loft regions with holes are not supported yet".into());
+                    return Err("a loft region has no readable hole list".into());
                 }
                 if picks.iter().any(|p| {
                     p.pointer("/target/kind").and_then(Value::as_str) != Some("sketch_region")
@@ -181,20 +227,24 @@ impl Selections<'_> {
                 }
                 let selected = self.projected.selected(selection, owner);
                 // One stated boundary can turn out to be an outline with holes in it.
-                if selected
+                // Holes are kept only when the pick states them.
+                let count =
+                    |holes: Option<&Value>| holes.and_then(Value::as_array).map_or(0, Vec::len);
+                let read: Vec<usize> = selected
                     .pointer("/value/regions")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .filter_map(|r| r.get("holes").or_else(|| r.get("hole_boundaries")))
-                    .any(|holes| holes.as_array().is_some_and(|holes| !holes.is_empty()))
-                {
+                    .map(|r| count(r.get("holes").or_else(|| r.get("hole_boundaries"))))
+                    .collect();
+                let stated: Vec<usize> = picks
+                    .iter()
+                    .map(|p| count(p.pointer("/target/value/region/holes")))
+                    .collect();
+                if read.iter().any(|holes| *holes > 0) && read != stated {
                     return Err("loft regions with holes are not supported yet".into());
                 }
                 return Ok(super::sketch::whole_loops_as_profiles(selected));
-            }
-            if !path && kind(target) == Some("native") && picks.len() == 1 {
-                return Ok(json!({"kind":"native","value":"design native section"}));
             }
             if !matches!(kind(target), Some("sketch" | "sketch_entity")) {
                 return Err(format!(
@@ -234,9 +284,38 @@ impl Selections<'_> {
     }
 }
 
-fn absent(value: &Value, keys: &[&str]) -> Result<(), String> {
-    if keys.iter().any(|k| value.get(k).is_some()) {
-        return Err("these loft shape or section controls are not supported yet".into());
+/// Onshape states its default end condition, which constrains nothing beyond the section.
+fn drop_default_conditions(operation: &mut Value) {
+    for section in operation
+        .get_mut("sections")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if section.get("condition").and_then(kind) == Some("default") {
+            if let Some(fields) = section.as_object_mut() {
+                fields.remove("condition");
+            }
+        }
+    }
+}
+
+/// `value` without the settings that state what the plain loft does.
+fn without_plain(value: &Value, plain: impl Fn(&str, &Value) -> bool) -> Value {
+    let mut value = value.clone();
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|key, stated| !plain(key, stated));
+    }
+    value
+}
+
+/// Refuses the first of `keys` that `value` states, by its name.
+fn absent(value: &Value, part: &str, keys: &[&str]) -> Result<(), String> {
+    if let Some(key) = keys.iter().find(|k| value.get(k).is_some()) {
+        let key = key.replace('_', " ");
+        return Err(format!(
+            "its loft {part} {key} control is not supported yet"
+        ));
     }
     Ok(())
 }
@@ -254,10 +333,21 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     {
         return Err("cross loft sections are not supported yet".into());
     }
-    absent(value, &["correspondence"])?;
+    let coupled = without_plain(value, |key, stated| {
+        key == "correspondence"
+            && stated.get("mode").is_none()
+            && stated
+                .get("connectors")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+    });
+    absent(&coupled, "vertex", &["correspondence"])?;
     let mut sections = Vec::new();
     let point = |p: &Value| -> Result<Value, String> {
-        absent(p, &["condition"])?;
+        let sharp = without_plain(p, |key, stated| {
+            key == "condition" && kind(stated) == Some("sharp")
+        });
+        absent(&sharp, "point", &["condition"])?;
         let p = p.get("point").ok_or("a loft point is missing")?;
         if p.get("resolved_in")
             .and_then(Value::as_object)
@@ -282,8 +372,14 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         .and_then(Value::as_array)
         .ok_or("loft sections are missing")?
     {
+        let plain = without_plain(section, |key, stated| match key {
+            "flip" | "trim_support" => literal(stated).and_then(Value::as_bool) == Some(false),
+            "condition" => kind(stated) == Some("free"),
+            _ => false,
+        });
         absent(
-            section,
+            &plain,
+            "section",
             &["flip", "seam", "condition", "trim_support", "spine_point"],
         )?;
         let form = section
@@ -311,7 +407,7 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     if value
         .get("source_settings")
         .and_then(Value::as_object)
-        .is_some_and(|m| !m.is_empty())
+        .is_some_and(|m| m.keys().any(|key| !super::json::records_dependencies(key)))
     {
         return Err("loft native options are not supported yet".into());
     }
@@ -319,10 +415,24 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     let shape = value
         .get("shape")
         .ok_or("loft shape controls are missing")?;
+    let smoothed = without_plain(shape, |key, stated| {
+        key == "smoothing" && stated.as_object().is_some_and(|set| set.is_empty())
+    });
     absent(
-        shape,
-        &["style", "rebuild", "relimit", "smoothing", "section_law"],
+        &smoothed,
+        "shape",
+        &["style", "rebuild", "smoothing", "section_law"],
     )?;
+    // Ending at the first and last section is what the writer's loft does.
+    if let Some(relimit) = shape.get("relimit") {
+        match literal(relimit).and_then(Value::as_bool) {
+            Some(true) => {}
+            Some(false) => {
+                return Err("a loft extended past its end sections is not supported yet".into())
+            }
+            None => return Err("its loft relimit control is not resolved".into()),
+        }
+    }
     for key in ["closed", "ruled", "max_degree"] {
         if let Some(d) = shape.get(key) {
             object.insert(
@@ -364,11 +474,17 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         .ok_or("loft guides are missing")?;
     let mut rails = Vec::new();
     for guide in guides {
-        absent(guide, &["tangency", "influence"])?;
+        let plain = without_plain(guide, |key, stated| match key {
+            "tangency" => matches!(kind(stated), Some("free" | "default")),
+            "influence" => stated.as_str() == Some("global"),
+            _ => false,
+        });
+        absent(&plain, "guide", &["tangency", "influence"])?;
         rails.push(selections.selection(guide.get("path").ok_or("a loft path is missing")?, true)?);
     }
+    // A spine changes the surface between the sections.
     if value.get("spine").is_some() {
-        return Err("lofts along a centerline are not mapped yet".into());
+        return Err("its loft spine control is not supported yet".into());
     }
     if !rails.is_empty() {
         object.insert("guidance".into(), json!({"kind":"guides","value":rails}));

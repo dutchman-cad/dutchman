@@ -173,6 +173,7 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
             // The shown bodies are a subset of the file's: restate them.
             source_step: None,
             configuration_geometry: model.configuration_geometry.clone(),
+            preview: None,
             merge_bodies: model.merge_bodies,
             openscad: model.openscad.clone(),
         },

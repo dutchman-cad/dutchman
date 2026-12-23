@@ -210,10 +210,13 @@ sketches remain available; a successfully replayed body cannot stay merely becau
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
 
-Face extrusions on imported bases require a matching final source result after the
-input face is proved. An intermediate result, an unavailable check, or a measured
-mismatch keeps the final imported shape and reports
-`a face extrude on an imported base is not supported yet without a matching source result check`.
+Face extrusions on imported bases require a matching source result after the input
+face is proved. Earlier extrusions are checked against the stored result after that
+feature, with the same body measurements and surface tolerance as the final check.
+Without a stored result, Dutchman keeps the final imported shape and reports
+`the source states no result after this feature`. Unavailable checks and measured
+mismatches also keep the final imported shape. Surface checks cover up to eight bodies;
+larger states remain refused.
 
 Assembly visibility reports count source-hidden placements separately from retained
 editable history. An Info `visibility` note, `N editable-history component placements
@@ -232,8 +235,13 @@ region whose boundary is pinched where a hole touches it from inside, such as a 
 side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
 newer; older targets pick the hole too, so they keep the refusal. When a
 native profile selection can't be resolved, Dutchman tries the selected curves and then the whole
-sketch, and keeps the feature only when SolidCraft's body check confirms it; the loss
-`history/profile-region-inferred` says so. Otherwise the feature stays blocked with its reason.
+sketch, and keeps the feature when SolidCraft's body check confirms it. For a solid,
+blind, undrafted new-body extrude, a unique straight boundary matching its own stored outward
+end cap can also confirm the region without replay. This requires a sole body builder or a
+final body that every later operation provably leaves untouched; identity or equal area alone
+cannot confirm it. The loss
+`history/profile-region-inferred` records either confirmation. Otherwise the feature stays
+blocked with its reason.
 When neither confirms, Dutchman measures every region of the sketch the selection can name (up to
 24) in SolidCraft against the source, and keeps the feature only when exactly one region matches;
 the loss `history/profile-region-measured` says so. A last fillet or chamfer whose edges can't be
@@ -445,7 +453,9 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   and refused before decoding: "Dutchman doesn't convert IGES yet: open it in SolidCraft
   directly (File > Import)." Use SolidCraft's own importer. Batch results retain the same
   refusal; do not invite the user to make IGES test files.
-- **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
+- **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies, and mates that
+  together fix a rigid, revolute, or slider joint. The report names every other mate with its
+  reason; don't guess a joint for it. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
   and unreadable occurrences are left out and reported. If none can be read, the stop message
   names up to three distinct part files to find, with `...` when more are missing.
@@ -896,10 +906,20 @@ resolved placement or binder source geometry remains a blocker, with its reason 
 These Info notes remain when another feature or a replay mismatch flattens the history.
 A body inside a hidden container is hidden even when its own flag says it is shown.
 
-Fusion Split Body keeps editable history when its tool is a resolved datum plane or
-input faces whose boundaries prove they lie on one plane. The faces' plane extends through
-the target body. Curved or noncoplanar tools, incomplete input selections, and final-body
-face selections receive specific refusal reasons; conversion keeps the original geometry.
+Fusion Split Body keeps editable history when its tool is one whole construction or origin
+plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
+no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
+source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
+too: their plane extends through the target body. With "Extend Splitting Tool"
+off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
+the faces reach across the body. With the setting on, a Split Body by flat
+faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
+it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
+as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
+body or a sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
+yet. Curved or noncoplanar tools, incomplete input selections, and
+final-body face selections receive specific refusal reasons; conversion keeps the original
+geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
@@ -943,8 +963,9 @@ operation as sketch-profile coils only for targets SolidCraft 0.25 patch 1 or ne
 targets block the feature with `needs SolidCraft 0.25 patch 1 or newer` and the target version,
 preserving the original geometry. Feature parameter
 bindings drive dimensions when available; otherwise their resolved values are kept.
-Conical helices and spirals remain blocked because SolidCraft's coil has no cone-angle
-or radial-growth option. Check replay verification as for other mapped history.
+Conical helices remain blocked because SolidCraft's coil has no cone-angle or
+radial-growth option. Flat spirals map to equation-curve sweeps for targets 0.60 or newer;
+one that needs more than a spline's 500 points stays blocked. Check replay verification as for other mapped history.
 
 When cadmpeg's model fails its checks, Dutchman retries after removing history, sketches,
 parameters and associated design records, including parameter links on joints. A successful

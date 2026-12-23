@@ -14,7 +14,7 @@ The **Designs** input row shows only the plain reader status.
 | Inventor part | `.ipt` | Reads geometry | L3 | Geometry; feature history when every feature maps |
 | Inventor assembly | `.iam` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
 | SolidWorks part | `.sldprt` | Reads geometry | L4 | Geometry; feature history editable up to the first feature that doesn't map yet |
-| SolidWorks assembly | `.sldasm` | Reads geometry | L4 | Placed parts and sub-assemblies, read from their files in the project |
+| SolidWorks assembly | `.sldasm` | Reads geometry | L4 | Placed parts and sub-assemblies, read from their files in the project; mates that together fix a rigid, revolute, or slider joint |
 | FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
 | CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
@@ -160,7 +160,7 @@ revolution extents into the shared history mapper. Finite, symmetric, two-sided,
 through-all extrusion extents retain their source limits and Boolean (protrusion or
 cutout). Equal two-sided revolutions rebuild as symmetric sweeps; two sides covering
 one full turn rebuild as a full turn. Unequal partial revolutions retain a named
-refusal. Through-all revolutions report that material-search termination is not
-supported yet. Missing profiles, axes, directions, or limits are never inferred
+refusal. Through-all revolutions rebuild as one full turn. Through-next, to-first,
+and to-last revolutions report that material-search termination is not supported yet. Missing profiles, axes, directions, or limits are never inferred
 from the final geometry; Dutchman keeps the original geometry when replay is refused.
 This does not add native Solid Edge decoding or establish STEP agreement for real parts.

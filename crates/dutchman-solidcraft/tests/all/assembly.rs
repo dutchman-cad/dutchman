@@ -37,6 +37,7 @@ fn placed_twice() -> Model {
         source_file: Some("pair.iam".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -48,7 +49,7 @@ fn placed_twice() -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![
                 Placement {
                     unproven: false,
@@ -501,7 +502,7 @@ fn empty_leaf_numbers_include_holders_and_are_stable_across_workers() {
     let mut holder = empty.clone();
     holder.name = "Synthetic holder".into();
     holder.assembly = Some(Assembly {
-        parts: vec![empty],
+        parts: vec![empty].into(),
         ..top.clone()
     });
     top.parts.push(holder);
@@ -686,6 +687,7 @@ fn nested() -> Model {
         source_file: Some("top.iam".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -697,7 +699,7 @@ fn nested() -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![pair, cube.clone()],
+            parts: vec![pair, cube.clone()].into(),
             placements: vec![
                 Placement {
                     unproven: false,
@@ -1944,7 +1946,7 @@ fn a_placement_the_source_hides_is_written_hidden() {
     if let Some(assembly) = &mut outer.assembly {
         let mut inner = model.clone();
         inner.name = "pair".to_owned();
-        assembly.parts = vec![inner];
+        assembly.parts = vec![inner].into();
     }
     let document = document_of(&outer);
     let hidden = document["visibility"]["hidden_occurrences"]
@@ -2135,7 +2137,7 @@ fn reference_sketch_choice_applies_to_single_parts_and_component_parts() {
     for assembly in [false, true] {
         let model = if assembly {
             let mut model = placed_twice();
-            model.assembly.as_mut().unwrap().parts = vec![part.clone()];
+            model.assembly.as_mut().unwrap().parts = vec![part.clone()].into();
             model
         } else {
             part.clone()
@@ -2993,7 +2995,7 @@ fn composed_written_placements_equal_the_assemblys_world_placements() {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![inner, cube.clone()],
+            parts: vec![inner, cube.clone()].into(),
             placements: [(0, turned), (0, moved), (1, turned)]
                 .into_iter()
                 .map(|(part, transform)| Placement {
@@ -3053,7 +3055,7 @@ fn frame_with_cube_at(name: &str, y: f64) -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![cube.clone()],
+            parts: vec![cube.clone()].into(),
             placements: vec![Placement {
                 unproven: false,
                 hidden: false,
@@ -3098,7 +3100,7 @@ fn layout_variants_and_a_mirrored_instance_write_at_their_world_placements() {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![first, second],
+            parts: vec![first, second].into(),
             placements: [(0, turned), (1, moved), (1, reflected)]
                 .into_iter()
                 .map(|(part, transform)| Placement {
@@ -3177,6 +3179,7 @@ fn holder(
         source_file: Some("repeats.f3d".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -3191,7 +3194,7 @@ fn holder(
                 .map(|identity| Some(identity.to_owned()))
                 .collect(),
             definitions: Vec::new(),
-            parts,
+            parts: parts.into(),
             placements,
         }),
         ..cube.clone()
@@ -3627,7 +3630,7 @@ fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
     for placement in frames.iter().rev() {
         let mut parent = placed_twice();
         let assembly = parent.assembly.as_mut().unwrap();
-        assembly.parts = vec![child];
+        assembly.parts = vec![child].into();
         assembly.placements.truncate(1);
         assembly.placements[0].transform = *placement;
         child = parent;
@@ -3823,4 +3826,146 @@ fn assembly_display_meshes_do_not_duplicate_placed_solids() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "mesh_import"));
+}
+
+/// One side of a mate as cadmpeg states it for SolidWorks: a plane or an axis of the block
+/// `key` places, in the block's own coordinates.
+fn mated(kind: &str, key: u32, at: [f64; 3], along: [f64; 3]) -> Value {
+    let xyz = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+    let mut resolved = json!({"origin": xyz(at)});
+    let relation = if kind == "plane" {
+        resolved["normal"] = xyz(along);
+        resolved["x_axis"] = xyz([along[1], along[2], along[0]]);
+        json!({"kind": "coincident"})
+    } else {
+        resolved["direction"] = xyz(along);
+        json!({"kind": "axis_of"})
+    };
+    json!({"kind": kind, "after": [], "resolved_in": {}, "resolved": resolved,
+        "inputs": [{"role": {"subject": "whole", "relation": relation},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "current"},
+                "picks": {"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {}},
+                    "native": {"codec": "sldprt", "value": {"kind": "text", "value": format!("{kind} {key}")}},
+                    "context": {"kind": "occurrence", "value": [{"occurrence": {"kind": "occurrence",
+                        "value": format!("f3d:model:occurrence#{key}")}}]}}]}}}}]})
+}
+
+/// The two blocks at the root (A at x 0–10, B at x 30–40) held by SolidWorks `mates`, each a
+/// name, a kind, and its two sides.
+fn mates_between_blocks(mates: &[(&str, Value, Value, Value)]) -> Model {
+    let mut model = with_components(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let literal = |value: Value| json!({"kind": "literal", "value": value});
+    let features: Vec<Value> = mates
+        .iter()
+        .enumerate()
+        .map(|(index, (name, kind, a, b))| {
+            let options = if kind["kind"] == "concentric" {
+                json!({"sldprt:lock_rotation": {"kind": "bool", "value": literal(json!(false))}})
+            } else {
+                json!({})
+            };
+            json!({"id": format!("sldprt:model:feature#mate-0-{index}"), "name": name,
+                "suppressed": literal(json!(false)),
+                "definition": {"operation": {"kind": "joint", "value": {
+                    "connectors": [a, b], "kind": kind, "alignment": {"kind": "opposed"},
+                    "native_options": options, "source_settings": {}}}}})
+        })
+        .collect();
+    let members: Vec<Value> = features
+        .iter()
+        .map(|feature| json!({"kind": "feature", "value": feature["id"]}))
+        .collect();
+    let design = &mut wire["design"];
+    design["scopes"] = json!([{"definition": "f3d:model:product-definition#root",
+        "roots": ["sldprt:model:container#mates"], "active_arrangements": [],
+        "occurrences": {}, "current": [], "unproduced": []}]);
+    design["containers"] = json!([{"kind": "ordered", "value": {
+        "id": "sldprt:model:container#mates", "kind": "timeline", "members": members,
+        "folders": [], "rollback": {"kind": "end"}}}]);
+    design["features"] = json!(features);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.assembly = dutchman_core::local_assembly(&model).unwrap();
+    model
+}
+
+/// A pin along z through (20, 0) in the world, and the blocks' bottoms in one plane.
+fn hinge_mates() -> [(&'static str, Value, Value, Value); 2] {
+    let up = [0.0, 0.0, 1.0];
+    [
+        (
+            "Concentric1",
+            json!({"kind": "concentric"}),
+            mated("axis", 0, [20.0, 0.0, 3.0], up),
+            mated("axis", 1, [-10.0, 0.0, 8.0], up),
+        ),
+        (
+            "Coincident1",
+            json!({"kind": "coincident", "value": {}}),
+            mated("plane", 0, [0.0; 3], up),
+            mated("plane", 1, [4.0, 4.0, 0.0], [0.0, 0.0, -1.0]),
+        ),
+    ]
+}
+
+#[test]
+fn solidworks_mates_that_fix_a_joint_together_become_that_joint() {
+    let _integration_test = crate::parallel_test();
+    let model = mates_between_blocks(&hinge_mates());
+    let placed = |model: &Model| -> Vec<_> {
+        let assembly = model.assembly.as_ref().unwrap();
+        assembly.placements.iter().map(|p| p.transform).collect()
+    };
+    assert_eq!(placed(&model), placed(&with_components(false)));
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    let joints = doc["assembly"]["joints"].as_array().unwrap();
+    assert_eq!(joints.len(), 1, "{joints:?}");
+    assert_eq!(joints[0]["kind"], "revolute");
+    assert_eq!(joints[0]["a"]["snap"]["origin"], json!([20.0, 0.0, 0.0]));
+    assert_eq!(joints[0]["b"]["snap"]["origin"], json!([-10.0, 0.0, 0.0]));
+    assert_eq!(report.joints().get("revolute"), Some(&1));
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("Concentric1") || loss.detail.contains("Coincident1")));
+}
+
+#[test]
+fn solidworks_mates_that_fix_no_joint_are_each_named_in_the_report() {
+    let _integration_test = crate::parallel_test();
+    let [pin, _] = hinge_mates();
+    let (bytes, report) = written(&mates_between_blocks(&[pin]));
+    assert!(document(&bytes).get("assembly").is_none());
+    let left_out: Vec<&str> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.subject == "joints")
+        .map(|loss| loss.detail.as_str())
+        .collect();
+    assert_eq!(
+        left_out,
+        ["joint 1: mate \"Concentric1\" is left out: it leaves its parts free to slide along an axis \
+          and turn about it, which is not a joint Dutchman writes yet"]
+    );
+}
+
+#[test]
+fn solidcraft_turns_a_part_about_the_hinge_its_mates_make() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+        eprintln!("skipped: set {CLI_ENV} to drive the joints in SolidCraft");
+        return;
+    };
+    let hinge = written(&mates_between_blocks(&hinge_mates())).0;
+    assert_eq!(
+        driven(&cli, &hinge, "Revolute 1", 0.0),
+        [[0.0, 0.0, 0.0, 10.0, 10.0], [30.0, 0.0, 0.0, 40.0, 10.0]]
+    );
+    // B, the second side, is grounded: A swings the other way about (20, 0).
+    assert_eq!(
+        driven(&cli, &hinge, "Revolute 1", 90.0),
+        [[20.0, 10.0, 0.0, 30.0, 20.0], [30.0, 0.0, 0.0, 40.0, 10.0]]
+    );
 }

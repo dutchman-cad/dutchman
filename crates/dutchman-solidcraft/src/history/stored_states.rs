@@ -268,6 +268,7 @@ mod tests {
             features,
             references: History::default(),
             keep_sketches: false,
+            withdrawn: Vec::new(),
         };
         let stored = DesignStates::new(&model, report.losses(), true);
         measure(&mut mapping, &stored, &model);

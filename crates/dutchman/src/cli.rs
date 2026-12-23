@@ -340,6 +340,9 @@ enum Command {
     /// Install the export add-ins that run inside Fusion and Inventor.
     #[command(verbatim_doc_comment)]
     Addin(dutchman::addins::Command),
+    /// Work with modules: separate programs that add a file format.
+    #[command(verbatim_doc_comment)]
+    Module(dutchman::modules::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
@@ -1224,6 +1227,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             Ok(false) => ExitCode::FAILURE,
             Err(err) => {
                 eprintln!("dutchman: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Module(command) => match dutchman::modules::run(&command) {
+            Ok(done) => {
+                println!("{done}");
+                ExitCode::SUCCESS
+            }
+            Err(failure) => {
+                match failure.json {
+                    Some(json) => println!("{json}"),
+                    None => eprintln!("dutchman: {}", failure.message),
+                }
                 ExitCode::FAILURE
             }
         },
@@ -2354,6 +2370,7 @@ fn inspect(
                 FeatureStatus::NotNeeded => "not needed",
                 FeatureStatus::LeftOut => "left out",
                 FeatureStatus::Blocked => "blocked",
+                FeatureStatus::Frozen => "frozen",
             };
             let name = feature.name.as_deref().unwrap_or("(unnamed)");
             match &feature.reason {
@@ -3590,6 +3607,19 @@ mod partial_body_exit_tests {
         assert_partial(
             &report,
             "5 of 27 faces are missing from \"Cover\"; it opens as an open surface, not a solid.",
+        );
+        // Every face that was read is there, but the file's own preview shows more.
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            preview_area: Some(dutchman_core::PreviewArea {
+                preview: dutchman_core::Area::from_mm2(900.0),
+                written: dutchman_core::Area::from_mm2(700.0),
+                stated: None,
+            }),
+            ..part.clone()
+        });
+        assert_partial(
+            &report,
+            "geometry is missing from \"Cover\": the preview in the file has an area of 900.0 mm², the result only 700.0 mm². Export the part as STEP from the program that made it to get the whole shape.",
         );
         // SolidCraft opens it whole after all.
         report.record_missing_geometry(part);
