@@ -829,6 +829,7 @@ mod history_tests {
             reapplied: 0,
             total: 2,
             blends: Vec::new(),
+            projections: Vec::new(),
             hidden: Vec::new(),
             shown: Vec::new(),
             hides_absorbed: false,
