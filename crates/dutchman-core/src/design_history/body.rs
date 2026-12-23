@@ -916,6 +916,34 @@ fn input_picks<'a>(
     Ok((state, held.as_slice(), picks.as_slice()))
 }
 
+/// The bodies of one pick whose source record stands for a whole list. Each has to be a body
+/// the input state holds once; geometry beside the list cannot say which body it is of.
+fn listed_bodies<'a>(
+    pick: &Value,
+    listed: &'a [Value],
+    held: &[Value],
+) -> Result<Vec<&'a str>, String> {
+    if listed.is_empty()
+        || listed.len() > 256
+        || pick.get("witness").is_some()
+        || !matches!(pick.get("target").and_then(kind), Some("native" | "entity"))
+    {
+        return Err("its body pick must resolve to one identity".into());
+    }
+    listed
+        .iter()
+        .map(|entity| {
+            (kind(entity) == Some("body"))
+                .then(|| payload(entity).as_str())
+                .flatten()
+                .filter(|id| held.iter().filter(|v| v.as_str() == Some(*id)).count() == 1)
+                .ok_or_else(|| {
+                    "its body pick lists something that is not a body of its input state".to_owned()
+                })
+        })
+        .collect()
+}
+
 /// Resolve operands against the consumer's exact stored evaluation. Native text is
 /// provenance; only resolved topology or an edge/face witness can prove ownership.
 pub(super) fn input_bodies(
@@ -946,7 +974,15 @@ pub(super) fn input_bodies(
         let resolved = pick.get("resolved").and_then(Value::as_array);
         let entity = match resolved.map(Vec::as_slice) {
             Some([entity]) => Some(entity),
-            Some(_) => return Err("its body pick must resolve to one identity".into()),
+            Some(listed) => {
+                for id in listed_bodies(pick, listed, held)? {
+                    if !repeats.lists(id) {
+                        return Err(AMBIGUOUS_REPEAT.into());
+                    }
+                    bodies.insert(id.to_owned());
+                }
+                continue;
+            }
             None => pick.get("target"),
         }
         .ok_or(refusal)?;
@@ -1053,6 +1089,12 @@ impl Repeats {
             Entry::Occupied(entry) if other || *entry.get() => Err(AMBIGUOUS_REPEAT.into()),
             Entry::Occupied(_) => Ok(true),
         }
+    }
+
+    /// Records a body of a pick that lists several. `false` when another pick, or the same
+    /// one, already named it; a later pick of it is refused as well.
+    fn lists(&mut self, id: &str) -> bool {
+        self.0.insert(id.to_owned(), true).is_none()
     }
 }
 

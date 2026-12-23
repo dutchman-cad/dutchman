@@ -1295,6 +1295,49 @@ fn repeated_picks_of_one_input_body_count_once() {
 }
 
 #[test]
+fn one_source_record_can_list_several_input_bodies() {
+    let mut plan = input_plan();
+    plan.input_topologies[0]["bodies"] = json!([
+        "test:model:body#1",
+        "test:model:body#2",
+        "test:model:body#3"
+    ]);
+    let listed = |ids: &[u8]| {
+        json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"test","value":{"kind":"integer","value":7}},
+            "resolved":ids.iter().map(|id| json!({"kind":"body",
+                "value":format!("test:model:body#{id}")})).collect::<Vec<_>>()})
+    };
+    let bodies = |picks: &[Value]| input_bodies(&named_picks(picks), "consumer", &plan);
+    assert_eq!(
+        bodies(&[listed(&[3, 1])]).unwrap(),
+        ["test:model:body#1", "test:model:body#3"]
+    );
+    assert_eq!(
+        bodies(&[listed(&[3, 1]), listed(&[2])]).unwrap(),
+        [
+            "test:model:body#1",
+            "test:model:body#2",
+            "test:model:body#3"
+        ]
+    );
+    // A body the input state does not hold, one listed twice, one another pick names too, a
+    // member of another kind, and geometry beside the list.
+    assert!(bodies(&[listed(&[1, 4])])
+        .unwrap_err()
+        .contains("not a body of its input state"));
+    assert!(bodies(&[listed(&[1, 1])]).is_err());
+    assert!(bodies(&[listed(&[1, 2]), listed(&[2])]).is_err());
+    assert!(bodies(&[listed(&[2]), listed(&[1, 2])]).is_err());
+    let mut face = listed(&[1, 2]);
+    face["resolved"][1]["kind"] = json!("face");
+    assert!(bodies(&[face]).is_err());
+    let mut witnessed = listed(&[1, 2]);
+    witnessed["witness"] = json!({"curves":[]});
+    assert!(bodies(&[witnessed]).is_err());
+}
+
+#[test]
 fn a_repeat_does_not_hide_a_pick_that_is_refused_on_its_own() {
     let plan = input_plan();
     let mut other_body = picked(3, 2);

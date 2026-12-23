@@ -771,6 +771,16 @@ fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<V
         }
         _ => {}
     }
+    input_subset(targets, feature, plan)
+}
+
+/// The bodies `targets` names, as members of the feature's own input state, when they are only
+/// some of the bodies there. `None` when they are proven to be every body.
+pub(super) fn input_subset(
+    targets: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Option<Value>, String> {
     let Err(whole) = all_input_bodies(targets, feature, plan) else {
         return Ok(None);
     };

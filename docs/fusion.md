@@ -452,6 +452,12 @@ history; independently resolved reference sketches remain available.
 Holes placed at picked sketch points use the point that the pick names. Other details the file
 stores with the pick, such as the shapes it resolved to, do not stop the hole. A pick that also
 names a region is not supported yet and receives a named refusal.
+A hole that starts on the plane of the sketch holding its points keeps those points; a start on
+another sketch's plane or axis is not supported yet.
+
+A hole that names only some of the bodies it could drill is written with those bodies, on
+SolidCraft 0.60 or newer; older targets retain the original geometry. One body pick can list
+several bodies, when each is a body the model holds just before the feature.
 
 Closed-edge blends need an exact historical curve carrier in addition to their
 sample positions and adjacent face identities. When that carrier is missing, the
