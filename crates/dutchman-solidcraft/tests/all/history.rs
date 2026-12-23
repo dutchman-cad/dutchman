@@ -15317,6 +15317,12 @@ fn pad_wall(edges: &[usize], edit: impl FnOnce(&mut Value)) -> Model {
     });
     sheet["native_options"] = json!({"fcstd:kfactor": {"kind": "real", "value": literal(0.4)}});
     edit(sheet);
+    // A FreeCAD wall, whose gaps are measured from the ends its edge orders. A wall of another
+    // source has to state the end.
+    let wire = wire
+        .to_string()
+        .replace("f3d:model:feature#3", "fcstd:model:feature#3");
+    let wire = serde_json::from_str(&wire).unwrap();
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     model
 }
@@ -16292,24 +16298,18 @@ fn attached_plates_refuse_unproven_nonrectangular_base_picks() {
 fn attached_plates_name_base_profiles_that_cannot_be_proven() {
     let _integration_test = crate::parallel_test();
     const PERIMETER: &str = "one closed, non-crossing base perimeter with distinct straight edges";
-    for (points, reason) in [
-        // Crossing perimeter. Its curves don't settle the base's holes either, so with nothing
-        // to check the result the base is cut too, and its reason is the one shown.
-        (
-            vec![[0.0, 0.0], [30.0, 30.0], [0.0, 30.0], [30.0, 0.0]],
-            "its sketch doesn't say which of its loops are holes",
-        ),
+    for points in [
+        // Crossing perimeter. Its two triangles lie beside each other, so the base holds no
+        // hole and stays; the plate is what stops.
+        vec![[0.0, 0.0], [30.0, 30.0], [0.0, 30.0], [30.0, 0.0]],
         // Two consecutive collinear sides would merge in SolidCraft.
-        (
-            vec![
-                [0.0, 0.0],
-                [15.0, 0.0],
-                [30.0, 0.0],
-                [30.0, 30.0],
-                [0.0, 30.0],
-            ],
-            PERIMETER,
-        ),
+        vec![
+            [0.0, 0.0],
+            [15.0, 0.0],
+            [30.0, 0.0],
+            [30.0, 30.0],
+            [0.0, 30.0],
+        ],
     ] {
         let model = polygon_attached_plate(&points, 0, true);
         let (_, report) = convert(
@@ -16317,7 +16317,7 @@ fn attached_plates_name_base_profiles_that_cannot_be_proven() {
             &SolidCraftWriter::new().verification(Verification::Off),
         );
         assert!(
-            history_line(&report).contains(reason),
+            history_line(&report).contains(PERIMETER),
             "{}",
             history_line(&report)
         );
@@ -20087,7 +20087,9 @@ fn a_distance_offset_of_minus_three_below_a_face_at_twenty_ends_at_seventeen() {
     let termination = &mut step["extent"]["side"]["termination"];
     termination["offset_kind"] = json!("distance");
     termination["offset"] = json!(-3.0);
-    let (document, report) = convert(&cube_model(&wire), &trim_extent_writer());
+    let writer =
+        trim_extent_writer().target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
+    let (document, report) = convert(&cube_model(&wire), &writer);
     let row = document["features"]
         .as_array()
         .unwrap()
@@ -37527,7 +37529,8 @@ fn through_next_extrudes_require_input_geometry_and_result_replay() {
 /// The through-next design with the outline of its first input face, at height 8, replaced.
 fn next_ended_on(outline: &[[f64; 2]]) -> Model {
     let mut model = next_ended_extrude(false);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Each row's list holds its own entries, not names of the shared ones.
+    let mut wire = unshared_value(&model.ir).unwrap();
     let input = &mut wire["model"]["feature_input_topologies"][0];
     let face = input["faces"][0].clone();
     let mut geometry = input["edge_geometry"].as_array().unwrap().clone();
@@ -40582,15 +40585,19 @@ fn solidcraft_drills_a_hole_to_both_sides_through_the_part() {
             );
         }
     }
-    // The counterbore starts at the plane and lies on the stated side only.
+    // SolidCraft puts a counterbore of such a hole on a face of the body, not at the sketch
+    // plane, so the history stops there and keeps the original cube.
     let counterbore = two_sided_cube(5.0, None, |hole| {
         hole["shape"]["construction"]["value"]["kind"] =
             json!({"kind": "counterbore", "diameter": 4.0, "depth": 2.0});
     });
-    let got = volumes(&cli, &written_with(&counterbore, &writer).0);
-    let want = 1000.0 - bore - std::f64::consts::PI * 3.0 * 2.0;
-    assert_eq!(got.len(), 1, "{got:?}");
-    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+    let (bytes, report) = written_with(&counterbore, &writer);
+    assert!(
+        history_line(&report).contains("does not start it at the sketch plane"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(volumes(&cli, &bytes), [1000.0]);
 }
 
 #[test]
