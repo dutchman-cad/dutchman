@@ -75,7 +75,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 .to_owned(),
         );
     }
-    // Edges that a construction curve's picks state become a 3D sketch of their own.
+    // Edges that the path's picks state by their own geometry become a 3D sketch of their own.
     let wire_edges =
         if definition.pointer("/path/kind").and_then(Value::as_str) == Some("wire_edges") {
             Some(
@@ -265,9 +265,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         None => (path_sketch, path),
     };
-    // Unread source options or an unstated body form: only a matching replay proves the sweep.
+    // Unread source options, an unstated body form, or stored path edges, whose corners the
+    // source does not describe: only a matching replay proves the sweep.
     ctx.native_loft_replay_required |= definition.get("native_option_names").is_some()
-        || definition.get("unstated_body").is_some();
+        || definition.get("unstated_body").is_some()
+        || definition.pointer("/path/value/stored").is_some();
     let id = ctx.id();
     ctx.builds = true;
     let mut out = plain(

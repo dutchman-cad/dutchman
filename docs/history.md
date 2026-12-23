@@ -30,6 +30,12 @@ rebuilt part is compared with the original as for any sweep. An arc runs counter
 about its circle's axis from its first stated end to its second. Other edge shapes, a branch,
 a gap, and a guide rail picked this way keep the original geometry, with the reason.
 
+An Inventor sweep can store its path as straight edges that name no sketch curve, as it does for a
+path drawn in a 3D sketch. When the edges run end to end in their stored order, they become fixed
+lines in a 3D sketch of their own in front of the sweep. A change to the original path sketch then
+does not move the sweep. The file does not say how the section passes a corner, so the history
+stays hidden beside the original until the rebuilt part matches it.
+
 A cut, join, intersection, or hole can name its target bodies by the steps that made them, with
 no stored body between the steps. Dutchman follows those bodies through the timeline:
 

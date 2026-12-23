@@ -235,6 +235,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "design-history/path-edges-fixed",
+        "The file doesn't link a sweep's path to its sketch, so Dutchman drew the path as fixed lines; to change the sweep's path, edit the new path sketch in front of it.",
+        Shown::Yes,
+    ),
+    coded(
         "design-history/target-body-inferred",
         "The file doesn't say which body a feature changes, so Dutchman used the only body there was at that point; check it if the shape looks wrong.",
         Shown::Yes,
