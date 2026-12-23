@@ -10189,12 +10189,77 @@ mod tests {
             assert_eq!(assembly.placements.len(), 1);
             assert_eq!(assembly.placements[0].transform[0][3], 25.0);
             assert!(assembly.parts[0].ir.geometry.bodies.is_empty());
+            let empty = crate::parts::empty_parts(&model);
+            assert_eq!(empty.len(), 1);
+            assert_eq!(empty[0].cause, crate::parts::EmptyCause::UnresolvedLink);
             assert!(!assembly.completeness().is_complete());
             assert!(report
                 .losses()
                 .iter()
                 .any(|loss| loss.detail.contains("linked") || loss.detail.contains("referenced")));
         }
+    }
+
+    /// A part with no solid says why: its shape is a mesh, it is a link to a design the file
+    /// does not hold, or the file names nothing for it.
+    #[test]
+    fn an_empty_part_is_named_with_the_reason_it_has_no_bodies() {
+        use crate::parts::{empty_parts, EmptyCause};
+        use cadmpeg_ir::math::Point3;
+        use cadmpeg_ir::tessellation::{Meshed, Tessellation, TessellationId, TessellationMesh};
+
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        for (key, name) in [(2, "Scan"), (3, "Bare")] {
+            wire["model"]["product_definitions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": format!("f3d:model:component#{name}"), "kind": "part",
+                    "label": name, "bom_properties": {}, "bodies": []}));
+            wire["model"]["occurrences"].as_array_mut().unwrap().push(json!({
+                "id": format!("f3d:model:occurrence#{key}"),
+                "prototype": {"kind": "local", "definition": format!("f3d:model:component#{name}")},
+                "parent": root(), "ordinal": key,
+                "transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+                "scale": [1.0, 1.0, 1.0],
+            }));
+        }
+        let mut ir = crate::test_products::read(&wire);
+        let scan = ir
+            .model
+            .product_definitions
+            .iter()
+            .find(|definition| definition.id.as_str().ends_with("#Scan"))
+            .unwrap()
+            .id
+            .clone();
+        let point = |x: f64, y: f64| Point3 { x, y, z: 0.0 };
+        let mesh = TessellationMesh::List {
+            vertices: vec![point(0.0, 0.0), point(4.0, 0.0), point(0.0, 4.0)],
+            triangles: vec![[0, 1, 2]],
+        };
+        ir.model.tessellations.push(
+            Tessellation::new(
+                TessellationId::mint("f3d:model:tessellation#1").unwrap(),
+                mesh,
+                Vec::new(),
+            )
+            .unwrap()
+            .with_of(Meshed::definition(scan)),
+        );
+        let mut model = Model { ir, ..model };
+        model.assembly = local_assembly(&model).unwrap();
+        let found: Vec<_> = empty_parts(&model)
+            .into_iter()
+            .map(|part| (part.number, part.name, part.cause))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (2, "Scan".to_owned(), EmptyCause::MeshOnly),
+                (3, "Bare".to_owned(), EmptyCause::Unstated),
+            ]
+        );
     }
 
     #[test]

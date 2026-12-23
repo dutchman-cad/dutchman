@@ -474,9 +474,9 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
     assert!(report.losses().iter().any(|loss| {
         loss.subject == "part 2"
             && loss.severity == dutchman_core::Severity::Degraded
-            && loss
-                .detail
-                .starts_with("placed as an empty component: it has no bodies")
+            && loss.detail.starts_with(
+                "placed as an empty component: \"Spacer\": no bodies were found for it",
+            )
     }));
     let completeness = report.completeness().unwrap();
     assert_eq!(completeness.placed, 1);
