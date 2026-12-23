@@ -1548,7 +1548,7 @@ impl<'a> StateIndex<'a> {
 
     /// Whether a comparison of the stored shapes on both sides of `feature` rests on a body the
     /// reader only assumed there. A body that both sides state in a shape of its own counts.
-    pub(crate) fn rests_on_assumed(&self, feature: &str) -> bool {
+    pub fn rests_on_assumed(&self, feature: &str) -> bool {
         if self.doubts.is_empty() {
             return false;
         }

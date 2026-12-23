@@ -2244,29 +2244,20 @@ fn new_caps(
     direction: V3,
 ) -> Result<Vec<f64>, String> {
     const UNREAD: &str = "its stored topology is incomplete";
-    let source = ctx
-        .source
-        .ok_or("no body is stored immediately after the step")?;
-    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
-    if source.ir.design.evaluations.len() > 100_000 {
-        return Err("stored evaluation count exceeds the proof limit".to_owned());
-    }
-    let mut captures = source.ir.design.evaluations.iter().filter(|e| {
-        e.content.is_some() && matches!(&e.of,
-            Evaluated::State(Position::After(Member::Feature(id))) if Some(id.as_str()) == feature.get("id").and_then(Value::as_str))
-    });
-    let capture = captures
-        .next()
-        .ok_or("no body is stored immediately after the step")?;
-    if captures.next().is_some() || capture.native_ref.is_some() {
-        return Err("the stored result is not a unique independent capture".to_owned());
-    }
+    let capture = super::sole_capture(feature, ctx)?;
     // A stale result predates an edit, and a failed one was never computed.
     if !matches!(
         &capture.status,
         cadmpeg_ir::design::evaluation::EvaluationStatus::Current
     ) {
         return Err("the body stored after the step is not current".to_owned());
+    }
+    let id = feature.get("id").and_then(Value::as_str).ok_or(UNREAD)?;
+    if ctx
+        .states()
+        .is_some_and(|states| states.rests_on_assumed(id))
+    {
+        return Err("a body stored beside the step is only assumed to be the one there".to_owned());
     }
     let content = capture.content.as_ref().ok_or(UNREAD)?;
     if !matches!(

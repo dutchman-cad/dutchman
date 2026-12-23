@@ -414,17 +414,18 @@ fn compared_state(
     stored_body_centers(feature)
 }
 
-/// The complete, current state the source stores right after `feature`, when it stores exactly
-/// one and that state stands on its own.
-fn captured_state(
+/// The one state with content that the source stores right after `feature`. A state of another
+/// configuration, or of another component than the feature's own, is no second result of it.
+fn sole_capture<'a>(
     feature: &Value,
-    ctx: &Context,
-) -> Option<std::rc::Rc<cadmpeg_ir::design::edit::state_view::ResolvedState>> {
+    ctx: &Context<'a>,
+) -> Result<&'a cadmpeg_ir::design::evaluation::Evaluation, &'static str> {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
-    let ir = &ctx.source?.ir;
-    let id = feature.get("id")?.as_str()?;
+    const NONE: &str = "no body is stored immediately after the step";
+    let ir = &ctx.source.ok_or(NONE)?.ir;
+    let id = feature.get("id").and_then(Value::as_str).ok_or(NONE)?;
     if ir.design.evaluations.len() > 100_000 || ir.design.scopes.len() > 100_000 {
-        return None;
+        return Err("stored evaluation count exceeds the proof limit");
     }
     let active_scopes: BTreeSet<_> = ir
         .design
@@ -440,15 +441,25 @@ fn captured_state(
             && matches!(&evaluation.of,
             Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id)
     });
-    let evaluation = candidates.next()?;
+    let evaluation = candidates.next().ok_or(NONE)?;
     if candidates.next().is_some() {
-        return None;
+        return Err("several results are stored for the step");
     }
     // A source-reference-only cache may bind final geometry to an earlier body
     // identity. It is useful for selection, but is not a neutral checkpoint proof.
     if evaluation.native_ref.is_some() {
-        return None;
+        return Err("the stored result can hold the final shape instead of the step's own");
     }
+    Ok(evaluation)
+}
+
+/// The complete, current state the source stores right after `feature`, when it stores exactly
+/// one and that state stands on its own.
+fn captured_state(
+    feature: &Value,
+    ctx: &Context,
+) -> Option<std::rc::Rc<cadmpeg_ir::design::edit::state_view::ResolvedState>> {
+    let evaluation = sole_capture(feature, ctx).ok()?;
     let content = evaluation.content.as_ref()?;
     if !matches!(
         &content.base,
