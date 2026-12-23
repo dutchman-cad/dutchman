@@ -45642,11 +45642,7 @@ fn an_earlier_base_face_extrude_without_a_stored_result_takes_the_last_check() {
     let _integration_test = crate::parallel_test();
     // The last face extrude's check against the final shape judges it, both ways.
     check_earlier_face_result(false, false, None);
-    check_earlier_face_result(
-        false,
-        true,
-        Some("without a matching source result check"),
-    );
+    check_earlier_face_result(false, true, Some("without a matching source result check"));
 }
 
 #[test]
