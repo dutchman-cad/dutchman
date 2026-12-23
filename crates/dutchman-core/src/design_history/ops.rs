@@ -174,6 +174,11 @@ fn project_operation(
         ),
         Some("hole") => {
             let operation = payload(operation);
+            if let Some(holes) =
+                super::hole::several_sketches(operation, feature, plan, sketches, binder)
+            {
+                return holes;
+            }
             let datum = operation
                 .get("start")
                 .filter(|start| {

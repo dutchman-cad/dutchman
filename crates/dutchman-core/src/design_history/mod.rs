@@ -2075,6 +2075,16 @@ impl<'a> Plan<'a> {
                     "the zero helix taper is kept as its resolved angle; later changes to its parameter do not carry over",
                 );
             }
+            if kind(&normalized) == Some("sweep") {
+                for what in sweep::fixed_dimensions(&normalized) {
+                    report.push_coded(
+                        Severity::Degraded,
+                        &header.name,
+                        "design-history/sweep-value-resolved",
+                        format!("{what} is kept as its resolved value; later changes to its parameter do not carry over"),
+                    );
+                }
+            }
             header.bound = bound;
             if let Some(Ok((_, note))) = self.base_copies.get(id) {
                 report.push(Severity::Info, &header.name, note.clone());

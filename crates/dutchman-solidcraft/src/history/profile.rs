@@ -250,6 +250,7 @@ pub(super) fn profile_beside_text(
         // Every loop of the sketch, as the extrude takes them: loops inside loops are holes.
         if let Some(mapped) = ctx.sketches.get(sketch) {
             let every: Vec<usize> = (0..profile_count(ctx, sketch)).collect();
+            closed_without_left_out(ctx, sketch, every.iter().copied(), mapped)?;
             if let Some(selection) = nested(ctx, sketch, &every, mapped) {
                 return Ok((sketch.to_owned(), selection));
             }
@@ -382,6 +383,7 @@ pub(super) fn profile_beside_text(
                 // Let infer::map confirm it against the feature's source body.
                 return Err("its native profile region needs a source body check".into());
             } else if count == 1 {
+                closed_without_left_out(ctx, sketch, [0], mapped)?;
                 // Other curves of the sketch can divide its one stored loop into several
                 // regions, and the source picked one of them: cutting the whole sketch would
                 // take them all.
@@ -998,11 +1000,7 @@ pub(super) fn outside_loops(
             let named = loops
                 .iter()
                 .map(|members| {
-                    let ids = members
-                        .iter()
-                        .map(|member| curve_ids(member.get("entity"), mapped, false))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let mut ids: Vec<String> = ids.into_iter().flatten().collect();
+                    let mut ids = member_ring(members, mapped)?;
                     ids.sort();
                     Ok(ids)
                 })
@@ -1166,19 +1164,8 @@ fn whole_boundaries(
     mapped: &Mapped,
 ) -> Option<Value> {
     let ring = |index: usize| -> Option<Vec<String>> {
-        let ids = table
-            .get(index)?
-            .iter()
-            .map(|uses| {
-                curve_ids(
-                    uses.get("entity"),
-                    mapped,
-                    uses.get("reversed").and_then(Value::as_bool) == Some(true),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        Some(canonical_loop(ids.into_iter().flatten().collect(), mapped))
+        let ids = member_ring(table.get(index)?, mapped).ok()?;
+        Some(canonical_loop(ids, mapped))
     };
     let mut whole = Vec::with_capacity(nesting.len());
     for (outer, holes) in nesting {
@@ -1645,17 +1632,38 @@ fn source_loop(
     index: &Value,
     mapped: &Mapped,
 ) -> Result<Vec<String>, String> {
-    source_members(ctx, sketch, index)?
-        .iter()
-        .map(|uses| {
-            curve_ids(
-                uses.get("entity"),
-                mapped,
-                uses.get("reversed").and_then(Value::as_bool) == Some(true),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(|chains| chains.into_iter().flatten().collect())
+    member_ring(source_members(ctx, sketch, index)?, mapped)
+}
+
+/// The SolidCraft curve ids of one stated loop.
+fn member_ring(members: &[Value], mapped: &Mapped) -> Result<Vec<String>, String> {
+    mapped.ring(members.iter().map(|uses| {
+        (
+            uses.get("entity").and_then(Value::as_str),
+            uses.get("reversed").and_then(Value::as_bool) == Some(true),
+        )
+    }))
+}
+
+/// Refuses those of the sketch's loops `indices` that a left-out line without length leaves
+/// open. Taking every region of the sketch would hide that.
+fn closed_without_left_out(
+    ctx: &Context,
+    sketch: &str,
+    indices: impl IntoIterator<Item = usize>,
+    mapped: &Mapped,
+) -> Result<(), String> {
+    for index in indices {
+        let members = source_members(ctx, sketch, &json!(index))?;
+        if members.iter().any(|uses| {
+            uses.get("entity")
+                .and_then(Value::as_str)
+                .is_some_and(|entity| mapped.left_out(entity))
+        }) {
+            member_ring(members, mapped)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn source_members<'a>(
@@ -1799,6 +1807,9 @@ fn regions(
         .filter(|regions| !regions.is_empty())
         .ok_or("its profile regions are malformed")?;
     region_counts(regions, ctx, sketch);
+    if profile_count(ctx, sketch) == 1 {
+        closed_without_left_out(ctx, sketch, [0], mapped)?;
+    }
     // The one loop of a one-loop sketch, whole: every profile, which needs no boundary order.
     if let [region] = regions.as_slice() {
         let holes = region
@@ -2769,6 +2780,71 @@ mod tests {
         let mut ctx = Context::testing(model);
         ctx.sketches.insert("s".to_owned(), mapped());
         super::profile(Some(&profile), &ctx).map(|(_, selection)| selection)
+    }
+
+    /// `model` with the first triangle's loop also running over the left-out line `z`.
+    fn with_left_out_line(at: usize) -> Value {
+        let mut model = model();
+        model["sketches"][0]["profiles"][0]
+            .as_array_mut()
+            .unwrap()
+            .insert(at, json!({"entity": "z", "reversed": false}));
+        model
+    }
+
+    fn select_left_out(model: &Value, missing: Option<&str>) -> Result<Value, String> {
+        let mut mapped = mapped();
+        mapped.shapes.insert("z".to_owned(), Shape::Collapsed(2));
+        if let Some(entity) = missing {
+            mapped.shapes.insert(entity.to_owned(), Shape::Collapsed(2));
+        }
+        let mut ctx = Context::testing(model);
+        ctx.sketches.insert("s".to_owned(), mapped);
+        super::profile(
+            Some(&json!({"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": [0]}})),
+            &ctx,
+        )
+        .map(|(_, selection)| selection)
+    }
+
+    #[test]
+    fn a_picked_loop_goes_on_without_a_line_of_no_length() {
+        let plain = select(
+            &model(),
+            json!({"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": [0]}}),
+        )
+        .unwrap();
+        for at in 0..=3 {
+            assert_eq!(
+                select_left_out(&with_left_out_line(at), None).unwrap(),
+                plain
+            );
+        }
+    }
+
+    #[test]
+    fn a_picked_loop_left_open_by_a_line_of_no_length_is_refused() {
+        // Only two straight lines remain.
+        let why = select_left_out(&with_left_out_line(1), Some("e1")).unwrap_err();
+        assert!(why.contains("do not close"), "{why}");
+        // The loop skips one of its sides.
+        let mut open = with_left_out_line(1);
+        open["sketches"][0]["profiles"][0][3] = json!({"entity": "e3", "reversed": false});
+        let why = select_left_out(&open, None).unwrap_err();
+        assert!(why.contains("do not close"), "{why}");
+        // A sketch with this one loop takes every region, which must not hide the gap.
+        open["sketches"][0]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        let mut mapped = mapped();
+        mapped.shapes.insert("z".to_owned(), Shape::Collapsed(2));
+        let mut ctx = Context::testing(&open);
+        ctx.sketches.insert("s".to_owned(), mapped);
+        let region = json!({"kind": "sketch_regions", "value": {"sketch": "s", "regions": [
+            {"kind": "loops", "outer": 0, "holes": []}]}});
+        let why = super::profile(Some(&region), &ctx).unwrap_err();
+        assert!(why.contains("do not close"), "{why}");
     }
 
     #[test]

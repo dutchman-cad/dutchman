@@ -1753,9 +1753,28 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_length_profile_line_still_refuses_and_says_zero_length() {
-        let (_, _, outcome) = zero_line_sketch(false);
-        let why = outcome.unwrap_err();
+    fn a_zero_length_solid_line_is_left_out_with_its_dimension() {
+        let (mut builder, mut report, outcome) = zero_line_sketch(false);
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(builder.curve_count(), 4);
+        assert!(matches!(builder.shapes.get("z"), Some(Shape::Collapsed(_))));
+        let rows = json!([{"id": "f3d:model:sketch-constraint#0", "sketch": SKETCH,
+            "definition": {"kind": "horizontal", "entity": "z"}}]);
+        let model = json!({"sketch_constraints": rows});
+        let ctx = Context::testing(&model);
+        let out = map(SKETCH, "sketch \"S\"", &ctx, &mut builder, &mut report);
+        assert!(out.is_empty(), "{out:?}");
+        let losses = report.losses();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(losses[0].detail.contains("#1"), "{:?}", losses[0].detail);
+    }
+
+    #[test]
+    fn a_line_whose_ends_share_a_record_but_lie_apart_still_refuses() {
+        let mut builder = Builder::default();
+        let mut apart = line("z", [0.0, 0.0], [5.0, 0.0]);
+        apart["endpoint_refs"] = json!(["end", "end"]);
+        let why = builder.entity(&apart, &mut Report::default()).unwrap_err();
         assert!(
             why.contains("zero length") && !why.contains("malformed"),
             "{why}"

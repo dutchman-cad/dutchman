@@ -685,6 +685,11 @@ are not carried; each is reported with the sketch, and a curve that cannot be wr
 out only that curve. A sweep path or guide rail picked from the sketch's curves resolves to
 its wires; one given by native selection records is reported and keeps the original geometry.
 
+A sketch line whose two ends lie within 1e-4 mm of each other bounds nothing. It is left out with a
+loss that names the sketch, its two ends become one point, and constraints and dimensions on the
+line itself are reported as not carried. A profile that names such a line is used without it when
+its other curves still close, and is refused when they do not.
+
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
 sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
 may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.69
@@ -696,6 +701,11 @@ remain editable; a guide rail requires the default orientation without twist or 
 A sweep whose section keeps its angle to the path tangent is written with the default
 orientation when the path is drawn in one plane sketch; on any other path it is not mapped
 yet.
+A sweep value given by a parameter is used at the parameter's stored value. A twist angle keeps
+following the parameter when the history writes it. The part of the path that is covered, a taper, and a
+scale don't, and a loss (`design-history/sweep-value-resolved`) says which; a parameter with no stored
+value stops the sweep.
+
 An Onshape sweep that twists its profile, trims its ends, extends along the full path, or keeps
 its profile's orientation through the older setting keeps the original geometry and names the
 setting, also when it cuts or scales.
