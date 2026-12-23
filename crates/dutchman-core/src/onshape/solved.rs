@@ -137,6 +137,15 @@ fn read(key: &str, entity: &Value, authored: &Value, records: &Records<'_>) -> M
     let Some(row) = records.get(key) else {
         return Ok(Reading::Unproved);
     };
+    // A record is read only where it says it solved the form that was drawn.
+    if solved_form(entity)
+        .is_some_and(|form| row.get("sketchEntityType").and_then(Value::as_str) != Some(form))
+    {
+        return Err(format!(
+            "the solved form of sketch entity {key} is not supported yet: its record does not \
+             state that it solved the drawn form"
+        ));
+    }
     let solved = rewritten(entity, row, records).and_then(|entity| {
         let geometry = sketch::geometry(&entity)?;
         if contradicted(&entity, &geometry, row, records) {
@@ -151,6 +160,21 @@ fn read(key: &str, entity: &Value, authored: &Value, records: &Records<'_>) -> M
         Err(reason) => Err(format!(
             "the solved form of sketch entity {key} is not supported yet: {reason}"
         )),
+    }
+}
+
+/// The `sketchEntityType` of a solved record of `entity`, for the forms that are read.
+fn solved_form(entity: &Value) -> Option<&'static str> {
+    let form = entity.get("btType").and_then(Value::as_str);
+    if form == Some("BTMSketchPoint-158") {
+        return Some("skPoint");
+    }
+    let whole = form == Some("BTMSketchCurve-4");
+    match entity.pointer("/geometry/btType").and_then(Value::as_str)? {
+        "BTCurveGeometryLine-117" if !whole => Some("skLineSegment"),
+        "BTCurveGeometryCircle-115" if whole => Some("skCircle"),
+        "BTCurveGeometryCircle-115" => Some("skArc"),
+        _ => None,
     }
 }
 
@@ -368,7 +392,8 @@ mod tests {
     }
 
     fn point(key: &str, x: f64, y: f64) -> Value {
-        json!({"jsonType": "BTSketchPointInfo", "sketchEntityId": key, "position2d": at(x, y)})
+        json!({"jsonType": "BTSketchPointInfo", "sketchEntityType": "skPoint",
+            "sketchEntityId": key, "position2d": at(x, y)})
     }
 
     fn circle(key: &str, radius: f64) -> Value {
@@ -378,7 +403,8 @@ mod tests {
     }
 
     fn solved_circle(key: &str, y: f64, radius: f64) -> Value {
-        json!({"jsonType": "BTSketchCurveInfo", "sketchEntityId": key,
+        json!({"jsonType": "BTSketchCurveInfo", "sketchEntityType": "skCircle",
+            "sketchEntityId": key,
             "geometry": {"clockWise": false, "center2d": at(0.0, y), "radius": radius}})
     }
 
@@ -456,7 +482,8 @@ mod tests {
         let (entities, moved, refused) = solve(
             &[line, mark],
             &[
-                json!({"jsonType": "BTSketchCurveSegmentInfo", "sketchEntityId": "side",
+                json!({"jsonType": "BTSketchCurveSegmentInfo", "sketchEntityType": "skLineSegment",
+                    "sketchEntityId": "side",
                     "startParameter": -0.002, "endParameter": 0.003,
                     "geometry": {"position2d": at(0.01, 0.005), "direction2d": at(0.0, 1.0)}}),
                 point("side.start", 0.01, 0.003),
@@ -485,7 +512,8 @@ mod tests {
         solve(
             &[drawn],
             &[
-                json!({"jsonType": "BTSketchCurveSegmentInfo", "sketchEntityId": "bend",
+                json!({"jsonType": "BTSketchCurveSegmentInfo", "sketchEntityType": "skArc",
+                    "sketchEntityId": "bend",
                     "startParameter": 1.0, "endParameter": 1.0 + sweep,
                     "geometry": {"clockWise": clockwise, "center2d": at(0.001, 0.002),
                         "radius": 0.005}}),
@@ -565,5 +593,18 @@ mod tests {
         );
         assert!(moved.is_empty());
         assert!(refused["drawn"].contains("more than once"));
+    }
+
+    #[test]
+    fn a_solved_record_that_states_no_form_is_not_read() {
+        let untyped = json!({"sketchEntityId": "hole",
+            "geometry": {"clockWise": false, "center2d": at(0.0, 0.02), "radius": 0.004}});
+        let (entities, moved, refused) = solve(
+            &[circle("hole", 0.003)],
+            &[untyped, point("hole.center", 0.0, 0.02)],
+        );
+        assert!(moved.is_empty());
+        assert_eq!(entities, [circle("hole", 0.003)]);
+        assert!(refused.unwrap().contains("drawn form"));
     }
 }
