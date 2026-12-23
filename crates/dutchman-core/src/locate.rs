@@ -47,6 +47,9 @@ pub struct PartSearch {
     pub board_mask: crate::module::BoardMask,
     pub board_variant: Option<String>,
     pub models_dir: Option<std::path::PathBuf>,
+    /// A community module the person named (`convert --with`): the file is read by it, by the
+    /// placed-parts package, whatever its extension is. A name or a path.
+    pub with_module: Option<String>,
 }
 
 impl PartSearch {
@@ -63,6 +66,7 @@ impl PartSearch {
             board_mask: Default::default(),
             board_variant: None,
             models_dir: None,
+            with_module: None,
         }
     }
 }
@@ -1133,6 +1137,7 @@ pub(crate) mod tests {
             board_mask: Default::default(),
             board_variant: None,
             models_dir: None,
+            with_module: None,
         });
         let screw = finder.locate(r"C:\Lib\Screw.ipt", &arm(&dir)).unwrap();
         assert!(

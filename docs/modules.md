@@ -25,9 +25,10 @@ The implementation lives in these places:
 | Per-user module updates | `dutchman-gui/src/module_update.rs` and `updates/sources/electronics.rs` |
 | Bundled release pin | `packaging/electronics.lock` and `scripts/fetch-electronics.sh` |
 
-Reading is an Electronics client, not a general plug-in registry: no other module reads files
-yet, and Dutchman does not run `info` on every `dutchman-*` program, since companion tools such
-as Print are not modules. Modules that **write** another program's files are the second kind,
+Electronics is the one module Dutchman starts on its own for a file: it knows it by name. Any other
+module that reads files is used only when the person names it, see
+[Reading with a community module](#reading-with-a-community-module). Dutchman does not run `info`
+on every `dutchman-*` program, since companion tools such as Print are not modules. Modules that **write** another program's files are the second kind,
 described in [Modules that write](#modules-that-write). They are found by name in the per-user
 modules folder, or by a path, and are run with the same bounded runner as Electronics, with a few
 more limits. Listing a writing module among the formats `dutchman formats` shows is not supported
@@ -194,6 +195,57 @@ content is `packaging/module-list/` in the Dutchman repository). The list and th
 are fetched only when you run these commands; see [Privacy](privacy.md). Set
 `DUTCHMAN_NO_DOWNLOADS=1` to turn the downloads off: `list` then shows the saved copy, and
 `install` is refused.
+
+## Reading with a community module
+
+A community module that lists extensions in its `info` answer (see
+[`info --json`](#info---json)) can read a file Dutchman does not. It reads it through the same
+[placed-parts package](#the-placed-parts-package) the electronics module uses, so the result
+converts like any other design.
+
+```sh
+dutchman convert plate.boxes --with boxes
+dutchman convert plate.boxes --with ./target/debug/dutchman-boxes -o plate.sc --json
+```
+
+`--with` takes a module's name, or a path, as [`module write --with`](#modules-that-write) does. It
+reads one file: not a folder, and not with `--part` or `--to dxf`. Dutchman then:
+
+1. looks the module up, asks it `info`, and checks the answer as strictly as for a module that
+   writes (the schema, the name in the program's file name, interface 1, a SemVer version);
+2. refuses the file, without running `read`, unless its name ends with an extension the module
+   listed, and says which ones the module reads;
+3. runs `dutchman-NAME read FILE --out FOLDER --json` in a scratch folder of its own, without
+   environment variables whose names look like secrets. It stops the module after 10 minutes, when
+   it leaves more than 4 GiB or 100,000 files, or when it prints more than 16 MiB. A failure
+   (a non-zero exit, or `{"ok": false, "message": ...}`) shows the module's own message;
+4. reads `manifest.json` and the models with the package reader, with every check and limit
+   in [Limits and safety](#limits-and-safety).
+
+Dutchman does not run `detect` for these modules, and passes none of the electronics options
+(`--copper`, `--bodies`, and so on): the module gets `read`, the file, `--out`, and `--json`.
+
+The rules that keep this safe:
+
+- **A module never starts because a file has its extension.** When a file's type is not one
+  Dutchman knows and an installed module is known to read it, the error names the module and the
+  exact command to run, and starts nothing. The module has to have been installed with
+  `dutchman module install`, and unchanged since, for this hint. (The record of an install does not
+  yet say which types the module reads, so the hint appears once it does.)
+- **A module never takes over a type Dutchman reads itself,** or the electronics module's types,
+  unless you name it with `--with`. Without the option, a `.step` file is read by Dutchman, whatever
+  an installed module lists.
+- **`electronics` is not a name for `--with`.** The electronics module keeps its own discovery,
+  messages, and options, and a name Dutchman already uses is refused.
+
+The report says which module read the file: the text output adds a line, the JSON report has
+`community_module` with the module's `name` and `version` (see
+[the JSON reference](json.md)), and the report's notes carry an `Info` note to the same effect.
+Modules are not part of Dutchman, and a module can read anything you can: name only modules you
+trust.
+
+[`examples/module-summary`](../examples/module-summary/README.md) holds a test module of this kind,
+`dutchman-readbox`, which reads an invented list of boxes; its tests are the working example.
 
 ## tscircuit boards
 

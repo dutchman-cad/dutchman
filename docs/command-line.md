@@ -156,6 +156,7 @@ CAD extension selects conversion.
 | `--quiet`, `-q` | Hide conversion progress and the volunteer invitation. |
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
 | `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). See [Find what breaks in a large private file](diagnose.md). |
+| `--with MODULE` | Read the file with a community module you name: its name, or the path to its program. The module must list the file's extension. One file only; not with `--part` or `--to dxf`, and not for a folder. A module never reads a file unless you name it; for a file of a type Dutchman does not know, the error names an installed module that is known to read it. See [Reading with a community module](modules.md#reading-with-a-community-module). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
 
 History checks remain enabled by default. After reading, Dutchman estimates the extra

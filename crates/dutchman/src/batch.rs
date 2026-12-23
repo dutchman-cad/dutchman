@@ -1040,6 +1040,7 @@ fn plan_with_zip_detection(
                     board_mask: Default::default(),
                     board_variant: None,
                     models_dir: None,
+                    with_module: None,
                 },
             });
         }

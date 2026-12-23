@@ -1001,6 +1001,7 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
             Some(_) => return Err("board_mask must be conformal or flat".to_owned()),
         },
         models_dir: None,
+        with_module: None,
         board_variant: arguments
             .get("board_variant")
             .map(|v| {
@@ -1116,6 +1117,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         board_mask: search.board_mask,
         board_variant: search.board_variant.clone(),
         models_dir: search.models_dir.clone(),
+        with_module: None,
         part: None,
     })
 }

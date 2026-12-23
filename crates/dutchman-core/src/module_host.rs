@@ -21,7 +21,7 @@ use crate::module_process::{
     cannot_start, clip, detail, lossy, over_limit, printable, run_with, status_words, Options,
     Watch, MAX_OUTPUT_BYTES, MAX_STDOUT_BYTES,
 };
-use crate::Severity;
+use crate::{Error, Model, Report, Severity, Stage};
 
 /// The schema name of a module's answer to `info --json`.
 pub const INFO_SCHEMA: &str = "dutchman.module-info/1";
@@ -1295,6 +1295,186 @@ fn check_staged(out_dir: &Path, name: &OsStr, limit: u64, label: &str) -> Result
         Some((_, message)) => Err(message),
         None => Ok(()),
     }
+}
+
+/// Whether `input`'s name ends with an extension the module lists in `extensions`.
+pub fn reads_name(info: &ModuleInfo, input: &Path) -> bool {
+    crate::module::name_suffix(input, info.reads.iter().map(String::as_str)).is_some()
+}
+
+/// Reads `input` with a module the person named: `program read <input> --out <folder> --json`.
+///
+/// The input must end with an extension the module listed in `info`. The module writes a
+/// placed-parts package into a folder of its own, and Dutchman reads it with the package reader
+/// the electronics module uses, under the same time and size limits. The module runs in a scratch
+/// folder, without environment variables that look like secrets. `report` says which module read
+/// the file.
+pub fn read(
+    program: &Path,
+    info: &ModuleInfo,
+    input: &Path,
+    limits: &crate::module::Limits,
+    report: &mut Report,
+) -> Result<Model, Error> {
+    let label = label(&info.name);
+    if !reads_name(info, input) {
+        let extension = input
+            .extension()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default();
+        return Err(Error::Module(if info.reads.is_empty() {
+            format!(
+                "the {label} {} does not read files, so it cannot read .{extension} files",
+                info.version
+            )
+        } else {
+            format!(
+                "the {label} {} does not read .{extension} files; it reads {}",
+                info.version,
+                info.reads
+                    .iter()
+                    .map(|ext| format!(".{ext}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }));
+    }
+    let folder = scratch().map_err(Error::Module)?;
+    let out = folder.path().join("out");
+    std::fs::create_dir(&out).map_err(|source| Error::Io {
+        path: out.clone(),
+        source,
+    })?;
+    let input_path = std::path::absolute(input).unwrap_or_else(|_| input.to_path_buf());
+    let args: [&OsStr; 5] = [
+        OsStr::new("read"),
+        input_path.as_os_str(),
+        OsStr::new("--out"),
+        out.as_os_str(),
+        OsStr::new("--json"),
+    ];
+    let options = Options {
+        stdout_cap: MAX_STDOUT_BYTES,
+        strict_stdout: true,
+        scrub_env: true,
+        cwd: Some(folder.path()),
+        watch: Some(Watch {
+            dir: folder.path(),
+            bytes: limits.output_bytes,
+        }),
+    };
+    let run = run_with(
+        program,
+        &args,
+        limits.timeout,
+        &format!("read the design with the {label}"),
+        &options,
+    )
+    .map_err(|err| Error::Module(cannot_start(program, &err, &label)))?;
+    let stderr = printable(&lossy(&run.stderr));
+    let fail = |report: &mut Report, message: String| {
+        if !stderr.trim().is_empty() {
+            report.push_at(Stage::Decode, Severity::Info, label.clone(), clip(&stderr));
+        }
+        Err(Error::Module(message))
+    };
+    if run.timed_out {
+        return fail(
+            report,
+            format!(
+                "the {label} did not finish reading this file within {} seconds and was stopped",
+                limits.timeout.as_secs()
+            ),
+        );
+    }
+    if run.flooded {
+        return fail(
+            report,
+            format!(
+                "the {label} answered with more than {} MiB on its standard output and was stopped",
+                (MAX_STDOUT_BYTES >> 20).max(1)
+            ),
+        );
+    }
+    if run.overfull || over_limit(folder.path(), limits.output_bytes) {
+        return fail(
+            report,
+            format!(
+                "the {label} wrote more than Dutchman accepts ({} GiB or {} files), so it was stopped and nothing was read",
+                (limits.output_bytes >> 30).max(1),
+                crate::module_process::MAX_OUTPUT_FILES
+            ),
+        );
+    }
+    let said: Option<Value> = serde_json::from_slice(&run.stdout).ok();
+    let refused = said
+        .as_ref()
+        .is_some_and(|reply| reply.get("ok") == Some(&Value::Bool(false)));
+    let success = run.status.is_some_and(|status| status.success());
+    if !success || refused {
+        let message = said
+            .as_ref()
+            .and_then(|reply| {
+                ["message", "error", "reason"]
+                    .iter()
+                    .find_map(|key| reply.get(key).and_then(Value::as_str))
+            })
+            .map(|message| clip(&printable(message)))
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| clip(stderr.trim()));
+        return fail(
+            report,
+            format!(
+                "the {label} could not read this file ({}){}",
+                status_words(run.status),
+                if message.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {message}")
+                }
+            ),
+        );
+    }
+    let manifest = out.join("manifest.json");
+    let bytes = match std::fs::symlink_metadata(&manifest) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_STDOUT_BYTES * 4 => {
+            std::fs::read(&manifest).map_err(|source| Error::Io {
+                path: manifest.clone(),
+                source,
+            })?
+        }
+        Ok(_) => {
+            return fail(
+                report,
+                format!(
+                    "the {label} wrote a manifest.json that is not a regular file or is too large"
+                ),
+            )
+        }
+        Err(_) => {
+            return fail(
+                report,
+                format!(
+                    "the {label} finished but wrote no manifest.json, so there is nothing to read"
+                ),
+            )
+        }
+    };
+    if !stderr.trim().is_empty() {
+        report.push_at(Stage::Decode, Severity::Info, label.clone(), clip(&stderr));
+    }
+    let model = crate::package::read_package(&out, &bytes, report)?;
+    report.community_module = Some((info.name.clone(), info.version.to_string()));
+    report.push_at(
+        Stage::Decode,
+        Severity::Info,
+        label.clone(),
+        format!(
+            "this file was read by the community module {} {}, which is not part of Dutchman",
+            info.name, info.version
+        ),
+    );
+    Ok(model)
 }
 
 #[cfg(test)]

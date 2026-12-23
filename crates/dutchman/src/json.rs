@@ -867,6 +867,12 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     if let Some(mode) = &report.board_bodies {
         out.insert("board_bodies".to_owned(), json!(mode));
     }
+    if let Some((name, version)) = &report.community_module {
+        out.insert(
+            "community_module".to_owned(),
+            json!({"name": name, "version": version}),
+        );
+    }
     if !report.board_source_inputs.is_empty() {
         out.insert(
             "board_source_inputs".to_owned(),
@@ -2076,6 +2082,7 @@ mod tests {
         report.set_result_note("Synthetic conversion");
         report.board_bodies = Some("file".into());
         report.board_summary = Some("One synthetic component".into());
+        report.community_module = Some(("synthetic".into(), "1.0.0".into()));
         report.board_mask = Some("flat".into());
         report.board_variant = Some("test".into());
         report.board_variants = vec!["test".into()];

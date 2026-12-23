@@ -279,6 +279,8 @@ pub struct Report {
     result_note: Option<String>,
     /// Bodies mode used by the electronics module; absent when unsupported or not a board.
     pub board_bodies: Option<String>,
+    /// The community module that read the input, as its name and version (`convert --with`).
+    pub community_module: Option<(String, String)>,
     pub board_summary: Option<String>,
     /// Validated, bounded electronics module model provenance.
     pub board_model_details: Option<serde_json::Map<String, serde_json::Value>>,
@@ -1262,6 +1264,9 @@ impl Report {
         if other.board_bodies.is_some() {
             self.board_bodies = other.board_bodies.clone();
         }
+        if other.community_module.is_some() {
+            self.community_module = other.community_module.clone();
+        }
         if let Some(version) = other.source_version {
             self.record_source_version(version);
         }
@@ -1323,6 +1328,9 @@ impl Report {
         }
         if other.board_bodies.is_some() {
             self.board_bodies = other.board_bodies.clone();
+        }
+        if other.community_module.is_some() {
+            self.community_module = other.community_module.clone();
         }
         if let Some(version) = other.source_version {
             self.record_source_version(version);
