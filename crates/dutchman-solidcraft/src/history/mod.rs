@@ -3822,7 +3822,7 @@ pub(crate) fn prove_blends(
             .flatten()
     });
     if let Some(source) = failed {
-        shorten(mapping, source, format!("source feature {}: the prescribed extrusion start and direction cannot be proven against its stored result edge samples; no alternative draft reference or sign was tried; keep the original geometry", source.saturating_add(1)));
+        shorten(mapping, source, format!("source feature {}: the prescribed extrusion start, direction and draft cannot be proven against its stored result edge samples; the whole body is compared, so an earlier step can be the cause; no alternative draft reference or sign was tried; keep the original geometry", source.saturating_add(1)));
     }
 }
 

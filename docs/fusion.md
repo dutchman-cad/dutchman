@@ -1529,7 +1529,14 @@ non-blind displaced draft are not supported yet. Reversed blind face starts also
 use the translated plane. These constructions require one stored source result
 checkpoint, and every stored edge sample must lie on the rebuilt result within
 the existing position tolerance. Missing or differing checks keep the original
-geometry; no alternative taper reference or sign is tried.
+geometry; no alternative taper reference or sign is tried. The check compares the
+whole body, so a difference left by an earlier step stops the history here too.
+
+A cut with a draft, and a drafted extrusion that starts away from its sketch plane, state
+an angle whose direction is not settled by the file alone. The angle is read as on an
+extrusion from its sketch plane (positive grows outward) and is kept only when the edges
+stored after that step confirm it. Without one stored result, or when the edges differ,
+the history stops at the drafted step with the reason; the draft is never left out.
 
 Displaced extrusion starts can use sampled edges from the stored state immediately after
 the extrusion, including a checkpoint separated from it by sketches or datums. A state

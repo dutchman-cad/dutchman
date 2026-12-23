@@ -687,8 +687,21 @@ pub(crate) fn map(
             .and_then(Value::as_str)
             == Some("blind");
     let translated_start = shifted_draft || reverse_face_start;
+    let source = super::operation(feature);
+    // The source does not settle which way this draft leans, so its stored result has to.
+    let unsettled_draft =
+        source.get("draft_proof").and_then(Value::as_str) == Some("stored_result");
+    if unsettled_draft && source.pointer("/extent/kind") != definition.pointer("/extent/kind") {
+        // One side alone cannot be held against the result of both.
+        return Err("a draft whose direction only the stored result settles is not supported yet on an extrude written as two features".to_owned());
+    }
     let result_samples = if translated_start {
         Some(start_result_samples(feature, ctx)?)
+    } else if unsettled_draft {
+        Some(start_result_samples(feature, ctx).map_err(|_| {
+            "the source does not settle which way its draft leans, and it stores no single result to check it against; this is not supported yet"
+                .to_owned()
+        })?)
     } else {
         None
     };

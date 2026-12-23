@@ -3333,6 +3333,70 @@ fn non_origin_taper_neutral_planes_remain_refused() {
         .contains("neutral plane"));
 }
 
+/// The operation projected for an extrude over `span` that keeps `options` in the source's terms.
+fn row_with_options(span: Value, options: Value) -> Value {
+    let mut op = extrude(1, Some(span), new_body());
+    op["value"]["native_options"] = options;
+    let ir = design_only(
+        vec![
+            feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Drafted", op),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let rows = rows(&ir);
+    let row = rows.iter().find(|row| row["id"] == feature_id(2)).unwrap();
+    operation(row).clone()
+}
+
+#[test]
+fn a_draft_kept_in_the_source_terms_is_carried_for_the_writer_to_prove() {
+    let angle = |value: f64| json!({"kind":"angle","value":lit(json!(value))});
+    for value in [-0.1, 0.1] {
+        let row = row_with_options(
+            blind(3.0),
+            new_body(),
+            json!({"f3d:TaperAngle":angle(value)}),
+        );
+        assert_eq!(row["kind"], "extrude", "{row}");
+        // The writer's positive draft grows, as the source's does.
+        assert_eq!(row["value"]["extent"]["side"]["draft"], value);
+        assert_eq!(row["value"]["draft_proof"], "stored_result");
+    }
+    let both = json!({"kind":"between","start":{"kind":"amount","value":lit(json!(2.0))},
+        "end":{"kind":"amount","value":lit(json!(3.0))}});
+    let row = row_with_options(
+        both,
+        json!({"f3d:TaperAngle":angle(0.1),"f3d:Side2TaperAngle":angle(-0.2)}),
+    );
+    assert_eq!(row["value"]["extent"]["first"]["draft"], 0.1, "{row}");
+    assert_eq!(row["value"]["extent"]["second"]["draft"], -0.2);
+    assert_eq!(row["value"]["draft_proof"], "stored_result");
+    // No angle is no draft, and leaves nothing to prove.
+    let row = row_with_options(blind(3.0), json!({"f3d:TaperAngle":angle(0.0)}));
+    assert_eq!(row["kind"], "extrude", "{row}");
+    assert!(row["value"]["extent"]["side"].get("draft").is_none());
+    assert!(row["value"].get("draft_proof").is_none());
+}
+
+#[test]
+fn a_draft_in_the_source_terms_that_fits_no_side_is_refused() {
+    let angle = json!({"kind":"angle","value":lit(json!(0.1))});
+    for (options, reason) in [
+        (json!({"f3d:Side2TaperAngle":angle}), "second side"),
+        (
+            json!({"f3d:TaperAngle":{"kind":"integer","value":lit(json!(1))}}),
+            "draft angle is not resolved",
+        ),
+    ] {
+        let row = row_with_options(blind(3.0), options);
+        assert_eq!(row["kind"], "native", "{row}");
+        let stated = row["value"]["projection_reason"].as_str().unwrap();
+        assert!(stated.contains(reason), "{stated}");
+    }
+}
+
 /// The extrude row projected for a taper of 0.1 on a feature with the given id.
 fn tapered_row(id: &str, draft: Value) -> Value {
     let mut op = extrude(1, Some(blind(3.0)), new_body());

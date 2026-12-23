@@ -15193,6 +15193,80 @@ fn drafted_face_start_refuses_a_replay_with_a_shifted_start_section() {
     assert!(history_line(&report).contains("stored result edge samples"));
 }
 
+/// The displaced extrude with a draft the source states only in its own terms.
+fn unsettled_draft_extrude(draft: f64) -> (Model, Vec<Value>) {
+    let mut model = face_ended_extrude(true, 0.0, true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    definition["op"] = json!("join");
+    definition["extent"]["side"]["draft"] = json!(draft);
+    let witnesses = start_section_witnesses(&mut wire, 10.0, 1.0, draft, true);
+    // Only the drafted step itself: the probe is a copy that merely holds its result.
+    wire["model"]["features"][2]["definition"]["value"]["value"]["draft_proof"] =
+        json!("stored_result");
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    (model, witnesses)
+}
+
+#[test]
+fn a_draft_in_the_source_terms_is_kept_when_the_stored_result_proves_it() {
+    for draft in [-0.2_f64.atan(), 0.2_f64.atan()] {
+        let (model, edges) = unsettled_draft_extrude(draft);
+        let writer =
+            trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+        let (document, report) = convert(&model, &writer);
+        let extrude = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "Face extent")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        assert_eq!(
+            extrude["extent"]["taper"],
+            format!("{} deg", draft.to_degrees())
+        );
+        assert_eq!(extrude["extent"]["distance"], "2 mm");
+    }
+}
+
+#[test]
+fn a_draft_in_the_source_terms_is_refused_when_the_rebuilt_result_differs() {
+    let draft = -0.2_f64.atan();
+    let height = |edge: &Value| edge["start"][2].as_f64().unwrap();
+    // The far section as built without the draft, and with the draft leaning the other way.
+    for wrong in [0.0, -draft] {
+        let (model, mut edges) = unsettled_draft_extrude(draft);
+        let (_, other) = unsettled_draft_extrude(wrong);
+        for (edge, other) in edges.iter_mut().zip(other) {
+            if height(edge) == 12.0 {
+                *edge = other;
+            }
+        }
+        let writer =
+            trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+        let (_, report) = convert(&model, &writer);
+        assert!(
+            history_line(&report).contains("stored result edge samples"),
+            "{}",
+            history_line(&report)
+        );
+    }
+    // A start that is off by a little is still refused.
+    let (model, mut edges) = unsettled_draft_extrude(draft);
+    for edge in &mut edges {
+        for key in ["start", "mid", "end"] {
+            edge[key][2] = json!(edge[key][2].as_f64().unwrap() + 0.001);
+        }
+    }
+    let writer = trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+    let (_, report) = convert(&model, &writer);
+    assert!(
+        history_line(&report).contains("stored result edge samples"),
+        "{}",
+        history_line(&report)
+    );
+}
+
 #[test]
 fn reverse_face_start_uses_the_start_plane_and_rejects_a_wrong_far_cap() {
     let mut model = face_ended_extrude(true, 0.0, true);
