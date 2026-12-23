@@ -267,6 +267,9 @@ pub struct BoardInput {
 /// The most names one report records: enough for any real design, bounded for a hostile one.
 const MAX_NAMES: usize = 100_000;
 
+/// The loss code of FreeCAD expressions the output does not keep.
+const EXPRESSION_BINDING: &str = "freecad/expression-binding";
+
 /// Everything a conversion could not carry across. A conversion that returns a report
 /// succeeded; the report says how faithfully.
 #[derive(Clone, Debug, Default)]
@@ -303,6 +306,9 @@ pub struct Report {
     /// refused them; only `--write-replay` reads them, they are not part of the report.
     refused_commands: Vec<serde_json::Value>,
     losses: Vec<Loss>,
+    /// Losses about FreeCAD expressions, as recorded, each with what it reads once a writer
+    /// has written the parameters: `None` when nothing is then left out.
+    expression_forms: Vec<(String, Option<String>)>,
     source_errors: Vec<SourceError>,
     source_error_total: u64,
     outcome: Option<Outcome>,
@@ -987,6 +993,33 @@ impl Report {
         });
     }
 
+    /// Records the loss of an object's expressions: `every` for an output without parameters,
+    /// and `kept` once [`Report::parameters_written`] says they were written.
+    pub(crate) fn push_expressions(&mut self, subject: &str, every: &str, kept: Option<&str>) {
+        self.push_coded(Severity::Dropped, subject, EXPRESSION_BINDING, every);
+        let kept = kept.map(crate::counted_text);
+        if kept.as_deref() != Some(every) {
+            self.expression_forms
+                .push((crate::counted_text(every), kept));
+        }
+    }
+
+    /// Says that the output holds the design's parameters and history, so that the report
+    /// names only the expressions they do not keep.
+    pub fn parameters_written(&mut self) {
+        let mut forms = std::mem::take(&mut self.expression_forms);
+        self.losses.retain_mut(|loss| {
+            if loss.code.as_deref() != Some(EXPRESSION_BINDING) {
+                return true;
+            }
+            let Some(at) = forms.iter().position(|(every, _)| *every == loss.detail) else {
+                return true;
+            };
+            let (_, kept) = forms.swap_remove(at);
+            kept.map(|kept| loss.detail = kept).is_some()
+        });
+    }
+
     /// What to tell the person about a result that is neither a failure nor a loss.
     pub fn result_note(&self) -> Option<&str> {
         self.result_note.as_deref()
@@ -1278,6 +1311,7 @@ impl Report {
         self.source_error_total += other.source_error_total;
         self.source_errors.extend(other.source_errors);
         self.losses.extend(other.losses);
+        self.expression_forms.extend(other.expression_forms);
         self.names.extend(other.names);
     }
 
@@ -1348,6 +1382,7 @@ impl Report {
                 subject: format!("{prefix}: {}", loss.subject),
                 ..loss
             }));
+        self.expression_forms.extend(other.expression_forms);
         self.names.extend(other.names);
     }
 
@@ -2058,5 +2093,29 @@ mod missing_names_tests {
         report.record_missing_links(&(0..205).map(|i| format!("Bracket {i}")).collect::<Vec<_>>());
         assert_eq!(report.missing_link_names().len(), 200);
         assert_eq!(report.missing_links().map(|(n, _)| n), Some(205));
+    }
+}
+
+#[cfg(test)]
+mod expression_forms_tests {
+    use super::*;
+
+    #[test]
+    fn expressions_are_all_named_until_the_parameters_are_written() {
+        let mut part = Report::default();
+        part.push_expressions("Pad", "Pad: Length, Offset", Some("Pad: Offset"));
+        part.push_expressions("Hole", "Hole: Depth", None);
+        let mut report = Report::default();
+        report.append_prefixed(part, "bracket.FCStd");
+        let details = |report: &Report| {
+            report
+                .losses()
+                .iter()
+                .map(|loss| loss.detail.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(details(&report), ["Pad: Length, Offset", "Hole: Depth"]);
+        report.parameters_written();
+        assert_eq!(details(&report), ["Pad: Offset"]);
     }
 }

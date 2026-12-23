@@ -3138,6 +3138,7 @@ impl SolidCraftWriter {
             );
             let bytes = container::Container::empty()
                 .finish(&document::parameters_design(model, &params))?;
+            report.parameters_written();
             report.set_outcome(parameters_outcome(model));
             let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
@@ -3154,6 +3155,7 @@ impl SolidCraftWriter {
                 "the design contains sketches and no bodies",
             );
             report.set_result_note(SKETCHES_ONLY_NOTE);
+            report.parameters_written();
             report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,
@@ -3463,6 +3465,9 @@ impl SolidCraftWriter {
             missing::unchecked(model, report);
         }
         state_tolerances(report, &outcome);
+        if outcome.mode != Mode::Import {
+            report.parameters_written();
+        }
         report.set_outcome(outcome);
         // Mesh bodies beside the solids go in after the solids are checked: SolidCraft's
         // replay of the history holds the solids alone.

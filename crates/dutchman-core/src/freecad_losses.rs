@@ -72,27 +72,29 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
                 // A variable set's expressions convert with it, or the writer names them.
                 Some("ExpressionEngine") if kind.as_str() == Some("App::VarSet") => {}
                 Some("ExpressionEngine") => {
-                    let paths = property
+                    let Some(values) = property
                         .field("values")
                         .filter(bindings::has_expressions)
-                        .map_or_else(Vec::new, |values| {
-                            links
-                                .get_or_insert_with(|| bindings::Bindings::new(ir))
-                                .left_out(object.id(), &values)
-                        });
-                    if !paths.is_empty() {
-                        // Not `emit`: the saved values convert, so nothing is left out.
-                        report.push_coded(
-                            Severity::Dropped,
-                            &name,
-                            "freecad/expression-binding",
-                            format!(
-                                "{name}: keeping the expressions that set {} is not supported \
-                                 yet, so their saved values convert",
-                                bindings::listed(&paths)
-                            ),
-                        );
-                    }
+                    else {
+                        continue;
+                    };
+                    let kept = links
+                        .get_or_insert_with(|| bindings::Bindings::new(ir))
+                        .left_out(object.id(), &values);
+                    // Not `emit`: the saved values convert, so nothing is left out.
+                    let message = |paths: &[String]| {
+                        format!(
+                            "{name}: keeping the expressions that set {} is not supported \
+                             yet, so their saved values convert",
+                            bindings::listed(paths)
+                        )
+                    };
+                    let kept = (!kept.is_empty()).then(|| message(&kept));
+                    report.push_expressions(
+                        &name,
+                        &message(&bindings::paths(&values)),
+                        kept.as_deref(),
+                    );
                 }
                 Some("AssemblyType" | "SolverId" | "AttachedBy" | "Assembly3Version") => emit("freecad/assembly-workbench", "Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert"),
                 _ => {}

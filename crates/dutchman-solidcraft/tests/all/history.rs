@@ -21504,9 +21504,18 @@ fn spreadsheet_plate() -> (Model, Report) {
 fn every_size_a_freecad_spreadsheet_drives_is_written_as_its_expression() {
     let _integration_test = crate::parallel_test();
     let (model, read) = spreadsheet_plate();
-    let (doc, report) = convert(
+    let binds = |report: &Report| {
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("freecad/expression-binding"))
+    };
+    // As read, for an output without parameters, the expressions are named.
+    assert!(binds(&read), "{:?}", read.losses());
+    let (doc, report) = convert_reporting(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
+        read,
     );
     let expression = |name: &str| {
         doc["params"]
@@ -21572,14 +21581,7 @@ fn every_size_a_freecad_spreadsheet_drives_is_written_as_its_expression() {
     for parameter in ["Area", "Weight", "Root", "Slot"] {
         assert!(named(parameter), "{parameter}: {:?}", report.losses());
     }
-    assert!(
-        !read
-            .losses()
-            .iter()
-            .any(|loss| loss.code.as_deref() == Some("freecad/expression-binding")),
-        "{:?}",
-        read.losses()
-    );
+    assert!(!binds(&report), "{:?}", report.losses());
 }
 
 /// Every volume is what FreeCAD gave for the same edit (`spreadsheet_drives.py` prints them).

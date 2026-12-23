@@ -387,6 +387,9 @@ pub(crate) fn write(
         outcome(&builder.histories, builder.outcomes),
     );
     crate::state_tolerances(builder.report, &result);
+    if result.mode != Mode::Import {
+        builder.report.parameters_written();
+    }
     builder.report.set_outcome(result);
     builder.container.finish(&doc)
 }

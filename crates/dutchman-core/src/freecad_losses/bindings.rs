@@ -118,6 +118,13 @@ pub(super) fn has_expressions(values: &Value) -> bool {
     expressions(values).next().is_some()
 }
 
+/// The path of each expression an expression property holds.
+pub(super) fn paths(values: &Value) -> Vec<String> {
+    expressions(values)
+        .map(|(path, _)| path.trim_start_matches('.').to_owned())
+        .collect()
+}
+
 /// The path and the text of each expression an expression property holds.
 fn expressions(values: &Value) -> impl Iterator<Item = (&str, &str)> {
     values
