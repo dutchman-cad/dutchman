@@ -277,22 +277,32 @@ fn solidcraft_finds_a_step_whose_body_is_displaced() {
     });
 }
 
+/// `wire` with the ids its sketches would have from the Fusion reader.
+fn with_fusion_sketch_ids(wire: &Value) -> Value {
+    let text = wire
+        .to_string()
+        .replace("test:design:sketch#", "f3d:design:sketch#");
+    serde_json::from_str(&text).unwrap()
+}
+
 /// Where the second cube's sketch is written, when it lies on a construction plane that has the
 /// sketch's own origin as its anchor and the design states `starts_at` for the sketch.
 fn origin_on_a_construction_plane(starts_at: Option<&str>) -> Value {
     let mut model = design(50.0, &[1, 2]);
     let source = model.ir.source.clone();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Only a sketch with an id of the Fusion reader can be moved to the projected origin.
+    let mut wire = with_fusion_sketch_ids(&wire);
     let anchor = json!({"x": 55.0, "y": 5.0, "z": 0.0});
     let design = &mut wire["design"];
     let sketch = &mut design["sketches"][1];
-    assert_eq!(sketch["id"], "test:design:sketch#2");
+    assert_eq!(sketch["id"], "f3d:design:sketch#2");
     sketch["plane"]["resolved"]["origin"] = anchor.clone();
     if let Some(stated) = starts_at {
         sketch["origin"] = json!(stated);
     }
     for entity in design["sketch_entities"].as_array_mut().unwrap() {
-        if entity["sketch"] == "test:design:sketch#2" {
+        if entity["sketch"] == "f3d:design:sketch#2" {
             for end in ["start", "end"] {
                 let at = &mut entity["definition"]["value"]["value"][end];
                 at["u"] = json!(at["u"].as_f64().unwrap() - 55.0);
@@ -311,7 +321,7 @@ fn origin_on_a_construction_plane(starts_at: Option<&str>) -> Value {
         .as_array_mut()
         .unwrap()
         .insert(0, json!({"kind": "feature", "value": feature_id(4)}));
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model.ir.source = source;
     let mut bytes = Cursor::new(Vec::new());
     SolidCraftWriter::new()
@@ -344,4 +354,115 @@ fn a_sketch_keeps_the_origin_its_design_states_on_a_plane_with_the_same_anchor()
     }
     // Without that statement the older reading stays: the model origin projected onto the plane.
     assert_eq!(origin_on_a_construction_plane(None), json!([0.0, 0.0, 0.0]));
+}
+
+/// The design file of a cube and a loft from a circle of radius 6 mm on XY to one of radius 3 mm
+/// on a construction plane 20 mm above it. The upper sketch starts at that plane's anchor,
+/// (80, 12, 20), and its circle lies 2 mm along X and -2 mm along Y from there.
+fn loft_to_a_construction_plane() -> Vec<u8> {
+    let mut model = design(50.0, &[]);
+    let source = model.ir.source.clone();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = with_fusion_sketch_ids(&wire);
+    let design = &mut wire["design"];
+    let anchor = json!({"x": 80.0, "y": 12.0, "z": 20.0});
+
+    let sketches = design["sketches"].as_array_mut().unwrap();
+    sketches[1]["origin"] = json!("stored");
+    let mut upper = sketches[1].clone();
+    upper["id"] = json!("f3d:design:sketch#3");
+    upper["name"] = json!("Sketch 3");
+    upper["plane"]["resolved"]["origin"] = anchor.clone();
+    sketches.push(upper);
+
+    let entities = design["sketch_entities"].as_array_mut().unwrap();
+    entities.retain(|entity| entity["sketch"] == "f3d:design:sketch#1");
+    for (n, at, radius) in [(2, [50.0, 5.0], 6.0), (3, [2.0, -2.0], 3.0)] {
+        entities.push(json!({"id": format!("test:design:sketch-entity#{n}0"),
+            "sketch": format!("f3d:design:sketch#{n}"),
+            "definition": {"kind": "free", "value": {"kind": "circle", "value": {
+                "center": {"u": at[0], "v": at[1]}, "radius": radius}}},
+            "roles": [], "native_options": {}, "source_settings": {}}));
+    }
+
+    let section = |n: usize| {
+        json!({"form": {"kind": "profile", "at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [{"target": {"kind": "sketch",
+                "value": format!("f3d:design:sketch#{n}")}}]}}})
+    };
+    let features = design["features"].as_array_mut().unwrap();
+    features[1]["definition"]["operation"] = json!({"kind": "loft", "value": {
+        "sections": [section(2), section(3)], "cross": [], "guides": [],
+        "shape": {"closed": {"kind": "literal", "value": false}},
+        "output": {"body": {"kind": "solid"}, "boolean": {"kind": "new_body"}},
+        "native_options": {}, "source_settings": {}}});
+    features.push(
+        json!({"id": feature_id(4), "name": "Plane", "definition": {"operation": {
+        "kind": "datum", "value": {"element": {"kind": "plane", "value": {
+            "inputs": [], "after": [], "resolved_in": {}, "resolved": {
+                "origin": anchor, "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}},
+            "native_options": {}, "source_settings": {}}}}}),
+    );
+    design["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind": "feature", "value": feature_id(4)}));
+
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+    let mut bytes = Cursor::new(Vec::new());
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .write(&model, &mut bytes, &mut Report::default())
+        .unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn a_loft_runs_to_the_section_where_its_sketch_starts_on_a_construction_plane() {
+    let _integration_test = crate::parallel_test();
+    let mut package = ZipArchive::new(Cursor::new(loft_to_a_construction_plane())).unwrap();
+    let document: Value =
+        serde_json::from_reader(package.by_name("document.json").unwrap()).unwrap();
+    let features = document["features"].as_array().unwrap();
+    let loft = features
+        .iter()
+        .find(|feature| feature["type"] == "loft")
+        .unwrap();
+    // The center of each section's circle in the model, in the order of the sections.
+    let centers: Vec<[f64; 3]> = loft["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|section| {
+            let sketch = features
+                .iter()
+                .find(|feature| feature["id"] == section["sketch"])
+                .unwrap();
+            let circle = &sketch["sketch"]["curves"][0];
+            assert_eq!(circle["type"], "circle", "{sketch}");
+            let id = format!("p{}", circle["c"]);
+            let points = sketch["sketch"]["points"].as_array().unwrap();
+            let center = &points.iter().find(|point| point["id"] == id).unwrap()["pos"];
+            let plane = &sketch["plane"];
+            let named = plane["type"] == "origin";
+            assert!(!named || plane["name"] == "XY", "{plane}");
+            std::array::from_fn(|k| {
+                let across = |u: f64, v: f64| {
+                    center[0].as_f64().unwrap() * u + center[1].as_f64().unwrap() * v
+                };
+                if named {
+                    return across(f64::from(k == 0), f64::from(k == 1));
+                }
+                let part = |key: &str| plane["plane"][key][k].as_f64().unwrap();
+                part("origin") + across(part("x_dir"), part("y_dir"))
+            })
+        })
+        .collect();
+    let expected = [[50.0, 5.0, 0.0], [82.0, 10.0, 20.0]];
+    assert_eq!(centers.len(), expected.len());
+    for (at, want) in centers.iter().flatten().zip(expected.iter().flatten()) {
+        assert!((at - want).abs() < 1e-9, "{centers:?}");
+    }
 }
