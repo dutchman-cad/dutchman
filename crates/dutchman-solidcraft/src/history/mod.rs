@@ -2007,7 +2007,12 @@ impl<'a> Context<'a> {
             .iter()
             .map(|(_, known)| known)
             .chain(self.generated_bodies.iter().map(|(_, known)| known))
-            .chain(self.body_groups.iter().flat_map(body_groups::Group::names))
+            // A group's names stay its own after its bodies are consumed.
+            .chain(
+                self.group_names
+                    .iter()
+                    .flat_map(body_groups::GroupNames::names),
+            )
             .any(|known| known == name)
     }
 
@@ -3334,6 +3339,7 @@ fn map_into(
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
         let body_groups = ctx.body_groups.clone();
+        let formed = ctx.group_names.len();
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
@@ -3365,7 +3371,7 @@ fn map_into(
                     ctx.builds = builds;
                     ctx.named_bodies.truncate(named_bodies);
                     ctx.unnamed_bodies = unnamed_bodies;
-                    ctx.body_groups.clone_from(&body_groups);
+                    body_groups::restore(&body_groups, formed, &mut ctx);
                     ctx.extra.clear();
                     ctx.blends.truncate(blends);
                     ctx.terminal_faces.truncate(terminal_faces);
@@ -3405,7 +3411,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
-            ctx.body_groups.clone_from(&body_groups);
+            body_groups::restore(&body_groups, formed, &mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3468,7 +3474,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
-            ctx.body_groups.clone_from(&body_groups);
+            body_groups::restore(&body_groups, formed, &mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3807,6 +3813,7 @@ fn map_into(
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
+                body_groups::restore(&body_groups, formed, &mut ctx);
                 out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
             }
             Err(reason) => {
@@ -3828,12 +3835,17 @@ fn map_into(
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
+                body_groups::restore(&body_groups, formed, &mut ctx);
                 if blocked.is_none() {
                     blocked_at_sheet = is_sheet_metal(feature);
                     blocked = Some(format!("{}: {reason}", describe(feature)));
                 }
                 out.push(outcome(FeatureStatus::Blocked, Some(reason)));
             }
+        }
+        if let Some(step) = feature.get("id").and_then(Value::as_str) {
+            let emitted = history.features.get(before..).unwrap_or_default();
+            body_groups::named_by(&mut ctx.group_names, step, emitted);
         }
         let measured = ctx.measured.take();
         let holes_unknown = std::mem::take(&mut ctx.holes_unknown);

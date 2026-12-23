@@ -17,6 +17,8 @@ const MAX_GROUP: usize = 256;
 /// The bodies of one step that no name is bound to yet.
 #[derive(Clone)]
 pub(super) struct Group {
+    /// The index of its record in `Context::group_names`.
+    key: usize,
     /// The CADIR id of the step that made them.
     step: String,
     /// (CADIR body id, the name one of the step's solids has).
@@ -24,8 +26,14 @@ pub(super) struct Group {
 }
 
 impl Group {
-    pub(super) fn names(&self) -> impl Iterator<Item = &String> {
+    fn names(&self) -> impl Iterator<Item = &String> {
         self.members.iter().map(|(_, name)| name)
+    }
+}
+
+impl GroupNames {
+    pub(super) fn names(&self) -> &[String] {
+        &self.names
     }
 }
 
@@ -33,9 +41,19 @@ impl Group {
 /// not matter.
 #[derive(Clone, Debug)]
 pub(crate) struct GroupNames {
+    /// What tells this group from every other one.
+    key: usize,
+    /// The CADIR id of the source step that made the bodies.
+    step: String,
+    /// The SolidCraft id of the feature that names them.
+    maker: Option<u64>,
+    /// Given to no other body, so looks filed under them are this group's.
     names: Vec<String>,
-    /// The source states a name or a color for one of the bodies.
+    /// The source states a name or a color for one of the bodies, or hides one.
     stated: bool,
+    /// Colors of consumed bodies are not written: the bodies differ, and nothing says which
+    /// solid has which.
+    colors_left: bool,
     /// The SolidCraft id of the Combine that takes them all.
     combine: Option<u64>,
 }
@@ -73,13 +91,11 @@ fn consumes(combine: &Value, members: &[&str]) -> bool {
             .all(|id| tools.contains(id) || (union && target.contains(id)))
 }
 
-/// Whether the first Combine after `feature` to select any of `bodies` consumes them all. One
+/// The first Combine after `feature` to select any of `bodies`, when it consumes them all. One
 /// that is suppressed, or past the rollback bar, does not run and does not count.
-fn taken_later(feature: &Value, bodies: &[&str], ctx: &Context) -> bool {
+fn taken_later<'a>(feature: &Value, bodies: &[&str], ctx: &Context<'a>) -> Option<&'a Value> {
     let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
-    let Some(own) = ordinal(feature) else {
-        return false;
-    };
+    let own = ordinal(feature)?;
     ctx.arena("features")
         .iter()
         .filter(|row| {
@@ -89,7 +105,8 @@ fn taken_later(feature: &Value, bodies: &[&str], ctx: &Context) -> bool {
                 && touches(operation(row), bodies)
         })
         .min_by_key(|row| ordinal(row))
-        .is_some_and(|row| consumes(operation(row), bodies))
+        .map(operation)
+        .filter(|combine| consumes(combine, bodies))
 }
 
 /// Names for the several new bodies of an extrude or revolve, held back from every selection
@@ -98,22 +115,32 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
     let step = feature.get("id").and_then(Value::as_str)?;
     if !matches!(operation_kind(feature), Some("extrude" | "revolve"))
         || !(2..=MAX_GROUP).contains(&bodies.len())
-        || !taken_later(feature, bodies, ctx)
     {
         return None;
     }
+    let combine = taken_later(feature, bodies, ctx)?;
+    // The target of a union is the body that stays, under its own name and color.
+    let (target, _) = operands(combine);
+    let mut looks = Vec::with_capacity(bodies.len());
     let mut members: Vec<(String, String)> = Vec::with_capacity(bodies.len());
     let mut stated = false;
     for &id in bodies {
         let kept = ctx.row("bodies", id);
+        // A name an earlier, consumed body left a look under is not used again.
         let free = |name: &str| {
-            !ctx.body_name_taken(name) && !members.iter().any(|(_, given)| given == name)
+            !ctx.body_name_taken(name)
+                && !ctx.looks.contains_key(name)
+                && !members.iter().any(|(_, given)| given == name)
         };
         let source_name = kept
             .and_then(|row| row.get("name"))
             .and_then(Value::as_str)
             .filter(|name| !name.trim().is_empty());
-        stated |= source_name.is_some();
+        stated |= source_name.is_some()
+            || kept
+                .and_then(|row| row.get("visible"))
+                .and_then(Value::as_bool)
+                == Some(false);
         let name = source_name
             .filter(|name| free(name))
             .map(str::to_owned)
@@ -122,31 +149,81 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
                     .map(|next| format!("Body {next}"))
                     .find(|candidate| free(candidate))
             })?;
-        if let Some(look) = kept
+        let look = kept
             .and_then(|row| row.get("color"))
-            .and_then(extrude::look)
-        {
-            ctx.looks.insert(name.clone(), look);
-            stated = true;
-        }
+            .and_then(extrude::look);
+        stated |= look.is_some();
+        looks.push(look);
         members.push((id.to_owned(), name));
     }
     let names: Vec<String> = members.iter().map(|(_, name)| name.clone()).collect();
+    // SolidCraft may keep a tool's color on the result, so colors go on only where a swap of
+    // the solids changes nothing.
+    let alike = looks.windows(2).all(|pair| pair.first() == pair.last());
+    let mut colors_left = false;
+    for ((id, name), look) in members.iter().zip(looks) {
+        let Some(look) = look else { continue };
+        if alike {
+            ctx.looks.insert(name.clone(), look);
+        } else {
+            colors_left |= !target.contains(&id.as_str());
+        }
+    }
+    let key = ctx.group_names.len();
     ctx.group_names.push(GroupNames {
+        key,
+        step: step.to_owned(),
+        maker: None,
         names: names.clone(),
         stated,
+        colors_left,
         combine: None,
     });
     ctx.body_groups.push(Group {
+        key,
         step: step.to_owned(),
         members,
     });
     Some(names)
 }
 
+/// Records which of `emitted`, the features written for the source step `step`, names each of its
+/// groups.
+pub(super) fn named_by(groups: &mut [GroupNames], step: &str, emitted: &[Value]) {
+    for group in groups.iter_mut().filter(|group| group.step == step) {
+        let names = json!(group.names);
+        group.maker = emitted
+            .iter()
+            .find(|feature| feature.get("body_names") == Some(&names))
+            .and_then(|feature| feature.get("id"))
+            .and_then(Value::as_u64);
+    }
+}
+
+/// Puts the groups back as they stood before a step that is not written: `held` were the groups
+/// held back then, and `formed` had been made.
+pub(super) fn restore(held: &[Group], formed: usize, ctx: &mut Context) {
+    for group in held {
+        if ctx.body_groups.iter().any(|still| still.key == group.key) {
+            continue;
+        }
+        // The step bound these names; they are held back again.
+        ctx.generated_bodies
+            .retain(|((step, _), _)| *step != group.step);
+        ctx.named_bodies
+            .retain(|(_, name)| !group.names().any(|given| given == name));
+    }
+    ctx.body_groups = held.to_vec();
+    for group in ctx.group_names.drain(formed.min(ctx.group_names.len())..) {
+        for name in &group.names {
+            ctx.looks.remove(name);
+        }
+    }
+}
+
 /// Binds the names of every group `combine` consumes, so that its operands resolve, and gives
-/// back the names of those groups. Any other group stays held back.
-pub(super) fn release(combine: &Value, ctx: &mut Context) -> Vec<Vec<String>> {
+/// back the keys of those groups. Any other group stays held back.
+pub(super) fn release(combine: &Value, ctx: &mut Context) -> Vec<usize> {
     let mut released = Vec::new();
     for group in std::mem::take(&mut ctx.body_groups) {
         let consumed = {
@@ -157,7 +234,7 @@ pub(super) fn release(combine: &Value, ctx: &mut Context) -> Vec<Vec<String>> {
             ctx.body_groups.push(group);
             continue;
         }
-        released.push(group.names().cloned().collect());
+        released.push(group.key);
         for (id, name) in group.members {
             if ctx.row("bodies", &id).is_some() {
                 ctx.named_bodies.push((id.clone(), name.clone()));
@@ -168,10 +245,10 @@ pub(super) fn release(combine: &Value, ctx: &mut Context) -> Vec<Vec<String>> {
     released
 }
 
-/// Records that the SolidCraft Combine `id` consumes the groups named `released`.
-pub(super) fn consumed_by(released: &[Vec<String>], id: Option<u64>, ctx: &mut Context) {
+/// Records that the SolidCraft Combine `id` consumes the groups with the keys `released`.
+pub(super) fn consumed_by(released: &[usize], id: Option<u64>, ctx: &mut Context) {
     for group in &mut ctx.group_names {
-        if released.contains(&group.names) {
+        if released.contains(&group.key) {
             group.combine = id;
         }
     }
@@ -180,24 +257,28 @@ pub(super) fn consumed_by(released: &[Vec<String>], id: Option<u64>, ctx: &mut C
 impl History {
     /// Takes back the names and colors of each group whose Combine the history does not hold: it
     /// failed, or the history stops before it. `report` gets a loss when the source states any of
-    /// what is taken back.
+    /// what is taken back, and one, once, for colors a kept group does not carry.
     pub(super) fn unname_body_groups(&mut self, report: &mut Report) {
         let mut stated = false;
-        for group in std::mem::take(&mut self.group_names) {
+        let mut colors_left = false;
+        for mut group in std::mem::take(&mut self.group_names) {
             let combined = self.features.iter().any(|feature| {
                 feature.get("id").and_then(Value::as_u64) == group.combine
                     && feature.get("type").and_then(Value::as_str) == Some("combine")
             });
             if combined {
+                colors_left |= std::mem::take(&mut group.colors_left);
                 self.group_names.push(group);
                 continue;
             }
-            let names = json!(group.names);
             let Some(maker) = self
                 .features
                 .iter_mut()
                 .filter_map(Value::as_object_mut)
-                .find(|feature| feature.get("body_names") == Some(&names))
+                .find(|feature| {
+                    group.maker.is_some()
+                        && feature.get("id").and_then(Value::as_u64) == group.maker
+                })
             else {
                 continue;
             };
@@ -212,6 +293,14 @@ impl History {
                     .is_some_and(of_group)
             });
             stated |= group.stated;
+        }
+        if colors_left {
+            report.push_coded(
+                Severity::Degraded,
+                "history",
+                "history/shared-body-colors-left-out",
+                "Bodies one step made together have different source colors, and the source does not say which is which: the colors of those a Combine consumes are not written",
+            );
         }
         if stated {
             report.push_coded(
@@ -407,7 +496,11 @@ mod tests {
         History {
             features,
             group_names: vec![GroupNames {
+                key: 0,
+                step: "many".into(),
+                maker: Some(3),
                 names: vec!["Lid".into(), "Body 2".into()],
+                colors_left: false,
                 stated,
                 combine: Some(7),
             }],
@@ -461,5 +554,131 @@ mod tests {
             super::super::modify::made_together(&source, &selection, &ctx),
             None
         );
+    }
+
+    /// [`model`] with `second`, which makes the bodies `d` and `e` after the first Combine consumed
+    /// `a`, `b`, and `c`, and `again`, which consumes them. No body is in the final
+    /// model.
+    fn two_groups() -> Value {
+        let mut model = model(definition("cut", false, "o", &["a", "b", "c"]));
+        model["bodies"] = json!([]);
+        let mut second = model["features"][1].clone();
+        second["id"] = json!("second");
+        second["ordinal"] = json!(4);
+        let mut again = model["features"][2].clone();
+        again["id"] = json!("again");
+        again["ordinal"] = json!(5);
+        again["definition"]["value"]["value"] = definition("cut", false, "o", &["d", "e"]);
+        model["features"]
+            .as_array_mut()
+            .unwrap()
+            .extend([second, again]);
+        model["feature_result_topologies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"r:second","output_of":"second","members":[
+                {"kind":"body","id":"d"},{"kind":"body","id":"e"}]}));
+        model["feature_input_topologies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"t","input_of":"again","bodies":["o","d","e"]}));
+        model
+    }
+
+    /// Both groups of [`two_groups`] formed and the first consumed, with the features a history
+    /// would hold for them.
+    fn both_groups(model: &Value) -> (Context<'_>, Vec<Value>) {
+        let (mut ctx, first) = made(model);
+        let mut emitted = vec![json!({"id": 10, "type": "extrude", "body_names": first})];
+        named_by(&mut ctx.group_names, "many", &emitted);
+        emitted.push(combine(model, &mut ctx).unwrap());
+        ctx.feature_names.insert("second".into(), "second".into());
+        let second = extrude::body_names(&model["features"][3], &mut ctx, "new_body");
+        emitted.push(json!({"id": 11, "type": "extrude", "body_names": second}));
+        named_by(&mut ctx.group_names, "second", &emitted[2..]);
+        (ctx, emitted)
+    }
+
+    #[test]
+    fn a_later_group_takes_neither_the_names_nor_the_fate_of_a_consumed_one() {
+        let model = two_groups();
+        for second_combine_held in [true, false] {
+            let (mut ctx, mut features) = both_groups(&model);
+            assert_eq!(
+                features[0]["body_names"],
+                json!(["Body 2", "Body 3", "Body 4"])
+            );
+            assert_eq!(features[2]["body_names"], json!(["Body 5", "Body 6"]));
+            if second_combine_held {
+                let definition = &model["features"][4]["definition"]["value"]["value"];
+                let released = release(definition, &mut ctx);
+                consumed_by(&released, Some(12), &mut ctx);
+                features.push(json!({"id": 12, "type": "combine"}));
+            }
+            let mut history = History {
+                features,
+                group_names: ctx.group_names.clone(),
+                ..History::default()
+            };
+            history.unname_body_groups(&mut Report::default());
+            assert!(history.features[0].get("body_names").is_some());
+            assert_eq!(
+                history.features[2].get("body_names").is_some(),
+                second_combine_held
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_that_is_not_written_leaves_no_group_name_or_color() {
+        let mut model = model(definition("cut", false, "o", &["a", "b", "c"]));
+        model["bodies"] = json!([{"id": "a", "color": {"r": 1.0, "g": 0.0, "b": 0.0}},
+            {"id": "b", "color": {"r": 1.0, "g": 0.0, "b": 0.0}},
+            {"id": "c", "color": {"r": 1.0, "g": 0.0, "b": 0.0}}]);
+        let (mut ctx, names) = made(&model);
+        assert_eq!(ctx.looks.len(), 3);
+        restore(&[], 0, &mut ctx);
+        assert!(ctx.looks.is_empty() && ctx.group_names.is_empty() && ctx.body_groups.is_empty());
+        assert!(!ctx.body_name_taken(&names.unwrap()[0]));
+
+        // A step that consumed a group and is not written leaves it held back.
+        let (mut ctx, _) = made(&model);
+        let held = ctx.body_groups.clone();
+        combine(&model, &mut ctx).unwrap();
+        restore(&held, 1, &mut ctx);
+        assert!(ctx.unnamed() && ctx.generated_bodies.len() == 1 && ctx.named_bodies.is_empty());
+    }
+
+    #[test]
+    fn colors_go_on_bodies_no_order_tells_apart_only_when_they_agree() {
+        let red = json!({"r": 1.0, "g": 0.0, "b": 0.0});
+        let blue = json!({"r": 0.0, "g": 0.0, "b": 1.0});
+        for (second, written) in [(red.clone(), 3), (blue, 0)] {
+            let mut model = model(definition("cut", false, "o", &["a", "b", "c"]));
+            model["bodies"] = json!([{"id": "a", "color": red},
+                {"id": "b", "color": second}, {"id": "c", "color": red}]);
+            let (mut ctx, names) = made(&model);
+            assert_eq!(ctx.looks.len(), written);
+            let mut emitted = vec![json!({"id": 10, "type": "extrude", "body_names": names})];
+            named_by(&mut ctx.group_names, "many", &emitted);
+            emitted.push(combine(&model, &mut ctx).unwrap());
+            let mut history = History {
+                features: emitted,
+                group_names: ctx.group_names.clone(),
+                ..History::default()
+            };
+            let mut report = Report::default();
+            history.unname_body_groups(&mut report);
+            history.unname_body_groups(&mut report);
+            assert_eq!(report.losses().len(), usize::from(written == 0));
+        }
+    }
+
+    #[test]
+    fn a_hidden_body_taken_back_is_reported() {
+        let mut model = model(definition("cut", false, "o", &["a", "b", "c"]));
+        model["bodies"] = json!([{"id": "a", "visible": false}]);
+        let (ctx, _) = made(&model);
+        assert!(ctx.group_names[0].stated);
     }
 }

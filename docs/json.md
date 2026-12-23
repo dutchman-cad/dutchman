@@ -3632,6 +3632,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `history/frozen-step` | A feature that can't be rebuilt is kept as the body the file stores right after it; later features build on that body. |
 | `history/omitted-solid` | A feature that makes a solid left out of the design (for example, one whose void can't be written as a closed shell) is left out of editable history. |
 | `history/point-end-fixed` | An extrude that ends at a point in the source ends at a fixed distance in the design, and no longer follows the point. |
+| `history/shared-body-colors-left-out` | Bodies one step made together have different source colors, so the colors of those a Combine consumes are not written: the source does not say which is which. |
 | `history/shared-body-names-left-out` | Bodies one step made together keep no source names or colors, because the source does not say which is which and the Combine that takes them all is not in the editable history. |
 | `history/split-face-left-out` | The split-face feature is left out of editable history. |
 | `history/split-options-unread` | A body split's native options were not read; exactly one rebuilt result matched the bodies recorded after it. |
