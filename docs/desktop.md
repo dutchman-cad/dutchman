@@ -246,7 +246,8 @@ the card counts those features apart ("43 of 235 features rebuilt, 76 kept and r
 final body") and says "Base Feature 1 holds the body as the design ends. The features after it are
 kept but re-apply to that body, so editing them may not change the shape."
 
-When a history stops early and the source doesn't store its bodies at that point, the card counts
+When a history stops early and the source doesn't store the bodies at that point, or not enough
+about them to compare their shape, the card counts
 the features it couldn't check and names up to five of them: "The position and shape of 2 rebuilt
 features (Extrude 1 and Hole 2) couldn't be checked against the original. The finished shape is the
 original; compare those features with it before you edit them." The middle sentence is left out when
