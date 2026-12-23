@@ -129,3 +129,15 @@ name = "OpenSCAD"
 globs = ["*.scad"]
 files = 4
 largest = 1
+
+[[format]]
+name = "eDrawings part"
+globs = ["*.eprt"]
+files = 3
+largest = 1
+
+[[format]]
+name = "eDrawings assembly"
+globs = ["*.easm"]
+files = 3
+largest = 1
