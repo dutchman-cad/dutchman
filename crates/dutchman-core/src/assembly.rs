@@ -7666,6 +7666,15 @@ mod tests {
         );
     }
 
+    /// Drops the joint rows the JSON view adds. The fixture reader takes them for joints to
+    /// write, and would put its own in place of the ones `wire` states in its design.
+    fn keep_design_joints(wire: &mut Value) {
+        wire["model"]
+            .as_object_mut()
+            .unwrap()
+            .remove("assembly_joints");
+    }
+
     /// A cube whose history is two components' own: component `Block` owns the body and the
     /// history of feature 1, and `Other` a copy of the body and the history of the features
     /// numbered in `second`, as the design layer states it, one scope for each. `second_body`
@@ -7679,6 +7688,7 @@ mod tests {
     ) -> Model {
         use crate::design_history::tests as design;
         let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        keep_design_joints(&mut wire);
         let first = "f3d:model:component#block";
         let other = format!("f3d:model:component#{second_name}");
         // The third scope, when there is one, is the document root's.
@@ -9173,6 +9183,7 @@ mod tests {
             0,
         );
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        keep_design_joints(&mut wire);
         let scope = wire["design"]["scopes"][0]["definition"].clone();
         let copy = "synthetic:copy:body#copy";
         let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
