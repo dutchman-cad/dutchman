@@ -275,11 +275,14 @@ fn shell_equal_face_thickness_still_requires_proven_faces() {
     op["faces"] = json!([{"faces":pick(),"thickness":{"kind":"literal","value":2.0}}]);
     let (row, _) = project("shell", &op, "f", &[state()], false, None, &binder).unwrap();
     assert_eq!(row["value"]["thickness"], 2.0);
+    assert!(row["value"].get("face_thickness").is_none());
     op["faces"][0]["thickness"]["value"] = json!(3.0);
-    assert_eq!(
-        project("shell", &op, "f", &[state()], false, None, &binder).unwrap_err(),
-        "variable shell thickness is not supported yet"
-    );
+    let (row, _) = project("shell", &op, "f", &[state()], false, None, &binder).unwrap();
+    assert_eq!(row["value"]["thickness"], 2.0);
+    let own = &row["value"]["face_thickness"];
+    assert_eq!(own.as_array().map(Vec::len), Some(1));
+    assert_eq!(own[0]["thickness"], 3.0);
+    assert_eq!(own[0]["faces"]["kind"], "historical");
     op["faces"][0]["thickness"]["value"] = json!(2.0);
     op["faces"][0]["faces"]["picks"]["value"][0]["target"]["value"] = json!("missing");
     assert!(project("shell", &op, "f", &[state()], false, None, &binder).is_err());
