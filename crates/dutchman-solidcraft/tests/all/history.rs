@@ -15114,11 +15114,10 @@ fn solidcraft_builds_walls_on_a_pad_with_the_expected_volume() {
         ),
     ];
     for (index, (model, expected)) in cases.into_iter().enumerate() {
-        let dir = tempfile::tempdir().unwrap();
-        let design = dir.path().join("wall.sc");
-        std::fs::write(&design, written(&model).0).unwrap();
-        let built = sheet_measurements(&cli, &design, &dir.path().join("wall.json"));
-        let volume = built["volume_mm3"].as_f64().unwrap();
+        // Unchecked, a wall on a pad stays switched off beside the original cube.
+        let built = hidden_replay_bodies(&cli, &written(&model).0);
+        assert_eq!(built.len(), 1, "case {index}: {built:?}");
+        let volume = built[0]["volume_mm3"].as_f64().unwrap();
         assert!(
             (volume - expected).abs() < 1e-4 * expected,
             "case {index}: {volume} != {expected}"
@@ -15309,14 +15308,15 @@ fn solidcraft_replays_two_flange_steps_in_a_row() {
     std::fs::write(&design, written(&two_flange_steps()).0).unwrap();
     let actual = sheet_measurements(&cli, &design, &dir.path().join("actual.json"));
     // A 10 x 10 x 1 plate; on each of two sides a quarter bend between radii 2 and 3, and a
-    // wall that ends 30 mm above the lower face, 3 of them taken by the bend.
+    // wall that ends 30 mm above the lower face, 3 of them taken by the bend. The wall's inner
+    // face is on the plate's edge, so each bend takes its inner radius, 2 mm, from the plate.
     let bend = std::f64::consts::PI * (9.0 - 4.0) / 4.0 * 10.0;
-    let volume = 100.0 + 2.0 * (bend + 27.0 * 10.0);
+    let volume = 6.0 * 10.0 + 2.0 * (bend + 27.0 * 10.0);
     assert!(
         (actual["volume_mm3"].as_f64().unwrap() - volume).abs() / volume < 1e-4,
         "{actual}"
     );
-    for (corner, expected) in [("min", [0.0, -3.0, 0.0]), ("max", [10.0, 13.0, 30.0])] {
+    for (corner, expected) in [("min", [0.0, -1.0, 0.0]), ("max", [10.0, 11.0, 30.0])] {
         for (axis, at) in expected.into_iter().enumerate() {
             assert!(
                 (actual["bbox"][corner][axis].as_f64().unwrap() - at).abs() < 1e-6,
