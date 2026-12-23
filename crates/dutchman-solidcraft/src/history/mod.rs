@@ -8451,7 +8451,7 @@ mod tests {
         );
         history.unconfirmed.clear();
         history.unsided.insert(3, 2.0);
-        let (source, why) = history.first_unconfirmed().unwrap();
+        let (source, why) = history.first_unconfirmed(&BTreeSet::new()).unwrap();
         assert_eq!(source, 2);
         assert!(why.contains("could not confirm the side"), "{why}");
         history.unsided.clear();

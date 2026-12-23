@@ -54,7 +54,7 @@ pub(super) fn select_configuration(
         merge_bodies: model.merge_bodies,
         openscad: model.openscad.clone(),
         // The mesh shows the saved configuration.
-        preview: model.preview.clone().filter(|_| saved),
+        preview: model.preview.filter(|_| saved),
         configuration_geometry: model.configuration_geometry.clone(),
     })
 }
