@@ -59,7 +59,7 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
     let op = super::ops::required_op(value.get("output").ok_or("its result is malformed")?)?;
     let row = match label {
         "sphere" | "torus" => {
-            if body.get("latitudes").is_some() || body.get("longitude").is_some() {
+            if !whole(label, body, binder)? {
                 return Err(format!("a partial {label} is not mapped yet"));
             }
             if label == "sphere" {
@@ -115,6 +115,33 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
         _ => return Err(format!("{label} primitives are not mapped yet")),
     };
     Ok((row, Vec::new()))
+}
+
+/// How far, in radians, a stated range may be from the full one.
+const FULL_RANGE: f64 = 1e-9;
+
+/// Whether a sphere or a torus is whole: what it states of its latitudes and its longitude is
+/// the full range, from pole to pole or once around the tube, and once around the axis.
+fn whole(label: &str, body: &Value, binder: &Binder<'_>) -> Result<bool, String> {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let near = |value: f64, full: f64| (value - full).abs() <= FULL_RANGE;
+    if let Some(longitude) = body.get("longitude") {
+        if !near(binder.number(longitude)?.abs(), TAU) {
+            return Ok(false);
+        }
+    }
+    let Some(latitudes) = body.get("latitudes") else {
+        return Ok(true);
+    };
+    let [low, high] = latitudes.as_array().map_or(&[][..], Vec::as_slice) else {
+        return Err("its latitudes are malformed".into());
+    };
+    let (low, high) = (binder.number(low)?, binder.number(high)?);
+    Ok(if label == "sphere" {
+        near(low, -FRAC_PI_2) && near(high, FRAC_PI_2)
+    } else {
+        near(low, -PI) && near(high, PI)
+    })
 }
 #[cfg(test)]
 mod tests;
