@@ -1283,7 +1283,9 @@ fn from_ends(
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
     // Onshape states no whole-edge width that is taken here, so no Onshape flange is rebuilt.
     if feature.starts_with("onshape:") {
-        return Err("a flange spanning only part of its edge is not supported yet".into());
+        return Err(
+            "Onshape edge flanges are not supported yet, on a whole edge or on part of one".into(),
+        );
     }
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {

@@ -1906,3 +1906,19 @@ fn a_flange_set_back_from_its_ends_names_the_end_its_first_setback_is_measured_f
         json!([RADIUS_ASSUMED, PARTIAL_RELIEF])
     );
 }
+
+#[test]
+fn an_onshape_edge_flange_is_refused_whatever_width_it_states() {
+    let d = design();
+    let refused = flange(
+        &json!({}),
+        "onshape:model:feature#flange",
+        &Plan::new(&d).unwrap(),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains("on a whole edge or on part of one"),
+        "{refused}"
+    );
+}
