@@ -2411,3 +2411,8 @@ Unsupported profile targets name their target kind without exposing identities.
 
 Fusion feature dimension lookup retains member identity when matching encoded stream
 keys. Missing or ambiguous bindings stop with a named reason.
+
+When STEP writes a solid as an open sheet, the conversion report names the affected part
+and records `geometry/solid-written-open`. The part can still come out complete, for example
+when its steps are rebuilt. If it opens incomplete in SolidCraft, export STEP from the source
+application and convert that instead.

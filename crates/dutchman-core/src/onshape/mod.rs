@@ -499,8 +499,8 @@ pub(super) fn read(
     bundle.validate_microversions(&mid);
     bundle.admit_topology(ctx)?;
     bundle.admit_records();
-    bundle.apply_solved_sketches();
     bundle.report_losses(report);
+    bundle.apply_solved_sketches(report);
     let manifest = bundle.json("manifest.json")?;
     if rows(manifest, "elements")
         .map_err(Error::Decode)?
