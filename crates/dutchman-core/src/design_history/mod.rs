@@ -45,6 +45,7 @@ pub(crate) mod datum;
 mod dress_up;
 mod end_body;
 mod extent;
+mod face_edges;
 pub mod handover;
 mod helix;
 pub mod hidden;
