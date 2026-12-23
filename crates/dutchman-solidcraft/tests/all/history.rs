@@ -20195,6 +20195,196 @@ fn assembly_cleanup_uses_automatic_names_from_the_renamed_prefix() {
     }
 }
 
+/// A stand-in program that keeps a copy of what each run is given and answers every run with
+/// one 10 mm cube, except the runs a test gives an answer of their own. It renders no picture.
+#[cfg(unix)]
+struct CountingCli {
+    dir: tempfile::TempDir,
+}
+
+/// What one run of [`CountingCli`] was given.
+#[cfg(unix)]
+struct Run {
+    kind: String,
+    /// The type of each feature of the design, with whether it is suppressed.
+    features: Vec<(String, bool)>,
+    /// Whether its commands roll the timeline back.
+    rolls: bool,
+}
+
+#[cfg(unix)]
+impl CountingCli {
+    /// `refused`: the sketch the first `runs` runs name as failed.
+    fn new(refused: Option<(&str, usize)>) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut answer = json!({"bodies": [{"name": "Body1", "volume_mm3": 1000.0,
+            "area_mm2": 600.0, "faces": 6, "closed": true,
+            "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}], "timeline": []});
+        std::fs::write(dir.path().join("answer.json"), answer.to_string()).unwrap();
+        if let Some((name, runs)) = refused {
+            answer["timeline"] = json!([{"name": name, "error": "Synthetic refusal"}]);
+            for run in 1..=runs {
+                let path = dir.path().join(format!("answer-{run}.json"));
+                std::fs::write(path, answer.to_string()).unwrap();
+            }
+        }
+        let script = r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 'solidcraft-cli 0.60.0'; exit 0; fi
+folder='@FOLDER@'
+kind=$1
+run=1
+while [ -e "$folder/run-$run.kind" ]; do run=$((run + 1)); done
+echo "$kind" > "$folder/run-$run.kind"
+if [ "$kind" = run ]; then
+    cp "$2" "$folder/run-$run.json"
+    cp "$4" "$folder/run-$run.sc"
+else
+    cp "$2" "$folder/run-$run.sc"
+fi
+if [ "$kind" = render ]; then exit 1; fi
+for last; do out=$last; done
+answer="$folder/answer-$run.json"
+if [ ! -e "$answer" ]; then answer="$folder/answer.json"; fi
+if [ "$kind" = eval ]; then cat "$answer" > "$out"; exit 0; fi
+left=$(grep -o '"command"' "$2" | wc -l)
+{
+    printf '['
+    cat "$answer"
+    while [ $left -gt 1 ]; do printf ','; cat "$answer"; left=$((left - 1)); done
+    printf ']'
+} > "$out"
+"#
+        .replace("@FOLDER@", &dir.path().display().to_string());
+        let cli = CountingCli { dir };
+        std::fs::write(cli.path(), script).unwrap();
+        std::fs::set_permissions(cli.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        cli
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.path().join("solidcraft-cli")
+    }
+
+    fn writer(&self) -> SolidCraftWriter {
+        SolidCraftWriter::new().verification(Verification::With(self.path()))
+    }
+
+    fn runs(&self) -> Vec<Run> {
+        (1..)
+            .map_while(|run| {
+                let file = |end: &str| self.dir.path().join(format!("run-{run}.{end}"));
+                let kind = std::fs::read_to_string(file("kind")).ok()?;
+                let design = std::fs::read(file("sc")).unwrap();
+                let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+                let document: Value =
+                    serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+                Some(Run {
+                    kind: kind.trim().to_owned(),
+                    features: types(&document),
+                    rolls: std::fs::read_to_string(file("json"))
+                        .is_ok_and(|script| script.contains("timeline.roll_to")),
+                })
+            })
+            .collect()
+    }
+}
+
+/// The kinds of `runs`, in order, a run that rolls the timeline back as `roll`.
+#[cfg(unix)]
+fn run_kinds(runs: &[Run]) -> Vec<&str> {
+    runs.iter()
+        .map(|run| if run.rolls { "roll" } else { run.kind.as_str() })
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_history_of_sketches_alone_does_not_compute_the_stored_body_to_check_them() {
+    let _integration_test = crate::parallel_test();
+    let cli = CountingCli::new(None);
+    let (document, report) = convert(&reference_sketch_history(), &cli.writer());
+    assert_reference_sketches(&document, 2);
+    let runs = cli.runs();
+    // The import check, which also serves the opening check, then the picture and the finished
+    // file. No run of its own rolls back to the sketches.
+    assert_eq!(run_kinds(&runs), ["run", "render", "run"]);
+    let sketch = ("sketch".to_owned(), false);
+    for run in &runs {
+        assert_eq!(
+            run.features,
+            [("import".to_owned(), false), sketch.clone(), sketch.clone()]
+        );
+    }
+    // Opening the finished file replayed both sketches; that is no comparison with the body.
+    let saved = report.verification_checks().last().unwrap();
+    assert_eq!(saved["kind"], "saved_design_replay");
+    assert_eq!(saved["status"], "complete");
+    assert_eq!(saved["checked"], 2);
+    let check = &report.outcome().unwrap().check;
+    assert!(matches!(check, Check::Flattened(_)), "{check:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_partial_history_with_an_extrude_keeps_every_check() {
+    let _integration_test = crate::parallel_test();
+    let cli = CountingCli::new(None);
+    let (document, report) = convert(&partial_history_model(), &cli.writer());
+    assert_partial(&document, &report, 2);
+    let mut runs = cli.runs();
+    // Comparing the kept steps with states the source stores is a run of its own, made or not
+    // by what the fixture stores. It is the only rollback with the import suppressed.
+    runs.retain(|run| !run.rolls || run.features.contains(&("import".to_owned(), false)));
+    // The kept steps, the import, the written design, the picture, then the finished file step
+    // by step and as a whole.
+    assert_eq!(
+        run_kinds(&runs),
+        ["run", "run", "run", "render", "roll", "run"]
+    );
+    let live = |run: usize, kind: &str| {
+        let mut features = runs[run].features.iter();
+        features.any(|(name, suppressed)| name == kind && !suppressed)
+    };
+    let holds = |run: usize, kind: &str| runs[run].features.iter().any(|(name, _)| name == kind);
+    assert!(live(0, "extrude") && holds(0, "import") && !live(0, "import"));
+    assert!(live(1, "import") && holds(1, "extrude") && !live(1, "extrude"));
+    for run in 2..6 {
+        assert!(live(run, "extrude") && live(run, "remove") && live(run, "import"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sketch_that_fails_beside_the_imported_shape_is_dropped_with_its_reason() {
+    let _integration_test = crate::parallel_test();
+    // The import check and the opening check both see the refusal; the repaired design opens.
+    let cli = CountingCli::new(Some(("Top sketch", 2)));
+    let (document, report) = convert(&reference_sketch_history(), &cli.writer());
+    let names: Vec<_> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|feature| feature["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"Base sketch") && !names.contains(&"Top sketch"));
+    assert_eq!(types(&document)[0], ("import".to_owned(), false));
+    let dropped = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Top sketch"))
+        .unwrap();
+    assert_eq!(dropped.status, dutchman_core::FeatureStatus::Blocked);
+    let why = dropped.reason.as_deref().unwrap();
+    assert!(why.contains("Synthetic refusal"), "{why}");
+    assert_eq!(
+        run_kinds(&cli.runs()),
+        ["run", "run", "run", "render", "run"]
+    );
+}
+
 fn naming_writer(name: Option<&'static str>) -> SolidCraftWriter {
     SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamingEvaluator { name }))
 }

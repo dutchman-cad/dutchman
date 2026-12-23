@@ -166,6 +166,24 @@ pub(crate) enum Growth {
     Builds,
 }
 
+/// Whether a written feature of the type `kind` neither builds nor changes a body.
+fn leaves_bodies(kind: &str) -> bool {
+    kind.starts_with("datum")
+        || matches!(
+            kind,
+            "sketch"
+                | "spatial_sketch"
+                | "tree_node"
+                | "reference_image"
+                | "cosmetic_thread"
+                | "plane"
+                | "axis"
+                | "point"
+        )
+        || kind.ends_with("_plane")
+        || kind.ends_with("_axis")
+}
+
 /// Suppresses every feature of `features` that builds or changes a body, leaving sketches,
 /// datums and the like live. The features still rebuild when the user unsuppresses them;
 /// until then a hidden editable-history copy produces no body of its own, so an export or
@@ -173,21 +191,7 @@ pub(crate) enum Growth {
 pub(crate) fn suppress_bodies(features: &mut [Value]) {
     for feature in features {
         let kind = feature.get("type").and_then(Value::as_str).unwrap_or("");
-        let leaves_bodies = kind.starts_with("datum")
-            || matches!(
-                kind,
-                "sketch"
-                    | "spatial_sketch"
-                    | "tree_node"
-                    | "reference_image"
-                    | "cosmetic_thread"
-                    | "plane"
-                    | "axis"
-                    | "point"
-            )
-            || kind.ends_with("_plane")
-            || kind.ends_with("_axis");
-        if !leaves_bodies {
+        if !leaves_bodies(kind) {
             if let Some(fields) = feature.as_object_mut() {
                 fields.insert("suppressed".to_owned(), Value::Bool(true));
             }
@@ -670,6 +674,17 @@ impl History {
     pub(crate) fn live_features(&self) -> &[Value] {
         let end = self.timeline_marker().unwrap_or(self.features.len());
         self.features.get(..end).unwrap_or(&self.features)
+    }
+
+    /// Whether none of the features builds or changes a body: there are only sketches, datums
+    /// and the like. A stored body's import counts as building one.
+    pub(crate) fn builds_no_body(&self) -> bool {
+        self.features.iter().all(|feature| {
+            feature
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(leaves_bodies)
+        })
     }
 
     /// What the source features after this history's last body-building feature can do to its
@@ -5164,6 +5179,23 @@ mod tests {
     use super::*;
     use crate::testing::design;
     use crate::testing::{cube, design_with as with};
+
+    #[test]
+    fn only_sketches_and_datums_build_no_body() {
+        let of = |kinds: &[&str]| History {
+            features: kinds.iter().map(|kind| json!({"type": kind})).collect(),
+            ..History::default()
+        };
+        assert!(of(&["sketch", "sketch", "datum_plane"]).builds_no_body());
+        for kind in ["extrude", "fillet", "import", "remove", "not known"] {
+            assert!(!of(&["sketch", kind]).builds_no_body(), "{kind}");
+        }
+        let untyped = History {
+            features: vec![json!({"id": 1})],
+            ..History::default()
+        };
+        assert!(!untyped.builds_no_body());
+    }
 
     #[test]
     fn a_stopped_prefix_is_unreachable_only_when_nothing_after_it_builds() {

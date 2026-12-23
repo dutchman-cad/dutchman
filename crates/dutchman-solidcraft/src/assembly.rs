@@ -990,6 +990,8 @@ fn prepare_history(
         }
     }
     writer.measure_states(&mut mapping, checked.as_ref(), stored, part);
+    // The check of the kept steps and the import check share an evaluation of the same bytes.
+    let evaluator = writer.final_evaluator();
     let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
         Some(writer.partial(
             part,
@@ -998,9 +1000,18 @@ fn prepare_history(
             Some(format!("replay differs ({why})")),
             &mut part_report,
             progress,
+            evaluator.as_ref(),
         )?)
     } else if mapping.result.as_ref().is_ok_and(|h| h.stop.is_some()) {
-        Some(writer.partial(part, &mut mapping, step, None, &mut part_report, progress)?)
+        Some(writer.partial(
+            part,
+            &mut mapping,
+            step,
+            None,
+            &mut part_report,
+            progress,
+            evaluator.as_ref(),
+        )?)
     } else {
         None
     };
@@ -1009,7 +1020,13 @@ fn prepare_history(
     if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
             let original = writer.history_design(part, history, step, Live::Original, false)?;
-            writer.check_import(part, &original, &mut part_report, progress, None);
+            writer.check_import(
+                part,
+                &original,
+                &mut part_report,
+                progress,
+                evaluator.as_ref(),
+            );
         }
     }
     Ok(PreparedHistory {

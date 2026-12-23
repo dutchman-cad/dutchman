@@ -3158,7 +3158,9 @@ output links: a mapped feature remains in the file even when it was not checked.
 equivalence; earlier source-comparison evidence remains available. At most 100,000
 feature verification rows are listed; any omitted rows count as not checked and the
 report names the work limit. Completed checkpoint batches remain checked if a later
-batch or the final opening check reaches a limit. No verification result rewrites this
+batch or the final opening check reaches a limit. When the saved features are only sketches
+and datums, there are no checkpoint batches: opening the finished file once replays them all, and
+if that opening does not succeed all of them count as not checked. No verification result rewrites this
 finished archive.
 
 The loss code `body.check-failed` has stage `project` and severity `dropped`.

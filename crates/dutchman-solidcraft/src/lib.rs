@@ -1239,7 +1239,9 @@ impl SolidCraftWriter {
     }
 
     /// Keeps the prefix before SolidCraft's first error or a measured geometry difference,
-    /// and says which kept features nothing compared with the source.
+    /// and says which kept features nothing compared with the source. `evaluator` is the one the
+    /// import check uses next, so that it can take over an evaluation of the same bytes.
+    #[allow(clippy::too_many_arguments)]
     fn partial(
         &self,
         model: &Model,
@@ -1248,10 +1250,19 @@ impl SolidCraftWriter {
         why: Option<String>,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
     ) -> Result<Check, Error> {
         let mut compared = Compared::default();
-        let check =
-            self.partial_prefix(model, mapping, step, why, report, progress, &mut compared)?;
+        let check = self.partial_prefix(
+            model,
+            mapping,
+            step,
+            why,
+            report,
+            progress,
+            evaluator,
+            &mut compared,
+        )?;
         let Check::Partial(message) = check else {
             return Ok(check);
         };
@@ -1291,6 +1302,7 @@ impl SolidCraftWriter {
         why: Option<String>,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
         compared: &mut Compared,
     ) -> Result<Check, Error> {
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
@@ -1374,7 +1386,10 @@ impl SolidCraftWriter {
                 }
             }
         }
-        let cli = self.selected_evaluator(&self.verification);
+        let cli = evaluator
+            .cloned()
+            .map(Ok)
+            .unwrap_or_else(|| self.selected_evaluator(&self.verification));
         let _checking = progress.map(|p| {
             p.step(
                 dutchman_core::StepKind::CheckingPrefix,
@@ -1406,7 +1421,15 @@ impl SolidCraftWriter {
                 )));
             }
             let remaining = self.timeout;
-            let design = self.history_design(model, history, step, Live::History, false)?;
+            // SolidCraft computes an import it opens even when it is suppressed. Steps that
+            // build no body have nothing to compare with the stored one, so their replay is
+            // given the steps alone.
+            let live = if history.builds_no_body() {
+                Live::Whole
+            } else {
+                Live::History
+            };
+            let design = self.history_design(model, history, step, live, false)?;
             if let Some(why) = self.memory_refusal() {
                 return Ok(Check::Partial(format!("{summary}; {why}")));
             }
@@ -1939,14 +1962,16 @@ impl SolidCraftWriter {
         if budget.is_zero() || self.memory_refusal().is_some() {
             return None;
         }
-        let source = self
-            .history_design(model, history, step, Live::Original, false)
-            .ok()?;
+        // In this order an evaluator that keeps its last answer computes neither design twice:
+        // the prefix was just replayed, and the import check opens the original next.
         let prefix = self
             .history_design(model, history, step, Live::History, false)
             .ok()?;
-        let source = verify::extents(cli, budget, "original", &source)?;
         let prefix = verify::extents(cli, budget, "prefix", &prefix)?;
+        let source = self
+            .history_design(model, history, step, Live::Original, false)
+            .ok()?;
+        let source = verify::extents(cli, budget, "original", &source)?;
         verify::prefix_misses_source(&prefix, &source, removes)
     }
 
@@ -3270,9 +3295,18 @@ impl SolidCraftWriter {
                     Some(format!("replay differs ({why})")),
                     report,
                     progress,
+                    final_evaluator.as_ref(),
                 )?)
             } else if mapping.result.as_ref().is_ok_and(|h| h.stop.is_some()) {
-                Some(self.partial(model, &mut mapping, &step, None, report, progress)?)
+                Some(self.partial(
+                    model,
+                    &mut mapping,
+                    &step,
+                    None,
+                    report,
+                    progress,
+                    final_evaluator.as_ref(),
+                )?)
             } else {
                 None
             };
@@ -3337,7 +3371,8 @@ impl SolidCraftWriter {
                         report,
                     )?;
                     // Check the visible original separately: hidden editable bodies also
-                    // appear in SolidCraft's numerical eval result.
+                    // appear in SolidCraft's numerical eval result. The written design isn't
+                    // the same input, so its own opening check can't take over this answer.
                     let original =
                         self.history_design(model, history, &step, Live::Original, false)?;
                     self.check_import(model, &original, report, progress, final_evaluator.as_ref());
@@ -3790,6 +3825,9 @@ mod reuse_tests;
 
 #[cfg(test)]
 mod checkpoint_tests;
+
+#[cfg(test)]
+mod partial_calls_tests;
 
 #[cfg(test)]
 mod determinism_tests;
