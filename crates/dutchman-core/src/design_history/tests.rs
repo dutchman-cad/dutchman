@@ -3931,6 +3931,28 @@ fn a_freecad_pads_taper_runs_from_the_drawn_profile() {
         let pad = tapered_row("fcstd:design:feature#Pad", draft(end));
         assert_eq!(pad["kind"], "extrude", "{pad}");
         assert_eq!(pad["value"]["extent"]["side"]["draft"], -end);
+        // A pocket's neutral plane is not proven.
+        let mut op = extrude(1, Some(blind(3.0)), cut());
+        op["value"]["draft"] = draft(end);
+        let ir = design_only(
+            vec![
+                feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+                json!({"id":"fcstd:design:feature#Pocket","name":"Pocket",
+                    "definition":{"operation":op}}),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let rows = rows(&ir);
+        let pocket = rows
+            .iter()
+            .find(|row| row["id"] == "fcstd:design:feature#Pocket")
+            .unwrap();
+        assert_eq!(operation(pocket)["kind"], "native");
+        assert!(operation(pocket)["value"]["projection_reason"]
+            .as_str()
+            .unwrap()
+            .contains("neutral plane"));
         // Another format that leaves the neutral plane out proves nothing about it.
         let other = tapered_row("onshape:model:feature#Tapered", draft(end));
         assert_eq!(other["kind"], "native");

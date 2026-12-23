@@ -451,8 +451,8 @@ Body. Examples include:
 - Source selections that aren't resolved, profiles picked by a point inside them, and sketches
   with text, conic curves, or a constraint the macro doesn't draw.
 - Intersect operations, and combines across bodies.
-- Extrudes with a thin wall or taper, or from or to a point or face that the source does not
-  resolve, and counterbored, countersunk, or face-ended holes.
+- Extrudes with a thin wall, tapered pockets, extrudes from or to a point or face that the
+  source does not resolve, and counterbored, countersunk, or face-ended holes.
 - Sweeps along body edges or a 3D sketch; fixed-orientation, guided, twisted, scaled, or
   binormal sweeps and lofts; lofts ending at a point; coils about an axis other than Z; and
   hollow coils beside other bodies.
@@ -462,6 +462,8 @@ A hole's thread label and the curves of a 3D sketch are left out of a part that 
 rebuilt, with a note. The report gives one result per source feature, including the reason
 each feature was not rebuilt. `--import-only` keeps every part as STEP and leaves out joints.
 Assemblies retain placements and rebuild supported joints as described below.
+A tapered pad keeps its profile at the drawn size on the sketch plane, so it rebuilds
+with its taper angle where the target SolidCraft release can write it.
 Pattern counts are limited to 10,000. Solid lines drawn corner to
 corner across a profile taken whole (a center rectangle's diagonals, when the source does
 not mark them construction) are left out of the padded profile, which is the same region.
