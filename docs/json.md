@@ -348,6 +348,8 @@ the file states for the face.
 `history/foreign-sketch-fixed` (Info, subject `components`) names a part and a sketch it takes
 over from another component with fixed curves, because the sketch's dimensions depend on other
 geometry of that component.
+`design-history/text-left-out` (Degraded, subject the sketch's name) says a sketch was converted
+without its text, which no step uses.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
 not state which entities of that sketch are construction geometry and they were read as
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema
