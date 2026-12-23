@@ -3984,7 +3984,10 @@ fn conical_helical_sweeps_name_the_missing_solidcraft_option() {
             .verification(Verification::Off)
             .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1)),
     );
-    assert!(history_line(&report).contains("no radial growth or cone angle"));
+    assert!(history_line(&report).contains(
+        "a non-zero helix taper angle is not supported yet: SolidCraft's sketch-profile coil has \
+         no cone angle"
+    ));
 }
 
 #[test]
