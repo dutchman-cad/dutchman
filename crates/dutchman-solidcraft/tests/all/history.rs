@@ -20746,6 +20746,19 @@ fn bounded_conic_history(geometry: Value, start: [f64; 2], end: [f64; 2]) -> Mod
     model
 }
 
+/// `model` with the source body the elliptical arc from angle 0 to `end` makes with its chord:
+/// radii 4 and 2 mm, extruded 10 mm. An ellipse's area is checked against the source's end cap,
+/// which the example cube's would refute.
+fn with_elliptical_body(model: Model, end: f64) -> Model {
+    let ring: Vec<[f64; 2]> = (0..=64)
+        .map(|step| {
+            let angle = end * f64::from(step) / 64.0;
+            [4.0 * angle.cos(), 2.0 * angle.sin()]
+        })
+        .collect();
+    with_prism_body(model, &ring, 0.0, 10.0, |p| p)
+}
+
 #[test]
 fn bounded_conics_and_weighted_beziers_preserve_their_shape() {
     let _integration_test = crate::parallel_test();
@@ -20785,7 +20798,10 @@ fn bounded_conics_and_weighted_beziers_preserve_their_shape() {
     ];
     let cli = solidcraft();
     for (geometry, start, end, expected_volume) in cases {
-        let model = bounded_conic_history(geometry.clone(), start, end);
+        let mut model = bounded_conic_history(geometry.clone(), start, end);
+        if geometry["kind"] == "ellipse" {
+            model = with_elliptical_body(model, std::f64::consts::FRAC_PI_2);
+        }
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -20996,7 +21012,10 @@ fn major_elliptical_arcs_are_exact_conic_chains_in_a_whole_sketch() {
     let _integration_test = crate::parallel_test();
     let geometry = json!({"kind": "ellipse", "center": {"u": 0.0, "v": 0.0}, "major_angle": 0.0,
         "major_radius": 4.0, "minor_radius": 2.0, "bounds": [0.0, 3.0 * std::f64::consts::FRAC_PI_2]});
-    let model = bounded_conic_history(geometry, [4.0, 0.0], [0.0, -2.0]);
+    let model = with_elliptical_body(
+        bounded_conic_history(geometry, [4.0, 0.0], [0.0, -2.0]),
+        3.0 * std::f64::consts::FRAC_PI_2,
+    );
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
