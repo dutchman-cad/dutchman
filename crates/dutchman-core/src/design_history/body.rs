@@ -352,14 +352,17 @@ pub(super) fn project(
             )?;
             let motion = if let Some(rotation) = rotation {
                 if translation.iter().any(|n| *n != 0.0) {
-                    return Err("the motion of its faces is not resolved".into());
+                    return Err(
+                        "its face motion both rotates and translates, which is not supported yet"
+                            .into(),
+                    );
                 }
                 json!({"kind":"rotate","axis_origin":rotation.get("origin"),"axis_dir":rotation.get("direction"),"angle":rotation.get("angle")})
             } else {
                 let [x, y, z] = translation;
                 let distance = x.hypot(y).hypot(z);
                 if distance == 0.0 {
-                    return Err("the motion of its faces is not resolved".into());
+                    return Err("its face motion moves its faces no distance".into());
                 }
                 json!({"kind":"translate","direction":xyz(translation.map(|n| n / distance)),"distance":distance})
             };
@@ -554,16 +557,17 @@ pub(super) fn require_planar(selection: &Value, feature: &str, plan: &Plan) -> R
 }
 fn moved_bodies(value: Option<&Value>, feature: &str, plan: &Plan) -> Result<Vec<String>, String> {
     let value = value.ok_or("its moved bodies are not given")?;
-    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || value.get("native").is_some()
-    {
+    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return Err("its moved bodies are not selected at input".into());
+    }
+    if value.get("native").is_some() {
+        return Err("its moved bodies state a source record, which is not read".into());
     }
     let picks = value
         .pointer("/picks/value")
         .and_then(Value::as_array)
-        .filter(|v| !v.is_empty() && v.len() <= 10_000)
         .ok_or("its moved bodies are not given")?;
+    check_count(picks)?;
     let mut bodies = Vec::new();
     let mut repeats = Repeats::default();
     for pick in picks {
@@ -858,16 +862,23 @@ fn input_picks<'a>(
         .and_then(Value::as_array)
         .filter(|v| v.len() <= 10_000)
         .ok_or("its input bodies are missing")?;
+    if value.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+        return Err("its body picks are not resolved".into());
+    }
     let picks = value
         .pointer("/picks/value")
         .and_then(Value::as_array)
-        .filter(|v| {
-            !v.is_empty()
-                && v.len() <= 10_000
-                && value.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
-        })
-        .ok_or("its body picks are missing or exceed the limit")?;
+        .ok_or("its body picks are missing")?;
+    check_count(picks)?;
     Ok((state, held.as_slice(), picks.as_slice()))
+}
+
+fn check_count(picks: &[Value]) -> Result<(), String> {
+    match picks.len() {
+        0 => Err("its body selection is empty".into()),
+        1..=10_000 => Ok(()),
+        _ => Err("its body selection holds more than 10000 picks".into()),
+    }
 }
 
 /// Resolve operands against the consumer's exact stored evaluation. Native text is
@@ -948,9 +959,13 @@ pub(super) fn input_bodies(
                 }
             }
         }
-        let body = body
-            .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
-            .ok_or(refusal)?;
+        let Some(body) = body.filter(|id| held.iter().any(|v| v.as_str() == Some(id))) else {
+            return Err(if kind(entity) == Some("body") {
+                "its body pick names a body that this step's input does not hold".into()
+            } else {
+                refusal.into()
+            });
+        };
         repeats.repeats(pick, body)?;
         bodies.insert(body.to_owned());
     }
@@ -1119,8 +1134,8 @@ fn named_with_resolved_native(
     }
     let picks = payload(picks)
         .as_array()
-        .filter(|v| !v.is_empty() && v.len() <= 10_000)
-        .ok_or("its body picks are empty or exceed the selection limit")?;
+        .ok_or("its body picks are missing")?;
+    check_count(picks)?;
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     let mut repeats = Repeats::default();
@@ -1678,7 +1693,7 @@ fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
                     .and_then(Value::as_array)
                     .ok_or("its body components are absent")?;
                 let [x, y, z] = values.as_slice() else {
-                    return Err("its body components are absent".into());
+                    return Err("its body components are not three values".into());
                 };
                 let mut delta = [0.0; 3];
                 for (axis, length) in axes.iter().zip([number(x)?, number(y)?, number(z)?]) {
@@ -1780,7 +1795,19 @@ fn combine_selection(
     }
     // Read the neutral resolved identities without replacing a native target with
     // a topology reference (topology references are not typed selection targets).
-    if let Ok(bodies) = input_bodies(value, feature, plan) {
+    let names_a_feature = value
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| picks.iter().any(|pick| named_feature(pick).is_some()));
+    let held = input_bodies(value, feature, plan);
+    // A pick that names its body only by a feature has no other reading below, so the reason
+    // about that feature stands.
+    if let Err(why) = &held {
+        if names_a_feature && !witnessed {
+            return Err(why.clone());
+        }
+    }
+    if let Ok(bodies) = held {
         let state = plan
             .input_topologies
             .iter()
