@@ -346,7 +346,8 @@ angle, or a flange size that the source binds to a parameter or that the feature
 two-sided extrude, the first side; on a thin extrude, also its start offset). A Creo revolve
 angle is not one of them. These names are written when no comparison is possible: there is no
 SolidCraft, verification is off, SolidCraft gives no answer, or the check reaches its limit.
-When a comparison ran and differs, the number stays for them too.
+When a comparison ran and differs, the number stays for them too. If the check stops before it
+finds which name in a differing group is wrong, every value in that group keeps its number.
 
 Every other name needs the comparison, and the value stays a number without it. Such a name is
 also used only for the feature's own dimension, a design parameter, or a spreadsheet cell, not
