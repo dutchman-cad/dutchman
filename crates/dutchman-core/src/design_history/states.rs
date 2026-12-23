@@ -2325,6 +2325,27 @@ fn sample_input(state: &StoredState) -> Option<Value> {
                     if let Some(ends) = stored_edges.get(edge.as_str()).and_then(Option::as_ref) {
                         fields.insert("ends_vertices".to_owned(), ends.clone());
                     }
+                    // Faces that run on tangentially leave a blend nothing to take.
+                    if let [first, second] = beside.as_slice() {
+                        let surface = |face: &str| -> Option<Value> {
+                            let id = faces.get(face)?.surface.as_ref()?.as_str()?;
+                            serde_json::to_value(surfaces.get(id)?)
+                                .ok()?
+                                .pointer_mut("/geometry/value")
+                                .map(Value::take)
+                        };
+                        let tangent = first != second
+                            && placement(edge_body)
+                                .zip(surface(first))
+                                .zip(surface(second))
+                                .zip(fields.get("interior"))
+                                .is_some_and(|(((transform, a), b), point)| {
+                                    crate::input_edges::tangent_faces(transform, &a, &b, point)
+                                });
+                        if tangent {
+                            fields.insert("smooth".to_owned(), json!(true));
+                        }
+                    }
                 }
                 sampled.push(sample);
             }

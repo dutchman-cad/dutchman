@@ -141,6 +141,65 @@ pub(crate) fn sample_in(
     .flatten()
 }
 
+/// Whether two faces are proven tangent at `point`. Only planes and cylinders are judged;
+/// any other surface proves nothing.
+pub(crate) fn tangent_faces(
+    transform: cadmpeg_ir::transform::Transform,
+    first: &Value,
+    second: &Value,
+    point: &Value,
+) -> bool {
+    let xyz = |value: &Value| -> Option<[f64; 3]> {
+        Some([
+            value.get("x")?.as_f64()?,
+            value.get("y")?.as_f64()?,
+            value.get("z")?.as_f64()?,
+        ])
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let turned = |v: [f64; 3]| -> Option<[f64; 3]> {
+        let [x, y, z] = v;
+        let v = transform
+            .apply_vector(cadmpeg_ir::math::Vector3::new(x, y, z))?
+            .get();
+        let v = [v.x, v.y, v.z];
+        let length = dot(v, v).sqrt();
+        (length > 1e-12).then(|| v.map(|c| c / length))
+    };
+    let normal = |surface: &Value, at: [f64; 3]| -> Option<[f64; 3]> {
+        match surface.get("kind")?.as_str()? {
+            "plane" => turned(xyz(surface.get("normal")?)?),
+            "cylinder" => {
+                let [x, y, z] = xyz(surface.get("origin")?)?;
+                let origin = transform
+                    .apply_point(cadmpeg_ir::math::Point3::new(x, y, z))?
+                    .get();
+                let axis = turned(xyz(surface.get("axis")?)?)?;
+                let [px, py, pz] = at;
+                let offset = [px - origin.x, py - origin.y, pz - origin.z];
+                let along = dot(offset, axis);
+                let radial: [f64; 3] = std::array::from_fn(|i| {
+                    offset.get(i).copied().unwrap_or(0.0)
+                        - along * axis.get(i).copied().unwrap_or(0.0)
+                });
+                let length = dot(radial, radial).sqrt();
+                // The point must lie on the cylinder, or the normal says nothing about the edge.
+                ((length - surface.get("radius")?.as_f64()?).abs() <= END_MM && length > 1e-12)
+                    .then(|| radial.map(|c| c / length))
+            }
+            _ => None,
+        }
+    };
+    let Some(at) = xyz(point) else {
+        return false;
+    };
+    let (Some([ax, ay, az]), Some([bx, by, bz])) = (normal(first, at), normal(second, at)) else {
+        return false;
+    };
+    let cross = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
+    dot(cross, cross).sqrt() <= 1e-6
+}
+
 fn curve_kind(mut geometry: &SolvedCurveGeometry) -> Option<&'static str> {
     for _ in 0..64 {
         match geometry {
@@ -604,6 +663,27 @@ fn resolved_blend_state(design: &Value, order: &FeatureOrder, id: &str) -> Optio
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_planes_and_cylinders_that_run_on_are_tangent() {
+        let identity = cadmpeg_ir::transform::Transform::identity();
+        let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        let plane = |normal: Value| json!({"kind": "plane", "normal": normal});
+        let cylinder = json!({"kind": "cylinder", "origin": xyz(0., 0., 0.),
+            "axis": xyz(0., 0., 1.), "radius": 2.});
+        let at = xyz(0., 2., 5.);
+        let side = plane(xyz(0., -1., 0.));
+        let cap = plane(xyz(0., 0., 1.));
+        assert!(tangent_faces(identity, &side, &cylinder, &at));
+        assert!(!tangent_faces(identity, &cap, &cylinder, &at));
+        assert!(!tangent_faces(identity, &side, &cylinder, &xyz(0., 3., 5.)));
+        assert!(!tangent_faces(
+            identity,
+            &side,
+            &json!({"kind": "cone"}),
+            &at
+        ));
+    }
+
     #[test]
     fn unranged_lines_require_two_distinct_endpoints_on_the_carrier() {
         let carrier = json!({"kind":"line","origin":{"x":1.,"y":2.,"z":3.},"direction":{"x":0.,"y":0.,"z":1.}});

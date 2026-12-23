@@ -137,7 +137,12 @@ Dutchman preserves those edges when it removes the hidden intermediate shapes. I
 straight edges and open circular arcs only when their midpoint identifies exactly one edge
 on SolidCraft's replay at that step, with matching ends and length. An ambiguous pick, a
 missing base shape or another unsupported curve stops the editable prefix, with the
-reason reported. When targeting SolidCraft 0.44.1 or newer, a closed circular rim
+reason reported. A picked face stands for its boundary edges, and `UseAllEdges` for every
+edge of the base shape. A seam, and an edge where planes or cylinders run on tangentially,
+is passed over, as there is nothing to blend. Each remaining edge needs the same proof. A
+face or base shape with an edge whose geometry isn't stored is refused, and so is
+`UseAllEdges` when the input holds several solid bodies or the base isn't the step just
+before. When targeting SolidCraft 0.44.1 or newer, a closed circular rim
 also maps if its seam, opposite midpoint, and tangent describe a circle, and rebuilt arc
 pieces cover that circle exactly once on one body. The proof compares plane, radius, and
 angular coverage rather than seam endpoints, then picks each rebuilt piece. An additional
