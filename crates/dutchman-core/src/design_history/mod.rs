@@ -110,6 +110,16 @@ pub(crate) fn parameters_read(
     parameters::read(view, definition).rows
 }
 
+/// Calls `read` with a reader of the numbers of `design`'s dimensions: a literal, or the value
+/// of the parameter a dimension binds, stated or worked out from its expression.
+pub(crate) fn with_numbers<T>(
+    design: &Value,
+    read: impl FnOnce(&dyn Fn(&Value) -> Result<f64, String>) -> T,
+) -> T {
+    let binder = parameters::Binder::new(design);
+    read(&|dimension: &Value| binder.number(dimension))
+}
+
 /// The ordered history of one scope, complete or none.
 pub(crate) fn timeline_read(
     view: &crate::ir_read::ReadView,

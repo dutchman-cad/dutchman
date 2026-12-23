@@ -16,7 +16,7 @@ Unsupported individual features remain named native operations.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
 existing `.onshape-bundle` to convert it offline. Bundles fetched from **Assembly** links
-convert with each instance at its saved position; mates are not supported yet.
+convert with each instance at its saved position; see [mates](#assembly-mates).
 
 In the desktop app, choose **Connect Onshape** (or **Onshape connected ✓**), then
 paste the tab's browser address. The panel first offers **Export without an API key
@@ -30,11 +30,32 @@ Assembly bundles also convert offline. Cadmpeg supplies the product identities a
 occurrence transforms; Dutchman converts each captured Part Studio through the same
 history path as a standalone studio and reuses its parts for repeated instances.
 Rotations and translations are retained (cadmpeg normalizes meters to millimeters).
-Subassembly placements compose through their parents. Mates are not converted yet;
-instances keep their stored positions. Missing studios, unavailable external documents,
+Subassembly placements compose through their parents. Instances keep their stored positions,
+and mates become joints there; see [mates](#assembly-mates). Missing studios, unavailable external documents,
 and parts that cannot be matched are reported as losses while the remaining instances
 convert. Captured external parts use cadmpeg's decoded geometry and supported history.
 Single-Part-Studio bundles retain their existing conversion behavior.
+
+### Assembly mates
+
+| Mate | In SolidCraft |
+| --- | --- |
+| Fastened | A rigid joint |
+| Revolute | A revolute joint, with its smallest and largest angle |
+| Slider | A slider joint, with its smallest and largest travel |
+| Cylindrical, planar, pin slot, ball | Not converted yet; the parts keep their saved positions |
+
+Limits count from the mate's own zero, where its two connectors line up, and are read from the
+first connector to the second. The joint stands at the angle or distance the parts are saved at,
+so opening the design moves nothing. An angle is taken in the turn its limits hold it in.
+
+The joint is written without limits, and the report says why, when only one side is limited, the
+saved position lies outside them, they span a full turn or more and fit the angle in several
+turns, or the mate also has a value that can't be read yet. A mate whose parts aren't saved where
+it would hold them is left out. Parts the main assembly fixes are held to the design; fixed
+sub-assemblies, and parts fixed inside one, aren't yet, and the report counts them.
+
+### Local bundle contents
 
 Dutchman reads a local `.onshape-bundle` containing a root Part Studio at one pinned
 microversion, plus any captured Derived studios at their own pinned versions. Conversion is offline. No account, API keys, network connection, or

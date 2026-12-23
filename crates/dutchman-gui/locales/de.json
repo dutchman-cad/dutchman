@@ -148,8 +148,8 @@
     "text": "* Verknüpfte Komponenten benötigen einen .f3z-Export."
   },
   "expect.onshape": {
-    "source": "* Assembly instances keep their saved positions; Onshape mates aren't converted yet.",
-    "text": "* Baugruppenteile behalten ihre gespeicherte Lage; Onshape-Verknüpfungen (Mates) werden noch nicht konvertiert."
+    "source": "* Assembly instances keep their saved positions; fastened, revolute, and slider mates become joints.",
+    "text": "* Baugruppenteile behalten ihre gespeicherte Lage; feste, Dreh- und Schiebeverknüpfungen (Mates) werden zu Gelenken."
   },
   "expect.fusion_more": {
     "source": "Learn more about exporting from Fusion",

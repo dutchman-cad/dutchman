@@ -13,6 +13,8 @@ use crate::assembly::{
 use crate::placement::{compose, Placement3x4, IDENTITY};
 use crate::{Error, Model, Progress, Report, Severity, Stage};
 
+mod mates;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn read(
     ctx: &cadmpeg_core::decode::DecodeContext<'_>,
@@ -24,19 +26,6 @@ pub(super) fn read(
     progress: Option<&Progress<'_>>,
 ) -> Result<Model, Error> {
     let ir = crate::decode::onshape_structure(ctx, bytes, report)?;
-    if ir.design.features.iter().any(|feature| {
-        matches!(
-            &feature.definition.operation,
-            cadmpeg_ir::design::feature::FeatureOperation::Joint(_)
-        )
-    }) {
-        report.push_coded(
-            Severity::Degraded,
-            "Onshape mates",
-            "onshape/assembly.mates-not-supported",
-            "Assembly mates are not supported yet; kept the saved instance positions",
-        );
-    }
     let mut parts = Vec::new();
     // Body identities are scoped by cadmpeg to their Part Studio file. Map them
     // back to the same STEP member's identities; body order and names are not keys.
@@ -156,6 +145,7 @@ pub(super) fn read(
             stored_placements: Vec::new(),
         },
         selected: BTreeMap::new(),
+        sites: BTreeMap::new(),
         visited: 0,
         report,
     };
@@ -170,10 +160,30 @@ pub(super) fn read(
             "The Onshape assembly definition is not available; fetch a new assembly bundle".into(),
         ));
     }
-    for root in roots {
-        adapter.walk(root.id.as_str(), IDENTITY, false, 0)?;
+    for root in &roots {
+        adapter.walk(root.id.as_str(), IDENTITY, false, 0, None)?;
     }
-    let assembly = adapter.assembly;
+    let roots: Vec<&str> = roots.iter().map(|root| root.id.as_str()).collect();
+    let Adapter {
+        mut assembly,
+        sites,
+        report,
+        ..
+    } = adapter;
+    let mates = mates::read(&ir, &roots, &sites, &assembly.placements);
+    if mates.left_out > 0 {
+        report.push_coded(
+            Severity::Degraded,
+            "Onshape mates",
+            "onshape/assembly.mates-not-supported",
+            format!(
+                "{} of {} assembly mates are not converted; their parts keep their saved positions",
+                mates.left_out, mates.total
+            ),
+        );
+    }
+    assembly.joints = mates.joints;
+    assembly.joint_notes = mates.notes;
     let mut model = template;
     // The holder must not write cadmpeg's geometry/history a second time.
     model.ir = cadmpeg_ir::CadIr::empty();
@@ -188,6 +198,7 @@ struct Adapter<'a> {
     template: &'a Model,
     assembly: Assembly,
     selected: BTreeMap<String, usize>,
+    sites: mates::Sites,
     visited: usize,
     report: &'a mut Report,
 }
@@ -214,6 +225,7 @@ impl Adapter<'_> {
         transform: Placement3x4,
         hidden: bool,
         depth: usize,
+        occurrence: Option<&str>,
     ) -> Result<(), Error> {
         if depth >= MAX_DEPTH || self.visited >= MAX_PLACEMENTS {
             return Err(Error::Decode("Onshape assembly exceeds the supported placement or nesting limit; fetch a smaller assembly".into()));
@@ -258,6 +270,7 @@ impl Adapter<'_> {
                         || occurrence.visible == Some(false)
                         || occurrence.suppressed == Some(true),
                     depth + 1,
+                    Some(oid.as_str()),
                 )?;
                 if self.assembly.placements.len() == before.saturating_add(1) {
                     if let Some(placement) = self.assembly.placements.get_mut(before) {
@@ -323,6 +336,13 @@ impl Adapter<'_> {
             self.selected.insert(definition.into(), index);
             index
         };
+        if let Some(occurrence) = occurrence {
+            let index = self.assembly.placements.len();
+            self.sites
+                .entry(occurrence.to_owned())
+                .and_modify(|site| *site = None)
+                .or_insert(Some(index));
+        }
         self.assembly.stored_placements.push(transform);
         self.assembly.placements.push(Placement {
             part,
