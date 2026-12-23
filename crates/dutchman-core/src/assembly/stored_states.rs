@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use cadmpeg_ir::design::evaluation::{
     Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
 };
+use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::ContainerId;
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position, RecordRef};
 use cadmpeg_ir::design::scope::DesignScope;
@@ -20,7 +21,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use super::strings;
-use crate::design_history::states::measures::leaves_bodies;
+use crate::design_history::states::{measures::leaves_bodies, AssumedStates};
 use crate::ir_retain;
 
 /// The records of a whole document by the bodies they belong to, in every state that holds them.
@@ -224,12 +225,32 @@ impl Index {
         let Some(histories) = crate::design_history::histories(&ir.design) else {
             return;
         };
+        // The steps a difference can be given to. An occurrence step such as a joint is one only
+        // where no shape step is there to take it: cadmpeg gives a change no step accounts for
+        // to the first step after the gap, and it must not go unseen.
+        let counted: BTreeSet<&str> = ir
+            .design
+            .features
+            .iter()
+            .filter(|f| match &f.definition.operation {
+                FeatureOperation::Sketch(_)
+                | FeatureOperation::SpatialSketch(_)
+                | FeatureOperation::Datum(_) => false,
+                FeatureOperation::Native { kind, .. } => {
+                    !crate::is_native_occurrence_item(kind.as_str())
+                }
+                _ => true,
+            })
+            .map(|f| f.id.as_str())
+            .collect();
+        let assumed = AssumedStates::of(ir);
         let shape: BTreeSet<&str> = ir
             .design
             .features
             .iter()
-            .filter(|f| !leaves_bodies(&f.definition.operation))
+            .filter(|f| !leaves_bodies(&f.definition.operation) || assumed.unread(f.id.as_str()))
             .map(|f| f.id.as_str())
+            .filter(|id| counted.contains(id))
             .collect();
         let stored = crate::design_history::states::StateIndex::new(ir);
         let mut record_bodies: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -265,7 +286,7 @@ impl Index {
                 })
             })
             .map(|evaluation| (stored.result_visit(evaluation), Read::State(evaluation)));
-        let steps = shape
+        let steps = counted
             .iter()
             .map(|&feature| (stored.step_visit(feature), Read::Step(feature)));
         let mut reads: Vec<(usize, Read<'_>)> = states.chain(steps).collect();
@@ -411,15 +432,17 @@ impl Index {
                 let (Some(a), Some(b)) = (rank(position), base) else {
                     continue;
                 };
-                let mut steps = ranks
+                let between: Vec<&str> = ranks
                     .iter()
-                    .filter(|(id, r)| **r > a.min(b) && **r <= a.max(b) && shape.contains(**id));
-                let Some((&feature, _)) = steps.next() else {
-                    continue;
+                    .filter(|(id, r)| **r > a.min(b) && **r <= a.max(b) && counted.contains(**id))
+                    .map(|(id, _)| *id)
+                    .collect();
+                let mut shaping = between.iter().filter(|id| shape.contains(**id));
+                let feature = match (shaping.next(), shaping.next(), between.as_slice()) {
+                    (Some(only), None, _) => *only,
+                    (None, _, [only]) => *only,
+                    _ => continue,
                 };
-                if steps.next().is_some() {
-                    continue;
-                }
                 let from_complete = match &content.base {
                     StateBase::Empty => true,
                     StateBase::Current(_) => !stored.omits_in(&history.definition),
@@ -449,7 +472,7 @@ impl Index {
         features.sort_by_cached_key(|feature| stored.step_visit(feature.id.as_str()));
         for feature in &ir.design.features {
             // An import adds the bodies it states and changes no other.
-            if let cadmpeg_ir::design::feature::FeatureOperation::Stored {
+            if let FeatureOperation::Stored {
                 bodies: Some(added),
                 ..
             } = &feature.definition.operation
@@ -486,10 +509,7 @@ impl Index {
         self.consumed = consumed;
         for feature in &features {
             let id = feature.id.as_str();
-            if !matches!(
-                feature.definition.operation,
-                cadmpeg_ir::design::feature::FeatureOperation::Primitive(_)
-            ) {
+            if !matches!(feature.definition.operation, FeatureOperation::Primitive(_)) {
                 continue;
             }
             let Some(changed) = self
@@ -534,8 +554,7 @@ impl Index {
             let id = feature.id.as_str();
             if !matches!(
                 feature.definition.operation,
-                cadmpeg_ir::design::feature::FeatureOperation::Extrude(_)
-                    | cadmpeg_ir::design::feature::FeatureOperation::Revolve(_)
+                FeatureOperation::Extrude(_) | FeatureOperation::Revolve(_)
             ) {
                 continue;
             }

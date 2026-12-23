@@ -9085,19 +9085,28 @@ mod tests {
             "alignment": {"kind": "aligned"}, "native_options": {}, "source_settings": {}}});
         let unread_joint = json!({"kind": "unresolved",
             "value": {"family": "joint", "native_options": {}, "source_settings": {}}});
-        check_changed_bodies(None, true);
-        // No state is stored after a step right before the third one, so the last difference
-        // spans both: it is the third one's only when the other builds nothing.
-        check_changed_bodies(Some(joint), true);
-        check_changed_bodies(Some(unread_joint), true);
-        check_changed_bodies(Some(design::native("test:Shape")), false);
+        let shape = design::native("test:Shape");
+        check_changed_bodies(&[(4, &shape)], &[], Some(4));
+        // Only the last state is stored, so the last difference spans every step since: it is
+        // the third one's only when the other builds nothing.
+        check_changed_bodies(&[(5, &joint), (4, &shape)], &[], Some(4));
+        check_changed_bodies(&[(5, &unread_joint), (4, &shape)], &[], Some(4));
+        check_changed_bodies(&[(5, &shape), (4, &shape)], &[], None);
+        // The source says that it can't tell what the state after the joint is.
+        check_changed_bodies(&[(5, &joint), (4, &shape)], &[5], None);
+        check_changed_bodies(&[(5, &joint), (4, &shape)], &[2], Some(4));
+        // A change that no shape step accounts for stays with the step the source gives it to.
+        check_changed_bodies(&[(5, &joint)], &[], Some(5));
+        check_changed_bodies(&[(5, &joint), (6, &unread_joint)], &[], None);
     }
 
-    /// Checks which bodies the steps of one timeline change, with the step `between` before the
-    /// third one. `known` is whether the states show what the third one changes.
-    fn check_changed_bodies(between: Option<Value>, known: bool) {
+    /// Checks which of the steps `rest`, at the end of one timeline, changes the first body: the
+    /// step `owner`, or none known. A state is stored after the last of them only, and the source
+    /// says that the states after the steps `unread` are not stated.
+    fn check_changed_bodies(rest: &[(u32, &Value)], unread: &[u32], owner: Option<u32>) {
         use crate::design_history::tests as design;
-        let case = format!("{between:?}");
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        let case = format!("{rest:?}, unread {unread:?}");
         let mut steps = vec![
             design::feature(1, "First", design::native("test:Shape")),
             design::feature(
@@ -9107,8 +9116,10 @@ mod tests {
             ),
             design::feature(2, "Second", design::native("test:Shape")),
         ];
-        steps.extend(between.map(|step| design::feature(5, "Between", step)));
-        steps.push(design::feature(4, "Third", design::native("test:Shape")));
+        steps.extend(
+            rest.iter()
+                .map(|(n, step)| design::feature(*n, "Later", (*step).clone())),
+        );
         let mut model = component_histories(
             design::scopes(steps, vec![design::square_sketch(1, 3)], &[]),
             "other",
@@ -9154,21 +9165,38 @@ mod tests {
             state(1, None, first, json!([])),
             state(2, Some(1), added, json!([])),
             state(
-                4,
+                rest.last().unwrap().0,
                 Some(2),
                 last,
                 json!([{"kind": "face", "value": format!("{face}-earlier")}])
             ),
         ]);
+        wire["source"] =
+            json!({"identity": {"kind": "unclassified", "format": "f3d"}, "attributes": {}});
         *model.ir = crate::test_products::read(&wire);
+        let losses: Vec<_> = unread
+            .iter()
+            .map(|n| {
+                let code = NamespacedLossKind::new_owned(
+                    "f3d".to_owned(),
+                    "history.state-unread".to_owned(),
+                    LossTaxonomy::GeometryNotTransferred,
+                )
+                .unwrap();
+                let step = design::feature_id(*n);
+                LossNote::new(code, format!("scope {}: the states after features {step} are not stated: they store no history state, and the members and poses after them are not read.", scope.as_str().unwrap()))
+            })
+            .collect();
+        crate::design_history::states::AssumedStates::record(&mut model.ir, &losses);
         // The state before step 2 follows a sketch, which stores none of its own.
         let index = stored_states::Index::new(&model.ir).unwrap();
         let changed = |n: u32| index.feature_bodies.get(&design::feature_id(n)).cloned();
         assert_eq!(changed(1), Some(BTreeSet::from([body.clone()])));
         assert_eq!(changed(2), Some(BTreeSet::from([copy.to_owned()])));
-        let third = known.then(|| BTreeSet::from([body]));
-        assert_eq!(changed(4), third, "{case}");
-        assert_eq!(changed(5), None, "{case}");
+        for (n, _) in rest {
+            let expected = (owner == Some(*n)).then(|| BTreeSet::from([body.clone()]));
+            assert_eq!(changed(*n), expected, "{case}: step {n}");
+        }
     }
 
     #[test]
