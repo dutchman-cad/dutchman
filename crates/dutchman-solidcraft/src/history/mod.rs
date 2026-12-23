@@ -6667,6 +6667,116 @@ mod tests {
         assert!(!unsided_sheet(&extrude));
     }
 
+    /// A context holding `source` with a sketch on the XY plane for each of `sketches`.
+    fn with_sketches<'a>(source: &'a Value, sketches: &[(&str, u64)]) -> Context<'a> {
+        let mut ctx = Context::testing(source);
+        for &(id, feature) in sketches {
+            ctx.sketches.insert(
+                id.to_owned(),
+                sketch::Mapped {
+                    feature,
+                    normal: [0.0, 0.0, 1.0],
+                    origin: [0.0, 0.0, 0.0],
+                    x_dir: [1.0, 0.0, 0.0],
+                    y_dir: [0.0, 1.0, 0.0],
+                    point_displacement: 0.0,
+                    points: Vec::new(),
+                    shapes: BTreeMap::new(),
+                },
+            );
+        }
+        ctx
+    }
+
+    fn circle_in(sketch: &str) -> Value {
+        json!({"id": format!("circle-{sketch}"), "sketch": sketch, "construction": false,
+            "geometry": {"kind": "circle", "center": {"u": 5.0, "v": 0.0}, "radius": 1.0}})
+    }
+
+    #[test]
+    fn a_revolve_loft_or_sweep_stored_as_a_join_makes_the_first_body() {
+        let source = json!({"sketches": [{"id": "a"}, {"id": "b"}],
+            "sketch_entities": [circle_in("a"), circle_in("b")],
+            "spatial_sketches": [{"id": "path"}],
+            "spatial_sketch_entities": [{"id": "rail", "sketch": "path", "construction": false}]});
+        let feature = json!({"id": "f", "name": "Body"});
+        let profile = |id: &str| json!({"kind": "sketch", "value": id});
+
+        let mut ctx = with_sketches(&source, &[("a", 1)]);
+        let definition = json!({"op": "join", "construction": {"kind": "resolved", "value": {
+            "solid": true, "profile": profile("a"),
+            "axis": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "direction": {"x": 0.0, "y": 1.0, "z": 0.0}},
+            "extent": {"kind": "one_sided",
+                "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}}}});
+        let row = revolve::map(&feature, &definition, &mut ctx).unwrap();
+        assert_eq!(row["operation"], "new_body");
+
+        let mut ctx = with_sketches(&source, &[("a", 1), ("b", 2)]);
+        let definition = json!({"op": "join",
+            "sections": [{"value": profile("a")}, {"value": profile("b")}]});
+        let row = loft::map(&feature, &definition, &mut ctx, &mut Vec::new()).unwrap();
+        assert_eq!(row["operation"], "new_body");
+
+        let mut ctx = with_sketches(&source, &[("a", 1)]);
+        ctx.spatial.insert(
+            "path".to_owned(),
+            spatial::Mapped {
+                feature: 2,
+                wires: BTreeMap::from([("rail".to_owned(), vec!["w1".to_owned()])]),
+            },
+        );
+        let definition = json!({
+            "shape": {"kind": "solid", "op": "join",
+                "section": {"kind": "profile", "value": profile("a")}},
+            "path": {"kind": "spatial_sketch_curves",
+                "value": {"sketch": "path", "curves": ["rail"]}}});
+        let row = sweep::map(&feature, &definition, &mut ctx).unwrap();
+        assert_eq!(row["operation"], "new_body");
+    }
+
+    #[test]
+    fn a_shell_finds_a_face_of_the_extrude_mapped_before_it() {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let entities: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(i, (a, b))| {
+                json!({"id": format!("side{i}"), "sketch": "a", "construction": false,
+                    "geometry": {"kind": "line", "start": {"u": a[0], "v": a[1]},
+                        "end": {"u": b[0], "v": b[1]}}})
+            })
+            .collect();
+        let ring: Vec<Value> = (0..4)
+            .map(|i| json!({"entity": format!("side{i}")}))
+            .collect();
+        let source = json!({"sketches": [{"id": "a", "profiles": [ring]}],
+            "sketch_entities": entities});
+        let mut ctx = with_sketches(&source, &[("a", 1)]);
+        let block = json!({"id": "block", "name": "Block"});
+        let definition = json!({"profile": {"kind": "sketch", "value": "a"},
+            "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+            "extent": {"kind": "one_sided",
+                "side": {"termination": {"kind": "blind", "length": 4.0}}},
+            "op": "new_body"});
+        extrude::map(&block, &definition, &mut ctx, &[]).unwrap();
+        ctx.named_bodies = vec![("body".to_owned(), "Body 1".to_owned())];
+        ctx.generated_bodies.clear();
+        let top = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 4.0},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0}});
+        let definition = json!({"thickness": 1.0, "outward": false,
+            "removed_faces": {"kind": "produced", "value": {"feature": "block",
+                "surfaces": [top], "reach": 0.0, "square_only": false}}});
+        let row = shell::map(
+            &json!({"id": "shell", "name": "Shell"}),
+            &definition,
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(row["faces"][0][2], 4.0);
+    }
+
     #[test]
     fn only_the_boxes_limits_prove_the_side_of_a_sheet() {
         use crate::verify::{Placed, StoredBody};

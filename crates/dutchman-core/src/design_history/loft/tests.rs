@@ -237,3 +237,21 @@ fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
         "this document has no input topology"
     );
 }
+
+#[test]
+fn a_loft_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+        "kind":"apply","op":{"kind":"join"},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    let design = &doc["design"];
+    let (row, _) = super::project(
+        &design["features"][2]["definition"]["operation"]["value"],
+        "loft",
+        &Plan::new(design).unwrap(),
+        &Sketches::new(design),
+        &super::super::parameters::Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["op"], "new_body");
+}

@@ -3443,6 +3443,27 @@ mod boolean_target_tests {
             .unwrap_err()
             .contains("ambiguous"));
     }
+
+    #[test]
+    fn a_revolve_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
+        let operation = json!({"output":{"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"unread"}}}}});
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":"consumer"}]}}],
+            "features":[{"id":"consumer",
+                "definition":{"operation":{"kind":"revolve","value":operation}}}]});
+        let (row, _) = revolve(
+            &operation,
+            "consumer",
+            &Plan::new(&design).unwrap(),
+            &Sketches::new(&design),
+            &Binder::new(&Value::Null),
+        )
+        .unwrap();
+        assert_eq!(row["value"]["op"], "new_body");
+    }
 }
 
 #[cfg(test)]
