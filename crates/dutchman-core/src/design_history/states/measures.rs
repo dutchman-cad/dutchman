@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
-use cadmpeg_core::parallelism::serially;
 use cadmpeg_ir::design::edit::state_view::ResolvedState;
 use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, StateDelta};
 use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
@@ -225,9 +224,8 @@ impl<'a> DesignStates<'a> {
                 return Measured::default();
             }
             // Measuring is third-party code on file-controlled geometry, as decoding is.
-            // The passes are many and short: worker threads would keep the memory each one frees.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                serially(|| measure_all(ir, &self.qualifiers, self.limits))
+                on_one_thread(|| measure_all(ir, &self.qualifiers, self.limits))
             }))
             .unwrap_or_default()
         })
@@ -268,6 +266,13 @@ struct At<'a> {
     known: BTreeMap<String, MeasuredBody>,
     /// The bodies that are here as the design ends with them.
     ends: BTreeSet<String>,
+}
+
+/// The measuring passes are many and short, and worker threads keep the memory each one frees.
+/// A reader with `cadmpeg_core::parallelism::serially` runs `measure` inside
+/// `serially(measure)`; the pinned one has none, so this runs it on the usual threads.
+fn on_one_thread<T>(measure: impl FnOnce() -> T) -> T {
+    measure()
 }
 
 /// Measures every stored state of `ir`, from the last step back. Fusion states each state as a
