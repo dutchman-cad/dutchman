@@ -403,7 +403,8 @@ fn remaining_name(
         }
     }
     let name = live.pop_first().filter(|_| live.is_empty())?;
-    // What is stored about the two must not tell them apart.
+    // A body consumed earlier keeps its name, so a count that fits proves nothing alone: the
+    // step that made this body must be known, and be one that gave the name.
     let id = body.as_str()?;
     let known = |other: &str| held.iter().any(|held| held.as_str() == Some(other));
     let mut makers: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
@@ -428,7 +429,7 @@ fn remaining_name(
             .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
         makers.extend(first.and_then(|row| row.get("id")?.as_str()));
     }
-    if maker(source, id, ctx).is_some_and(|step| !makers.is_empty() && !makers.contains(step)) {
+    if !makers.contains(maker(source, id, ctx)?) {
         return None;
     }
     Some(name.to_owned())

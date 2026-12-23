@@ -310,7 +310,10 @@ mod tests {
 
     #[test]
     fn the_owner_of_offset_faces_is_the_only_body_left_without_a_name() {
-        let model = two_bodies(json!([made("f:two", "two")]));
+        // The first step's result lists two bodies, so it alone names neither.
+        let pair = json!({"id": "r:f:one", "output_of": "f:one",
+            "members": [{"kind": "body", "id": "one"}, {"kind": "body", "id": "spare"}]});
+        let model = two_bodies(json!([pair, made("f:two", "two")]));
         assert_eq!(owner(&model, &NAMED, false), Ok(Some("Body 1".to_owned())));
         let refused = |model: &Value, named: &[(&str, &str)], unnamed: bool| {
             owner(model, named, unnamed)
@@ -329,6 +332,13 @@ mod tests {
             .unwrap()
             .push(json!({"id": "f:zero", "ordinal": 0, "outputs": []}));
         assert!(refused(&other, &NAMED, false));
+        // The name left may be a consumed body's: with no maker for the owner, nothing says
+        // that it is this body's.
+        assert!(refused(
+            &two_bodies(json!([made("f:two", "two")])),
+            &NAMED,
+            false
+        ));
     }
 
     #[test]
