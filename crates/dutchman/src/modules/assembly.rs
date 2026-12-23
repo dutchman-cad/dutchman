@@ -161,6 +161,13 @@ pub(super) fn export(
         .own_part
         .and_then(|index| owners.get(index))
         .map(|owner| part_id(*owner));
+    let (joint_list, grounded) = super::joints::describe(assembly);
+    // A reader of the first documents knows only `not_described` here.
+    let joints = if joint_list.is_empty() {
+        "not_described"
+    } else {
+        "in_joint_list"
+    };
     let document = json!({
         "schema": SCHEMA,
         "name": model.name,
@@ -171,8 +178,10 @@ pub(super) fn export(
         "instances": instances,
         "held": held,
         "held_in_source": assembly.held.len(),
-        "joints": "not_described",
-        "joints_in_source": assembly.joints.len(),
+        "joints": joints,
+        "joints_in_source": joint_list.len(),
+        "joint_list": joint_list,
+        "grounded": grounded,
     });
     write_json(&out.join(ASSEMBLY), &document)?;
     write_json(&out.join(HISTORY), &history)?;
@@ -218,7 +227,7 @@ fn owners(assembly: &Assembly) -> Vec<usize> {
 /// The ids of a held path, from this assembly down, when each one names one instance. An index
 /// the assembly has no placement for, a step into something that is not a sub-assembly, or one
 /// into a part that shares its folder with a part of another layout, is not named.
-fn held_path(assembly: &Assembly, path: &[usize]) -> Option<Vec<String>> {
+pub(super) fn held_path(assembly: &Assembly, path: &[usize]) -> Option<Vec<String>> {
     let mut level = assembly;
     let mut ids = Vec::new();
     for (step, index) in path.iter().enumerate() {
@@ -466,6 +475,7 @@ mod tests {
                 }],
                 held: vec![vec![0]],
                 joint_notes: Vec::new(),
+                recorded_joints: Vec::new(),
                 stored_placements: Vec::new(),
             }),
             ..cube()
@@ -554,11 +564,28 @@ mod tests {
     }
 
     #[test]
-    fn joints_are_said_to_be_not_described() {
-        let (dir, _) = exported(&assembly());
+    fn the_joints_are_in_a_list_of_their_own() {
+        let mut model = assembly();
+        let (dir, _) = exported(&model);
         let document = read(&dir.path().join("out/assembly.json"));
         assert_eq!(document["joints"], "not_described");
         assert_eq!(document["joints_in_source"], 0);
+        assert_eq!(document["joint_list"], json!([]));
+        assert_eq!(document["grounded"], json!([]));
+        model.assembly.as_mut().unwrap().recorded_joints = vec![dutchman_core::RecordedJoint {
+            id: None,
+            name: Some("Mate 1".to_owned()),
+            kind: None,
+            suppressed: None,
+            stated: Err("we can't read it yet".to_owned()),
+        }];
+        let (dir, _) = exported(&model);
+        let document = read(&dir.path().join("out/assembly.json"));
+        // Still text, so a reader that knows only the text is not misled.
+        assert_eq!(document["joints"], "in_joint_list");
+        assert_eq!(document["joints_in_source"], 1);
+        assert_eq!(document["joint_list"][0]["state"], "unread");
+        assert_eq!(document["joint_list"][0]["reason"], "we can't read it yet");
     }
 
     #[test]

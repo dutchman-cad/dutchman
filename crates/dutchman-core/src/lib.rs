@@ -86,7 +86,8 @@ use std::path::Path;
 
 pub use assembly::{
     frame_aligned, local_assembly, local_assembly_with_positions, Assembly, Joint, JointNote,
-    LeftOut, Motion, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
+    JointRange, LeftOut, Motion, Placement, RecordedJoint, StatedJoint, MAX_DEPTH, MAX_PARTS,
+    MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;

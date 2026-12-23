@@ -176,6 +176,7 @@ pub(super) fn resolve(
                     left_out: Vec::new(),
                     held: Vec::new(),
                     joint_notes: Vec::new(),
+                    recorded_joints: Vec::new(),
                     stored_placements: Vec::new(),
                     identities: Vec::new(),
                     definitions: Vec::new(),
@@ -243,6 +244,11 @@ pub(super) fn resolve(
                 text: "FreeCAD Assembly joints not carried: neutral joints are not supported yet for these records; stored part placements are retained".to_owned(),
                 family: None,
             });
+            assembly.recorded_joints.push(recorded::unread(
+                None,
+                None,
+                "the file has a group of joints that we can't read yet",
+            ));
         }
         for joint in joints {
             let id = joint.get("id").and_then(Value::as_str);
@@ -254,6 +260,11 @@ pub(super) fn resolve(
                     text: "FreeCAD Assembly joint not carried: its neutral operands and frames are not supported yet; stored part placements are retained".to_owned(),
                     family: joint.get("kind").and_then(Value::as_str).map(str::to_owned),
                 });
+                assembly.recorded_joints.push(recorded::unread(
+                    id,
+                    joint.get("kind").and_then(Value::as_str),
+                    "what it joins and its frames can't be read yet",
+                ));
             }
         }
     }

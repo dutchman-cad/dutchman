@@ -620,8 +620,8 @@ These stay in the list as `unread`:
 - splits of faces, and scales of bodies
 - the patterns named under [Pattern and mirror](#pattern-and-mirror)
 
-A thread on a hole says `not_described`. An assembly's joints say `not_described` too. [What a
-module gets for an assembly](module-assembly.md) is on its own page.
+A thread on a hole says `not_described`. [What a module gets for an assembly](module-assembly.md),
+with its joints, is on its own page.
 
 ## Questions for module authors
 

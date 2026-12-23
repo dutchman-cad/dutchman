@@ -89,6 +89,16 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 if out.len() > MAX_ROWS {
                     return Err("too many joint rows".to_owned());
                 }
+                // Writers take an unstated suppression as none.
+                let stated = feature
+                    .and_then(|feature| feature.pointer("/suppressed/kind"))
+                    .and_then(Value::as_str)
+                    == Some("literal");
+                if export && !stated {
+                    for row in out.iter_mut().skip(before) {
+                        *slot(row, "suppression_unstated")? = json!(true);
+                    }
+                }
             }
         }
         if let Some(states) = record.get("occurrences").and_then(Value::as_object) {
@@ -230,7 +240,7 @@ fn left_out(id: &str, name: Option<&Value>, reason: &str) -> Value {
 
 /// One left-out row for each joint a feature that can't be read states. A step that holds no
 /// parts together has none.
-fn unread_feature(id: &str, feature: &Value, reason: &str) -> Vec<Value> {
+pub(crate) fn unread_feature(id: &str, feature: &Value, reason: &str) -> Vec<Value> {
     let operation = feature.pointer("/definition/operation");
     let count = |pointer: &str| {
         operation
@@ -983,6 +993,9 @@ fn export_joint(
             legacy = json!({"kind":family,"angle":optional_number(offset,"angle")?,
                 "distance":if matches!(family,"slider"|"cylindrical") {z} else {0.0},
                 "translation_offset":[x,y,if matches!(family,"slider"|"cylindrical") {0.0} else {z}]});
+            if motion_kind == "pin_slot" {
+                *slot(&mut legacy, "slide")? = json!(text(field(motion, "value")?, "slide")?);
+            }
             for limit in list(value, "limits")? {
                 // A rest position is where the joint returns to, not how far it can move, so the
                 // joint is written with its limits and without it.
@@ -1113,6 +1126,12 @@ fn export_joint(
         "value":{"connectors":connectors,"kind":legacy,"frame_sense":alignment}}});
     if !written_notes.is_empty() {
         *slot(&mut row, "written_notes")? = json!(written_notes);
+        if native_range {
+            *slot(&mut row, "limits_unread")? = json!(true);
+        }
+        if rest {
+            *slot(&mut row, "rest_unread")? = json!(true);
+        }
     }
     Ok(row)
 }

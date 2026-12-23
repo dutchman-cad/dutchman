@@ -10,8 +10,8 @@ the [README](../../../crates/dutchman-core/tests/fixtures/README.md) there.
 | [inventor-parameters](inventor-parameters/history.json) | `inventor_parameter_expressions.ipt` | Parameters whose expressions read each other, reference geometry, and an extrude of an area with two round holes. |
 
 A made-up assembly of two parts is in [assembly-two-parts](assembly-two-parts/assembly.json). It
-shows an `assembly.json` with a part that is `unread`, a hidden instance, and a placement we could
-not place. See [What a module gets for an assembly](../../module-assembly.md).
+shows an `assembly.json` with a part that is `unread`, a hidden instance, a placement we could not
+place, a hinge, and a joint that is `unread`. See [What a module gets for an assembly](../../module-assembly.md).
 
 To write one again:
 

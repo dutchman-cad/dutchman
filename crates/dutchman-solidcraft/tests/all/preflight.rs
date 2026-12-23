@@ -78,6 +78,7 @@ fn components_without_exportable_geometry_have_no_planned_history() {
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
+            recorded_joints: Vec::new(),
             stored_placements: Vec::new(),
         });
         let writer = SolidCraftWriter::new()

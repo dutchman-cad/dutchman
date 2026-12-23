@@ -12,6 +12,7 @@ use dutchman_core::{Error, Format, Model, Report, Severity};
 use serde_json::{json, Value};
 
 mod assembly;
+mod joints;
 
 /// The schema name of the folder's manifest.
 pub const HANDOVER: &str = "dutchman.handover/1";

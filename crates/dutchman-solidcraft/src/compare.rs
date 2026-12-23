@@ -609,6 +609,7 @@ mod tests {
             left_out: vec![],
             held: vec![],
             joint_notes: vec![],
+            recorded_joints: Vec::new(),
             stored_placements: vec![],
         });
         for shift in [0.0, 1.0, 1000.0] {
