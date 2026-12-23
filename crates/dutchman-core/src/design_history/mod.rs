@@ -82,6 +82,22 @@ pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
     parameters_in(&view)
 }
 
+/// The names of the Creo parameters [`parameters`] leaves out because their kind of value is
+/// not read or cannot be held.
+pub fn unheld_parameters(ir: &CadIr) -> Vec<String> {
+    ir.design
+        .parameters
+        .iter()
+        .filter(|row| parameters::unheld(row.id.as_str(), || row.kind.clone()))
+        .map(|row| {
+            row.name
+                .as_ref()
+                .map_or_else(|| row.id.as_str(), |name| name.as_str())
+                .to_owned()
+        })
+        .collect()
+}
+
 /// The parameters of every scope in `view`.
 pub(crate) fn parameters_in(view: &crate::ir_read::ReadView) -> Vec<Parameter> {
     view.design()

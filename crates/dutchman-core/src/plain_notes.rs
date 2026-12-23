@@ -238,6 +238,12 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "Some of a feature's settings weren't read; check it if the shape looks wrong.",
         Shown::Yes,
     ),
+    uncoded(
+        "parameters",
+        "left out, because their kind of value",
+        "Some of the file's parameters weren't carried over, because their kind of value couldn't be read or can't be written; check the formulas that used them.",
+        Shown::Yes,
+    ),
 ];
 
 /// The row that covers a note, from its loss code (or its subject and message when it has no code).

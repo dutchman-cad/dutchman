@@ -443,6 +443,10 @@
     "source": "Some of a feature's settings weren't read; check it if the shape looks wrong.",
     "text": "Einige Einstellungen eines Elements wurden nicht gelesen; prüfe es, falls die Form falsch aussieht."
   },
+  "result.note_32": {
+    "source": "Some of the file's parameters weren't carried over, because their kind of value couldn't be read or can't be written; check the formulas that used them.",
+    "text": "Einige Parameter der Datei wurden nicht übernommen, weil die Art ihres Werts nicht gelesen wurde oder nicht geschrieben werden kann; prüfe die Formeln, die sie verwendet haben."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

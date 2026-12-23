@@ -30,3 +30,4 @@ The file doesn't say whether a feature makes a solid or a surface, so Dutchman m
 The file doesn't say which body a feature changes, so Dutchman used the only body there was at that point; check it if the shape looks wrong.
 Dutchman worked out which face a shell removes from the feature that made the face, because the file doesn't store the model before that step; check it if the shape looks wrong.
 Some of a feature's settings weren't read; check it if the shape looks wrong.
+Some of the file's parameters weren't carried over, because their kind of value couldn't be read or can't be written; check the formulas that used them.
