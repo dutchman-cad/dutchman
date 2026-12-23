@@ -43289,7 +43289,7 @@ impl BaseBodies<'_> {
             records = serde_json::from_str(&earlier_faces).unwrap();
         }
         if self.absent {
-            records = only(&records, &|id| !second(id));
+            records = only(&records, &|id: &str| !second(id));
         }
         for rows in wire["geometry"].as_object_mut().unwrap().values_mut() {
             for row in rows.as_array_mut().unwrap() {
