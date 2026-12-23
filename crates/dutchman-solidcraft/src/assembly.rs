@@ -1163,8 +1163,8 @@ fn prepare_sliced_history(
         mut mapping,
         notes: mut part_report,
         checks,
-        checked,
-        partial: partial_check,
+        mut checked,
+        partial: mut partial_check,
     } = writer.build_history(
         part,
         step,
@@ -1177,6 +1177,29 @@ fn prepare_sliced_history(
     part_report.append(checks);
 
     part_report.append(std::mem::take(&mut mapping.notes));
+    if let Ok(history) = &mut mapping.result {
+        state_body_names(writer, part, history, step);
+    }
+    let one_body =
+        part.ir.geometry.bodies.len() == 1 && matches!(checked, Some(verify::Outcome::Matches));
+    match history::automatic::keep_own_bodies(&mut mapping, one_body) {
+        history::automatic::OwnBodies::Kept => {}
+        history::automatic::OwnBodies::CleanupDropped => part_report.push(
+            Severity::Degraded,
+            HISTORY,
+            "the bodies to take away again could not be told apart inside an assembly; \
+             editable history kept hidden beside the original",
+        ),
+        history::automatic::OwnBodies::Cut => {
+            // What was compared is no longer what is written.
+            checked = None;
+            partial_check = mapping
+                .result
+                .as_ref()
+                .ok()
+                .map(|history| Check::Partial(crate::partial_summary(history)));
+        }
+    }
     crate::note_circle_lofts(part, &mapping, checked.as_ref(), &mut part_report);
     mapping.withdraw_notes(&mut part_report);
     crate::report_sketches(&mapping.features, &mut part_report);
@@ -1191,9 +1214,6 @@ fn prepare_sliced_history(
                 evaluator.as_ref(),
             );
         }
-    }
-    if let Ok(history) = &mut mapping.result {
-        state_body_names(writer, part, history, step);
     }
     Ok(PreparedHistory {
         mapping,
@@ -2388,6 +2408,7 @@ impl Builder<'_> {
                     matches!(outcome, verify::Outcome::Matches)
                         .then_some(names)
                         .flatten()
+                        .filter(|names| history.owns_bodies(names))
                 }
                 Err(_) => None,
             };
