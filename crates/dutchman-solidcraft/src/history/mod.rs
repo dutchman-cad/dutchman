@@ -28,7 +28,7 @@ mod helpers;
 mod hole;
 pub(crate) mod infer;
 mod live;
-pub(crate) use live::{drop_names, settle, NAMES};
+pub(crate) use live::{drop_names, settle, Rebuilt, NAMES, REBUILDS};
 mod loft;
 mod modify;
 mod move_body;
@@ -1012,6 +1012,14 @@ impl History {
             }
         }
         for feature in &mut self.features {
+            // Feature sizes and angles that name a parameter follow its renaming.
+            for slot in live::NAMED {
+                if let Some(slot) = feature.pointer_mut(slot) {
+                    if let Some(expr) = slot.as_str() {
+                        *slot = Value::String(params::rename_in(expr, &renamed));
+                    }
+                }
+            }
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
@@ -1049,23 +1057,6 @@ impl History {
                 }
             }
             fields.insert("component".to_owned(), Value::from(component));
-            // Feature distances and angles that name a parameter follow its renaming.
-            for (parent, key) in [
-                ("extent", "distance"),
-                ("extent", "distance2"),
-                ("", "angle"),
-            ] {
-                let slot = if parent.is_empty() {
-                    fields.get_mut(key)
-                } else {
-                    fields.get_mut(parent).and_then(|v| v.get_mut(key))
-                };
-                if let Some(slot) = slot {
-                    if let Some(expr) = slot.as_str() {
-                        *slot = Value::String(params::rename_in(expr, &renamed));
-                    }
-                }
-            }
             for key in ["constraints", "wire_constraints"] {
                 if let Some(constraints) = fields
                     .get_mut("sketch")
@@ -1607,43 +1598,6 @@ impl<'a> Context<'a> {
         } else {
             name.clone()
         })
-    }
-
-    /// The SolidCraft name of the parameter the projected feature binds (its source property
-    /// `bound_parameter`, the parameters' source names joined by `, `) that holds `magnitude`
-    /// (mm or radians) as its own value. The name is inside `abs()` when the source signs it.
-    /// `None` when no bound parameter, or several, hold that value.
-    fn bound_parameter(&self, feature: &Value, magnitude: f64) -> Option<String> {
-        let names = feature
-            .pointer("/source_properties/bound_parameter")?
-            .as_str()?;
-        let mut found = None;
-        let parameters = crate::source_params::of(self.source?);
-        for name in names.split(", ") {
-            for row in &parameters {
-                if row.name != name {
-                    continue;
-                }
-                let value = match row.value.as_ref()? {
-                    crate::source_params::ParameterValue::Length(value)
-                    | crate::source_params::ParameterValue::Angle(value) => value.get(),
-                    _ => continue,
-                };
-                if (value.abs() - magnitude).abs() > 1e-6 * magnitude.max(1.0) {
-                    continue;
-                }
-                let name = self.params.get(row.id.as_str())?;
-                let expression = if value < 0.0 {
-                    format!("abs({name})")
-                } else {
-                    name.clone()
-                };
-                if found.replace(expression).is_some() {
-                    return None;
-                }
-            }
-        }
-        found
     }
 
     fn id(&mut self) -> u64 {
@@ -6785,7 +6739,6 @@ mod tests {
             .collect();
         let source = json!({"sketches": [{"id": "a", "profiles": [ring]}],
             "sketch_entities": entities});
-        let creo = crate::testing::from_format("creo");
         let mut ctx = with_sketches(&source, &[("a", 1)]);
         let block = json!({"id": "block", "name": "Block"});
         let definition = json!({"profile": {"kind": "sketch", "value": "a"},
@@ -6811,7 +6764,6 @@ mod tests {
         assert_eq!(row["thickness"], "1 mm");
 
         // The same shell, its thickness bound to a parameter the history writes.
-        ctx.source = Some(&creo);
         ctx.design = &design;
         ctx.params = BTreeMap::from([("p".to_owned(), "wall".to_owned())]);
         let row = shell::map(

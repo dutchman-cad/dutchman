@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 
+use super::live::Slot;
 use super::profile::profile;
 use super::sketch::{cross, dot, number, v3, Shape, P2, V3};
 use super::{name, Context};
@@ -529,22 +530,38 @@ pub(super) fn edge_flange(
     };
     // SolidCraft measures from where the outer faces meet. Along the flange, that point is
     // thickness * tan(angle / 2) farther from the tip than where the inner faces meet.
-    // A parameter bound to the inner height does not state the outer one.
-    let bound = if inner {
-        let outer = height + base.thickness * (angle / 2.0).tan();
-        Some(format!("{} mm", super::helpers::clean(outer)))
+    let outer = if inner {
+        super::helpers::clean(height + base.thickness * (angle / 2.0).tan())
     } else {
-        ctx.bound_parameter(feature, height)
+        height.to_string()
     };
+    let names = [
+        // A parameter bound to the inner height does not state the outer one.
+        ("height", Slot::FlangeHeight, (!inner).then_some(height)),
+        ("angle", Slot::FlangeAngle, Some(angle)),
+        ("radius", Slot::FlangeRadius, Some(radius)),
+    ]
+    .map(|(key, slot, value)| {
+        let name = value.and_then(|value| super::live::expression(ctx, feature, slot, value));
+        (key, name)
+    });
     let id = ctx.id();
-    Ok(json!({
+    let mut out = json!({
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Flange{id}")),
         "type": "sheet_flange", "suppressed": false,
-        "edges": picks, "height": bound.unwrap_or_else(|| format!("{height} mm")),
-        "angle": ctx.bound_parameter(feature, angle).unwrap_or_else(|| format!("{} deg", angle.to_degrees())),
-        "radius": ctx.bound_parameter(feature, radius).unwrap_or_else(|| format!("{radius} mm")), "position": position,
-    }))
+        "edges": picks, "height": format!("{outer} mm"),
+        "angle": format!("{} deg", angle.to_degrees()),
+        "radius": format!("{radius} mm"), "position": position,
+    });
+    if let Some(fields) = out.as_object_mut() {
+        for (key, name) in names {
+            if let Some(name) = name {
+                super::live::offer(fields, key, name);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// One proven input edge of the rebuilt body: a base-sheet perimeter edge or the

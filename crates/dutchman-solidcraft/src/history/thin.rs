@@ -19,11 +19,6 @@ pub(super) struct Thin {
     /// The extrusion in the model-history row shape the extrude mapper reads, built from
     /// the typed record alone.
     pub definition: Value,
-    /// The parameter expression of a nonzero start offset, when the typed start amount is
-    /// bound to a parameter the history writes.
-    pub start_expression: Option<String>,
-    /// The parameter expression of a blind distance, likewise.
-    pub distance_expression: Option<String>,
 }
 
 /// A typed piece this mapping does not handle, by name.
@@ -38,56 +33,23 @@ struct Typed {
     sketch: String,
     entities: Vec<Value>,
     definition: Value,
-    start_expression: Option<String>,
-    distance_expression: Option<String>,
 }
 
-/// A typed dimension: its value in the design's units, and the name and negation of the
-/// parameter it is bound to, when the history writes that parameter.
-struct Dim {
-    value: f64,
-    bound: Option<(String, bool)>,
-}
-
-fn dimension(ctx: &Context, dimension: Option<&Value>) -> Option<Dim> {
+/// The value of a typed dimension, in the design's units.
+fn dimension(ctx: &Context, dimension: Option<&Value>) -> Option<f64> {
     let dimension = dimension?;
     let payload = dimension.get("value");
     let negated = match dimension.get("kind").and_then(Value::as_str)? {
-        "literal" => {
-            return payload
-                .and_then(Value::as_f64)
-                .filter(|v| v.is_finite())
-                .map(|value| Dim { value, bound: None })
-        }
+        "literal" => return payload.and_then(Value::as_f64).filter(|v| v.is_finite()),
         "parameter" => false,
         "negated" => true,
         _ => return None,
     };
-    let id = payload?.as_str()?;
-    let mut rows = ctx
-        .design
-        .get("parameters")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
-    let row = rows.next()?;
-    if rows.next().is_some() {
-        return None;
-    }
-    let value = row
+    let value = dutchman_core::design_history::parameter_row(ctx.design, payload?.as_str()?)?
         .pointer("/value/value")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())?;
-    let name = row
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|name| ctx.params.values().any(|written| written == name))
-        .map(str::to_owned);
-    Some(Dim {
-        value: if negated { -value } else { value },
-        bound: name.map(|name| (name, negated)),
-    })
+    Some(if negated { -value } else { value })
 }
 
 /// The non-construction curves of a sketch, by id.
@@ -172,7 +134,6 @@ pub(super) fn map(feature: &Value, ctx: &Context) -> Result<Option<Thin>, String
     let thickness = body.get("thickness").ok_or_else(|| refusal("thickness"))?;
     let mm = |value: Option<&Value>, positive: bool| -> Result<String, String> {
         let value = dimension(ctx, value)
-            .map(|dim| dim.value)
             .filter(|v| if positive { *v > 0.0 } else { *v >= 0.0 })
             .ok_or("the thin-wall thickness has no supported length")?;
         Ok(format!("{value} mm"))
@@ -214,8 +175,6 @@ pub(super) fn map(feature: &Value, ctx: &Context) -> Result<Option<Thin>, String
         sketch: typed.sketch,
         thin,
         definition: typed.definition,
-        start_expression: typed.start_expression,
-        distance_expression: typed.distance_expression,
     }))
 }
 
@@ -289,39 +248,26 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
     // Span. Heights are along the typed direction; a start amount is where the span
     // begins behind the profile plane, as in the model-history projection of the same span.
     let span = design.get("span").ok_or_else(|| refusal("span"))?;
-    let mut start_amount: Option<Dim> = None;
-    let mut distance_expression = None;
-    let mut blind = |length: &Dim| -> Value {
-        if let Some((name, false)) = &length.bound {
-            distance_expression = Some(name.clone());
-        }
-        json!({"termination":{"kind":"blind","length":length.value}})
-    };
+    let mut start_amount: Option<f64> = None;
+    let blind = |length: f64| -> Value { json!({"termination":{"kind":"blind","length":length}}) };
     let extent = match span.get("kind").and_then(Value::as_str) {
         Some("symmetric") => {
             let amount = dimension(ctx, span.get("amount"))
-                .filter(|d| d.value > 0.0)
+                .filter(|d| *d > 0.0)
                 .ok_or_else(|| refusal("span amount"))?;
             let total = match span.get("measure").and_then(Value::as_str) {
-                Some("total") => amount.value,
-                Some("per_side") if (2.0 * amount.value).is_finite() => 2.0 * amount.value,
+                Some("total") => amount,
+                Some("per_side") if (2.0 * amount).is_finite() => 2.0 * amount,
                 _ => return Err(refusal("span measure")),
             };
-            // A per-side amount has no parameter holding the total.
-            let total = Dim {
-                value: total,
-                bound: amount
-                    .bound
-                    .filter(|_| span.get("measure").and_then(Value::as_str) == Some("total")),
-            };
-            json!({"kind":"symmetric","side":blind(&total)})
+            json!({"kind":"symmetric","side":blind(total)})
         }
         Some("between") => {
             match span.pointer("/start/kind").and_then(Value::as_str) {
                 Some("at_origin") => {}
                 Some("amount") => {
                     let amount = dimension(ctx, span.pointer("/start/value"))
-                        .filter(|d| d.value != 0.0)
+                        .filter(|d| *d != 0.0)
                         .ok_or_else(|| refusal("span start amount"))?;
                     start_amount = Some(amount);
                 }
@@ -334,17 +280,13 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
                         return Err(refusal("span start amount with an amount end"));
                     }
                     let length = dimension(ctx, end.get("value"))
-                        .filter(|d| d.value != 0.0)
+                        .filter(|d| *d != 0.0)
                         .ok_or_else(|| refusal("span end amount"))?;
                     // A negative end runs against the direction.
-                    if length.value < 0.0 {
+                    if length < 0.0 {
                         reversed = !reversed;
                     }
-                    let magnitude = Dim {
-                        value: length.value.abs(),
-                        bound: length.bound.filter(|_| length.value > 0.0),
-                    };
-                    blind(&magnitude)
+                    blind(length.abs())
                 }
                 Some("through_all") => json!({"termination":{"kind":"through_all"}}),
                 Some("to_geometry") => json!({"termination":to_geometry_termination(end)?}),
@@ -358,28 +300,9 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
     // The start offset along the profile normal: a start amount sits behind the profile
     // plane along the direction.
     let mut start = json!({"kind":"profile_plane"});
-    let mut start_expression = None;
-    if let Some(amount) = &start_amount {
-        let sign = if reversed { 1.0 } else { -1.0 }
-            * if amount.bound.as_ref().is_some_and(|b| b.1) {
-                -1.0
-            } else {
-                1.0
-            };
-        // `value` already carries the negation of a negated parameter.
-        let offset = if reversed {
-            amount.value
-        } else {
-            -amount.value
-        };
+    if let Some(amount) = start_amount {
+        let offset = if reversed { amount } else { -amount };
         start = json!({"kind":"offset_profile_plane","offset":offset});
-        if let Some((name, _)) = &amount.bound {
-            start_expression = Some(if sign > 0.0 {
-                name.clone()
-            } else {
-                format!("-{name}")
-            });
-        }
     }
 
     let op = match design.pointer("/output/boolean") {
@@ -416,8 +339,6 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
         sketch,
         entities,
         definition,
-        start_expression,
-        distance_expression,
     })
 }
 
@@ -615,7 +536,6 @@ mod tests {
         let design = design_with(operation);
         let mut ctx = Context::new(&model);
         ctx.design = &design;
-        ctx.params.insert("model:p".to_owned(), "Offset".to_owned());
         typed_extrusion(operation, &ctx)
     }
 
@@ -666,9 +586,6 @@ mod tests {
                 "op":"join"
             })
         );
-        // The start amount keeps its parameter.
-        assert_eq!(typed.start_expression.as_deref(), Some("-Offset"));
-        assert_eq!(typed.distance_expression, None);
     }
 
     #[test]
@@ -682,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reversed_direction_flips_the_start_offset_and_its_expression() {
+    fn a_reversed_direction_flips_the_start_offset() {
         let mut operation = operation();
         operation["direction"]["reversed"]["value"] = json!(true);
         let typed = typed(&operation).unwrap();
@@ -691,7 +608,6 @@ mod tests {
             "reversed_profile_normal"
         );
         assert_eq!(typed.definition["start"]["offset"], json!(3.0));
-        assert_eq!(typed.start_expression.as_deref(), Some("Offset"));
     }
 
     #[test]
@@ -704,7 +620,6 @@ mod tests {
             typed_blind.definition["extent"],
             json!({"kind":"one_sided","side":{"termination":{"kind":"blind","length":3.0}}})
         );
-        assert_eq!(typed_blind.distance_expression.as_deref(), Some("Offset"));
         op["span"]["end"] = json!({"kind":"through_all"});
         assert_eq!(
             typed(&op).unwrap().definition["extent"]["side"]["termination"]["kind"],

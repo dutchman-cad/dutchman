@@ -1,5 +1,7 @@
 ### History
 
-- Creo fillet radii, equal chamfer distances, shell thicknesses, and revolve angles short of a
-  full turn that a parameter drives stay formulas, so editing the parameter changes the feature.
-  A value stays a number unless SolidCraft rebuilds the same bodies with the formula.
+- In every format, extrude distances, revolve angles short of a full turn, fillet radii, equal
+  chamfer distances, shell thicknesses, and flange sizes that a parameter drives stay formulas,
+  so editing the parameter changes the feature.
+- A formula is written only when SolidCraft rebuilds the same bodies with it. Without SolidCraft,
+  or when the value is another feature's dimension, the value stays a number.

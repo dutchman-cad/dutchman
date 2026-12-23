@@ -666,7 +666,7 @@ pub(super) fn unqualified(id: &str) -> std::borrow::Cow<'_, str> {
 
 /// The parameter row `id` names, in whichever scope of the design holds it: the row of that
 /// exact id, else the one row that differs from it only by a member-document qualifier.
-fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
+pub(super) fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
     let all = || super::json::rows(design, "parameters");
     let mut exact = all().filter(|row| text(row, "id") == Some(id));
     if let Some(row) = exact.next() {

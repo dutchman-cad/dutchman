@@ -982,6 +982,11 @@ fn prepare_history(
     } else {
         None
     };
+    // Last, on the part's history as it will be written, and before the assembly renames
+    // parameters: the names follow that renaming.
+    if let Ok(history) = &mut mapping.result {
+        writer.settle_names(part, history, step, progress, &mut part_report);
+    }
 
     crate::report_sketches(&mapping.features, &mut part_report);
     if let Ok(history) = &mapping.result {
@@ -1916,7 +1921,6 @@ impl Builder<'_> {
                 .map(|body| (component, body.clone())),
         );
         self.next_id = history.next_id;
-        // No replay compares an assembly part's names, so its numbers stay.
         history::drop_names(&mut history.features);
         self.features.append(&mut history.features);
         if let Some(bodies) = history

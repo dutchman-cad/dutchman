@@ -996,7 +996,7 @@ impl SolidCraftWriter {
 
     /// Writes the parameter names the mapping offers, each only where SolidCraft's replay
     /// with it gives the bodies the replay with its number gives. Without a replay every
-    /// number stays.
+    /// number stays. A history takes at most [`history::REBUILDS`] replays with names.
     fn settle_names(
         &self,
         model: &Model,
@@ -1005,14 +1005,16 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
         report: &mut Report,
     ) {
-        let kept = history::settle(history, |trial| {
+        let settled = history::settle(history, |trial| {
             if self.memory_refusal().is_some() {
-                return None;
+                return history::Rebuilt::Unanswered;
             }
-            let cli = self.selected_evaluator(&self.verification).ok()?;
-            let design = self
-                .history_design(model, trial, step, Live::History, false)
-                .ok()?;
+            let (Ok(cli), Ok(design)) = (
+                self.selected_evaluator(&self.verification),
+                self.history_design(model, trial, step, Live::History, false),
+            ) else {
+                return history::Rebuilt::Unanswered;
+            };
             let _checking = progress.map(|p| {
                 p.step(
                     dutchman_core::StepKind::CheckingHistory,
@@ -1021,15 +1023,28 @@ impl SolidCraftWriter {
                     Some(work::TRANSPORT_STOP),
                 )
             });
-            verify::replay(cli.as_ref(), self.timeout, &design).1
+            match verify::replay(cli.as_ref(), self.timeout, &design) {
+                (verify::Outcome::Matches, Some(bodies)) => history::Rebuilt::Bodies(bodies),
+                (verify::Outcome::Differs(_), _) => history::Rebuilt::Refused,
+                _ => history::Rebuilt::Unanswered,
+            }
         });
-        if kept > 0 {
+        if settled.kept > 0 {
+            let limit = if settled.limited {
+                format!(
+                    "; the check stopped at its limit of {} rebuilds",
+                    history::REBUILDS
+                )
+            } else {
+                String::new()
+            };
             report.push(
                 Severity::Info,
                 HISTORY,
                 format!(
-                    "{kept} feature value(s) kept as numbers: not confirmed to rebuild the same \
-                     with the parameter's name"
+                    "{} feature value(s) kept as numbers: not confirmed to rebuild the same \
+                     with the parameter's name{limit}",
+                    settled.kept
                 ),
             );
         }

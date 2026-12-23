@@ -2,6 +2,7 @@
 
 use serde_json::{json, Map, Value};
 
+use super::live::Slot;
 use super::profile::profile;
 use super::sketch::{dot, number, unit, v3};
 use super::{name, Context};
@@ -298,47 +299,16 @@ pub(crate) fn map(
     {
         return Err("an extrude of a face to or from an object is not mapped yet".to_owned());
     }
-    // The blind distance of the first side keeps the parameter that sets it, so editing the
-    // parameter lengthens the extrude.
     let same_side = same_side_span(definition.get("extent"), forward)?;
-    if same_side.is_none()
-        && !extent.contains_key("through_all")
-        && !extent.contains_key("to")
-        && !extent.contains_key(PLANE_END)
-    {
-        let first = ["/extent/side", "/extent/first"]
-            .iter()
-            .find_map(|path| number(definition.pointer(path)?.pointer("/termination/length")));
-        // A symmetric extent holds its total distance, so only a parameter the source states
-        // as the total (`TotalDistance`) drives it; a per-side distance would halve it.
-        let symmetric = extent.get("direction").and_then(Value::as_str) == Some("symmetric");
-        let kind = if symmetric {
-            "TotalDistance"
-        } else {
-            "AlongDistance"
-        };
-        let total_parameter = feature
-            .pointer("/source_properties/symmetric_distance_parameter")
-            .and_then(Value::as_str)
-            == Some("total");
-        if let Some(expression) = first.and_then(|length| {
-            ctx.bound_parameter(feature, length)
-                .or_else(|| ctx.owned_parameter(feature, kind, length))
-                .or_else(|| {
-                    (symmetric && total_parameter)
-                        .then(|| ctx.owned_parameter(feature, "AlongDistance", length))
-                        .flatten()
-                })
-        }) {
-            extent.insert("distance".to_owned(), json!(expression));
+    // A blind distance is offered the parameter that sets it, so editing the parameter
+    // lengthens the extrude. The slab between two ends on one side has no distance of its own.
+    let mut names = Vec::new();
+    if same_side.is_none() {
+        for (key, slot, length) in driven(definition, &extent, forward) {
+            let name = super::live::expression(ctx, feature, slot, length)
+                .or_else(|| owned_distance(feature, ctx, slot, length));
+            names.extend(name.map(|name| (key, name)));
         }
-    }
-    if let Some(expression) = thin
-        .as_ref()
-        .and_then(|thin| thin.distance_expression.as_ref())
-        .filter(|_| extent.contains_key("distance"))
-    {
-        extent.insert("distance".to_owned(), json!(expression));
     }
     let base = same_side.map_or(0.0, |(low, _)| low);
     let mut start_height = base;
@@ -355,12 +325,17 @@ pub(crate) fn map(
         start_height = offset;
         // Both offsets are measured along the profile normal, regardless of travel.
         extent.insert("start_offset".to_owned(), json!(mm(offset)));
-        // A typed start amount bound to a parameter keeps the parameter.
-        if let Some(expression) = thin
-            .as_ref()
-            .and_then(|thin| thin.start_expression.as_ref())
-        {
-            extent.insert("start_offset".to_owned(), json!(expression));
+        // Only a thin extrude's offset is the amount its span starts at.
+        if thin.is_some() {
+            let name = super::live::expression(ctx, feature, Slot::ExtrudeStart, offset.abs());
+            names.extend(name.map(|name| {
+                let signed = if offset < 0.0 {
+                    format!("-({name})")
+                } else {
+                    name
+                };
+                ("extent/start_offset", signed)
+            }));
         }
     }
     if definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_plane") {
@@ -542,6 +517,11 @@ pub(crate) fn map(
         "extent": extent,
         "operation": operation,
     });
+    if let Some(fields) = out.as_object_mut() {
+        for (key, name) in names {
+            super::live::offer(fields, key, name);
+        }
+    }
     if surface {
         if let Some(fields) = out.as_object_mut() {
             fields.remove("operation");
@@ -669,6 +649,68 @@ pub(crate) fn map(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(out)
+}
+
+/// The blind distances of `extent`: the field of each, the stored dimension it comes from, and
+/// its length (mm). SolidCraft's `distance` runs along `direction` and `distance2` the other
+/// way, whichever side the source names first.
+fn driven(
+    definition: &Value,
+    extent: &Map<String, Value>,
+    forward: bool,
+) -> Vec<(&'static str, Slot, f64)> {
+    let side = |key: &'static str, side: &str, slot: Slot| {
+        let end = definition.pointer(&format!("/extent/{side}/termination"))?;
+        let length = number(end.get("length"))
+            .filter(|_| end.get("kind").and_then(Value::as_str) == Some("blind"))?;
+        Some((key, slot, length))
+    };
+    let (first, second) = match definition.pointer("/extent/kind").and_then(Value::as_str) {
+        Some("one_sided") => (side("extent/distance", "side", Slot::ExtrudeSide), None),
+        Some("symmetric") => (side("extent/distance", "side", Slot::ExtrudeTotal), None),
+        Some("two_sided") => {
+            // The first side runs along the stated direction.
+            let along = ("first", Slot::ExtrudeEnd);
+            let against = ("second", Slot::ExtrudeStart);
+            let positive = extent.get("direction").and_then(Value::as_str) == Some("positive");
+            let (near, far) = if positive == forward {
+                (along, against)
+            } else {
+                (against, along)
+            };
+            (
+                side("extent/distance", near.0, near.1),
+                side("extent/distance2", far.0, far.1),
+            )
+        }
+        _ => (None, None),
+    };
+    first.into_iter().chain(second).collect()
+}
+
+/// The name of the parameter `feature` owns for a distance, where the design states no binding.
+/// A symmetric extent holds its total distance, so only a parameter the source states as the
+/// total drives it; a per-side distance would halve it.
+fn owned_distance(feature: &Value, ctx: &Context, slot: Slot, length: f64) -> Option<String> {
+    let total = || {
+        feature
+            .pointer("/source_properties/symmetric_distance_parameter")
+            .and_then(Value::as_str)
+            == Some("total")
+    };
+    match slot {
+        Slot::ExtrudeSide | Slot::ExtrudeEnd => {
+            ctx.owned_parameter(feature, "AlongDistance", length)
+        }
+        Slot::ExtrudeTotal => ctx
+            .owned_parameter(feature, "TotalDistance", length)
+            .or_else(|| {
+                total()
+                    .then(|| ctx.owned_parameter(feature, "AlongDistance", length))
+                    .flatten()
+            }),
+        _ => None,
+    }
 }
 
 /// Only split cases the single-feature writer previously refused. Keep all existing
@@ -1447,6 +1489,38 @@ mod tests {
 
     fn blind(length: f64) -> Value {
         json!({"termination": {"kind": "blind", "length": length}})
+    }
+
+    #[test]
+    fn each_side_of_an_extrude_names_its_own_dimension() {
+        let blind = |length: f64| json!({"termination": {"kind": "blind", "length": length}});
+        let through = json!({"termination": {"kind": "through_all"}});
+        let along = |key, length| (key, Slot::ExtrudeEnd, length);
+        let against = |key, length| (key, Slot::ExtrudeStart, length);
+        let [one, two] = ["extent/distance", "extent/distance2"];
+        for (second, direction, forward, expected) in [
+            (
+                blind(2.0),
+                "positive",
+                true,
+                vec![along(one, 3.0), against(two, 2.0)],
+            ),
+            // SolidCraft's first distance runs along the sketch normal, the source's against it.
+            (
+                blind(2.0),
+                "positive",
+                false,
+                vec![against(one, 2.0), along(two, 3.0)],
+            ),
+            // The open end is the first side; only the blind one has a distance.
+            (through, "negative", true, vec![along(two, 3.0)]),
+        ] {
+            let definition = json!({"extent":
+                {"kind": "two_sided", "first": blind(3.0), "second": second}});
+            let extent = json!({"direction": direction});
+            let found = driven(&definition, extent.as_object().unwrap(), forward);
+            assert_eq!(found, expected, "{direction} {forward}");
+        }
     }
 
     #[test]

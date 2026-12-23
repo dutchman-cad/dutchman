@@ -118,7 +118,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         return Err("a negative revolve angle is not supported yet on targets before SolidCraft 0.60.0; kept the final geometry".to_owned());
     }
     let (mut angle, symmetric) = sweep(extent)?;
-    let mut bound = None;
+    let mut owned = None;
     let mut face_side = false;
     if !symmetric && TAU - angle.abs() > FULL_TURN {
         if surface {
@@ -137,19 +137,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             )?
         };
         face_side = face_profile.is_some();
-        bound = ctx
-            .bound_parameter(feature, angle.abs())
-            .or_else(|| ctx.owned_parameter(feature, "AlongAngle", angle.abs()));
+        owned = ctx.owned_parameter(feature, "AlongAngle", angle.abs());
     }
-    // Where names are compared before they are written, a binding found above is offered
-    // like any other. The stored angle's own comes first: it covers symmetric turns, and
-    // does not rest on two numbers being equal.
-    let offered = if super::live::follows_parameters(ctx) {
-        let found = bound.take();
-        super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()).or(found)
-    } else {
-        None
-    };
+    // The stored angle's own binding comes first: it covers symmetric turns, and does not
+    // rest on two numbers being equal.
+    let offered = super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()).or(owned);
     if surface && TAU - angle.abs() <= FULL_TURN {
         return Err(
             "full-turn surface revolves are not supported yet (SolidCraft closes them into a solid)"
@@ -173,10 +165,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         "sketch": sketch_feature,
         "profiles": profiles,
         "axis": axis,
-        "angle": bound.map_or_else(
-            || format!("{} deg", angle.to_degrees()),
-            |name| if angle < 0.0 { format!("-({name})") } else { name },
-        ),
+        "angle": format!("{} deg", angle.to_degrees()),
         "operation": operation,
         "convention": "sketch_normal",
     });

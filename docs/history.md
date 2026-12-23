@@ -236,9 +236,28 @@ the sketch to force it. Disjoint parallel segments can likewise retain a uniquel
 endpoint pair when their source value identifies it. Infinite reference axes never gain
 artificial endpoint dimensions.
 
-A feature keeps the parameter that sets it: a blind extrude distance and a partial revolve
-angle take the parameter the source feature owns for that value (as `abs()` of it when the
-source signs it) when exactly one matches. A sketch lying parallel to an origin plane at the
+A feature keeps the parameter that sets it, in every format that states one: a blind extrude
+distance (each side of a two-sided extrude, and a symmetric extrude measured over its total), a
+revolve angle short of a full turn, a fillet radius, an equal chamfer distance, a shell
+thickness, and the height, angle, and bend radius of a sheet-metal flange. The value is
+written as the parameter's name (as `abs()` of it when the source signs it). Dutchman builds and
+checks the history with numbers first. A name is then written only if both of these hold:
+
+- The parameter is the feature's own dimension, a design parameter, or a spreadsheet cell. A
+  value tied to another feature's dimension keeps its number.
+- SolidCraft rebuilds the same bodies with the name as with the number: the same center, box,
+  volume, and face count.
+
+Without SolidCraft, or with verification off, every one of these values stays a number, and the
+report says how many. The parameters themselves and the sketch dimensions they drive are not
+affected. In an assembly, each part is checked on its own.
+
+The check costs two rebuilds of the design when all names agree, however many there are. When
+they don't, Dutchman tries halves of the group until only the names that differ are left. It
+stops after 24 rebuilds with names for each design or part, and the values not settled by
+then keep their numbers.
+
+A sketch lying parallel to an origin plane at the
 height of a point of an earlier sketch, which that sketch's dimensions place, is written as
 that origin plane offset by those dimensions, so a cut on the end of a screw follows its
 length; the sketch's axes are turned back when the source drew them turned by a half or

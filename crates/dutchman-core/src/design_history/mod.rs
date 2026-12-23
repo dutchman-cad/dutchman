@@ -74,6 +74,17 @@ use json::{kind, payload, text};
 
 pub use parameters::Parameter;
 
+/// The parameter row of the JSON design view that a dimension names by `id`: the row of that
+/// id, else the only one that differs from it by a member-document qualifier.
+pub fn parameter_row<'a>(design: &'a Value, id: &str) -> Option<&'a Value> {
+    parameters::find(design, id).ok()
+}
+
+/// A record id without its member-document qualifier.
+pub fn unqualified_id(id: &str) -> std::borrow::Cow<'_, str> {
+    parameters::unqualified(id)
+}
+
 /// The design parameters of every scope the design layer states completely, scope by scope.
 pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
     let Ok(view) = crate::ir_read::ReadView::new(ir) else {

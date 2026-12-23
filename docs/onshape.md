@@ -155,7 +155,8 @@ and pinned microversion, and the shared source-body comparison before history co
 
 Assigned variables remain design parameters even if no sketch can be mapped and
 conversion falls back to the STEP body. Sketch dimensions and blind extrude depths
-that use `#name` retain the parameter dependency, including symmetric extrudes.
+that use `#name` retain the parameter dependency, including symmetric extrudes. A depth takes
+the parameter's name only after SolidCraft rebuilds the same bodies with it.
 The reader evaluates lengths in millimeters while keeping literal units in the
 written expression and a compatible display unit on design parameters. Neutral
 design-level parameters remain available when no sketch maps when the source
