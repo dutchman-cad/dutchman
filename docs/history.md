@@ -830,7 +830,7 @@ and patterns still map on every supported target.
 A mirror of a pattern feature repeats the copies of that pattern and not its seed, as
 SolidCraft's mirror of a pattern does. Copies that a linear or circular pattern skips stay
 skipped in SolidCraft's pattern, counted from the original along each direction. This needs a
-target of SolidCraft 0.60 or newer and a replay that can finish; a skip in a centered
+target of SolidCraft 0.69 or newer and a replay that can finish; a skip in a centered
 direction is not supported yet. Circular angles that run against their axis are the same
 angles about the turned axis.
 Full-turn circular angles that repeat the seed endpoint keep only the distinct locations.
