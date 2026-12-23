@@ -226,3 +226,129 @@ fn an_attachment_whose_part_is_not_placed_is_named_once() {
     assert_eq!(report.losses().len(), 1);
     assert_eq!(report.losses()[0].subject, "L");
 }
+
+#[test]
+fn a_list_named_many_times_is_walked_once() {
+    let mut records = Records::default();
+    records
+        .container("Seat", "App::FeaturePython", &[])
+        .property(
+            "Seat",
+            "Type",
+            "App::PropertyEnumeration",
+            json!([]),
+            json!({"value": "0"}),
+        )
+        .container("List", "App::FeaturePython", &["Seat"; 50])
+        .container("Assembly", "Part::FeaturePython", &["List"; 50]);
+    let document = records.read();
+    assert_eq!(document.assembly_lists().len(), 1);
+    assert_eq!(
+        document.constraints().into_iter().collect::<Vec<_>>(),
+        ["Seat"]
+    );
+    assert_eq!(document.unsure().count(), 0);
+}
+
+#[test]
+fn copies_of_a_multiplied_array_stop_at_the_limit() {
+    let document = Records::assembly().read();
+    let mut structure = Structure::new(&document, 12);
+    let definition =
+        ProductDefinitionId::mint("fcstd:model:product_definition#Peg:definition").unwrap();
+    let array: Vec<OccurrenceId> = (0..5)
+        .map(|index| {
+            let id = mint_occurrence(format!("fcstd:model:occurrence#Peg:{index}")).unwrap();
+            structure.add(Occurrence::new(id.clone(), definition.clone(), None));
+            id
+        })
+        .collect();
+    assert_eq!(structure.copies(&array, "Parts").unwrap().len(), 5);
+    assert_eq!(structure.copies(&array, "Parts").unwrap().len(), 5);
+    let reason = structure.copies(&array, "Parts").unwrap_err();
+    assert!(reason.starts_with("Parts holds itself"), "{reason}");
+    assert_eq!(
+        structure.occurrences.len(),
+        15,
+        "none of the refused copies"
+    );
+}
+
+#[test]
+fn a_group_in_a_parts_list_is_refused() {
+    let mut records = Records::assembly();
+    records
+        .object("Bundle", "App::DocumentObjectGroup")
+        .list("Bundle", "Group", &["Box"])
+        .list("Parts", "Group", &["Bundle"]);
+    let document = records.read();
+    let Err(reason) = document.containers() else {
+        panic!("followed");
+    };
+    assert!(reason.starts_with("Bundle is a group"), "{reason}");
+    assert!(!document.applied(["Assembly"].into_iter()));
+}
+
+#[test]
+fn a_member_with_a_shape_that_is_not_placed_is_found() {
+    let mut records = Records::assembly();
+    records
+        .object("Sketch", "Sketcher::SketchObject")
+        .property(
+            "Sketch",
+            "Shape",
+            "Part::PropertyPartShape",
+            json!([]),
+            json!({}),
+        )
+        .object("Note", "App::FeaturePython")
+        // The later list of this name replaces the first.
+        .list("Parts", "Group", &["Box", "Sketch", "Note"]);
+    let document = records.read();
+    assert_eq!(
+        document
+            .not_put_in(|object| object == "Box")
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [("Sketch", "Parts")]
+    );
+}
+
+#[test]
+fn an_attachment_to_another_part_finds_it_and_its_frames() {
+    let mut records = Records::default();
+    records
+        .object("Top", "App::Part")
+        .list("Top", "Group", &["A", "B"])
+        .object("P", "App::Part")
+        .list("P", "Group", &["F"])
+        .object("F", "PartDesign::CoordinateSystem")
+        .placed_at_origin("F", "Placement");
+    for link in ["A", "B"] {
+        records
+            .object(link, "App::Link")
+            .property(
+                link,
+                "LinkedObject",
+                "App::PropertyXLink",
+                json!([{"object": "P"}]),
+                json!({}),
+            )
+            .placed_at_origin(link, "Placement");
+    }
+    records
+        .text("B", "AttachedBy", "#F")
+        .text("B", "AttachedTo", "A#F")
+        .placed_at_origin("B", "AttachmentOffset");
+    let placed = [
+        json!({"id": "a", "native_ref": "A"}),
+        json!({"id": "b", "native_ref": "B"}),
+    ];
+    let mut report = Report::default();
+    let joints = joints_for(&records.read(), &placed, &mut report);
+    assert_eq!(joints.len(), 1, "{:?}", report.losses());
+    assert_eq!(
+        joints[0].pointer("/operands/value/connectors/0/operand/container/occurrence"),
+        Some(&json!("a"))
+    );
+}

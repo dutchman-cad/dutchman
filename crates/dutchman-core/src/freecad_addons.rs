@@ -34,7 +34,7 @@ const CODE: &str = "freecad/assembly-workbench";
 const PARENT: &str = "Parent Assembly";
 
 /// The properties this module reads, besides the links of an Assembly3 element.
-const READ: [&str; 14] = [
+const READ: [&str; 15] = [
     "Group",
     "VisibilityList",
     "Placement",
@@ -47,6 +47,7 @@ const READ: [&str; 14] = [
     "Type",
     "Label",
     "Visibility",
+    "Shape",
     "SolverId",
     "Assembly3Version",
 ];
@@ -93,6 +94,12 @@ struct Document {
     recognized: BTreeSet<String>,
     /// The objects in a folder the document hides.
     in_hidden_folder: BTreeSet<String>,
+    /// The Assembly3 elements.
+    elements: BTreeSet<String>,
+    /// The objects that list each object in their `Group`, by their place in `order`.
+    holders: BTreeMap<String, BTreeSet<usize>>,
+    /// What each object's `Group` lists, by holder and name.
+    held_names: BTreeMap<(String, String), String>,
 }
 
 /// Whether this module reads a property with this name and type.
@@ -156,6 +163,39 @@ impl Document {
                 },
             );
         }
+        for (index, holder) in document.order.iter().enumerate() {
+            let group = document
+                .objects
+                .get(holder)
+                .and_then(|row| row.properties.get("Group"));
+            for link in group.into_iter().flat_map(|list| &list.links) {
+                document
+                    .holders
+                    .entry(link.object.clone())
+                    .or_default()
+                    .insert(index);
+                let name = document
+                    .objects
+                    .get(&link.object)
+                    .map_or(link.object.as_str(), |row| row.name.as_str());
+                document
+                    .held_names
+                    .entry((holder.clone(), name.to_owned()))
+                    .or_insert_with(|| link.object.clone());
+            }
+        }
+        document.elements = document
+            .objects
+            .iter()
+            .filter(|(_, row)| {
+                row.type_name.ends_with("::FeaturePython")
+                    && row.properties.values().any(|property| {
+                        property.type_name == "App::PropertyXLink"
+                            && property.links.iter().any(|link| link.subelement)
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         document.recognized = document.recognize();
         document.in_hidden_folder = document
             .objects
@@ -271,24 +311,36 @@ impl Document {
             .is_some_and(|kind| kind.type_name == "App::PropertyEnumeration")
     }
 
+    /// The lists of the assemblies, each once however many times it is named.
+    fn assembly_lists(&self) -> BTreeSet<&str> {
+        self.order
+            .iter()
+            .filter(|id| self.is_assembly(id))
+            .flat_map(|assembly| self.links(assembly))
+            .map(|link| link.object.as_str())
+            .collect()
+    }
+
     /// The assemblies, their lists, and the constraints in those lists.
     fn recognize(&self) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
-        for assembly in self.order.iter().filter(|id| self.is_assembly(id)) {
-            out.insert(assembly.clone());
-            for list in self.links(assembly) {
-                out.insert(list.object.clone());
-                out.extend(
-                    self.links(&list.object)
-                        .iter()
-                        .filter(|link| {
-                            self.has_type(&link.object, "App::FeaturePython")
-                                && self.has_type_choice(&link.object)
-                                && self.listing(&link.object).is_some()
-                        })
-                        .map(|link| link.object.clone()),
-                );
-            }
+        let mut out: BTreeSet<String> = self
+            .order
+            .iter()
+            .filter(|id| self.is_assembly(id))
+            .cloned()
+            .collect();
+        for list in self.assembly_lists() {
+            out.insert(list.to_owned());
+            out.extend(
+                self.links(list)
+                    .iter()
+                    .filter(|link| {
+                        self.has_type(&link.object, "App::FeaturePython")
+                            && self.has_type_choice(&link.object)
+                            && self.listing(&link.object).is_some()
+                    })
+                    .map(|link| link.object.clone()),
+            );
         }
         out
     }
@@ -300,11 +352,9 @@ impl Document {
                 && self.property(id, "Placement").is_none()
                 && self.property(id, "LinkPlacement").is_none()
         };
-        self.order
-            .iter()
-            .filter(|id| self.is_assembly(id))
-            .flat_map(|assembly| self.links(assembly))
-            .map(|list| self.links(&list.object))
+        self.assembly_lists()
+            .into_iter()
+            .map(|list| self.links(list))
             .filter(|members| members.iter().all(|link| no_part(&link.object)))
             .flatten()
             .map(|link| link.object.as_str())
@@ -326,12 +376,49 @@ impl Document {
     /// Whether `object` is a Python link to a face, edge, or vertex of another object: an
     /// Assembly3 element, which names geometry to constrain and places no part.
     fn is_element(&self, object: &str) -> bool {
-        self.objects.get(object).is_some_and(|row| {
-            row.type_name.ends_with("::FeaturePython")
-                && row.properties.values().any(|property| {
-                    property.type_name == "App::PropertyXLink"
-                        && property.links.iter().any(|link| link.subelement)
-                })
+        self.elements.contains(object)
+    }
+
+    /// Whether `object` only groups others: it lists some and states no placement, so where
+    /// a container would put them is not known.
+    fn is_group(&self, object: &str) -> bool {
+        !self.is_container(object)
+            && self.property(object, "Placement").is_none()
+            && self.property(object, "LinkPlacement").is_none()
+            && self
+                .property(object, "Group")
+                .is_some_and(|list| !list.links.is_empty())
+    }
+
+    fn has_shape(&self, object: &str) -> bool {
+        self.property(object, "Shape")
+            .is_some_and(|shape| shape.type_name == "Part::PropertyPartShape")
+    }
+
+    /// What containers list that has a shape and is not put into them, each with the first
+    /// container that lists it. `placed` says which objects the product structure places.
+    fn not_put_in(&self, placed: impl Fn(&str) -> bool) -> BTreeMap<&str, &str> {
+        let mut out = BTreeMap::new();
+        for container in self.order.iter().filter(|id| self.is_container(id)) {
+            for link in self.links(container) {
+                let object = link.object.as_str();
+                if !link.external
+                    && !self.is_container(object)
+                    && self.has_shape(object)
+                    && (self.is_element(object) || !placed(object))
+                {
+                    out.entry(object).or_insert(container.as_str());
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the containers were filled, going by the objects whose definitions hold
+    /// something after [`restore`].
+    fn applied<'a>(&self, mut holding: impl Iterator<Item = &'a str>) -> bool {
+        self.containers().is_ok_and(|containers| {
+            containers.is_empty() || holding.any(|object| containers.contains_key(object))
         })
     }
 
@@ -347,6 +434,13 @@ impl Document {
                 })
             })
             .transpose()
+    }
+
+    /// What `holder` lists in its `Group` under `name`.
+    fn held(&self, holder: &str, name: &str) -> Option<&str> {
+        self.held_names
+            .get(&(holder.to_owned(), name.to_owned()))
+            .map(String::as_str)
     }
 
     /// What `container` places, in order. A container that states no placement of its own only
@@ -375,9 +469,18 @@ impl Document {
             if *entries > MAX_ENTRIES {
                 return Err(self.endless(container));
             }
-            let shown = bits.bytes().rev().nth(index) != Some(b'0');
+            let bit = bits.len().checked_sub(index + 1);
+            let shown = bit.and_then(|at| bits.as_bytes().get(at)) != Some(&b'0');
             if link.external || self.is_element(&link.object) {
                 continue;
+            }
+            if self.is_group(&link.object) {
+                return Err(format!(
+                    "{} is a group that {} lists, and where that would put what the group holds \
+                     is not known",
+                    self.name(&link.object),
+                    self.name(container)
+                ));
             }
             if self.is_container(&link.object) && self.placement(&link.object)?.is_none() {
                 for (member, visible) in self.members(&link.object, depth + 1, entries)? {
@@ -520,23 +623,39 @@ pub(crate) fn restore(ir: &mut CadIr, report: &mut Report) {
     };
     let nested = document.containers().and_then(|containers| {
         if containers.is_empty() {
-            Ok(())
+            Ok(Vec::new())
         } else {
-            nest(ir, &document, &containers)
+            nest(ir, &document, &containers, MAX_ENTRIES)
         }
     });
     // Where a container can't be followed, the whole document converts as stored.
-    if let Err(reason) = nested {
+    let left = match nested {
+        Ok(left) => left,
+        Err(reason) => {
+            report.push_coded(
+                Severity::Degraded,
+                "assembly",
+                CODE,
+                format!(
+                    "the add-on's assembly structure is not applied, because {reason}; the \
+                     parts convert as stored, without the containers' placements"
+                ),
+            );
+            return;
+        }
+    };
+    for (object, container) in left {
+        let name = document.name(&object);
         report.push_coded(
-            Severity::Degraded,
-            "assembly",
+            Severity::Dropped,
+            name,
             CODE,
             format!(
-                "the add-on's assembly structure is not applied, because {reason}; the parts \
-                 convert as stored, without the containers' placements"
+                "{name}: listed by {} but not put into it, so it stays where it is stored; not \
+                 supported yet",
+                document.name(&container)
             ),
         );
-        return;
     }
     name_external_members(&document, report);
     place_once(ir, &document, report);
@@ -611,6 +730,8 @@ struct Structure<'a> {
     taken_bodies: BTreeSet<BodyId>,
     /// How many copies were numbered.
     copied: usize,
+    /// The most copies a document may ask for.
+    limit: usize,
     /// Bodies the root holds, by the object whose shape they are.
     loose: BTreeMap<String, Vec<BodyId>>,
     body_transforms: BTreeMap<BodyId, Option<Transform>>,
@@ -618,7 +739,34 @@ struct Structure<'a> {
     localized: BTreeSet<BodyId>,
 }
 
-impl Structure<'_> {
+impl<'a> Structure<'a> {
+    fn new(document: &'a Document, limit: usize) -> Structure<'a> {
+        Structure {
+            document,
+            definitions: Vec::new(),
+            occurrences: Vec::new(),
+            defined: BTreeMap::new(),
+            rows: BTreeMap::new(),
+            of_object: BTreeMap::new(),
+            top: BTreeSet::new(),
+            taken: BTreeSet::new(),
+            taken_bodies: BTreeSet::new(),
+            copied: 0,
+            limit,
+            loose: BTreeMap::new(),
+            body_transforms: BTreeMap::new(),
+            localized: BTreeSet::new(),
+        }
+    }
+
+    /// Refuse before `more` copies are made when they would pass the limit.
+    fn room(&self, more: usize, container: &str) -> Result<(), String> {
+        if self.copied.saturating_add(more) > self.limit {
+            return Err(self.document.endless(container));
+        }
+        Ok(())
+    }
+
     fn definition_of(&self, object: &str) -> Option<usize> {
         self.defined.get(object).copied()
     }
@@ -740,8 +888,9 @@ impl Structure<'_> {
             return Ok(taken);
         }
         // A part or an assembly places it too: it is in both.
-        let elsewhere = self.of_object.get(object).cloned().unwrap_or_default();
-        if !elsewhere.is_empty() {
+        if let Some(elsewhere) = self.of_object.get(object) {
+            self.room(elsewhere.len(), container)?;
+            let elsewhere = elsewhere.clone();
             return self.copies(&elsewhere, container);
         }
         if containers.contains(object) {
@@ -763,6 +912,7 @@ impl Structure<'_> {
         placements: &[OccurrenceId],
         container: &str,
     ) -> Result<Vec<OccurrenceId>, String> {
+        self.room(placements.len(), container)?;
         let mut out = Vec::new();
         for id in placements {
             let Some(mut row) = self.occurrence(id).cloned() else {
@@ -818,9 +968,10 @@ fn nest(
     ir: &mut CadIr,
     document: &Document,
     containers: &BTreeMap<String, Vec<Member>>,
-) -> Result<(), String> {
+    limit: usize,
+) -> Result<Vec<(String, String)>, String> {
     let Some(root) = root_index(ir) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let mut loose: BTreeMap<String, Vec<BodyId>> = BTreeMap::new();
     let top: BTreeSet<&BodyId> = ir
@@ -835,11 +986,17 @@ fn nest(
             continue;
         };
         let bodies = loose.entry(object.as_str().to_owned()).or_default();
-        for body in &state.bodies {
-            if top.contains(body) && !bodies.contains(body) {
-                bodies.push(body.clone());
-            }
-        }
+        bodies.extend(
+            state
+                .bodies
+                .iter()
+                .filter(|body| top.contains(body))
+                .cloned(),
+        );
+    }
+    for bodies in loose.values_mut() {
+        let mut seen = BTreeSet::new();
+        bodies.retain(|body| seen.insert(body.clone()));
     }
     loose.retain(|_, bodies| !bodies.is_empty());
     let mut defined = BTreeMap::new();
@@ -848,32 +1005,23 @@ fn nest(
             defined.entry(object.as_str().to_owned()).or_insert(index);
         }
     }
-    let mut structure = Structure {
-        document,
-        definitions: ir.model.product_definitions.clone(),
-        occurrences: Vec::new(),
-        defined,
-        rows: BTreeMap::new(),
-        of_object: BTreeMap::new(),
-        top: ir
-            .model
-            .product_definitions
-            .get(root)
-            .into_iter()
-            .flat_map(|row| row.occurrences.iter().cloned())
-            .collect(),
-        taken: BTreeSet::new(),
-        taken_bodies: BTreeSet::new(),
-        copied: 0,
-        loose,
-        body_transforms: ir
-            .geometry
-            .bodies
-            .iter()
-            .map(|body| (body.id.clone(), body.transform))
-            .collect(),
-        localized: BTreeSet::new(),
-    };
+    let mut structure = Structure::new(document, limit);
+    structure.definitions = ir.model.product_definitions.clone();
+    structure.defined = defined;
+    structure.top = ir
+        .model
+        .product_definitions
+        .get(root)
+        .into_iter()
+        .flat_map(|row| row.occurrences.iter().cloned())
+        .collect();
+    structure.loose = loose;
+    structure.body_transforms = ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| (body.id.clone(), body.transform))
+        .collect();
     for row in &ir.model.occurrences {
         structure.add(row.clone());
     }
@@ -913,8 +1061,8 @@ fn nest(
     {
         let mut held = Vec::new();
         for (member, visible) in containers.get(container).into_iter().flatten() {
-            let rows = match placed.get(member).cloned() {
-                Some(first) => structure.copies(&first, container)?,
+            let rows = match placed.get(member) {
+                Some(first) => structure.copies(first, container)?,
                 None => {
                     let first = structure.first_placements(member, container, &holders)?;
                     placed.insert(member.clone(), first.clone());
@@ -945,6 +1093,11 @@ fn nest(
         row.bodies
             .retain(|body| !structure.taken_bodies.contains(body));
     }
+    let left: Vec<(String, String)> = document
+        .not_put_in(|object| structure.of_object.contains_key(object))
+        .into_iter()
+        .map(|(object, container)| (object.to_owned(), container.to_owned()))
+        .collect();
     let bodies: BTreeSet<BodyId> = structure
         .definitions
         .iter()
@@ -967,7 +1120,7 @@ fn nest(
     ir.model
         .occurrences
         .sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
-    Ok(())
+    Ok(left)
 }
 
 /// Take a hidden original off the top of the document when a link places the same part.
@@ -1179,25 +1332,22 @@ fn attachment(document: &Document, object: &str) -> Option<Held> {
     let at = document.placement(object).ok()??;
     let part = linked(document, object)?;
     let own = frame_in(document, part, by)?;
+    let holders = document.holders.get(object)?;
     let (held, outer) = if to == PARENT {
-        let assembly = document.order.iter().find(|id| {
-            document
-                .objects
-                .get(*id)
-                .is_some_and(|row| row.type_name == "App::Part")
-                && holds(document, id, object)
-        })?;
+        let assembly = holders
+            .iter()
+            .filter_map(|index| document.order.get(*index))
+            .find(|id| document.has_type(id, "App::Part"))?;
         (Held::Assembly, frame_in(document, assembly, frame)?)
     } else {
-        let target = document.order.iter().find(|id| {
-            document.name(id) == to
-                && document.order.iter().any(|assembly| {
-                    holds(document, assembly, id) && holds(document, assembly, object)
-                })
-        })?;
+        // What one of the object's own holders also lists under that name.
+        let target = holders
+            .iter()
+            .filter_map(|index| document.order.get(*index))
+            .find_map(|holder| document.held(holder, to))?;
         let target_at = document.placement(target).ok()??;
         let inner = frame_in(document, linked(document, target)?, frame)?;
-        (Held::Part(target.clone()), compose(&target_at, &inner))
+        (Held::Part(target.to_owned()), compose(&target_at, &inner))
     };
     let expected = compose(&compose(&outer, &offset), &inverse(&own));
     let same = expected
@@ -1216,19 +1366,9 @@ fn linked<'a>(document: &'a Document, link: &str) -> Option<&'a str> {
     (!target.external && !target.subelement).then_some(target.object.as_str())
 }
 
-/// Whether the part or assembly `holder` lists `object`.
-fn holds(document: &Document, holder: &str, object: &str) -> bool {
-    document
-        .property(holder, "Group")
-        .is_some_and(|list| list.links.iter().any(|link| link.object == object))
-}
-
 /// Where the coordinate system named `name` is in the part `holder`.
 fn frame_in(document: &Document, holder: &str, name: &str) -> Option<Placement3x4> {
-    let frame = document
-        .order
-        .iter()
-        .find(|id| document.name(id) == name && holds(document, holder, id))?;
+    let frame = document.held(holder, name)?;
     document
         .objects
         .get(frame)
@@ -1239,10 +1379,22 @@ fn frame_in(document: &Document, holder: &str, name: &str) -> Option<Placement3x
 /// A rigid joint row for each attachment that holds its part exactly where it is stored.
 /// `placed` lists the placed occurrences, each with what it is placed in.
 pub(crate) fn attachment_joints(ir: &CadIr, placed: &[Value], report: &mut Report) -> Vec<Value> {
-    match Document::with(ir, &["AttachedBy"]) {
-        Some(document) => joints_for(&document, placed, report),
-        None => Vec::new(),
-    }
+    let Some(document) = Document::with(ir, &["AttachedBy"]) else {
+        return Vec::new();
+    };
+    let holding = ir
+        .model
+        .product_definitions
+        .iter()
+        .filter(|row| !row.occurrences.is_empty())
+        .filter_map(|row| Some(row.native_ref.as_ref()?.as_str()));
+    // Where the structure was not applied, parts are left as stored: name every attachment.
+    let placed = if document.applied(holding) {
+        placed
+    } else {
+        &[]
+    };
+    joints_for(&document, placed, report)
 }
 
 /// [`attachment_joints`], for records that are already read. An attachment that holds is named
@@ -1254,6 +1406,14 @@ fn joints_for(document: &Document, placed: &[Value], report: &mut Report) -> Vec
             .unwrap_or_default()
     }
     let by_id: BTreeMap<&str, &Value> = placed.iter().map(|row| (text(row, "/id"), row)).collect();
+    // The first placement of each object in each occurrence.
+    let mut by_place: BTreeMap<(&str, &str), &Value> = BTreeMap::new();
+    for row in placed {
+        by_place
+            .entry((text(row, "/native_ref"), text(row, "/parent/occurrence")))
+            .or_insert(row);
+    }
+    let mut named = named_attachments(report);
     let mut held: BTreeMap<String, Option<Held>> = BTreeMap::new();
     for row in placed {
         let object = text(row, "/native_ref");
@@ -1293,13 +1453,8 @@ fn joints_for(document: &Document, placed: &[Value], report: &mut Report) -> Vec
                 "kind": "grounded",
                 "value": {"connector": connector(id, IDENTITY), "offset_frame": IDENTITY}
             })),
-            Some(Some(Held::Part(target))) => placed
-                .iter()
-                .find(|other| {
-                    text(other, "/native_ref") == target
-                        && text(other, "/parent/occurrence") == parent
-                })
-                .and_then(|other| {
+            Some(Some(Held::Part(target))) => {
+                by_place.get(&(target.as_str(), parent)).and_then(|other| {
                     // One frame, seen from both parts, so that neither moves.
                     let at = document.placement(object).ok()??;
                     let to = document.placement(target).ok()??;
@@ -1310,7 +1465,8 @@ fn joints_for(document: &Document, placed: &[Value], report: &mut Report) -> Vec
                         connector(text(other, "/id"), IDENTITY),
                         connector(id, compose(&inverse(&at), &to)),
                     ]}}))
-                }),
+                })
+            }
             Some(None) | None => continue,
             Some(Some(Held::Assembly)) => None,
         };
@@ -1320,18 +1476,30 @@ fn joints_for(document: &Document, placed: &[Value], report: &mut Report) -> Vec
                 "suppressed": false,
                 "operands": operands,
             })),
-            None => left_out(document, object, report),
+            None => left_out(document, object, &mut named, report),
         }
     }
     for object in &document.order {
         if !held.contains_key(object) && attachment(document, object).is_some() {
-            left_out(document, object, report);
+            left_out(document, object, &mut named, report);
         }
     }
     joints
 }
 
-fn left_out(document: &Document, object: &str, report: &mut Report) {
+/// The names of the objects whose attachment the report already names.
+fn named_attachments(report: &Report) -> BTreeSet<String> {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            loss.code.as_deref() == Some(CODE) && loss.detail.contains(": attachment of ")
+        })
+        .map(|loss| loss.subject.clone())
+        .collect()
+}
+
+fn left_out(document: &Document, object: &str, named: &mut BTreeSet<String>, report: &mut Report) {
     let text = |name: &str| {
         document
             .property(object, name)
@@ -1340,11 +1508,7 @@ fn left_out(document: &Document, object: &str, report: &mut Report) {
     };
     let name = document.name(object);
     // Once per object, however many places find that it has no joint.
-    if report.losses().iter().any(|loss| {
-        loss.subject == name
-            && loss.code.as_deref() == Some(CODE)
-            && loss.detail.contains(": attachment of ")
-    }) {
+    if !named.insert(name.to_owned()) {
         return;
     }
     report.push_coded(
@@ -1377,6 +1541,7 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
 /// [`record`], for records that are already read.
 fn name_findings(document: &Document, report: &mut Report) {
     let constraints = document.constraints();
+    let mut named = named_attachments(report);
     for object in document.unsure() {
         let name = document.name(object);
         report.push_coded(
@@ -1400,7 +1565,7 @@ fn name_findings(document: &Document, report: &mut Report) {
         if stated("AttachedBy") {
             // One that holds is written as a rigid joint, or named where that fails.
             if attachment(document, object).is_none() {
-                left_out(document, object, report);
+                left_out(document, object, &mut named, report);
             }
         } else if constraints.contains(object.as_str()) {
             report.push_coded(
