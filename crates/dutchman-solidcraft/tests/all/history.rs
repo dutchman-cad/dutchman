@@ -18587,6 +18587,56 @@ fn an_extrude_along_its_terminal_cylinder_ends_at_the_stored_plane() {
 }
 
 #[test]
+fn an_axial_cylinder_end_reads_the_result_of_the_active_configuration() {
+    let _integration_test = crate::parallel_test();
+    // A second result for the step: of a configuration that is not the active one, or of the
+    // same one.
+    for (configuration, refused) in [(Some("test:boss:configuration#other"), false), (None, true)] {
+        let model = axial_cylinder_join(0.0, Some(("current", &[16.0][..])));
+        let mut design = unshared_value(&model.ir).unwrap();
+        let evaluations = design["design"]["evaluations"].as_array_mut().unwrap();
+        let mut second = evaluations
+            .iter()
+            .find(|row| row["id"] == "test:checkpoint:evaluation#3")
+            .unwrap()
+            .clone();
+        second["id"] = json!("test:checkpoint:evaluation#4");
+        if let Some(configuration) = configuration {
+            second["configuration"] = json!(configuration);
+        }
+        evaluations.push(second);
+        evaluations.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_value(design).unwrap().into(),
+            ..model
+        };
+        let (document, report) = convert(&model, &proven_end_writer());
+        let row = &report.outcome().unwrap().features[2];
+        if refused {
+            assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked);
+            assert!(
+                row.reason
+                    .as_deref()
+                    .is_some_and(|why| why.contains("several results are stored for the step")),
+                "{:?}",
+                row.reason
+            );
+        } else {
+            let step = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == "Face extent" && f["type"] == "extrude");
+            assert_eq!(
+                step.map(|step| &step["extent"]["distance"]),
+                Some(&json!("16 mm")),
+                "{report:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_extrude_along_its_terminal_cylinder_names_the_release_below_0_69() {
     let _integration_test = crate::parallel_test();
     let (_, report) = convert(

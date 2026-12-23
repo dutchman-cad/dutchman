@@ -2212,7 +2212,7 @@ fn touched_plan(operation: Value, held: &[&str], changed: &[&str], gone: &[&str]
             held: owned(held),
             changed: owned(changed),
             gone: owned(gone),
-            made: false,
+            made: Vec::new(),
         }),
     );
     plan
@@ -2256,11 +2256,64 @@ fn the_only_input_body_is_the_target_unless_the_step_made_another_beside_it() {
     let mut plan = touched_plan(join, &["a"], &[], &[]);
     assert_eq!(input_bodies(&targets, "consumer", &plan).unwrap(), ["a"]);
     if let Some(Ok(touched)) = plan.touched_bodies.get_mut("consumer") {
-        touched.made = true;
+        touched.made = vec!["new".to_owned()];
     }
     assert!(input_bodies(&targets, "consumer", &plan)
         .unwrap_err()
         .contains("a new body beside"));
+}
+
+#[test]
+fn the_states_around_a_move_settle_a_pick_of_a_body_its_input_does_not_hold() {
+    let stated = |id: &str| {
+        let mut pick = unread_pick(7);
+        pick["resolved"] = json!([{"kind":"body","value":id}]);
+        pick
+    };
+    let move_of = |mode: &str, picks: &[Value]| json!({"kind":"transform_bodies","value":{"mode":{"kind":mode},"bodies":named_picks(picks)}});
+    let held = ["a", "b", "c"];
+    let settle = |picks: &[Value], changed: &[&str], gone: &[&str], made: &[&str]| {
+        let operation = move_of("move", picks);
+        let mut plan = touched_plan(operation, &held, changed, gone);
+        assert!(needs_states(
+            plan.features["consumer"]
+                .pointer("/definition/operation")
+                .unwrap(),
+            &plan.input_topologies[0]
+        ));
+        if let Some(Ok(touched)) = plan.touched_bodies.get_mut("consumer") {
+            touched.made = made.iter().map(|id| (*id).to_owned()).collect();
+        }
+        input_bodies(&named_picks(picks), "consumer", &plan)
+    };
+    // The one moved body, under the same id or gone on under the one the pick states.
+    assert_eq!(settle(&[stated("later")], &["b"], &[], &[]).unwrap(), ["b"]);
+    assert_eq!(
+        settle(&[stated("later")], &[], &["b"], &["later"]).unwrap(),
+        ["b"]
+    );
+    assert_eq!(settle(&[unread_pick(7)], &["b"], &[], &[]).unwrap(), ["b"]);
+    let beside = [
+        stated("later"),
+        json!({"target":{"kind":"body","value":"c"}}),
+    ];
+    assert_eq!(settle(&beside, &["b", "c"], &[], &[]).unwrap(), ["b", "c"]);
+    let refused =
+        |picks: &[Value], changed: &[&str], gone: &[&str], made: &[&str], reason: &str| {
+            let why = settle(picks, changed, gone, made).unwrap_err();
+            assert!(why.contains(reason), "{why}");
+            assert!(why.starts_with(ABSENT), "{why}");
+        };
+    let one = [stated("later")];
+    refused(&one, &["a", "b"], &[], &[], "where it picks 1");
+    refused(&one, &[], &[], &[], "0 input bodies moved");
+    refused(&one, &[], &["b"], &[], "no pick names");
+    refused(&one, &[], &["b"], &["another"], "no pick names");
+    refused(&beside, &["a", "b"], &[], &[], "no change to a body");
+    // A copy leaves its body as it is, and a pick the input holds needs no states.
+    let input = json!({"bodies":held});
+    assert!(!needs_states(&move_of("copy", &[stated("later")]), &input));
+    assert!(!needs_states(&move_of("move", &[stated("a")]), &input));
 }
 
 #[test]

@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::state_parts::Parts;
 
 use super::json::{kind, payload, state_input_after, text};
-use super::states::StateIndex;
+use super::states::{StateIndex, Touched};
 use super::{
     body, construction, consumed_picks, extent, hole, imported, loft, ops, pattern,
     pinned_selections, Plan, EXTRUDE_FACE_SELECTIONS,
@@ -64,6 +64,7 @@ enum Read<'r> {
     Result(usize, &'r Evaluation),
     Flats(usize),
     Hole(usize),
+    Moved(usize),
     MayHoldBodies(usize),
     Step(usize),
     Seeds(&'r str),
@@ -123,6 +124,11 @@ pub(super) fn read(
             // After the hole's own input row, which says whether the states are asked.
             let visit = index.input_visit(id).max(index.step_visit(id));
             holes.push((visit, Read::Hole(at)));
+        }
+        if operation(plan, id).and_then(kind) == Some("transform_bodies") {
+            // After the move's own input row, which says whether its picks are in it.
+            let visit = visit.max(index.step_visit(id));
+            holes.push((visit, Read::Moved(at)));
         }
         if operation(plan, id).and_then(kind) == Some("shell") {
             reads.push((index.after_visit(id), Read::ShellResult(at)));
@@ -300,6 +306,17 @@ pub(super) fn read(
                 if !wires.is_empty() {
                     hole_wires.insert(id.clone(), wires);
                 }
+            }
+            Read::Moved(at) => {
+                let Some((id, input)) = members.get(at).zip(inputs.get(&at)) else {
+                    continue;
+                };
+                let Some(step) =
+                    operation(plan, id).filter(|step| super::body::needs_states(step, input))
+                else {
+                    continue;
+                };
+                touched_bodies.insert(id.clone(), moved_bodies(index, id, step));
             }
             Read::Seeds(id) => {
                 if let Some(solids) = index.solids_around(id) {
@@ -488,6 +505,17 @@ fn operation<'a>(plan: &Plan<'a>, id: &str) -> Option<&'a Value> {
     plan.features
         .get(id)
         .and_then(|feature| feature.pointer("/definition/operation"))
+}
+
+/// The bodies the stored states show moved by `id`, as `step` states it.
+fn moved_bodies(index: &StateIndex<'_>, id: &str, step: &Value) -> Result<Touched, String> {
+    if index.rests_on_assumed(id) {
+        return Err("a body in the stored states around it is only assumed there".into());
+    }
+    let motion = super::body::stated_motion(step)?;
+    let touched = index.touched_bodies(id)?;
+    index.shows_motion(id, &touched, &motion)?;
+    Ok(touched)
 }
 
 fn links_a_datum(plan: &Plan<'_>, id: &str) -> bool {

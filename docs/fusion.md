@@ -117,6 +117,11 @@ not supported yet; Dutchman keeps the final geometry and reports the reason. Bod
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.
 
+A Move whose pick names a body that the shape stored before it does not hold is settled by the
+shapes stored on both sides of it: as many bodies must have changed as the Move picks, and each
+must lie where the Move states. Otherwise the Move stops and the reason says what is missing. A
+copy is not settled this way.
+
 Shell, Draft, Offset Face, Move Face, Replace Face, and Delete Face steps accept a picked face that
 the design states together with its source record. The face must be resolved in the step's input state, or be the only face there on
 the stated surface; otherwise the step stops with that reason. When a Split Body, Split Face, Move
