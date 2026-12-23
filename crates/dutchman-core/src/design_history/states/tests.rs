@@ -258,6 +258,90 @@ fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
         .any(|loss| loss.code.as_deref() == Some(crate::design_history::CODE_UNBOUND_PARTS)));
 }
 
+/// A body, a sketch, a second body, and then `tail`, as a Fusion file states them: a state is
+/// stored after the first step only, and the current model, holding both bodies, is the state
+/// after the last member.
+fn second_body_in_the_current_model(tail: Vec<Value>, edit: impl FnOnce(&mut Value)) -> CadIr {
+    let mut features = vec![
+        feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+        sketch_feature(2),
+        feature(3, "Second", extrude(2, Some(blind(2.0)), new_body())),
+    ];
+    let last = 3 + u32::try_from(tail.len()).unwrap();
+    features.extend(tail);
+    let ir = design_only(
+        features,
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let first = serde_json::to_value(&ir.geometry).unwrap();
+    let mut both = first.clone();
+    let second = elsewhere(&ir);
+    for (arena, rows) in both.as_object_mut().unwrap() {
+        if let (Some(rows), Some(more)) = (rows.as_array_mut(), second[arena].as_array()) {
+            rows.extend(more.iter().cloned());
+        }
+    }
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+    wire["geometry"] = both;
+    wire["design"]["evaluations"] = json!([state(1, 1, &first)]);
+    wire["design"]["scopes"][0]["current"] = json!([{
+        "at":{"kind":"after","value":{"kind":"feature","value":feature_id(last)}},
+        "bodies":["synthetic:cube:body#0","synthetic:earlier:body#0"],
+        "poses":[],"status":"current"}]);
+    edit(&mut wire);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+#[test]
+fn the_last_step_is_bound_to_the_body_the_current_model_adds() {
+    for tail in [Vec::new(), vec![plane_feature(4)]] {
+        let ir = second_body_in_the_current_model(tail, |_| {});
+        assert_eq!(
+            super::final_outputs(&ir, &feature_id(3)),
+            vec!["synthetic:earlier:body#0"]
+        );
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+        let second = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(3))
+            .unwrap();
+        assert_eq!(second["outputs"], json!(["synthetic:earlier:body#0"]));
+        assert!(!report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some(crate::design_history::CODE_UNBOUND_PARTS)
+        }));
+    }
+}
+
+#[test]
+fn the_current_model_binds_no_body_it_does_not_prove() {
+    let third = || feature(4, "Third", extrude(2, Some(blind(3.0)), new_body()));
+    // Either of the two steps after the stored state could have made the body.
+    let ir = second_body_in_the_current_model(vec![third()], |_| {});
+    for step in [3, 4] {
+        assert!(super::final_outputs(&ir, &feature_id(step)).is_empty());
+    }
+    let edits: [fn(&mut Value); 4] = [
+        // No state says what the model held before the step.
+        |wire| wire["design"]["evaluations"] = json!([]),
+        |wire| wire["design"]["scopes"][0]["current"][0]["status"] = json!("stale"),
+        // No step of the timeline produces the body.
+        |wire| {
+            wire["design"]["scopes"][0]["unproduced"] = json!(["synthetic:earlier:body#0"]);
+        },
+        // Only a Fusion file is known to store no state after its last step.
+        |wire| wire["source"]["identity"]["format"] = json!("sldprt"),
+    ];
+    for edit in edits {
+        let ir = second_body_in_the_current_model(Vec::new(), edit);
+        assert!(super::final_outputs(&ir, &feature_id(3)).is_empty());
+    }
+}
+
 #[test]
 fn indexed_outputs_match_stored_state_bindings() {
     let base = history(|_, _| Vec::new());
