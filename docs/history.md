@@ -1609,8 +1609,18 @@ replays it from just past that face as through all and as To Next. Equal volumes
 nothing lies behind the first stretch, and the cut stays written as through all. A first face
 that is slanted or curved, or not reached by the whole profile at once, proves nothing.
 
+Where material does lie behind the first face, the body before the step can still give the end.
+Dutchman takes the one plane that faces along the cut and loses face area to the replayed To Next:
+the flat face the whole profile leaves through. It writes the cut To Object at that face and keeps
+it only when both leave the same bodies, with the same volume, center, box, and number of faces.
+For a sketch outside the bodies the two are compared from just past the first face. The Info code
+`history/next-end-as-object` says that material added in front of that face later is cut up to
+it. A profile that leaves through two planes or a curved face, or that does not enter through one
+flat face square to the cut, stays refused with that condition, and so do the cuts of one step
+over several sketches.
+
 The history stops at the cut, with the reason, when nothing proves it: other material lies behind
-the first face, To Next can't be built there, or nothing can be compared. A join to the next face without a stored body before it is never written
+the first face and no face gives the end, To Next can't be built there, or nothing can be compared. A join to the next face without a stored body before it is never written
 as through all, because it would add material past that face. Targets older than
 SolidCraft 0.69 keep the original geometry at such a cut.
 

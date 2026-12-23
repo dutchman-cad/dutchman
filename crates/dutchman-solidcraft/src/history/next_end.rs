@@ -6,11 +6,15 @@
 //! the step can: SolidCraft's To Next ends every part of the profile where it first leaves the
 //! material, so when it leaves the same volume as the cut through everything, nothing lies
 //! behind.
+//!
+//! Where something does lie behind, the body before the step can still give the end: the flat
+//! face the cut to the next face leaves it through. The cut is then written to end at that face.
 
 use dutchman_core::{FeatureStatus, Severity};
 use serde_json::{json, Value};
 
 use super::{extrude, infer::Fit, shorten, Context, History, Mapping, ResultCheck};
+use crate::verify::{Placed, ReplayedFace};
 
 /// Marks an extrude whose next-face ends were written as through all. The history mapper takes
 /// it off and records the feature in [`History::next_ends`].
@@ -25,7 +29,20 @@ const GROUP_JOIN: &str = "a join of several sketches to the next face is not sup
 
 /// SolidCraft's words when To Next starts before the first face, where Solid Edge's next face
 /// cut goes on to the first stretch of material ahead.
-const STARTS_OUTSIDE: &str = "the profile starts outside the bodies";
+pub(crate) const STARTS_OUTSIDE: &str = "the profile starts outside the bodies";
+
+const AT_FACE: &str = "The cut ends at the next face in the source and now ends at the flat face it leaves the material through, which gives the same shape here. The link to the next face is not kept: material added in front of that face later is cut up to it";
+
+pub(crate) const NO_ENTRY: &str = "the profile does not enter the material through one flat face square to the cut, so its first stretch cannot be measured";
+
+pub(crate) const NO_EXIT: &str =
+    "the profile does not leave the material through one flat face, so no face gives its end";
+
+pub(crate) const EXIT_DIFFERS: &str =
+    "ending at the flat face it leaves through gives another body than the cut to the next face";
+
+/// How far two unit normals, or two plane offsets in millimeters, may be apart to be one plane.
+const SAME_PLANE: f64 = 1e-6;
 
 /// How far apart, in millimeters, the two starts that bracket the first face come.
 const FIRST_FACE: f64 = 0.01;
@@ -176,6 +193,88 @@ pub(crate) fn end_at_next(history: &mut History, cuts: &[u64]) -> bool {
     true
 }
 
+/// Writes the one-sided cut `cut`, which runs through everything, to end at the face through
+/// `point`. False, with nothing changed, where [`end_at_next`] is false.
+pub(crate) fn end_to(history: &mut History, cut: u64, point: [f64; 3]) -> bool {
+    if !end_at_next(history, &[cut]) {
+        return false;
+    }
+    for row in &mut history.features {
+        if row.get("id").and_then(Value::as_u64) != Some(cut) {
+            continue;
+        }
+        if let Some(extent) = row.get_mut("extent").and_then(Value::as_object_mut) {
+            extent.remove("to_next");
+            extent.insert("to".to_owned(), json!(point));
+        }
+    }
+    true
+}
+
+/// A point of the one flat face the cut leaves the material through: the only plane facing along
+/// `travel` that has less face area in `after`, the bodies the cut to the next face leaves, than
+/// in `before`. `None` when no plane or more than one lost area.
+pub(crate) fn exit_point(
+    before: &[Vec<ReplayedFace>],
+    after: &[Vec<ReplayedFace>],
+    travel: [f64; 3],
+) -> Option<[f64; 3]> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let close = |a: f64, b: f64| (a - b).abs() <= SAME_PLANE;
+    let on = |face: &ReplayedFace, normal: [f64; 3], offset: f64| {
+        face.normal.is_some_and(|other| {
+            other.iter().zip(normal).all(|(a, b)| close(*a, b))
+                && close(dot(normal, face.point), offset)
+        })
+    };
+    let area = |bodies: &[Vec<ReplayedFace>], normal: [f64; 3], offset: f64| {
+        bodies
+            .iter()
+            .flatten()
+            .filter(|face| on(face, normal, offset))
+            .map(|face| face.area)
+            .sum::<f64>()
+    };
+    let mut exit: Option<([f64; 3], f64, [f64; 3])> = None;
+    for face in before.iter().flatten() {
+        let Some(normal) = face.normal else {
+            continue;
+        };
+        if dot(normal, travel) <= SAME_PLANE {
+            continue;
+        }
+        let offset = dot(normal, face.point);
+        let had = area(before, normal, offset);
+        if had - area(after, normal, offset) <= had * SAME_VOLUME {
+            continue;
+        }
+        match exit {
+            None => exit = Some((normal, offset, face.point)),
+            Some((normal, offset, _)) if on(face, normal, offset) => {}
+            Some(_) => return None,
+        }
+    }
+    exit.map(|(_, _, point)| point)
+}
+
+/// Whether two replays of one history, with one feature written two ways, left the same bodies:
+/// each with the same volume, center, box, and number of faces. A missing measure is no proof.
+pub(crate) fn same_bodies(a: &[Placed], b: &[Placed]) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= a.abs().max(1.0) * SAME_VOLUME;
+    let triple = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| {
+        a.zip(b)
+            .is_some_and(|(a, b)| a.iter().zip(b).all(|(a, b)| near(*a, b)))
+    };
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.volume.zip(b.volume).is_some_and(|(a, b)| near(a, b))
+                && triple(a.center, b.center)
+                && triple(a.lengths, b.lengths)
+                && a.faces.is_some()
+                && a.faces == b.faces
+        })
+}
+
 /// Writes the one-sided cut `cut` to start `offset` along its sketch normal, and to end at the
 /// next face when `to_next`. False when the history has no such cut from its sketch plane.
 pub(crate) fn start_at(history: &mut History, cut: u64, offset: f64, to_next: bool) -> bool {
@@ -212,13 +311,27 @@ pub(crate) fn first_stretch_differs(
     reach: f64,
     cut: &mut impl FnMut(f64, bool) -> Result<Result<Vec<f64>, String>, String>,
 ) -> Result<Option<String>, String> {
-    let nothing = || {
-        Ok(Some(
+    let Some((past, through)) = first_face(whole, reach, cut)? else {
+        return Ok(Some(
             "no first face was found ahead of the sketch".to_owned(),
-        ))
+        ));
     };
+    Ok(match cut(past, true)? {
+        Ok(next) => material_differs(&through, &next),
+        Err(why) => Some(why),
+    })
+}
+
+/// A start just past the first face ahead of the sketch, with the volumes the cut through
+/// everything leaves from there; `None` when no face is found. `whole`, `reach`, and `cut` are
+/// those of [`first_stretch_differs`].
+pub(crate) fn first_face(
+    whole: &[f64],
+    reach: f64,
+    cut: &mut impl FnMut(f64, bool) -> Result<Result<Vec<f64>, String>, String>,
+) -> Result<Option<(f64, Vec<f64>)>, String> {
     if !(reach.is_finite() && reach > 0.0) {
-        return nothing();
+        return Ok(None);
     }
     let (mut before, mut past) = (0.0, reach);
     while past - before > FIRST_FACE {
@@ -230,13 +343,7 @@ pub(crate) fn first_stretch_differs(
         }
     }
     let through = cut(past, false)??;
-    if material_differs(whole, &through).is_none() {
-        return nothing();
-    }
-    Ok(match cut(past, true)? {
-        Ok(next) => material_differs(&through, &next),
-        Err(why) => Some(why),
-    })
+    Ok(material_differs(whole, &through).map(|_| (past, through)))
 }
 
 /// Why the body To Next leaves is not the one the cut through everything leaves, from the volume
@@ -338,6 +445,8 @@ pub(super) fn stored_volumes(history: &History, id: u64) -> bool {
 /// stored bodies the finished body proves it, or else the body before the step, and then the cut
 /// is written to end at the next face. A sketch outside the bodies keeps the cut through
 /// everything when nothing lies behind the first stretch of material ([`first_stretch_differs`]).
+/// Where something does lie behind, one cut is written to end at the flat face it leaves the
+/// material through ([`ResultCheck::NextExit`]).
 /// The history stops at the first one that nothing proves.
 /// It runs after
 /// the other proofs, so the comparison with the finished body has every later step resolved.
@@ -383,7 +492,27 @@ pub(super) fn prove(
         let why = if group.is_some() {
             group
         } else if stored_volumes(history, id) {
-            refusal(&result(history, id, false, ResultCheck::NextCut), false)
+            let why = refusal(&result(history, id, false, ResultCheck::NextCut), false);
+            if why.is_some() && !history.next_groups.contains_key(&id) {
+                let through = history.features.clone();
+                if matches!(
+                    result(history, id, false, ResultCheck::NextExit),
+                    Ok(Fit::Matches(_))
+                ) && matches!(
+                    result(history, id, false, ResultCheck::NextCut),
+                    Ok(Fit::Matches(_))
+                ) {
+                    mapping.notes.push_coded(
+                        Severity::Info,
+                        subject,
+                        "history/next-end-as-object",
+                        AT_FACE,
+                    );
+                    continue;
+                }
+                history.features = through;
+            }
+            why
         } else {
             let why = if history.stop.is_some() {
                 Some(STOPPED.to_owned())
@@ -403,14 +532,33 @@ pub(super) fn prove(
                     .unwrap_or_else(|| vec![id]);
                 match witness {
                     Ok(Fit::Matches(_)) if end_at_next(history, &cuts) => continue,
-                    // To Next from the sketch cuts nothing here, so it is started at the
-                    // first face. The cut stays written through everything.
-                    Ok(Fit::Differs(shown))
-                        if cuts.len() == 1 && shown.contains(STARTS_OUTSIDE) =>
-                    {
-                        match result(history, id, false, ResultCheck::NextStretch) {
-                            Ok(Fit::Matches(_)) => None,
-                            _ => Some(format!("{why} ({shown})")),
+                    Ok(Fit::Differs(shown)) if cuts.len() == 1 => {
+                        // To Next from a sketch outside the bodies cuts nothing, so it is
+                        // started at the first face. With nothing behind the first stretch,
+                        // the cut stays written through everything.
+                        if shown.contains(STARTS_OUTSIDE)
+                            && matches!(
+                                result(history, id, false, ResultCheck::NextStretch),
+                                Ok(Fit::Matches(_))
+                            )
+                        {
+                            None
+                        } else {
+                            match result(history, id, false, ResultCheck::NextExit) {
+                                Ok(Fit::Matches(_)) => {
+                                    mapping.notes.push_coded(
+                                        Severity::Info,
+                                        subject,
+                                        "history/next-end-as-object",
+                                        AT_FACE,
+                                    );
+                                    continue;
+                                }
+                                Ok(Fit::Differs(left)) if left != shown => {
+                                    Some(format!("{why} ({shown}; {left})"))
+                                }
+                                _ => Some(format!("{why} ({shown})")),
+                            }
                         }
                     }
                     Ok(Fit::Differs(shown) | Fit::Exhausted(shown)) | Err(shown) => {

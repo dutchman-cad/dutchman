@@ -3331,6 +3331,10 @@ ends at the next face in the source and is written as a cut through everything. 
 with the source's bodies confirmed the same shape. The link to the next face is not kept, so
 material added behind the cut later is cut too. The report fields are unchanged.
 
+The Info code `history/next-end-as-object`, with the feature name as subject, says that a cut to
+the next face now ends at the flat face it leaves the material through. The shape is the same;
+material added in front of that face later is cut up to it.
+
 An Inventor sheet-metal Cut converts as a plain extruded cut. Each of its options that is on
 adds one Degraded loss at stage `map`, with the Cut's name as subject:
 

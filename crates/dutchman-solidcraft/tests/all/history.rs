@@ -36772,14 +36772,22 @@ fn a_next_face_cut_without_input_geometry_is_kept_only_on_proof() {
             && loss.detail.contains("link to the next face is not kept")
     }));
 
-    // The same cut as through all would also remove the cube behind the plate.
-    let (_, report) = convert(&next_ended_cut(true), &writer);
-    assert_ne!(report.outcome().unwrap().check, Check::Verified);
+    // The same cut as through all would also remove the cube behind the plate, so it ends at
+    // the face it leaves the plate through.
+    let (document, report) = convert(&next_ended_cut(true), &writer);
     assert!(
-        history_line(&report).contains("its end at the next face is not supported yet here"),
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["extent"]["to"].is_array()),
         "{}",
         history_line(&report)
     );
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("history/next-end-as-object")));
 }
 
 const NEXT: &str = "Next extrude";

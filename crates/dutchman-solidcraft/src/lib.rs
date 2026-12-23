@@ -896,6 +896,9 @@ impl SolidCraftWriter {
             if check == history::ResultCheck::NextStretch {
                 return self.next_stretch(model, history, id, step);
             }
+            if check == history::ResultCheck::NextExit {
+                return self.next_exit(model, history, id, step);
+            }
             if let history::ResultCheck::StepBox(stored) = check {
                 return self.step_box_fit(model, history, id, step, stored);
             }
@@ -1499,41 +1502,19 @@ impl SolidCraftWriter {
             return Ok(Fit::Unknown);
         };
         let through = through_last(history, &[id]).unwrap_or_else(|| history.clone());
-        let mut before = through.clone();
-        let Some(row) = before.features.pop() else {
+        let Some(way) = cut_way(&through, id) else {
             return Ok(Fit::Unknown);
-        };
-        if row.get("id").and_then(Value::as_u64) != Some(id) {
-            return Ok(Fit::Unknown);
-        }
-        // The side of the sketch the cut runs to, along its normal.
-        let way = match row.pointer("/extent/direction").and_then(Value::as_str) {
-            Some("negative") => -1.0,
-            _ => 1.0,
         };
         let evaluator = self
             .selected_evaluator(&self.verification)
             .map_err(|_| "result verification is unavailable".to_owned())?;
-        let design = self
-            .history_design(model, &before, step, Live::History, false)
-            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
-        let (outcome, bodies) = verify::replay(evaluator.as_ref(), self.timeout, &design);
-        if let verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) = outcome {
-            return Err(why);
-        }
-        let mut reach = 0.0_f64;
-        for body in bodies.ok_or("the bodies before the cut were not measured")? {
-            let (Some(center), Some(lengths)) = (body.center, body.lengths) else {
-                return Err("a body before the cut has no measured size".to_owned());
-            };
-            let mut far = 0.0;
-            for (((center, length), origin), normal) in
-                center.into_iter().zip(lengths).zip(origin).zip(normal)
-            {
-                far += (center - origin) * normal * way + (length * normal).abs() / 2.0;
-            }
-            reach = reach.max(far);
-        }
+        let reach = self.reach_ahead(
+            model,
+            &through,
+            step,
+            evaluator.as_ref(),
+            (origin, normal.map(|axis| axis * way)),
+        )?;
         let whole = self.body_volumes(model, &through, step, evaluator.as_ref())??;
         let why = history::first_stretch_differs(&whole, reach, &mut |ahead, to_next| {
             let mut moved = through.clone();
@@ -1549,6 +1530,188 @@ impl SolidCraftWriter {
                 deviation: None,
             }),
         })
+    }
+
+    /// How far the bodies before the last feature of `through` lie ahead of a plane, given by a
+    /// point and the direction of travel.
+    fn reach_ahead(
+        &self,
+        model: &Model,
+        through: &history::History,
+        step: &str,
+        evaluator: &dyn evaluator::SolidCraftEvaluator,
+        (origin, travel): ([f64; 3], [f64; 3]),
+    ) -> Result<f64, String> {
+        let mut before = through.clone();
+        before.features.pop();
+        let bodies = self.placed_bodies(model, &before, step, evaluator)??;
+        let mut reach = 0.0_f64;
+        for body in bodies {
+            let (Some(center), Some(lengths)) = (body.center, body.lengths) else {
+                return Err("a body before the cut has no measured size".to_owned());
+            };
+            let mut far = 0.0;
+            for (((center, length), origin), travel) in
+                center.into_iter().zip(lengths).zip(origin).zip(travel)
+            {
+                far += (center - origin) * travel + (length * travel).abs() / 2.0;
+            }
+            reach = reach.max(far);
+        }
+        Ok(reach)
+    }
+
+    /// The bodies `prefix` rebuilds, or why one of its steps fails.
+    fn placed_bodies(
+        &self,
+        model: &Model,
+        prefix: &history::History,
+        step: &str,
+        evaluator: &dyn evaluator::SolidCraftEvaluator,
+    ) -> Result<Result<Vec<verify::Placed>, String>, String> {
+        let design = self
+            .history_design(model, prefix, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let (outcome, bodies) = verify::replay(evaluator, self.timeout, &design);
+        match outcome {
+            verify::Outcome::Matches => bodies
+                .map(Ok)
+                .ok_or_else(|| "the bodies were not measured".to_owned()),
+            verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) => Ok(Err(why)),
+        }
+    }
+
+    /// Writes the cut `id` to end at the flat face it leaves the material through, where the
+    /// bodies before it show that this is the cut to the next face: both leave the same bodies.
+    /// From a sketch outside the bodies, the two are compared from just past the first face.
+    fn next_exit(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        id: u64,
+        step: &str,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let Some(&(origin, normal)) = history.next_planes.get(&id) else {
+            return Ok(Fit::Unknown);
+        };
+        let through = through_last(history, &[id]).unwrap_or_else(|| history.clone());
+        let Some(way) = cut_way(&through, id) else {
+            return Ok(Fit::Unknown);
+        };
+        let travel = normal.map(|axis| axis * way);
+        let before = through
+            .features
+            .len()
+            .checked_sub(2)
+            .and_then(|at| through.features.get(at))
+            .and_then(|row| row.get("id"))
+            .and_then(Value::as_u64);
+        let Some(before) = before else {
+            return Ok(Fit::Unknown);
+        };
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let bodies =
+            |prefix: &history::History| self.placed_bodies(model, prefix, step, evaluator.as_ref());
+        let mut next = through.clone();
+        if !history::end_at_next(&mut next, &[id]) {
+            return Ok(Fit::Unknown);
+        }
+        let mut reference = bodies(&next)?;
+        // Set where the sketch lies outside the bodies.
+        let mut start = None;
+        if matches!(&reference, Err(why) if why.contains(history::STARTS_OUTSIDE)) {
+            let reach =
+                self.reach_ahead(model, &through, step, evaluator.as_ref(), (origin, travel))?;
+            let whole = self.body_volumes(model, &through, step, evaluator.as_ref())??;
+            let found = history::first_face(&whole, reach, &mut |ahead, to_next| {
+                let mut moved = through.clone();
+                if !history::start_at(&mut moved, id, ahead * way, to_next) {
+                    return Err("the cut cannot be started away from its sketch".to_owned());
+                }
+                self.body_volumes(model, &moved, step, evaluator.as_ref())
+            })?;
+            let Some((past, _)) = found else {
+                return Ok(Fit::Differs(history::NO_ENTRY.to_owned()));
+            };
+            next = through.clone();
+            if !history::start_at(&mut next, id, past * way, true) {
+                return Ok(Fit::Unknown);
+            }
+            start = Some(past * way);
+            reference = bodies(&next)?;
+            if matches!(&reference, Err(why) if why.contains(history::STARTS_OUTSIDE)) {
+                return Ok(Fit::Differs(history::NO_ENTRY.to_owned()));
+            }
+        }
+        let reference = match reference {
+            Ok(bodies) => bodies,
+            Err(why) => return Ok(Fit::Differs(why)),
+        };
+        let design = self
+            .history_design(model, &next, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let mut steps = verify::replay_edges(
+            evaluator.as_ref(),
+            self.timeout,
+            &design,
+            &[before, id],
+            true,
+            false,
+        )?
+        .into_iter();
+        let (Some(had), Some(left)) = (steps.next(), steps.next()) else {
+            return Ok(Fit::Unknown);
+        };
+        let Some(point) = history::exit_point(&had?.faces, &left?.faces, travel) else {
+            return Ok(Fit::Differs(history::NO_EXIT.to_owned()));
+        };
+        let mut ended = through.clone();
+        if !history::end_to(&mut ended, id, point) {
+            return Ok(Fit::Unknown);
+        }
+        let mut compared = ended.clone();
+        if let Some(offset) = start {
+            if !history::start_at(&mut compared, id, offset, false) {
+                return Ok(Fit::Unknown);
+            }
+        }
+        match bodies(&compared)? {
+            Ok(bodies) if history::same_bodies(&reference, &bodies) => {}
+            Ok(_) => return Ok(Fit::Differs(history::EXIT_DIFFERS.to_owned())),
+            Err(why) => return Ok(Fit::Differs(why)),
+        }
+        // From the sketch itself the cut also takes the sliver before the start compared
+        // from, and never more than the cut through everything.
+        if start.is_some() {
+            let total = |bodies: &[verify::Placed]| {
+                bodies.iter().map(|body| body.volume).sum::<Option<f64>>()
+            };
+            let all = bodies(&through)??;
+            let written = match bodies(&ended)? {
+                Ok(bodies) => bodies,
+                Err(why) => return Ok(Fit::Differs(why)),
+            };
+            let between = total(&all)
+                .zip(total(&written))
+                .zip(total(&reference))
+                .is_some_and(|((all, written), reference)| {
+                    let noise = reference.abs() * 1e-9;
+                    all - noise <= written && written <= reference + noise
+                });
+            if !between {
+                return Ok(Fit::Differs(history::EXIT_DIFFERS.to_owned()));
+            }
+        }
+        if !history::end_to(history, id, point) {
+            return Ok(Fit::Unknown);
+        }
+        Ok(Fit::Matches(Measure {
+            against: dutchman_core::InferredAgainst::OriginalShape,
+            deviation: None,
+        }))
     }
 
     /// Compares the box of all bodies after the step `id` with the box the file stores there.
@@ -3876,6 +4039,21 @@ fn note_reach(history: &mut history::History, at: usize, note: &str) {
     if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
         fields.insert(history::OUTSIDE_NOTE.to_owned(), Value::from(note));
     }
+}
+
+/// The side of its sketch the last feature of `through`, the cut `id`, runs to, along the
+/// sketch normal. `None` when the last feature is not `id`.
+fn cut_way(through: &history::History, id: u64) -> Option<f64> {
+    let row = through.features.last()?;
+    if row.get("id").and_then(Value::as_u64) != Some(id) {
+        return None;
+    }
+    Some(
+        match row.pointer("/extent/direction").and_then(Value::as_str) {
+            Some("negative") => -1.0,
+            _ => 1.0,
+        },
+    )
 }
 
 /// `history` ending at the last of its features whose id is in `after`, or `None` when that
