@@ -1626,7 +1626,7 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
                 && !matches!(
                     row.pointer("/definition/operation/kind")
                         .and_then(Value::as_str),
-                    Some("sketch" | "datum" | "hole")
+                    Some("sketch" | "spatial_sketch" | "datum" | "hole")
                 )
         })
         .collect();

@@ -359,8 +359,12 @@ not supported yet, with separate reasons. Face sections still require their inpu
 topology proof; a face, face loop, or point is not inferred to be a sketch profile.
 
 Sweep Boolean targets preserve explicit, unqualified body picks at the feature input.
-“All bodies” keeps its existing conversion behavior. Pinned, current, and native
-states, unread members, selection rules, native selection records, qualified picks,
+“All bodies” keeps its existing conversion behavior. When the file doesn't state the target
+body of a sweep that joins, cuts, or intersects, Dutchman uses the one body in the sweep's
+stored input state, or the only body the earlier steps leave when no such state is stored.
+With several bodies the sweep stays refused and the reason gives their number. A sweep that
+makes a new body needs no target. Pinned, current, and native
+states, selection rules, native selection records, qualified picks,
 and picks other than explicit bodies remain refused with separate reasons, except that a
 pick with a resolved body is accepted when the sweep's own stored input state holds that body. Cached
 rule results do not prove which bodies a replay should select. A target body must
@@ -405,7 +409,8 @@ features whose bodies cannot be told apart still maps when the names account for
 
 A first solid sweep, loft, or revolve recorded as a join with unread input targets
 creates a new body only when the shared extrusion timeline proof rules out every
-earlier possible body producer and every stored input body. Earlier shape,
+earlier possible body producer and every stored input body. Sketches, 3D sketches, and
+datums make no body. Earlier shape,
 unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
 their existing handling. Section and path support and replay verification still apply.
 

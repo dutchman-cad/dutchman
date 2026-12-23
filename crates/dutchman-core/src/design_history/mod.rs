@@ -2293,6 +2293,11 @@ fn sketch_operation(sketch: &str) -> Value {
     json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}})
 }
 
+/// Whether the operation is a sketch, a 3D sketch or a datum, which never makes or changes a body.
+fn builds_no_body(operation: &Value) -> bool {
+    matches!(kind(operation), Some("sketch" | "spatial_sketch" | "datum"))
+}
+
 /// The features with an earlier step of their component that can have made a body.
 fn after_possible_body(
     members: &[String],
@@ -2310,9 +2315,7 @@ fn after_possible_body(
         let operation = features
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"));
-        if !constructions.contains(id)
-            && !matches!(operation.and_then(kind), Some("sketch" | "datum"))
-        {
+        if !constructions.contains(id) && !operation.is_some_and(builds_no_body) {
             producing.insert(owner);
         }
     }
