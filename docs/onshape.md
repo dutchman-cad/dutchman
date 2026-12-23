@@ -49,6 +49,9 @@ Limits count from the mate's own zero, where its two connectors line up, and are
 first connector to the second. The joint stands at the angle or distance the parts are saved at,
 so opening the design moves nothing. An angle is taken in the turn its limits hold it in.
 
+The current reader states no limit or offset values yet. A revolute or slider mate that has
+them enabled is written without limits, and the report says they can't be read.
+
 The joint is written without limits, and the report says why, when only one side is limited, the
 saved position lies outside them, they span a full turn or more and fit the angle in several
 turns, or the mate also has a value that can't be read yet. A mate whose parts aren't saved where
