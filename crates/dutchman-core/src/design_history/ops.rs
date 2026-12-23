@@ -2470,9 +2470,10 @@ pub(super) fn extrude(
         } else {
             span
         };
-        let (extent, against) = extent::extrude_selected(span, binder, |selection| {
+        let (mut extent, against) = extent::extrude_selected(span, binder, |selection| {
             extent::faces(Some(selection), feature, plan)
         })?;
+        extent::mark_unsettled_offsets(operation, &mut extent, binder)?;
         row.insert("extent".to_owned(), extent);
         if against {
             let Some(state) = reversed else {

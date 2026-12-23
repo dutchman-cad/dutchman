@@ -1639,3 +1639,9 @@ a slant only on SolidCraft 0.44 and newer. When only the plane of the face is kn
 parallel to the sketch, the end becomes a distance, on SolidCraft 0.46 and newer after earlier
 geometry. An offset from a curved face, and an offset that brings the end back to the start or
 behind it, stop the history with a named reason.
+
+Some files give the size of that offset but not the side it runs to. Dutchman then looks at the
+shape Fusion stored right after the extrude. If its only new end plane lies at that distance from
+the face, on either side, the extrude ends there, as a distance. This takes a one-sided,
+untapered extrude of a sketch and an end plane parallel to it. In every other case the history
+stops and the reason says that the side of the offset is not proven.
