@@ -253,20 +253,32 @@ fn a_dimension_to_projected_geometry_holds_when_the_part_changes() {
     let Some(cli) = solidcraft() else { return };
     let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
     // The plate grows from 40 to 55 mm wide. Its hole stays 8 mm from the side (32 to 47), and
-    // the other one 9 mm from the corner (31 to 46). The hole on the edge that is gone stays.
-    for (name, sketch_name, center) in [
-        ("edge", "Holes", [47.0, 23.0]),
-        ("vertex", "Hole", [46.0, 24.0]),
-        ("edge_removed", "Hole", [30.0, 12.0]),
+    // the other one 9 mm from the corner (31 to 46). The hole placed from the edge that is gone
+    // stays 10 mm from where the edge was, when its own height changes from 12 to 15 mm.
+    for (name, sketch_name, parameter, center) in [
+        ("edge", "Holes", "Constraint10=55 mm", [47.0, 23.0]),
+        ("vertex", "Hole", "Constraint10=55 mm", [46.0, 24.0]),
+        ("edge_removed", "Hole", "Constraint3=15 mm", [30.0, 15.0]),
     ] {
         let (bytes, _) = convert(name, &writer);
-        let (after, _) = edited(&cli, &bytes, "Constraint10=55 mm");
+        let (after, _) = edited(&cli, &bytes, parameter);
         let at = drawn_center(sketch(&after, sketch_name));
         assert!(
             close(at[0], center[0], 1e-4) && close(at[1], center[1], 1e-4),
             "{name}: {at:?}"
         );
     }
+    // The projected rim grows with the disk.
+    let (bytes, _) = convert("circle", &writer);
+    let (after, _) = edited(&cli, &bytes, "Constraint1=20 mm");
+    let bore = sketch(&after, "Bore");
+    let rim = bore["curves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|curve| curve["type"] == "circle" && curve["construction"] == true)
+        .unwrap();
+    assert!(close(rim["r"].as_f64().unwrap(), 20.0, 1e-4), "{bore}");
     // The step stays 15 mm wide on the moved side: 55 x 30 x 10 less 15 x 30 x 4.
     let (bytes, _) = convert("defining", &writer);
     let (after, volume) = edited(&cli, &bytes, "Constraint10=55 mm");
