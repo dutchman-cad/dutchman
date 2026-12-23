@@ -340,6 +340,9 @@ enum Command {
     /// Install the export add-ins that run inside Fusion and Inventor.
     #[command(verbatim_doc_comment)]
     Addin(dutchman::addins::Command),
+    /// Work with modules: separate programs that add a file format.
+    #[command(verbatim_doc_comment)]
+    Module(dutchman::modules::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
@@ -1224,6 +1227,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             Ok(false) => ExitCode::FAILURE,
             Err(err) => {
                 eprintln!("dutchman: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Module(command) => match dutchman::modules::run(&command) {
+            Ok(done) => {
+                println!("{done}");
+                ExitCode::SUCCESS
+            }
+            Err(failure) => {
+                match failure.json {
+                    Some(json) => println!("{json}"),
+                    None => eprintln!("dutchman: {}", failure.message),
+                }
                 ExitCode::FAILURE
             }
         },

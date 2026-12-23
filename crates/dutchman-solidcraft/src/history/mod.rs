@@ -35,7 +35,9 @@ mod loft;
 mod modify;
 mod move_body;
 mod move_face;
+mod next_end;
 mod open_region;
+pub(crate) mod order;
 pub(crate) mod params;
 mod pattern;
 mod primitive;
@@ -44,6 +46,7 @@ mod profile;
 mod reference;
 mod refusal;
 mod revolve;
+mod several_sketches;
 mod sheet;
 mod shell;
 mod sketch;
@@ -56,7 +59,12 @@ mod thin;
 mod thread;
 mod wire;
 
-pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
+pub(crate) use extrude::{
+    is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
+    OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
+};
+pub(crate) use next_end::NEXT_RESULT;
+pub(crate) use open_region::{second_parts, Stop};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -139,6 +147,9 @@ pub(crate) struct History {
     /// Features whose input edges or faces wait for SolidCraft's replay before them
     /// ([`prove_blends`]); until then each has no body.
     pub(crate) blends: Vec<blend::Pending>,
+    /// Cuts to the next face written as through all, by feature id, with the source feature as
+    /// the report names it. Each stays only when the source's bodies prove it ([`next_end`]).
+    pub(crate) next_ends: BTreeMap<u64, String>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
     /// Ids of sketch features whose source sketch the source states visible.
@@ -239,6 +250,7 @@ fn keeps_bodies(feature: &Value) -> bool {
 fn growth_of(feature: &Value) -> Growth {
     if feature.get("suppressed").and_then(Value::as_bool) == Some(true)
         || unchanged_geometry(feature)
+        || construction_only(feature)
     {
         return Growth::Inert;
     }
@@ -1233,41 +1245,12 @@ impl History {
             }
         }
         for feature in &mut self.features {
+            order::shift_sketches(feature, offset);
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
-            for key in ["id", "sketch", "path_sketch"] {
-                if let Some(id) = fields.get(key).and_then(Value::as_u64) {
-                    if key == "path_sketch" && id == 0 {
-                        continue;
-                    }
-                    fields.insert(key.to_owned(), Value::from(id.saturating_add(offset)));
-                }
-            }
-            // Hole locations and pattern paths name their sketch inside their own row.
-            for (parent, key) in [("points", "sketch"), ("pattern", "path_sketch")] {
-                if let Some(sketch) = fields.get_mut(parent).and_then(|row| row.get_mut(key)) {
-                    if let Some(id) = sketch.as_u64() {
-                        *sketch = Value::from(id.saturating_add(offset));
-                    }
-                }
-            }
-            // A loft names the sketch of each section, and a sweep that of each rail and of
-            // each path curve outside its path sketch.
-            for key in ["sections", "rails", "path"] {
-                let Some(Value::Array(rows)) = fields.get_mut(key) else {
-                    continue;
-                };
-                for row in rows {
-                    if let Some(sketch) = row.get("sketch").and_then(Value::as_u64) {
-                        if let Some(row) = row.as_object_mut() {
-                            row.insert(
-                                "sketch".to_owned(),
-                                Value::from(sketch.saturating_add(offset)),
-                            );
-                        }
-                    }
-                }
+            if let Some(id) = fields.get("id").and_then(Value::as_u64) {
+                fields.insert("id".to_owned(), Value::from(id.saturating_add(offset)));
             }
             fields.insert("component".to_owned(), Value::from(component));
             rename_equations(fields, &renamed);
@@ -1313,51 +1296,11 @@ impl History {
         self.next_id = self.next_id.saturating_add(offset);
     }
 
-    /// The ids of the sketch features some feature of the history is built on.
-    fn used_sketches(&self) -> std::collections::BTreeSet<u64> {
-        let mut used = std::collections::BTreeSet::new();
-        for feature in &self.features {
-            // A hole names the sketch of its places inside its point selection.
-            if let Some(id) = feature.pointer("/points/sketch").and_then(Value::as_u64) {
-                used.insert(id);
-            }
-            for key in ["sketch", "path_sketch"] {
-                if let Some(id) = feature.get(key).and_then(Value::as_u64) {
-                    used.insert(id);
-                }
-            }
-            for key in ["sections", "rails", "path"] {
-                for row in feature
-                    .get(key)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some(id) = row.get("sketch").and_then(Value::as_u64) {
-                        used.insert(id);
-                    }
-                }
-            }
-        }
-        used
-    }
-
     /// The sketch features no feature of the history is built on, in timeline order: with a
     /// stopped history, those whose feature is part of the imported shape, and the ones kept
     /// for reference only.
     pub(crate) fn folded_sketches(&self) -> Vec<u64> {
-        let mut used = self.used_sketches();
-        // A hole drills at the points of its sketch and a pattern follows the curves of its
-        // path sketch, so those sketches must stay before them.
-        used.extend(
-            self.features
-                .iter()
-                .flat_map(|feature| {
-                    ["/points/sketch", "/pattern/path_sketch"].map(|row| feature.pointer(row))
-                })
-                .flatten()
-                .filter_map(Value::as_u64),
-        );
+        let used: BTreeSet<u64> = self.features.iter().flat_map(order::sketches).collect();
         self.features
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"))
@@ -1369,9 +1312,14 @@ impl History {
     /// The sketch features that should start hidden: those the source hides, those no
     /// feature of the history is built on (kept for reference only), and, for a program that
     /// hides absorbed sketches, those a feature is built on. A sketch the source states visible
-    /// is never listed.
+    /// is never listed. The path of a pattern builds no shape of its own, so it does not count.
     pub(crate) fn hidden_sketches(&self) -> Vec<Value> {
-        let used = self.used_sketches();
+        let used: BTreeSet<u64> = self
+            .features
+            .iter()
+            .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("pattern"))
+            .flat_map(order::sketches)
+            .collect();
         self.features
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"))
@@ -1616,6 +1564,8 @@ pub(crate) struct Context<'a> {
     /// The timeline name each mapped source feature took, by CADIR feature id.
     feature_names: BTreeMap<String, String>,
     feature_ids: BTreeMap<String, u64>,
+    /// Source features written as one sweep for each of their sketches.
+    composite_sweeps: BTreeSet<String>,
     /// Source ids of bends written with their attached plate.
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
@@ -1734,6 +1684,7 @@ impl<'a> Context<'a> {
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
             feature_ids: BTreeMap::new(),
+            composite_sweeps: BTreeSet::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             pattern_replay_required: false,
@@ -2398,6 +2349,7 @@ pub(crate) fn map_frozen(
         keep_sketches,
         withdrawn: Vec::new(),
     };
+    order::settle(&mut mapping);
     discard_reference_sketches(&mut mapping);
     mapping
 }
@@ -2432,32 +2384,16 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sketch"))
         .filter_map(|f| Some((f.get("id")?.as_u64()?, f)))
         .collect();
-    let mut pending: Vec<&Value> = history
+    let mut needed: BTreeSet<u64> = history
         .features
         .iter()
         .filter(|f| f.get("type").and_then(Value::as_str) != Some("sketch"))
+        .flat_map(order::sketches)
         .collect();
-    let mut needed = std::collections::BTreeSet::new();
-    while let Some(value) = pending.pop() {
-        match value {
-            Value::Object(fields) => {
-                for (key, value) in fields {
-                    if matches!(key.as_str(), "sketch" | "path_sketch") {
-                        if let Some(id) = value.as_u64() {
-                            if needed.insert(id) {
-                                if let Some(sketch) = sketches.get(&id) {
-                                    pending.push(sketch);
-                                }
-                            }
-                        }
-                    }
-                    if value.is_object() || value.is_array() {
-                        pending.push(value);
-                    }
-                }
-            }
-            Value::Array(values) => pending.extend(values),
-            _ => {}
+    let mut pending: Vec<u64> = needed.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        if let Some(sketch) = sketches.get(&id) {
+            pending.extend(order::sketches(sketch).filter(|id| needed.insert(*id)));
         }
     }
     let mut removed = Vec::new();
@@ -2725,6 +2661,7 @@ fn map_into(
         .filter(|feature| {
             let kind = kind(feature);
             !(is_sketch(feature)
+                || construction_only(feature)
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
                 || is_assembly_feature(feature)
@@ -2749,6 +2686,7 @@ fn map_into(
         let kind = kind(feature);
         feature.get("suppressed").and_then(Value::as_bool) != Some(true)
             && !unchanged_geometry(feature)
+            && !construction_only(feature)
             && !(is_sketch(feature)
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
@@ -2894,6 +2832,16 @@ fn map_into(
             out.push(outcome(
                 FeatureStatus::LeftOut,
                 Some(dutchman_core::design_history::UNREAD_JOINT.to_owned()),
+            ));
+            continue;
+        }
+        if construction_only(feature) {
+            // The projection already reported the step. Nothing proves that no later step needs
+            // the surface but the finished part, so the history stays hidden until it matches.
+            ctx.topological_replay_required |= blocked.is_none();
+            out.push(outcome(
+                FeatureStatus::LeftOut,
+                Some("makes construction geometry only; changes no solid".to_owned()),
             ));
             continue;
         }
@@ -3143,6 +3091,11 @@ fn map_into(
             }
             Ok(Mapped::Feature(mut mapped)) => {
                 if let Some(fields) = mapped.as_object_mut() {
+                    if fields.remove(NEXT_RESULT).is_some() {
+                        if let Some(id) = fields.get("id").and_then(Value::as_u64) {
+                            history.next_ends.insert(id, describe(feature));
+                        }
+                    }
                     for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
                         if fields.contains_key(key) {
                             fields.insert(
@@ -3281,6 +3234,10 @@ fn map_into(
                     );
                 }
                 history.features.push(mapped);
+                if operation(feature).get("additional_sweeps").is_some() {
+                    let written = history.features.get(before..).unwrap_or_default();
+                    several_sketches::note(feature, written, &mut ctx);
+                }
                 let note = axial_note.then(|| "Axial cylinder end written as a blind distance from its matching stored result cap; input carrier and source result require replay verification".to_owned());
                 if let Some(note) = &note {
                     report.push(Severity::Info, describe(feature), note);
@@ -3909,11 +3866,12 @@ fn orient_unequal(
 
 /// What proving a pending feature settled.
 enum Proven {
-    /// The blend is proven and emitted, with `added` additional per-body operations; `flipped`
-    /// when an unequal chamfer had to take SolidCraft's other face first.
+    /// The blend is proven and emitted, with `added` additional per-body operations; `changed`
+    /// when it now does something else than in the replays so far: an unequal chamfer had to
+    /// take SolidCraft's other face first, or it had no edges before.
     Bodies {
         added: usize,
-        flipped: bool,
+        changed: bool,
     },
     /// A sweep path bound to the unique earlier body carrying all its edges.
     Path,
@@ -3950,11 +3908,35 @@ fn replay_for(
 /// gives for the history before each blend (`replay(history, after)` with the ids of the
 /// features each blend follows), and names its body. A blend that cannot be proven blocks
 /// the history with the reason; without a replay (`replay` returning `Err`) none can be.
+///
+/// Then proves each cut to the next face that was written as through all ([`next_end`]).
 pub(crate) fn prove_blends(
+    mapping: &mut Mapping,
+    replay: impl FnMut(&History, &[u64], bool) -> Replayed,
+    measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
+    mut result: impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
+    checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
+) {
+    prove_inputs(mapping, replay, measure, &mut result, checkpoint);
+    next_end::prove(mapping, &mut result);
+}
+
+/// What the result of one step is compared for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ResultCheck {
+    /// The shape after a reduced to-shape sweep.
+    Shape,
+    /// That an outside cut leaves nothing beyond its region.
+    Outside,
+    /// That a cut to the next face, written as through all, cut nothing behind that face.
+    NextCut,
+}
+
+fn prove_inputs(
     mapping: &mut Mapping,
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
-    result: impl FnMut(&mut History, u64, bool, bool) -> Result<infer::Fit, String>,
+    result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
     checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
 ) {
     // Strip private source geometry before any render/replay. Keep it only in
@@ -4017,7 +3999,7 @@ fn prove_blend_inputs(
     mapping: &mut Mapping,
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
-    mut result: impl FnMut(&mut History, u64, bool, bool) -> Result<infer::Fit, String>,
+    result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
     mut checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
 ) {
     let Ok(history) = &mut mapping.result else {
@@ -4119,6 +4101,14 @@ fn prove_blend_inputs(
                                     .transpose()?;
                                 let added = selections.len().saturating_sub(1);
                                 let at = pending.feature.saturating_add(inserted);
+                                // A pick known only by its curve gives no point to write before
+                                // this proof, so every replay so far ran this blend without edges.
+                                let unfilled = history
+                                    .features
+                                    .get(at)
+                                    .and_then(|feature| feature.get("edges"))
+                                    .and_then(Value::as_array)
+                                    .is_some_and(Vec::is_empty);
                                 split_blend(history, at, pending.outcome, selections)?;
                                 let flipped = match cuts {
                                     Some(cuts) => {
@@ -4126,7 +4116,10 @@ fn prove_blend_inputs(
                                     }
                                     None => false,
                                 };
-                                Ok(Proven::Bodies { added, flipped })
+                                Ok(Proven::Bodies {
+                                    added,
+                                    changed: flipped || unfilled,
+                                })
                             },
                         ),
                         Some(face) if face.datum_entry => {
@@ -4213,7 +4206,7 @@ fn prove_blend_inputs(
                             }
                             Proven::Bodies {
                                 added,
-                                flipped: false,
+                                changed: false,
                             }
                         })
                     }
@@ -4243,7 +4236,7 @@ fn prove_blend_inputs(
         match proven {
             Ok(proven @ (Proven::Bodies { .. } | Proven::Path)) => {
                 let (added, changed) = match proven {
-                    Proven::Bodies { added, flipped } => (added, flipped),
+                    Proven::Bodies { added, changed } => (added, changed),
                     _ => (0, true),
                 };
                 inserted = inserted.saturating_add(added);
@@ -4418,7 +4411,14 @@ fn prove_blend_inputs(
                     .and_then(Value::as_u64);
                 let final_result = final_state && (hole_result.is_some() || history.stop.is_none());
                 let fit = id
-                    .map(|id| result(history, id, final_result, outside))
+                    .map(|id| {
+                        let check = if outside {
+                            ResultCheck::Outside
+                        } else {
+                            ResultCheck::Shape
+                        };
+                        result(history, id, final_result, check)
+                    })
                     .unwrap_or_else(|| Err("the mapped cut has no feature identifier".to_owned()));
                 let subject = if history
                     .features
@@ -4431,8 +4431,10 @@ fn prove_blend_inputs(
                 } else {
                     "an outside cut"
                 };
+                let next = id.is_some_and(|id| history.next_ends.contains_key(&id));
                 let why = if outside {
                     match fit {
+                        Ok(infer::Fit::Differs(why)) if next => Some(next_end::differs(&why, false)),
                         Ok(infer::Fit::Matches(_)) => None,
                         Ok(infer::Fit::Exhausted(why)) => Some(why),
                         Ok(infer::Fit::Differs(why)) | Err(why) => Some(format!(
@@ -4479,6 +4481,24 @@ fn prove_blend_inputs(
         {
             fields.remove(extrude::OUTSIDE_BOUNDS);
             fields.remove(extrude::OUTSIDE_TARGETS);
+            fields.remove(extrude::SEVERAL_RESULT);
+            let note = fields.remove(extrude::OUTSIDE_NOTE);
+            if let Some(note) = note.as_ref().and_then(Value::as_str) {
+                mapping.notes.push(Severity::Info, &pending.subject, note);
+                if note == STOPS_AT_FIRST_EXIT && index.saturating_add(1) < blends.len() {
+                    // The cut keeps material the replay before it lacks, so later proofs need
+                    // the history as it will be written.
+                    let remaining: Vec<u64> = after
+                        .iter()
+                        .skip(index.saturating_add(1))
+                        .flatten()
+                        .copied()
+                        .collect();
+                    let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                    replayed = replay_for(&mut replay, history, &remaining, later);
+                    step = 0;
+                }
+            }
         }
         if inferred_hole
             && mapping
@@ -4534,8 +4554,10 @@ fn prove_blend_inputs(
             }
         }
     }
-    if let Some((source, reason)) = first {
+    if first.is_some() {
         history.blends = unproven;
+    }
+    if let Some((source, reason)) = refuse_unread_picks(mapping, &blends, first, measure) {
         shorten(mapping, source, reason);
     }
 }
@@ -4559,6 +4581,84 @@ fn base_face_refusal(fit: Result<infer::Fit, String>) -> Option<String> {
         Ok(infer::Fit::Unknown) => None,
     };
     Some(why.map_or_else(|| REFUSAL.to_owned(), |why| format!("{REFUSAL}: {why}")))
+}
+
+/// Where the history stops once the blends with unread edge picks are judged, given where it
+/// stops (`first`) without them. Such a blend may round fewer edges than the source did, so it
+/// stays only in a history that runs to its end and whose rebuilt part `measure` finds to match
+/// the source's final shape: its surfaces, and its number of faces, because a small edge left
+/// sharp can lie within the surfaces' allowance.
+fn refuse_unread_picks(
+    mapping: &mut Mapping,
+    blends: &[blend::Pending],
+    first: Option<(usize, String)>,
+    mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
+) -> Option<(usize, String)> {
+    let unread: Vec<(&blend::Pending, usize, usize)> = blends
+        .iter()
+        .filter_map(|pending| {
+            let (unread, listed) = pending.unread_picks()?;
+            Some((pending, unread, listed))
+        })
+        .filter(|(pending, _, _)| {
+            first
+                .as_ref()
+                .is_none_or(|(source, _)| pending.outcome < *source)
+        })
+        .collect();
+    let Some((earliest, _, _)) = unread.first() else {
+        return first;
+    };
+    let source = earliest.outcome;
+    let fit = match &mapping.result {
+        Ok(history) if first.is_none() && history.stop.is_none() => {
+            measure(history, infer::MEASURE_BUDGET)
+        }
+        _ => infer::Fit::Differs("the history stops at a later step".to_owned()),
+    };
+    let why = match fit {
+        infer::Fit::Matches(measure) => match measure.deviation {
+            Some(deviation) if !deviation.within() => {
+                Some(format!("surfaces differ by {:.6} mm", deviation.max))
+            }
+            Some(deviation) => match deviation.faces {
+                Some((rebuilt, original)) if rebuilt == original => None,
+                Some((rebuilt, original)) => Some(format!(
+                    "it has {rebuilt} faces and the original {original}"
+                )),
+                None => Some("the faces were not counted".to_owned()),
+            },
+            None => Some("the surfaces were not compared".to_owned()),
+        },
+        infer::Fit::Differs(why) | infer::Fit::Exhausted(why) => Some(why),
+        infer::Fit::Unknown => Some("no comparison is available".to_owned()),
+    };
+    let mut stop = None;
+    for (pending, unread, listed) in unread {
+        let Some(why) = &why else {
+            mapping.notes.push(
+                Severity::Info,
+                &pending.subject,
+                format!(
+                    "{unread} of its {listed} selected edges could not be read from the file; \
+                     the rebuilt part matches the original without them"
+                ),
+            );
+            continue;
+        };
+        let reason = format!(
+            "{unread} of its {listed} selected edges could not be read from the file, which is \
+             supported only when the rebuilt part matches the original: {why}"
+        );
+        if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
+            outcome.status = FeatureStatus::Blocked;
+            outcome.reason = Some(reason.clone());
+        }
+        if pending.outcome == source {
+            stop.get_or_insert_with(|| (source, format!("{}: {reason}", pending.subject)));
+        }
+    }
+    stop.or(first)
 }
 
 /// Maps, just before `feature`, each sketch it uses that the source keeps without a timeline
@@ -4692,8 +4792,16 @@ pub(crate) fn mark_unchecked_corners(mapping: &mut Mapping, confirmed: &Confirme
     count
 }
 
-/// Keeps the prefix before a failed source feature, plus independently placed sketches.
+/// Keeps the prefix before a failed source feature, plus independently placed sketches, each
+/// before the first step that uses it.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
+    cut_at(mapping, source, reason);
+    order::settle(mapping);
+    discard_reference_sketches(mapping);
+}
+
+/// Drops every step of source row `source` and later that is no sketch.
+fn cut_at(mapping: &mut Mapping, source: usize, reason: String) {
     let first_blocker = mapping
         .features
         .iter()
@@ -4777,7 +4885,6 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
     {
         mapping.result = Err(reason);
     }
-    discard_reference_sketches(mapping);
 }
 
 /// Refuses a CADIR wire version the mapping does not know.
@@ -5613,6 +5720,17 @@ fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
     }
 }
 
+/// Whether the projection found that the step makes construction geometry only.
+fn construction_only(feature: &Value) -> bool {
+    let property = |key| {
+        feature
+            .get("source_properties")
+            .and_then(|properties| properties.get(key))
+            .and_then(Value::as_str)
+    };
+    property("projected_from") == Some("design") && property("construction_only") == Some("true")
+}
+
 /// Only body-building features can be omitted for an unchanged stored transition.
 fn unchanged_geometry(feature: &Value) -> bool {
     if feature
@@ -5677,12 +5795,32 @@ fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Va
     )
 }
 
+/// Takes the internal mark of an open profile join closed over material that a step can have
+/// removed, and says so in the report.
+fn note_earlier_removal(feature: &Value, mapped: &mut Value, report: &mut Report) {
+    if mapped
+        .as_object_mut()
+        .and_then(|fields| fields.remove(extrude::EARLIER_REMOVAL))
+        .is_some()
+    {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            "the closing edge of the open profile runs inside an earlier extrude, and a step in between can have removed material there; the stored body decides whether the join is right",
+        );
+    }
+}
+
 fn map_feature(
     feature: &Value,
     ctx: &mut Context,
     report: &mut Report,
     preceding: &mut Vec<Value>,
 ) -> Result<Mapped, String> {
+    several_sketches::refuse_dependent(feature, ctx)?;
+    if operation(feature).get("additional_sweeps").is_some() {
+        return several_sketches::map(feature, ctx, report, preceding).map(Mapped::Feature);
+    }
     if operation(feature)
         .get("unread_sheet_options")
         .and_then(Value::as_bool)
@@ -5836,13 +5974,7 @@ fn map_feature(
             })?;
             let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
             if proven { ctx.profile_unverified = false; }
-            if mapped.as_object_mut().and_then(|fields| fields.remove(extrude::EARLIER_REMOVAL)).is_some() {
-                report.push(
-                    Severity::Info,
-                    describe(feature),
-                    "the closing edge of the open profile runs inside an earlier extrude, and a step in between can have removed material there; the stored body decides whether the join is right",
-                );
-            }
+            note_earlier_removal(feature, &mut mapped, report);
             Ok(Mapped::Feature(mapped))
         },
         Some("revolve") => revolve::map(feature, definition, ctx).map(Mapped::Feature),
@@ -8520,6 +8652,242 @@ mod tests {
         assert_eq!(replays, 3);
         assert!(history.features[0].get("flip").is_none());
         assert_eq!(history.features[1]["flip"], true);
+    }
+
+    /// A block, then a chamfer and a fillet whose edges are known only by their curves, the
+    /// fillet with `unread` more picks that have none.
+    fn witness_blends(unread: usize) -> Mapping {
+        let row = |id: u64, name: &str, kind: &str| json!({"id": id, "name": name, "type": kind, "edges": []});
+        let pending = |feature: usize, y: f64, unread: usize| {
+            // The chamfer's edge is a stored line; the round's is known by its ends alone.
+            let mut carriers = vec![if feature == 1 {
+                blend::Carrier::Line {
+                    origin: [0.0, y, 10.0],
+                    direction: [1.0, 0.0, 0.0],
+                }
+            } else {
+                blend::Carrier::Segment {
+                    start: [0.0, y, 10.0],
+                    end: [10.0, y, 10.0],
+                }
+            }];
+            carriers.extend((0..unread).map(|_| blend::Carrier::Unread));
+            blend::Pending {
+                feature,
+                outcome: feature,
+                subject: format!("step {feature}"),
+                edges: Vec::new(),
+                named_edges: Vec::new(),
+                carriers,
+                angle_chamfer: false,
+                offset_chamfer: false,
+                curvature: false,
+                square_faces: false,
+                unequal: None,
+                face: None,
+                extra: None,
+                trimmed: false,
+                path: false,
+                chain: false,
+            }
+        };
+        let outcome = |kind: &str| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        };
+        Mapping {
+            notes: Report::default(),
+            result: Ok(History {
+                features: vec![
+                    json!({"id": 1, "name": "Block", "type": "extrude"}),
+                    row(2, "Bevel", "chamfer"),
+                    row(3, "Round", "fillet"),
+                ],
+                next_id: 4,
+                sources: BTreeMap::from([(1, 0), (2, 1), (3, 2)]),
+                blends: vec![pending(1, 0.0, 0), pending(2, 10.0, unread)],
+                ..History::default()
+            }),
+            features: ["extrude", "chamfer", "fillet"].map(outcome).to_vec(),
+            references: History::default(),
+            keep_sketches: false,
+            withdrawn: Vec::new(),
+        }
+    }
+
+    /// Answers as SolidCraft does: a step fails while a blend up to it selects no edges.
+    fn replay_witness_blends(history: &History, after: &[u64]) -> Replayed {
+        let edge = |y: f64| crate::verify::ReplayedEdge {
+            start: [0.0, y, 10.0],
+            end: [10.0, y, 10.0],
+            mid: [5.0, y, 10.0],
+            length: 10.0,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        Ok(after
+            .iter()
+            .map(|id| {
+                let empty = history
+                    .features
+                    .iter()
+                    .filter(|feature| feature["id"].as_u64() <= Some(*id))
+                    .find(|feature| feature["edges"] == json!([]));
+                match empty {
+                    Some(feature) => Err(format!(
+                        "feature {} failed there: no edges selected",
+                        feature["name"]
+                    )),
+                    None => Ok(crate::verify::Replay {
+                        bodies: vec![("Block".to_owned(), vec![edge(0.0), edge(10.0)])],
+                        faces: Vec::new(),
+                    }),
+                }
+            })
+            .collect())
+    }
+
+    fn statuses(mapping: &Mapping) -> Vec<bool> {
+        mapping
+            .features
+            .iter()
+            .map(|feature| feature.status == FeatureStatus::Mapped)
+            .collect()
+    }
+
+    #[test]
+    fn a_blend_after_one_known_by_its_curves_is_proven_on_a_replay_with_that_ones_edges() {
+        let mut mapping = witness_blends(0);
+        let mut replays = 0;
+        prove_blends(
+            &mut mapping,
+            |history, after, _| {
+                replays += 1;
+                replay_witness_blends(history, after)
+            },
+            |_, _| panic!("complete picks need no comparison"),
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+        );
+        assert_eq!(statuses(&mapping), [true; 3], "{:?}", mapping.features);
+        assert_eq!(replays, 2);
+        let history = mapping.result.unwrap();
+        assert!(history.stop.is_none());
+        assert_eq!(history.features[1]["edges"], json!([[5.0, 0.0, 10.0]]));
+        assert_eq!(history.features[2]["edges"], json!([[5.0, 10.0, 10.0]]));
+    }
+
+    #[test]
+    fn a_blend_still_without_edges_keeps_solidcrafts_refusal() {
+        let mut mapping = witness_blends(0);
+        // Nothing here proves the chamfer, so it stays empty and so does the refusal.
+        mapping.result.as_mut().unwrap().blends.remove(0);
+        prove_blends(
+            &mut mapping,
+            |history, after, _| replay_witness_blends(history, after),
+            |_, _| infer::Fit::Unknown,
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+        );
+        assert_eq!(statuses(&mapping), [true, true, false]);
+        let reason = mapping.features[2].reason.as_deref().unwrap();
+        assert!(reason.contains("no edges selected"), "{reason}");
+    }
+
+    #[test]
+    fn a_blend_with_unread_picks_stays_only_when_the_rebuilt_part_matches() {
+        let measured = |max: f64, faces| {
+            infer::Fit::Matches(infer::Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: Some(crate::verify::Deviation {
+                    max,
+                    size: 17.0,
+                    faces,
+                }),
+            })
+        };
+        let unmeasured = infer::Fit::Matches(infer::Measure {
+            against: dutchman_core::InferredAgainst::OriginalShape,
+            deviation: None,
+        });
+        let cases = [
+            (measured(0.0, Some((8, 8))), None),
+            // One edge left sharp: the surfaces are near enough, the faces are not all there.
+            (
+                measured(0.0, Some((8, 9))),
+                Some("it has 8 faces and the original 9"),
+            ),
+            (measured(0.0, None), Some("the faces were not counted")),
+            (measured(2.0, Some((8, 8))), Some("surfaces differ by")),
+            (unmeasured, Some("the surfaces were not compared")),
+            (
+                infer::Fit::Differs("the volumes differ".to_owned()),
+                Some("the volumes differ"),
+            ),
+            (infer::Fit::Unknown, Some("no comparison is available")),
+        ];
+        for (fit, refusal) in cases {
+            let mut mapping = witness_blends(2);
+            prove_blends(
+                &mut mapping,
+                |history, after, _| replay_witness_blends(history, after),
+                |history, _| {
+                    assert_eq!(history.features[2]["edges"], json!([[5.0, 10.0, 10.0]]));
+                    fit.clone()
+                },
+                |_, _, _, _| Ok(infer::Fit::Unknown),
+            );
+            let kept = refusal.is_none();
+            assert_eq!(statuses(&mapping), [true, true, kept], "{fit:?}");
+            let history = mapping.result.as_ref().unwrap();
+            assert_eq!(history.features.len(), if kept { 3 } else { 2 });
+            assert_eq!(history.stop.is_none(), kept);
+            let said = match refusal {
+                None => mapping.notes.losses()[0].detail.clone(),
+                Some(why) => {
+                    let reason = mapping.features[2].reason.clone().unwrap();
+                    assert!(reason.contains(why), "{reason}");
+                    reason
+                }
+            };
+            assert!(said.starts_with("2 of its 3 selected edges"), "{said}");
+        }
+    }
+
+    /// A history that stops later has no final shape of its own to compare.
+    #[test]
+    fn a_blend_with_unread_picks_is_refused_when_the_history_stops_after_it() {
+        let mut mapping = witness_blends(0);
+        let history = mapping.result.as_mut().unwrap();
+        history.stop = Some("step 3: not supported yet".to_owned());
+        history.blends[0].carriers.push(blend::Carrier::Unread);
+        prove_blends(
+            &mut mapping,
+            |history, after, _| replay_witness_blends(history, after),
+            |_, _| panic!("a stopped history is not compared"),
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+        );
+        assert_eq!(statuses(&mapping), [true, false, false]);
+        let reason = mapping.features[1].reason.as_deref().unwrap();
+        assert!(
+            reason.starts_with("1 of its 2 selected edges")
+                && reason.contains("stops at a later step"),
+            "{reason}"
+        );
+        assert_eq!(mapping.result.unwrap().features.len(), 1);
     }
 
     /// A two-offset fillet is flipped inside its style, where SolidCraft reads it.

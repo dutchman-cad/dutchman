@@ -803,6 +803,25 @@ impl<'a> StateIndex<'a> {
         found
     }
 
+    /// The ids of the bodies `feature` made, and of their faces and edges, as far as the design
+    /// stores them.
+    pub(super) fn entities_made_by(&self, feature: &str) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        for body in self.made_by(feature) {
+            if let Some(evaluation) = self.evaluations.ids.get(body.evaluation.as_str()) {
+                if let Some(state) = self.resolve(evaluation) {
+                    add_entities(state.state.records(), &body.id, &mut found);
+                }
+            }
+            found.insert(body.id);
+        }
+        for body in self.final_outputs(feature) {
+            add_entities(&self.ir.geometry, &body, &mut found);
+            found.insert(body);
+        }
+        found
+    }
+
     /// The bodies only a captured result of `feature`'s own tool holds: its complete result, as
     /// the producer stated it, rather than the state of the model where a later feature's input
     /// was sampled.
@@ -1409,6 +1428,26 @@ impl<'a> StateIndex<'a> {
         })
     }
 
+    /// Whether `body` stands unmoved in the stored state just before `feature`, so its surfaces
+    /// and its edges share one frame.
+    pub(super) fn input_body_unmoved(&self, feature: &str, body: &str) -> bool {
+        input_evaluation(self, feature, None)
+            .and_then(|evaluation| self.resolve(evaluation))
+            .is_some_and(|state| {
+                state
+                    .state
+                    .records()
+                    .bodies
+                    .iter()
+                    .find(|row| row.id.as_str() == body)
+                    .is_some_and(|row| {
+                        row.transform.is_none_or(|transform| {
+                            transform == cadmpeg_ir::transform::Transform::identity()
+                        })
+                    })
+            })
+    }
+
     /// The exact stored input evaluation projected to selection topology.
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
@@ -1790,6 +1829,25 @@ fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
         .filter(|face| shells.contains(face.shell.as_str()))
         .map(|face| face.id.as_str().to_owned())
         .collect()
+}
+
+/// Adds the ids of the faces and edges of `body` in `topology`.
+fn add_entities(topology: &Topology, body: &str, out: &mut BTreeSet<String>) {
+    let faces = faces(topology, body);
+    let loops: BTreeSet<&str> = topology
+        .loops
+        .iter()
+        .filter(|ring| faces.contains(ring.face.as_str()))
+        .map(|ring| ring.id.as_str())
+        .collect();
+    out.extend(
+        topology
+            .coedges
+            .iter()
+            .filter(|coedge| loops.contains(coedge.owner_loop.as_str()))
+            .map(|coedge| coedge.edge.as_str().to_owned()),
+    );
+    out.extend(faces);
 }
 
 /// The bodies the state after `feature` holds that the state before it does not, and the final

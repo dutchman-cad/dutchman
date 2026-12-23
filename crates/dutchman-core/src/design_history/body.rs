@@ -1561,7 +1561,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             if name.as_str() == EXTEND_TOOL {
                 return !(by_plane && extends_plane(name, option));
             }
-            kind(operation) == Some("split") && !dependency_identities(name, option)
+            kind(&operation) == Some("split") && !dependency_identities(name, option)
         }) {
             if key == "source_settings" && name == EXTEND_TOOL {
                 return Err(if by_plane {

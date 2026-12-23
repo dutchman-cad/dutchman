@@ -19,6 +19,8 @@ const UNSIDED: &str = "the file does not state on which side of its sketch the s
                        SolidCraft's check confirms the result while converting";
 const BLEND: &str = "its input edges are found on SolidCraft's replay of the history before it, \
                      while converting";
+const NEXT_END: &str = "it ends at the next face and is written as a cut through everything; \
+                        SolidCraft's check confirms the result while converting";
 const PROFILE: &str = "its profile region is not checked against the source; SolidCraft's check \
                        of the converted history compares the result";
 
@@ -243,6 +245,11 @@ impl SolidCraftWriter {
             for id in history.unsided.keys() {
                 if let Some(&row) = history.sources.get(id) {
                     checks.insert(row, UNSIDED);
+                }
+            }
+            for id in history.next_ends.keys() {
+                if let Some(&row) = history.sources.get(id) {
+                    checks.insert(row, NEXT_END);
                 }
             }
             for id in &inferred {

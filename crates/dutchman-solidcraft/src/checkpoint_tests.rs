@@ -959,3 +959,43 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
         assert_eq!(compared.unsure, unsure);
     }
 }
+
+/// Answers every design with this many equal boxes.
+#[derive(Debug)]
+struct Boxes(usize);
+impl SolidCraftEvaluator for Boxes {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let body = json!({"volume_mm3":1000.0,"bbox":{"min":[0,0,0],"max":[10,10,10]}});
+        Ok(json!({"bodies":vec![body; self.0],"timeline":[]}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands are needed".into())
+    }
+}
+
+#[test]
+fn the_last_of_several_cuts_without_a_region_must_leave_a_body() {
+    let (model, step, history) = fixture();
+    let writer = SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+    let check = |several: bool, bodies: usize| {
+        let mut history = history.clone();
+        if several {
+            history.features[3][history::SEVERAL_RESULT] = json!(true);
+        }
+        writer.outside_contained(
+            &model,
+            &mut history,
+            4,
+            &step,
+            std::sync::Arc::new(Boxes(bodies)),
+            &work::Budget::calls(Duration::from_secs(120), "test"),
+        )
+    };
+    assert!(matches!(
+        check(true, 1),
+        Ok(history::infer::Fit::Matches(_))
+    ));
+    assert!(check(true, 0).unwrap_err().contains("leave no body"));
+    // Any other cut without a region still needs a recorded result.
+    assert!(check(false, 1).unwrap_err().contains("no recorded result"));
+}

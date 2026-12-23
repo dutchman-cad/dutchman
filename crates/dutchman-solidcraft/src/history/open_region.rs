@@ -6,9 +6,12 @@ use super::sketch::{number, p2, spline_parts, COINCIDENT};
 
 mod clearance;
 mod join;
+mod lobes;
 
 use clearance::Piece;
 pub(super) use join::{enclose_join, Region};
+pub(super) use lobes::narrowed;
+pub(crate) use lobes::{second_parts, Stop};
 
 type P = [f64; 2];
 const EPS: f64 = COINCIDENT;
@@ -320,6 +323,21 @@ pub(super) struct Enclosure {
     pub(super) rows: Vec<Value>,
     /// Where the two extensions meet, when that point closes the region.
     pub(super) meeting: Option<P>,
+    /// Each extension, from the profile's end to where it closes.
+    pub(super) extensions: Vec<[P; 2]>,
+}
+
+fn extensions(chains: &[Chain]) -> Vec<[P; 2]> {
+    chains
+        .iter()
+        .flat_map(|chain| {
+            [
+                chain.curves.first().map(|line| [line.b, line.a]),
+                chain.curves.last().map(|line| [line.a, line.b]),
+            ]
+        })
+        .flatten()
+        .collect()
 }
 
 /// Every control point of the profile's splines: a rebuilt rectangle has to hold them.
@@ -434,6 +452,38 @@ fn walk(curves: &[Curve]) -> Result<(Vec<Vec<Curve>>, bool), String> {
         chains.push(path);
     }
     Ok((chains, closed))
+}
+
+/// Whether `entities` bound closed loops only. A stated open profile side says nothing about such
+/// a sketch. Anything unresolved counts as open, so that the open profile checks name it.
+pub(super) fn only_closed(entities: &[Value]) -> bool {
+    let mut loops = false;
+    let mut curves = Vec::new();
+    for row in entities
+        .iter()
+        .filter(|row| row.get("construction").and_then(Value::as_bool) != Some(true))
+    {
+        let geometry = row.get("geometry").unwrap_or(&Value::Null);
+        match geometry.get("kind").and_then(Value::as_str) {
+            Some("point") => {}
+            Some("circle") => loops = true,
+            Some("ellipse") if geometry.get("bounds").is_none_or(Value::is_null) => loops = true,
+            Some("nurbs")
+                if geometry.pointer("/curve/periodic").and_then(Value::as_bool) == Some(true) =>
+            {
+                loops = true;
+            }
+            _ => match Curve::read(row) {
+                Ok(curve) => curves.push(curve),
+                Err(_) => return false,
+            },
+        }
+        // The same bound as for an open profile.
+        if curves.len() > 512 {
+            return false;
+        }
+    }
+    walk(&curves).is_ok_and(|(chains, closed)| chains.is_empty() && (loops || closed))
 }
 
 /// Closes a cut's open profile with tangent extensions and a helper rectangle.
@@ -615,6 +665,7 @@ pub(super) fn enclose(
         return Ok(Enclosure {
             rows,
             meeting: crossing_loop,
+            extensions: extensions(&chains),
         });
     }
     // Two parallel lines keep the strip between them, whichever side is stated, so each takes
@@ -715,6 +766,7 @@ pub(super) fn enclose(
     Ok(Enclosure {
         rows: result,
         meeting: None,
+        extensions: extensions(&chains),
     })
 }
 

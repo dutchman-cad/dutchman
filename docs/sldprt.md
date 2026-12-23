@@ -358,10 +358,12 @@ profile's interior. Ambiguous or overlapping bounds keep the original geometry.
 
 Replay must match every stored input face to a distinct face before the feature
 and account for all faces there. A separate replay must also match the stored
-source result before the feature is kept editable. Missing or incomplete input
-geometry, unsupported curve bounds, and unverified results keep the original
-geometry. Final geometry alone cannot identify the next face in an earlier
-feature's input.
+source result before the feature is kept editable. Incomplete input geometry,
+unsupported curve bounds, and unverified results keep the original geometry.
+Final geometry alone cannot identify the next face in an earlier feature's input.
+Without stored input geometry, a cut can still be kept as through all when the
+source's bodies prove the same shape; see
+[History](history.md#cuts-to-the-next-face). A join keeps the original geometry.
 
 When SolidCraft is available, the geometry import check reports body counts that
 differ from the decoded source and volumes that cannot be measured as finite.

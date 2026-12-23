@@ -1,0 +1,1179 @@
+//! Modules in general: programs named `dutchman-<name>` that Dutchman can list and run, and
+//! modules that write another program's files.
+//!
+//! The electronics module keeps its own, older code in [`crate::module`]. This is for the
+//! others. Dutchman never starts one of its own accord: a module runs only when the person names it
+//! ([`find`]) or installs it. Listing them ([`programs_in`]) starts nothing.
+//!
+//! A module answers `info --json` ([`info`]) and, if it writes, `write <folder> --out <file>
+//! --json` ([`write`]). The contract is in docs/modules.md.
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::module_process::{
+    cannot_start, clip, detail, lossy, over_limit, printable, run_with, status_words, Options,
+    Watch, MAX_OUTPUT_BYTES, MAX_STDOUT_BYTES,
+};
+use crate::Severity;
+
+/// The schema name of a module's answer to `info --json`.
+pub const INFO_SCHEMA: &str = "dutchman.module-info/1";
+/// The schema name of a writing module's reply.
+pub const WRITTEN_SCHEMA: &str = "dutchman.module-written/1";
+/// The module interface this Dutchman speaks.
+pub const INTERFACE: u64 = 1;
+
+/// How long `info` may take.
+const INFO_TIMEOUT: Duration = Duration::from_secs(15);
+/// The most of an `info` reply Dutchman reads.
+const INFO_REPLY_BYTES: u64 = 1 << 20;
+/// The most `info` may leave in its working folder.
+const INFO_SCRATCH_BYTES: u64 = 64 << 20;
+/// The most extensions a module may list.
+const MAX_EXTENSIONS: usize = 64;
+/// The longest extension, in characters.
+const MAX_EXTENSION_CHARS: usize = 16;
+/// The most modules listed.
+const MAX_INSTALLED: usize = 200;
+/// The most directory entries looked at when listing modules.
+const MAX_SCANNED: usize = 10_000;
+/// The longest name a module may have.
+const MAX_NAME_CHARS: usize = 40;
+/// The most of `history.json` Dutchman reads to know the step ids.
+const MAX_HISTORY_BYTES: u64 = 256 << 20;
+/// The longest reason a module gives for a step, in characters.
+const MAX_REASON_CHARS: usize = 500;
+/// The longest note a module gives, in characters, and the most notes kept.
+const MAX_NOTE_CHARS: usize = 1000;
+const MAX_NOTES: usize = 1000;
+/// The most entries a module's output folder may hold before it is refused outright.
+const MAX_FOLDER_ENTRIES: usize = 1000;
+
+/// Names that are not modules: tools Dutchman already owns and its own subcommands. A program
+/// with one of these names is never asked anything.
+const RESERVED: &[&str] = &[
+    // Tools and programs Dutchman ships or dispatches to.
+    "electronics",
+    "print",
+    "printers",
+    "pilot",
+    "fixtures",
+    "mcp",
+    "web",
+    "serve",
+    "sync",
+    "gui",
+    "launcher",
+    "multicall",
+    "telemetry",
+    "plugin",
+    "dxf",
+    "freecad",
+    "solidworks",
+    "solidcraft",
+    "onshape",
+    // Built-in subcommands.
+    "version",
+    "from-solidcraft",
+    "batch-report",
+    "preflight",
+    "report",
+    "doctor",
+    "investigate",
+    "repro",
+    "diagnose",
+    "watch",
+    "addin",
+    "module",
+    "convert",
+    "convert-all",
+    "formats",
+    "layers",
+    "contents",
+    "inspect",
+    "help",
+];
+
+/// What a module says about itself in `info --json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleInfo {
+    /// The name in `dutchman-<name>`.
+    pub name: String,
+    /// A name for people, when the module gives one.
+    pub display_name: Option<String>,
+    pub version: semver::Version,
+    pub interface: u64,
+    /// The extensions it reads, lowercase, without the dot.
+    pub reads: Vec<String>,
+    /// The extensions it writes, lowercase, without the dot.
+    pub writes: Vec<String>,
+    pub author: Option<String>,
+    pub homepage: Option<String>,
+}
+
+/// Whether `name` can be a module's name: a lowercase letter, then lowercase letters, digits and
+/// hyphens, 40 characters at most, no hyphen at the end, and not one Dutchman already uses.
+pub fn valid_name(name: &str) -> bool {
+    well_formed(name) && !RESERVED.contains(&name)
+}
+
+fn well_formed(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|first| first.is_ascii_lowercase())
+        && name.chars().count() <= MAX_NAME_CHARS
+        && !name.ends_with('-')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn label(name: &str) -> String {
+    format!("{name} module")
+}
+
+/// The file name of the module `name` on this system.
+fn file_name(name: &str) -> String {
+    format!("dutchman-{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// The module name in a program's file name: `dutchman-workpiece` (or `.exe`) is `workpiece`.
+/// Reserved names are refused.
+pub fn program_name(program: &Path) -> Result<String, String> {
+    let file = program
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| format!("{}: the file name is not text", program.display()))?;
+    let stem = if cfg!(windows) {
+        let lower = file.to_ascii_lowercase();
+        match lower.strip_suffix(".exe") {
+            Some(stem) => file.get(..stem.len()).unwrap_or(file),
+            None => file,
+        }
+    } else {
+        file
+    };
+    let name = stem.strip_prefix("dutchman-").unwrap_or_default();
+    if valid_name(name) {
+        Ok(name.to_owned())
+    } else {
+        Err(format!(
+            "{file}: a module's program is named dutchman-NAME, where NAME starts with a lowercase letter and has only lowercase letters, digits, and hyphens, and is not a name Dutchman already uses"
+        ))
+    }
+}
+
+/// At most `max` characters of what a module said, safe to print.
+fn clip_to(text: &str, max: usize) -> String {
+    crate::module_process::clip_to(&printable(text), max)
+}
+
+fn scratch() -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new()
+        .prefix("dutchman-module-")
+        .tempdir()
+        .map_err(|err| format!("could not make a temporary folder: {err}"))
+}
+
+/// A program as it was when asked: path, name, modification time and size.
+type Stamp = (PathBuf, String, Option<std::time::SystemTime>, u64);
+static INFO_CACHE: OnceLock<Mutex<HashMap<Stamp, ModuleInfo>>> = OnceLock::new();
+
+fn stamp(program: &Path, name: &str) -> Option<Stamp> {
+    let meta = std::fs::metadata(program).ok()?;
+    Some((
+        program.to_path_buf(),
+        name.to_owned(),
+        meta.modified().ok(),
+        meta.len(),
+    ))
+}
+
+/// Asks the module `name` at `program` about itself. A good answer is remembered for the program
+/// file as it is now (path, modification time and size); a failure never is.
+pub fn info(program: &Path, name: &str) -> Result<ModuleInfo, String> {
+    let cache = INFO_CACHE.get_or_init(Default::default);
+    let stamp = stamp(program, name);
+    if let Some(stamp) = &stamp {
+        if let Ok(cache) = cache.lock() {
+            if let Some(found) = cache.get(stamp) {
+                return Ok(found.clone());
+            }
+        }
+    }
+    let fresh = ask_info(program, name)?;
+    if let (Some(stamp), Ok(mut cache)) = (stamp, cache.lock()) {
+        cache.retain(|(path, ..), _| path != &stamp.0);
+        cache.insert(stamp, fresh.clone());
+    }
+    Ok(fresh)
+}
+
+fn ask_info(program: &Path, name: &str) -> Result<ModuleInfo, String> {
+    let label = label(name);
+    let folder = scratch()?;
+    let options = Options {
+        stdout_cap: INFO_REPLY_BYTES,
+        strict_stdout: true,
+        scrub_env: true,
+        cwd: Some(folder.path()),
+        watch: Some(Watch {
+            dir: folder.path(),
+            bytes: INFO_SCRATCH_BYTES,
+        }),
+    };
+    let run = run_with(
+        program,
+        &[OsStr::new("info"), OsStr::new("--json")],
+        INFO_TIMEOUT,
+        &format!("ask the {label} what it does"),
+        &options,
+    )
+    .map_err(|err| cannot_start(program, &err, &label))?;
+    let at = program.display();
+    if run.timed_out {
+        return Err(format!(
+            "the {label} at {at} did not answer `info --json` within {} seconds",
+            INFO_TIMEOUT.as_secs()
+        ));
+    }
+    if run.flooded {
+        return Err(format!(
+            "the {label} at {at} answered `info --json` with more than {} MiB, which is too much",
+            INFO_REPLY_BYTES >> 20
+        ));
+    }
+    if run.overfull {
+        return Err(format!(
+            "the {label} at {at} wrote files while answering `info --json`, which it must not do"
+        ));
+    }
+    if !run.status.is_some_and(|status| status.success()) {
+        return Err(format!(
+            "the {label} at {at} did not answer `info --json`{}",
+            printable(&detail(&run))
+        ));
+    }
+    let value: Value = serde_json::from_slice(&run.stdout).map_err(|err| {
+        format!("the {label} at {at} answered `info --json` with something that is not JSON: {err}")
+    })?;
+    parse_info(&value, name)
+}
+
+/// Checks a module's `info --json` answer strictly.
+fn parse_info(value: &Value, name: &str) -> Result<ModuleInfo, String> {
+    let label = label(name);
+    let object = value.as_object().ok_or_else(|| {
+        format!("the {label} answered `info` with something that is not an object")
+    })?;
+    if object.get("schema").and_then(Value::as_str) != Some(INFO_SCHEMA) {
+        return Err(format!(
+            "the {label} answered `info` with a schema other than {INFO_SCHEMA}. Install a version of the module made for this Dutchman."
+        ));
+    }
+    match object.get("name").and_then(Value::as_str) {
+        Some(said) if said == name => {}
+        Some(said) => {
+            return Err(format!(
+                "the program dutchman-{name} says its name is `{}`. The name in `info` must be the one in the program's file name.",
+                clip_to(said, 60)
+            ))
+        }
+        None => {
+            return Err(format!(
+                "the {label} did not say its name in `info`. It must be `{name}`."
+            ))
+        }
+    }
+    let interface = object
+        .get("interface")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("the {label} did not say which module interface it speaks"))?;
+    if interface > INTERFACE {
+        return Err(format!(
+            "the {label} speaks module interface {interface}, and this Dutchman speaks interface {INTERFACE}. Update Dutchman."
+        ));
+    }
+    if interface < INTERFACE {
+        return Err(format!(
+            "the {label} speaks module interface {interface}, and this Dutchman speaks interface {INTERFACE}. Update the module."
+        ));
+    }
+    let version = object
+        .get("version")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the {label} did not say its version"))?;
+    let version = semver::Version::parse(version).map_err(|err| {
+        format!(
+            "the {label} says its version is `{}`, which is not a SemVer version: {err}",
+            clip_to(version, 60)
+        )
+    })?;
+    let reads = extension_list(object, "extensions", &label)?;
+    let writes = extension_list(object, "writes", &label)?;
+    if let Some(claimed) = writes
+        .iter()
+        .find(|ext| matches!(ext.as_str(), "sc" | "solidcraft"))
+    {
+        return Err(format!(
+            "the {label} says it writes .{claimed} files. Dutchman writes those itself, and a module may not claim them."
+        ));
+    }
+    let homepage = text_field(object, "homepage", 300, &label)?;
+    if homepage
+        .as_deref()
+        .is_some_and(|url| !url.starts_with("https://") && !url.starts_with("http://"))
+    {
+        return Err(format!(
+            "the {label} gave a homepage that is not a web address. It must start with https:// or http://."
+        ));
+    }
+    Ok(ModuleInfo {
+        name: name.to_owned(),
+        display_name: text_field(object, "display_name", 80, &label)?,
+        version,
+        interface,
+        reads,
+        writes,
+        author: text_field(object, "author", 120, &label)?,
+        homepage,
+    })
+}
+
+/// An optional one-line text field, trimmed. Empty is none.
+fn text_field(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+    max: usize,
+    label: &str,
+) -> Result<Option<String>, String> {
+    let text = match object.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) => text.trim(),
+        Some(_) => {
+            return Err(format!(
+                "the {label} gave `{key}` as something other than text"
+            ))
+        }
+    };
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.chars().count() > max {
+        return Err(format!(
+            "the {label} gave a `{key}` longer than {max} characters"
+        ));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(format!(
+            "the {label} gave a `{key}` with a control character in it"
+        ));
+    }
+    Ok(Some(text.to_owned()))
+}
+
+/// An optional list of file extensions: lowercase, no leading dot, no repeats.
+fn extension_list(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+    label: &str,
+) -> Result<Vec<String>, String> {
+    let rows = match object.get(key) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(rows)) => rows,
+        Some(_) => {
+            return Err(format!(
+                "the {label} gave `{key}` as something other than a list"
+            ))
+        }
+    };
+    if rows.len() > MAX_EXTENSIONS {
+        return Err(format!(
+            "the {label} lists more than {MAX_EXTENSIONS} extensions in `{key}`"
+        ));
+    }
+    let mut found: Vec<String> = Vec::new();
+    for row in rows {
+        let text = row
+            .as_str()
+            .ok_or_else(|| format!("the {label} has an entry in `{key}` that is not text"))?;
+        let ext = text.strip_prefix('.').unwrap_or(text).to_ascii_lowercase();
+        let usable = !ext.is_empty()
+            && ext.chars().count() <= MAX_EXTENSION_CHARS
+            && ext
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.')
+            && !ext.starts_with('.')
+            && !ext.ends_with('.')
+            && !ext.contains("..");
+        if !usable {
+            return Err(format!(
+                "the {label} lists `{}` in `{key}`, which is not a file extension: use 1 to {MAX_EXTENSION_CHARS} lowercase letters, digits, or dots",
+                clip_to(text, 40)
+            ));
+        }
+        if !found.contains(&ext) {
+            found.push(ext);
+        }
+    }
+    Ok(found)
+}
+
+/// The module programs in `folder`, by name: regular files named `dutchman-<name>` (`.exe` on
+/// Windows) where the name is [`valid_name`], sorted, at most 200. None of them is started.
+pub fn programs_in(folder: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten().take(MAX_SCANNED) {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok(name) = program_name(&path) {
+            found.push((name, path));
+        }
+    }
+    found.sort();
+    found.truncate(MAX_INSTALLED);
+    found
+}
+
+/// The program for a module the person named: a name looked up in the per-user modules folder,
+/// then beside this program, then on PATH; or a path (anything with a separator in it), for
+/// an author trying a build.
+pub fn find(name_or_path: &str) -> Result<PathBuf, String> {
+    let text = name_or_path.trim();
+    if text.is_empty() {
+        return Err(
+            "name a module, such as `workpiece`, or give the path to its program".to_owned(),
+        );
+    }
+    if text.contains(['/', '\\']) {
+        let path = PathBuf::from(text);
+        return match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => Ok(path),
+            Ok(_) => Err(format!("{}: this is not a program file", path.display())),
+            Err(err) => Err(format!("{}: {err}", path.display())),
+        };
+    }
+    if !valid_name(text) {
+        return Err(if well_formed(text) {
+            format!("`{text}` is a name Dutchman already uses, so it cannot be a module's name")
+        } else {
+            format!(
+                "`{text}` is not a module name: it starts with a lowercase letter and has only lowercase letters, digits, and hyphens, at most {MAX_NAME_CHARS} of them"
+            )
+        });
+    }
+    let file = file_name(text);
+    let user = dutchman_launcher::modules_folder();
+    let beside = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|value| std::env::split_paths(&value).collect())
+        .unwrap_or_default();
+    let folders = user.iter().cloned().chain(beside).chain(path_dirs);
+    for folder in folders {
+        let candidate = folder.join(&file);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Err(match user {
+        Some(folder) => format!(
+            "no module named `{text}` is installed. Put {file} in {}, or give the path to it.",
+            folder.display()
+        ),
+        None => format!("no module named `{text}` is installed. Give the path to {file}."),
+    })
+}
+
+/// What bounds one `write`.
+#[derive(Clone, Debug)]
+pub struct WriteLimits {
+    /// How long the module may take.
+    pub timeout: Duration,
+    /// The most bytes it may write while it runs, and the largest file it may hand back.
+    pub output_bytes: u64,
+    /// The most of its reply Dutchman reads.
+    pub reply_bytes: u64,
+}
+
+impl Default for WriteLimits {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(600),
+            output_bytes: MAX_OUTPUT_BYTES,
+            reply_bytes: MAX_STDOUT_BYTES,
+        }
+    }
+}
+
+/// What a module did with one step of the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The step is a step in the written file.
+    Mapped,
+    /// The step's result is in the file as imported geometry, not as a step.
+    Frozen,
+    /// The step is not in the file.
+    Dropped,
+    /// The module did not say.
+    NotReported,
+}
+
+impl Outcome {
+    /// The word used in JSON: `mapped`, `frozen`, `dropped`, or `not_reported`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mapped => "mapped",
+            Self::Frozen => "frozen",
+            Self::Dropped => "dropped",
+            Self::NotReported => "not_reported",
+        }
+    }
+}
+
+/// One step of the history and what became of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepOutcome {
+    pub id: String,
+    /// The step's name in the history.
+    pub name: Option<String>,
+    pub outcome: Outcome,
+    /// Why, as the module said it. At most 500 characters.
+    pub reason: Option<String>,
+}
+
+/// Something the module (or Dutchman, about the module's reply) wants the person to know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub severity: Severity,
+    pub message: String,
+}
+
+/// How much of the design's history is in the written file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// All of it.
+    All,
+    /// Some of it.
+    Partly,
+    /// None: the file holds the shape only.
+    Nothing,
+}
+
+impl Kept {
+    /// The word used in JSON: `kept`, `partly`, or `none`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "kept",
+            Self::Partly => "partly",
+            Self::Nothing => "none",
+        }
+    }
+}
+
+/// What a module reported after writing a file that Dutchman has checked and put in place.
+#[derive(Clone, Debug)]
+pub struct Written {
+    /// Every step of the history, in its order.
+    pub steps: Vec<StepOutcome>,
+    pub notes: Vec<Note>,
+    pub history: Kept,
+}
+
+/// Whether `output` has an extension the module writes. Checked before anything is run.
+pub fn check_output(info: &ModuleInfo, output: &Path) -> Result<(), String> {
+    let label = label(&info.name);
+    let extension = output
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if info.writes.contains(&extension) {
+        return Ok(());
+    }
+    Err(if info.writes.is_empty() {
+        format!("the {label} does not write files")
+    } else {
+        let list: Vec<String> = info.writes.iter().map(|ext| format!(".{ext}")).collect();
+        format!(
+            "the {label} writes {}, not {}",
+            list.join(", "),
+            if extension.is_empty() {
+                "a name with no extension".to_owned()
+            } else {
+                format!(".{extension}")
+            }
+        )
+    })
+}
+
+/// Runs `program write <handover> --out <file> --json` and puts the file at `output`.
+///
+/// The module writes into a temporary folder of its own. Dutchman checks what it left there
+/// (one regular file with the asked name, not a link, not empty, within the limit) and only then
+/// moves it to `output`, through [`crate::safe_output`], replacing nothing unless `replace`. When
+/// anything fails, `output` is as it was and nothing is left behind.
+pub fn write(
+    program: &Path,
+    info: &ModuleInfo,
+    handover: &Path,
+    output: &Path,
+    replace: bool,
+    limits: &WriteLimits,
+) -> Result<Written, String> {
+    let label = label(&info.name);
+    let file = output
+        .file_name()
+        .ok_or_else(|| format!("{}: choose a file name for the output", output.display()))?;
+    check_output(info, output)?;
+    let parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if !parent.is_dir() {
+        return Err(format!(
+            "{}: the folder for the output does not exist",
+            parent.display()
+        ));
+    }
+    if !replace && crate::safe_output::present(output) {
+        return Err(already_there(output));
+    }
+    let steps = history_steps(handover)?;
+    let handover = std::path::absolute(handover).unwrap_or_else(|_| handover.to_path_buf());
+
+    let folder = scratch()?;
+    let out_dir = folder.path().join("out");
+    std::fs::create_dir(&out_dir).map_err(|err| format!("{}: {err}", out_dir.display()))?;
+    let staged = out_dir.join(file);
+    let args: [&OsStr; 5] = [
+        OsStr::new("write"),
+        handover.as_os_str(),
+        OsStr::new("--out"),
+        staged.as_os_str(),
+        OsStr::new("--json"),
+    ];
+    let options = Options {
+        stdout_cap: limits.reply_bytes,
+        strict_stdout: true,
+        scrub_env: true,
+        cwd: Some(folder.path()),
+        watch: Some(Watch {
+            dir: folder.path(),
+            bytes: limits.output_bytes,
+        }),
+    };
+    let run = run_with(
+        program,
+        &args,
+        limits.timeout,
+        &format!("write the design with the {label}"),
+        &options,
+    )
+    .map_err(|err| cannot_start(program, &err, &label))?;
+    if run.timed_out {
+        return Err(format!(
+            "the {label} did not finish writing within {} seconds and was stopped",
+            limits.timeout.as_secs()
+        ));
+    }
+    if run.flooded {
+        return Err(format!(
+            "the {label} answered with more than {} MiB on its standard output and was stopped",
+            (limits.reply_bytes >> 20).max(1)
+        ));
+    }
+    if run.overfull || over_limit(folder.path(), limits.output_bytes) {
+        return Err(too_much(&label, limits));
+    }
+    let said: Option<Value> = serde_json::from_slice(&run.stdout).ok();
+    let refused = said
+        .as_ref()
+        .is_some_and(|reply| reply.get("ok") == Some(&Value::Bool(false)));
+    let success = run.status.is_some_and(|status| status.success());
+    if !success || refused {
+        let message = said
+            .as_ref()
+            .and_then(|reply| reply.get("message").and_then(Value::as_str))
+            .map(|message| clip(&printable(message)))
+            .filter(|message| !message.is_empty())
+            .unwrap_or_else(|| clip(&printable(&lossy(&run.stderr))));
+        let how = if success {
+            String::new()
+        } else {
+            format!(" ({})", status_words(run.status))
+        };
+        return Err(format!(
+            "the {label} could not write this design{how}{}",
+            if message.is_empty() {
+                String::new()
+            } else {
+                format!(": {message}")
+            }
+        ));
+    }
+    let reply = said.ok_or_else(|| {
+        format!("the {label} answered with something that is not JSON, so Dutchman cannot tell what it wrote")
+    })?;
+    let written = parse_written(&reply, &steps, &label)?;
+    check_staged(&out_dir, file, limits.output_bytes, &label)?;
+    crate::safe_output::write_with(output, replace, |destination| {
+        let mut source = std::fs::File::open(&staged)?;
+        std::io::copy(&mut source, destination).map(drop)
+    })
+    .map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            already_there(output)
+        } else {
+            format!("{}: {err}", output.display())
+        }
+    })?;
+    Ok(written)
+}
+
+fn already_there(output: &Path) -> String {
+    format!(
+        "{} already exists, so nothing was written. Choose another name, or allow replacing it.",
+        output.display()
+    )
+}
+
+fn too_much(label: &str, limits: &WriteLimits) -> String {
+    format!(
+        "the {label} wrote more than Dutchman accepts ({} GiB or {} files), so it was stopped and nothing was kept",
+        (limits.output_bytes >> 30).max(1),
+        crate::module_process::MAX_OUTPUT_FILES
+    )
+}
+
+/// The ids and names of the steps in a handover folder's `history.json`, in order.
+fn history_steps(handover: &Path) -> Result<Vec<(String, Option<String>)>, String> {
+    let path = handover.join("history.json");
+    let failed = |err: &dyn std::fmt::Display| format!("{}: {err}", path.display());
+    let meta = std::fs::metadata(&path).map_err(|err| failed(&err))?;
+    if !meta.is_file() || meta.len() > MAX_HISTORY_BYTES {
+        return Err(failed(&"this is not a history.json that Dutchman wrote"));
+    }
+    let bytes = std::fs::read(&path).map_err(|err| failed(&err))?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|err| failed(&err))?;
+    Ok(value
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|step| {
+            let id = step.get("id").and_then(Value::as_str)?;
+            let name = step.get("name").and_then(Value::as_str).map(printable);
+            Some((id.to_owned(), name))
+        })
+        .collect())
+}
+
+/// Reads a writing module's reply against the steps it was handed.
+fn parse_written(
+    reply: &Value,
+    steps: &[(String, Option<String>)],
+    label: &str,
+) -> Result<Written, String> {
+    if reply.get("schema").and_then(Value::as_str) != Some(WRITTEN_SCHEMA) {
+        return Err(format!(
+            "the {label} answered `write` with a schema other than {WRITTEN_SCHEMA}. Install a version of the module made for this Dutchman."
+        ));
+    }
+    if reply.get("ok") != Some(&Value::Bool(true)) {
+        return Err(format!("the {label} did not say that it wrote the file"));
+    }
+    let history = match reply.get("history").and_then(Value::as_str) {
+        Some("kept") => Kept::All,
+        Some("partly") => Kept::Partly,
+        Some("none") => Kept::Nothing,
+        _ => {
+            return Err(format!(
+            "the {label} did not say how much of the history it kept (`kept`, `partly`, or `none`)"
+        ))
+        }
+    };
+    let position: HashMap<&str, usize> = steps
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(index, (id, _))| (id.as_str(), index))
+        .collect();
+    let mut said: HashMap<usize, (Outcome, Option<String>)> = HashMap::new();
+    let (mut unknown, mut repeated, mut unusable) = (0usize, 0usize, 0usize);
+    let mut first_unknown: Option<String> = None;
+    for entry in reply
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let outcome = match entry.get("outcome").and_then(Value::as_str) {
+            Some("mapped") => Some(Outcome::Mapped),
+            Some("frozen") => Some(Outcome::Frozen),
+            Some("dropped") => Some(Outcome::Dropped),
+            _ => None,
+        };
+        let (Some(id), Some(outcome)) = (entry.get("id").and_then(Value::as_str), outcome) else {
+            unusable += 1;
+            continue;
+        };
+        let Some(&index) = position.get(id) else {
+            unknown += 1;
+            if first_unknown.is_none() {
+                first_unknown = Some(clip_to(id, 60));
+            }
+            continue;
+        };
+        if said.contains_key(&index) {
+            repeated += 1;
+            continue;
+        }
+        let reason = entry
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(|reason| clip_to(reason, MAX_REASON_CHARS))
+            .filter(|reason| !reason.is_empty());
+        said.insert(index, (outcome, reason));
+    }
+    let mut notes: Vec<Note> = Vec::new();
+    for entry in reply
+        .get("notes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_NOTES)
+    {
+        let Some(message) = entry.get("message").and_then(Value::as_str) else {
+            continue;
+        };
+        let message = clip_to(message, MAX_NOTE_CHARS);
+        if message.is_empty() {
+            continue;
+        }
+        let severity = match entry.get("severity").and_then(Value::as_str) {
+            Some("Info") | None => Severity::Info,
+            Some("Dropped") => Severity::Dropped,
+            Some(_) => Severity::Degraded,
+        };
+        notes.push(Note { severity, message });
+    }
+    let mut ours = |message: String| {
+        notes.push(Note {
+            severity: Severity::Info,
+            message,
+        })
+    };
+    if let Some(first) = first_unknown {
+        ours(format!(
+            "the {label} reported {unknown} step {} that Dutchman did not hand over, such as `{first}`; {} ignored",
+            if unknown == 1 { "id" } else { "ids" },
+            if unknown == 1 { "it was" } else { "they were" },
+        ));
+    }
+    if repeated > 0 {
+        ours(format!(
+            "the {label} reported {repeated} step {} more than once; the first answer was kept",
+            if repeated == 1 { "id" } else { "ids" },
+        ));
+    }
+    if unusable > 0 {
+        ours(format!(
+            "the {label} reported {unusable} {} Dutchman could not use, because {} had no step id or an outcome other than mapped, frozen, or dropped",
+            if unusable == 1 { "entry" } else { "entries" },
+            if unusable == 1 { "it" } else { "they" },
+        ));
+    }
+    let steps = steps
+        .iter()
+        .enumerate()
+        .map(|(index, (id, name))| {
+            let (outcome, reason) = said.remove(&index).unwrap_or((Outcome::NotReported, None));
+            StepOutcome {
+                id: id.clone(),
+                name: name.clone(),
+                outcome,
+                reason,
+            }
+        })
+        .collect();
+    Ok(Written {
+        steps,
+        notes,
+        history,
+    })
+}
+
+/// Checks that the module's output folder holds exactly one regular file with the asked name.
+fn check_staged(out_dir: &Path, name: &OsStr, limit: u64, label: &str) -> Result<(), String> {
+    let shown = name.to_string_lossy();
+    let entries =
+        std::fs::read_dir(out_dir).map_err(|err| format!("{}: {err}", out_dir.display()))?;
+    let names: Vec<OsString> = entries
+        .flatten()
+        .take(MAX_FOLDER_ENTRIES)
+        .map(|entry| entry.file_name())
+        .collect();
+    if !names.iter().any(|found| found == name) {
+        return Err(format!(
+            "the {label} said it was done, but did not write {shown}"
+        ));
+    }
+    if names.len() != 1 {
+        return Err(format!(
+            "the {label} wrote more than the one file it was asked for ({shown}), so nothing was kept"
+        ));
+    }
+    let meta = std::fs::symlink_metadata(out_dir.join(name))
+        .map_err(|err| format!("the {label} wrote {shown}, which cannot be read: {err}"))?;
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "the {label} wrote {shown} as a link or a folder, not as a plain file, so nothing was kept"
+        ));
+    }
+    if meta.len() == 0 {
+        return Err(format!("the {label} wrote {shown}, but it is empty"));
+    }
+    if meta.len() > limit {
+        return Err(format!(
+            "the {label} wrote {shown}, which is larger than Dutchman accepts ({} GiB)",
+            (limit >> 30).max(1)
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn names_follow_the_rule() {
+        for good in ["workpiece", "a", "my-tool", "x1", "a-b-c2"] {
+            assert!(valid_name(good), "{good}");
+        }
+        let long = format!("a{}", "b".repeat(39));
+        assert_eq!(long.len(), 40);
+        assert!(valid_name(&long));
+        for bad in [
+            "",
+            "1abc",
+            "-a",
+            "a-",
+            "Abc",
+            "a_b",
+            "a b",
+            "a.b",
+            "é",
+            &format!("a{}", "b".repeat(40)),
+        ] {
+            assert!(!valid_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn names_dutchman_uses_are_reserved() {
+        for name in [
+            "electronics",
+            "print",
+            "printers",
+            "pilot",
+            "fixtures",
+            "mcp",
+            "web",
+            "sync",
+            "gui",
+            "convert",
+            "formats",
+            "module",
+            "help",
+        ] {
+            assert!(!valid_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_name_gives_the_module_name() {
+        assert_eq!(
+            program_name(Path::new("/x/dutchman-workpiece")).unwrap(),
+            "workpiece"
+        );
+        assert!(program_name(Path::new("/x/workpiece")).is_err());
+        assert!(program_name(Path::new("/x/dutchman-print")).is_err());
+        assert!(program_name(Path::new("/x/dutchman-Bad")).is_err());
+        assert!(program_name(Path::new("/x/dutchman-")).is_err());
+    }
+
+    fn good() -> Value {
+        json!({
+            "schema": INFO_SCHEMA, "name": "demo", "version": "1.2.3-rc.1", "interface": 1,
+            "extensions": ["TXT", ".Circuit.JSON"], "writes": ["abc"],
+            "display_name": " Demo ", "author": "A. Person", "homepage": "https://example.com/demo",
+            "future": true,
+        })
+    }
+
+    #[test]
+    fn a_good_info_is_read_and_cleaned() {
+        let info = parse_info(&good(), "demo").unwrap();
+        assert_eq!(info.name, "demo");
+        assert_eq!(info.display_name.as_deref(), Some("Demo"));
+        assert_eq!(info.version, semver::Version::parse("1.2.3-rc.1").unwrap());
+        assert_eq!(info.interface, 1);
+        assert_eq!(info.reads, ["txt", "circuit.json"]);
+        assert_eq!(info.writes, ["abc"]);
+        assert_eq!(info.author.as_deref(), Some("A. Person"));
+        let bare =
+            json!({"schema": INFO_SCHEMA, "name": "demo", "version": "0.1.0", "interface": 1});
+        let bare = parse_info(&bare, "demo").unwrap();
+        assert!(bare.reads.is_empty() && bare.writes.is_empty() && bare.author.is_none());
+    }
+
+    fn broken(change: impl FnOnce(&mut Value)) -> String {
+        let mut value = good();
+        change(&mut value);
+        parse_info(&value, "demo").unwrap_err()
+    }
+
+    #[test]
+    fn a_wrong_info_is_refused_with_a_reason() {
+        assert!(broken(|v| v["schema"] = json!("other/1")).contains("schema"));
+        assert!(broken(|v| {
+            v.as_object_mut().unwrap().remove("schema");
+        })
+        .contains("schema"));
+        assert!(broken(|v| v["name"] = json!("other")).contains("name"));
+        assert!(broken(|v| v["version"] = json!("1.2")).contains("SemVer"));
+        assert!(broken(|v| v["interface"] = json!(2)).contains("Update Dutchman"));
+        assert!(broken(|v| v["interface"] = json!(0)).contains("Update the module"));
+        assert!(broken(|v| v["extensions"] = json!("txt")).contains("list"));
+        assert!(broken(|v| v["extensions"] = json!([1])).contains("not text"));
+        assert!(broken(|v| v["extensions"] = json!(["a b"])).contains("extension"));
+        assert!(broken(|v| v["extensions"] = json!([""])).contains("extension"));
+        assert!(broken(|v| v["writes"] = json!(["a".repeat(17)])).contains("extension"));
+        let many: Vec<String> = (0..65).map(|n| format!("e{n}")).collect();
+        assert!(broken(|v| v["writes"] = json!(many)).contains("more than 64"));
+        assert!(broken(|v| v["writes"] = json!(["sc"])).contains("may not claim"));
+        assert!(broken(|v| v["writes"] = json!(["SolidCraft"])).contains("may not claim"));
+        assert!(broken(|v| v["homepage"] = json!("ftp://x")).contains("web address"));
+        assert!(broken(|v| v["author"] = json!(5)).contains("text"));
+        assert!(parse_info(&json!([1]), "demo").is_err());
+    }
+
+    #[test]
+    fn a_reply_is_matched_with_the_handed_over_steps() {
+        let steps = vec![
+            ("s1".to_owned(), Some("Sketch".to_owned())),
+            ("s2".to_owned(), Some("Pad".to_owned())),
+            ("s3".to_owned(), None),
+        ];
+        let reply = json!({
+            "schema": WRITTEN_SCHEMA, "ok": true, "history": "partly",
+            "steps": [
+                {"id": "s2", "outcome": "frozen", "reason": "r".repeat(600)},
+                {"id": "s1", "outcome": "mapped"},
+                {"id": "s1", "outcome": "dropped"},
+                {"id": "zzz", "outcome": "mapped"},
+                {"id": "s3", "outcome": "later"},
+                {"outcome": "mapped"},
+            ],
+            "notes": [
+                {"severity": "Dropped", "message": "n".repeat(1500)},
+                {"severity": "odd", "message": "x"},
+                {"message": "plain"},
+                {"severity": "Info", "message": ""},
+            ],
+        });
+        let written = parse_written(&reply, &steps, "demo module").unwrap();
+        assert_eq!(written.history, Kept::Partly);
+        let outcomes: Vec<Outcome> = written.steps.iter().map(|s| s.outcome).collect();
+        assert_eq!(
+            outcomes,
+            [Outcome::Mapped, Outcome::Frozen, Outcome::NotReported]
+        );
+        assert_eq!(
+            written.steps[1].reason.as_ref().unwrap().chars().count(),
+            503
+        );
+        assert_eq!(written.steps[0].name.as_deref(), Some("Sketch"));
+        assert_eq!(written.notes[0].severity, Severity::Dropped);
+        assert_eq!(written.notes[0].message.chars().count(), 1003);
+        assert_eq!(written.notes[1].severity, Severity::Degraded);
+        assert_eq!(written.notes[2].severity, Severity::Info);
+        let ours: Vec<&str> = written.notes[3..]
+            .iter()
+            .map(|n| n.message.as_str())
+            .collect();
+        assert_eq!(ours.len(), 3, "{ours:?}");
+        assert!(ours[0].contains("did not hand over") && ours[0].contains("zzz"));
+        assert!(ours[1].contains("more than once"));
+        assert!(ours[2].contains("could not use"));
+    }
+
+    #[test]
+    fn a_reply_without_the_basics_is_refused() {
+        let steps: Vec<(String, Option<String>)> = Vec::new();
+        for reply in [
+            json!({"ok": true, "history": "kept"}),
+            json!({"schema": "x/1", "ok": true, "history": "kept"}),
+            json!({"schema": WRITTEN_SCHEMA, "history": "kept"}),
+            json!({"schema": WRITTEN_SCHEMA, "ok": true}),
+            json!({"schema": WRITTEN_SCHEMA, "ok": true, "history": "most"}),
+        ] {
+            assert!(
+                parse_written(&reply, &steps, "demo module").is_err(),
+                "{reply}"
+            );
+        }
+        let fine = json!({"schema": WRITTEN_SCHEMA, "ok": true, "history": "none"});
+        assert_eq!(
+            parse_written(&fine, &steps, "demo module").unwrap().history,
+            Kept::Nothing
+        );
+    }
+
+    #[test]
+    fn the_listing_skips_what_is_not_a_module() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in [
+            "dutchman-print",
+            "dutchman-Bad",
+            "notes.txt",
+            "dutchman-",
+            "other-tool",
+        ] {
+            std::fs::write(folder.path().join(name), "x").unwrap();
+        }
+        std::fs::create_dir(folder.path().join("dutchman-folder")).unwrap();
+        assert!(programs_in(folder.path()).is_empty());
+        assert!(programs_in(&folder.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn find_takes_a_path_and_refuses_odd_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("dutchman-x");
+        std::fs::write(&program, "x").unwrap();
+        assert_eq!(find(program.to_str().unwrap()).unwrap(), program);
+        assert!(find(folder.path().to_str().unwrap()).is_err());
+        assert!(find(folder.path().join("none").to_str().unwrap()).is_err());
+        assert!(find("").unwrap_err().contains("name a module"));
+        assert!(find("Bad Name").unwrap_err().contains("not a module name"));
+        assert!(find("print").unwrap_err().contains("already uses"));
+        assert!(find("no-such-module-anywhere")
+            .unwrap_err()
+            .contains("no module named"));
+    }
+}
