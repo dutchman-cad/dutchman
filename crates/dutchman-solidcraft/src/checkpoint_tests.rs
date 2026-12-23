@@ -1242,3 +1242,84 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
         }
     }
 }
+
+/// A 10 mm cube with a corner read as changing no shape in the middle of the kept steps and
+/// one after the last of them. The bodies stored at the end are those after the last step.
+#[test]
+fn only_a_corner_before_the_last_step_is_compared_by_the_bodies_at_the_end() {
+    use dutchman_core::FeatureStatus::{Blocked, Mapped, NotNeeded};
+    let checked = |volume: Option<f64>| {
+        let (model, step, mut history) = fixture();
+        history.sources = [(1, 0), (2, 0), (3, 2), (4, 3)].into();
+        history.stored_bodies = [(
+            4,
+            vec![verify::StoredBody {
+                lengths: Some([10.0; 3]),
+                center: [5.0; 3],
+                exact: true,
+                volume,
+                faces: Some(6),
+            }],
+        )]
+        .into();
+        let row = |(kind, status): (&str, _)| dutchman_core::FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+            stated: None,
+        };
+        let body = json!({"volume_mm3": 1000.0, "center_of_mass": [5.0, 5.0, 5.0], "faces": 6,
+            "area_mm2": 600.0, "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]}});
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(OneBody(body)))
+            .target_version(Some(SolidCraftVersion::default()));
+        let mut mapping = history::map(&model, &mut Report::default(), writer.resolved_version());
+        mapping.result = Ok(history);
+        mapping.features = [
+            ("extrude", Mapped),
+            ("sheet_metal_corner", NotNeeded),
+            ("extrude", Mapped),
+            ("extrude", Mapped),
+            ("sheet_metal_corner", NotNeeded),
+            ("native", Blocked),
+        ]
+        .map(row)
+        .into();
+        let check = writer
+            .partial(
+                &model,
+                &mut mapping,
+                &step,
+                None,
+                &mut Report::default(),
+                None,
+                None,
+            )
+            .unwrap();
+        let marked = [1, 4].map(|corner: usize| mapping.features[corner].body_unchecked);
+        (format!("{check:?}"), marked)
+    };
+    let (said, marked) = checked(Some(1000.0));
+    assert_eq!(marked, [false, true], "{said}");
+    assert!(
+        said.contains("the bodies they make match the ones the original stores at that point; 1 sheet-metal corner was read"),
+        "{said}"
+    );
+    // Without a stored volume the shape is not known.
+    let (said, marked) = checked(None);
+    assert_eq!(marked, [true, true], "{said}");
+    assert!(said.contains("2 sheet-metal corners were read"), "{said}");
+}

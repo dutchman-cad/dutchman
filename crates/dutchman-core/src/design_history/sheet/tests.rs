@@ -560,8 +560,8 @@ fn an_unchanged_corner_stops_where_the_stored_body_changes() {
     let corner = sheet("unchanged_corner", json!({"bend":feature_id(1)}));
     for (changes, stops) in [(true, true), (false, false)] {
         let mut plan = Plan::new(&d).unwrap();
-        plan.input_topologies =
-            vec![json!({"id":"input","input_of":feature_id(2),"corner_changes":changes})];
+        // Another corner's change stops nothing here.
+        plan.changed_corners = [feature_id(if changes { 2 } else { 1 })].into();
         let result = project(
             &corner,
             &feature_id(2),
@@ -570,6 +570,9 @@ fn an_unchanged_corner_stops_where_the_stored_body_changes() {
             &Binder::new(&Value::Null),
         );
         assert_eq!(result.is_err(), stops, "{result:?}");
+        if let Err(why) = result {
+            assert!(why.contains("the body stored after it differs"), "{why}");
+        }
     }
 }
 

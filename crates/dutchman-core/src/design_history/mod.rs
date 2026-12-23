@@ -903,6 +903,8 @@ struct Plan<'a> {
     /// The features that can have changed a body since the stored input state of each feature
     /// that names its targets by other features.
     target_gaps: BTreeMap<String, Vec<String>>,
+    /// The corners read as changing no shape whose stored states before and after differ.
+    changed_corners: BTreeSet<String>,
     /// The solids around each pattern that names a seed body by its feature's result.
     seed_solids: BTreeMap<String, states::Solids>,
     axis_producers: BTreeMap<String, String>,
@@ -1325,6 +1327,7 @@ impl<'a> Plan<'a> {
             step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),
             target_gaps: BTreeMap::new(),
+            changed_corners: BTreeSet::new(),
             seed_solids: BTreeMap::new(),
             axis_producers: BTreeMap::new(),
             creation_proofs: BTreeSet::new(),
@@ -2918,7 +2921,6 @@ impl Rows {
         {
             fields.remove("shell_complete");
             fields.remove("shell_result");
-            fields.remove("corner_changes");
         }
         let admitted: BTreeSet<_> = self
             .features

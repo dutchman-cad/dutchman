@@ -184,7 +184,7 @@ pub(super) fn read(
     let mut pinned: BTreeMap<usize, Value> = BTreeMap::new();
     let mut extent_faces = BTreeMap::new();
     let mut shell_results = BTreeMap::new();
-    let mut corner_changes = BTreeSet::new();
+    let mut changed_corners = BTreeSet::new();
     let mut result_samples = BTreeMap::new();
     let mut result_bodies: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut steps = BTreeMap::new();
@@ -330,7 +330,7 @@ pub(super) fn read(
                     }
                 }
                 if changes_a_corner(plan, id) && index.changes_topology(id) {
-                    corner_changes.insert(at);
+                    changed_corners.insert(id.clone());
                 }
                 if construction_steps.contains(id) {
                     entities.insert(id.clone(), index.entities_made_by(id));
@@ -350,9 +350,6 @@ pub(super) fn read(
         };
         if let Some(result) = shell_results.remove(at) {
             fields.insert("shell_result".into(), result);
-        }
-        if corner_changes.contains(at) {
-            fields.insert("corner_changes".into(), json!(true));
         }
     }
     let target_gaps = members
@@ -425,6 +422,7 @@ pub(super) fn read(
     plan.target_producers = target_producers;
     plan.target_windows = target_windows;
     plan.target_gaps = target_gaps;
+    plan.changed_corners = changed_corners;
     plan.datum_inputs = datum_inputs;
     // Which steps these are shows once the producers are read, and they are few.
     let mut changed = plan.targets_one_of_several();

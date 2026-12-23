@@ -1574,10 +1574,7 @@ fn freecad_wall_options(sheet: &Value, row: &mut Value, binder: &Binder<'_>) -> 
 // not a recipe requiring replay or correspondence with a newly built bend.
 fn unchanged_corner(data: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     super::ops::refuse_stated(data, &["bend"], &[])?;
-    if plan.input_topologies.iter().any(|state| {
-        super::implicit_input_of(state, feature)
-            && state.get("corner_changes").and_then(Value::as_bool) == Some(true)
-    }) {
+    if plan.changed_corners.contains(feature) {
         return Err(
             "its corner is read as changing no shape, but the body stored after it differs".into(),
         );

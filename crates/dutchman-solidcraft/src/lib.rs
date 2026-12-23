@@ -1792,23 +1792,13 @@ impl SolidCraftWriter {
             return Ok(check);
         };
         let unchecked = history::mark_unchecked(mapping, &compared.confirmed);
-        let message = match history::mark_unchecked_corners(mapping, &compared.confirmed) {
-            0 => message,
-            1 => format!(
-                "{message}; 1 sheet-metal corner was read as changing no shape, and its body \
-                 could not be compared with the original"
-            ),
-            n => format!(
-                "{message}; {n} sheet-metal corners were read as changing no shape, and their \
-                 bodies could not be compared with the original"
-            ),
-        };
         let message = compared.unsure.iter().fold(message, |message, why| {
             format!(
                 "{message}; {why}, but the state the source stores there can lack its last changes"
             )
         });
-        Ok(Check::Partial(match unchecked {
+        let corners = history::mark_unchecked_corners(mapping, &compared.corners);
+        let message = match unchecked {
             0 if compared.finished => {
                 format!("{message}; the bodies they make match the original's finished bodies")
             }
@@ -1824,6 +1814,17 @@ impl SolidCraftWriter {
             n => format!(
                 "{message}; the position and shape of {n} rebuilt features could not be \
                  confirmed against the original"
+            ),
+        };
+        Ok(Check::Partial(match corners {
+            0 => message,
+            1 => format!(
+                "{message}; 1 sheet-metal corner was read as changing no shape, and its body \
+                 could not be compared with the original"
+            ),
+            n => format!(
+                "{message}; {n} sheet-metal corners were read as changing no shape, and their \
+                 bodies could not be compared with the original"
             ),
         }))
     }
@@ -2215,9 +2216,7 @@ impl SolidCraftWriter {
                         }
                     }
                     if whole {
-                        compared
-                            .confirmed
-                            .extend(history::unchanged_corners(mapping));
+                        compared.corners = history::corners_before_the_end(mapping);
                     }
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
@@ -3613,6 +3612,8 @@ struct Compared {
     confirmed: history::Confirmed,
     /// The differences found at kept steps whose stored state may be short.
     unsure: Vec<String>,
+    /// The corners read as changing no shape that a comparison of the whole shape covers.
+    corners: history::Confirmed,
     /// Whether `confirmed` rests on the original's finished bodies, not on stored states.
     finished: bool,
 }
@@ -3642,6 +3643,7 @@ impl Compared {
         Self {
             confirmed,
             unsure: unsure.into_iter().map(|(_, why)| why.clone()).collect(),
+            corners: history::Confirmed::new(),
             finished: false,
         }
     }

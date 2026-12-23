@@ -3360,11 +3360,86 @@ fn the_pass_marks_a_corner_whose_step_changes_the_stored_body() {
             &super::StateIndex::new(&ir),
             &std::collections::BTreeSet::new(),
         );
-        assert_eq!(
-            own_input(&plan, 2).get("corner_changes"),
-            changes.then(|| json!(true)).as_ref()
-        );
+        assert_eq!(plan.changed_corners.contains(&feature_id(2)), changes);
     }
+}
+
+/// The projected operation of a corner read as changing no shape, second after the cube, with
+/// the evaluations `evaluations` states.
+fn projected_corner(evaluations: impl FnOnce(&Value, &Value) -> Vec<Value>) -> Value {
+    let mut wire = crate::ir_wire::to_value(&history(evaluations)).unwrap();
+    wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"sheet_metal",
+        "value":{"kind":{"kind":"unchanged_corner","value":{"bend":feature_id(1)}},
+            "native_options":{},"source_settings":{}}});
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
+    rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == feature_id(2))
+        .unwrap()["definition"]
+        .clone()
+}
+
+#[test]
+fn a_corner_read_as_unchanged_stops_where_the_states_around_it_differ() {
+    let with_a_face_more = |records: &Value| {
+        let mut after = records.clone();
+        let faces = after["faces"].as_array_mut().unwrap();
+        let mut added = faces[0].clone();
+        added["id"] = json!("synthetic:relief:face#1");
+        faces.push(added);
+        after
+    };
+    let stops = |corner: &Value| {
+        let text = corner.to_string();
+        let stops = text.contains("the body stored after it differs");
+        assert_ne!(stops, text.contains("sheet_metal_corner"), "{text}");
+        stops
+    };
+    assert!(stops(&projected_corner(|earlier, _| vec![
+        state(1, 1, earlier),
+        state(2, 2, &with_a_face_more(earlier)),
+    ])));
+    // A state no input can be sampled from still shows the change.
+    assert!(stops(&projected_corner(|earlier, nothing| vec![
+        state(1, 1, nothing),
+        state(2, 2, earlier),
+    ])));
+    // So does one with too many faces to sample.
+    assert!(stops(&projected_corner(|earlier, _| {
+        let mut before = earlier.clone();
+        let faces = before["faces"].as_array_mut().unwrap();
+        for n in 0..2_001 {
+            let mut added = faces[0].clone();
+            added["id"] = json!(format!("synthetic:large:face#{n}"));
+            faces.push(added);
+        }
+        let after = with_a_face_more(&before);
+        vec![state(1, 1, &before), state(2, 2, &after)]
+    })));
+    assert!(!stops(&projected_corner(|earlier, _| vec![
+        state(1, 1, earlier),
+        state(2, 2, earlier),
+    ])));
+    // One state alone, two for one position, or a stale one compares nothing. The writer says
+    // so on the corner.
+    assert!(!stops(&projected_corner(|earlier, _| vec![state(
+        2,
+        2,
+        &with_a_face_more(earlier)
+    )])));
+    assert!(!stops(&projected_corner(|earlier, _| vec![
+        state(1, 1, earlier),
+        state(2, 2, &with_a_face_more(earlier)),
+        state(3, 2, earlier),
+    ])));
+    assert!(!stops(&projected_corner(|earlier, _| {
+        let mut stale = state(2, 2, &with_a_face_more(earlier));
+        stale["status"] = json!("stale");
+        vec![state(1, 1, earlier), stale]
+    })));
 }
 
 /// States that bound no window are passed over by every window that meets them.

@@ -928,7 +928,8 @@ pub struct FeatureOutcome {
     /// It mapped, but its profile region was not checked against the source.
     pub profile_unverified: bool,
     /// It mapped and builds or edits a body, but the history stops later and nothing confirmed
-    /// the kept bodies against the source's at that point: it could sit in the wrong place.
+    /// the kept bodies against the source's at that point: it could sit in the wrong place. Also
+    /// set on a `NotNeeded` sheet-metal corner read as changing no shape that nothing compared.
     pub body_unchecked: bool,
     /// It mapped, but re-applies to a base body that already holds its result (the body as
     /// the design ends), so editing it may not change the shape: kept, not rebuilt.
