@@ -23,7 +23,7 @@ fn fixtures() -> PathBuf {
 /// The listed steps, or none when this build does not read FreeCAD documents.
 fn steps(list: &str) -> Vec<Value> {
     if !Format::FreeCadDocument.can_convert() {
-        eprintln!("enable dutchman-core/freecad to run the PartDesign regressions");
+        eprintln!("skipped: enable dutchman-core/freecad to run the PartDesign regressions");
         return Vec::new();
     }
     let text = std::fs::read_to_string(fixtures().join("steps.json")).unwrap();
@@ -85,6 +85,7 @@ fn every_step_and_the_pocket_after_it_stay_editable() {
         let document = step["document"].as_str().unwrap();
         if document.contains("_up_to_") {
             // The face these end at is proven on SolidCraft's own replay, in the test below.
+            eprintln!("skipped here, needs {CLI_ENV}: {document}");
             continue;
         }
         let (_, report) = write(document, &writer);
@@ -103,7 +104,10 @@ fn every_step_and_the_pocket_after_it_stay_editable() {
 fn every_step_rebuilds_with_the_volume_freecad_gives() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
-        eprintln!("skipped: set {CLI_ENV} to replay histories in SolidCraft");
+        eprintln!(
+            "skipped: set {CLI_ENV} to replay histories in SolidCraft; no volume and no \
+             up-to-face step was checked"
+        );
         return;
     };
     let version = SolidCraftVersion::detected(&Verification::With(cli.clone()));
@@ -121,8 +125,8 @@ fn every_step_rebuilds_with_the_volume_freecad_gives() {
         assert_eq!(outcome.mode, Mode::History, "{document}: {outcome:?}");
         assert_eq!(outcome.check, Check::Verified, "{document}");
         let expected = step["volume"].as_f64().unwrap();
-        // A Body that a Boolean uses stays in the design, as it does in FreeCAD.
-        let bodies = if document.starts_with("boolean_") {
+        // A Body that a Boolean uses stays in the design unless the document hides it.
+        let bodies = if document.starts_with("boolean_") && !document.ends_with("_hidden.FCStd") {
             2
         } else {
             1

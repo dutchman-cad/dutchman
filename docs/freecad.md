@@ -91,7 +91,7 @@ and the report says which version to choose. A pad or pocket that ends at a face
 
 | Step | Stays editable | Stops the history |
 |---|---|---|
-| Pad and pocket | One length, two sides, symmetric, through all, up to the first or last face, up to a face with or without an offset, and a direction of its own | A slanted direction with two sides, a taper, or a limit other than a length |
+| Pad and pocket | One length, two sides, symmetric, through all, up to the first or last face, up to a face with or without an offset, and a direction of its own | A slanted direction with two sides, a taper, or a limit other than a length; an offset from the first face, the last face, or a shape |
 | Draft | From a flat face or a datum plane, either way round, on one or several faces | A pull direction of its own |
 | Groove | An angle, symmetric, a full turn, and through all | |
 | Subtractive loft | Smooth, or ruled through any number of sketches | |
@@ -110,10 +110,14 @@ and the report says which version to choose. A pad or pocket that ends at a face
 - **Primitives that stop the history:** an ellipsoid with three different radii, a cylinder or
   prism that leans by its first or second angle, a wedge that narrows to an edge or a point,
   and a torus whose tube reaches its own axis.
-- **A Boolean** puts the steps of the Body it uses just before it. That Body stays in the design
-  beside the result, because FreeCAD keeps it too, and each step changes only the body of its
-  own Body. A Body used by two Booleans, a Common with several Bodies, and a pattern or mirror
-  in a design with a used Body stop the history.
+- **An offset from the first face, the last face, or a shape** is in the document, but the reader
+  does not state it, so such a step stops the history instead of ending in the wrong place.
+- **A Boolean** puts the steps of the Body it uses just before it, and each step changes only the
+  body of its own Body. A used Body that the document hides, as FreeCAD's Boolean command does,
+  is consumed by the Boolean. One that the document shows stays in the design beside the result.
+  A Body used by two Booleans, a Common with several Bodies, several used Bodies of which only
+  some are hidden, and a pattern or mirror beside a used Body stop the history. On a target
+  older than SolidCraft 0.60, the history stops at the first step that could reach both Bodies.
 
 Hidden container visibility takes precedence over a child's own shown flag, including
 nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.

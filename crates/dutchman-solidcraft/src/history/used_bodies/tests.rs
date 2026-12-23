@@ -51,6 +51,23 @@ fn a_step_beside_a_second_body_changes_only_its_own() {
 }
 
 #[test]
+fn an_older_target_keeps_the_steps_that_reach_one_body() {
+    let model = json!({});
+    let mut ctx = Context::testing(&model);
+    ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+    let base = json!({"type": "extrude", "operation": "new_body"});
+    assert_eq!(confined("c#Body", base.clone(), &mut ctx).unwrap(), base);
+    let cut = json!({"type": "extrude", "operation": "cut"});
+    assert_eq!(confined("c#Body", cut.clone(), &mut ctx).unwrap(), cut);
+    // A second Body may start, but nothing that could reach both bodies follows it.
+    assert_eq!(confined("c#Tool", base.clone(), &mut ctx).unwrap(), base);
+    for step in [cut, json!({"type": "hole"}), json!({"type": "combine"})] {
+        let why = confined("c#Body", step, &mut ctx).unwrap_err();
+        assert!(why.contains("0.60 or newer"), "{why}");
+    }
+}
+
+#[test]
 fn boolean_operands_name_what_each_body_built() {
     let model = json!({});
     let mut ctx = Context::testing(&model);

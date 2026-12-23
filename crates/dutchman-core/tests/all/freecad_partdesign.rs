@@ -97,6 +97,7 @@ fn a_boolean_runs_after_the_body_it_uses() {
     for (document, op) in [
         ("boolean_fuse.FCStd", "join"),
         ("boolean_cut.FCStd", "cut"),
+        ("boolean_cut_hidden.FCStd", "cut"),
         ("boolean_common.FCStd", "intersect"),
     ] {
         let features = features(document);
@@ -111,6 +112,14 @@ fn a_boolean_runs_after_the_body_it_uses() {
         let combine = &features[at("Combine")];
         assert_eq!(combine["definition"]["kind"], "combine");
         assert_eq!(combine["definition"]["value"]["op"], op);
+        // A used Body the document hides is consumed; one it shows stays.
+        assert_eq!(
+            combine["definition"]["value"]["keep_tools"]
+                .as_bool()
+                .unwrap_or(false),
+            !document.ends_with("_hidden.FCStd"),
+            "{document}"
+        );
         let body = |name: &str| &features[at(name)]["source_properties"]["body_container"];
         assert_eq!(body("Combine"), body("Plate"));
         assert_ne!(body("Combine"), body("ToolPad"));

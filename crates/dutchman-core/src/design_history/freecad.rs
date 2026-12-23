@@ -6,8 +6,10 @@
 //! Each is restated here before the shared readers see it, and only for features whose id says
 //! they come from a FreeCAD document, so no other format changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::native::{NativeNamespace, NativeRecord};
+use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 use super::json::{at_input, kind, literal, payload, rows, state_input_after, text, vector, xyz};
@@ -23,9 +25,6 @@ const PREFIX: &str = "fcstd:";
 /// The limit at the farthest face a step meets. Private to this reader and `extent`.
 pub(super) const LAST: &str = "fcstd:last";
 
-/// How far apart (mm) two ends of a path may be and still meet.
-const MEET: f64 = 1e-6;
-
 /// How close to 1 the length of a moved plane's normal must stay.
 const RIGID: f64 = 1e-9;
 
@@ -35,7 +34,7 @@ const PARALLEL: f64 = 1e-12;
 /// The least cosine between a slanted pad's direction and its sketch's normal.
 const LEAST_COSINE: f64 = 1e-6;
 
-/// Most picks, faces, and curves one step is read with.
+/// Most picks and faces one step is read with.
 const MOST: usize = 10_000;
 
 const MANY_USES: &str = "a Boolean with a Body that is not used by this one step alone, or that \
@@ -49,6 +48,90 @@ fn operation_of(feature: &Value) -> &Value {
     feature
         .pointer("/definition/operation")
         .unwrap_or(&Value::Null)
+}
+
+/// What only the FreeCAD document's own records state.
+#[derive(Debug, Default)]
+pub(super) struct Records {
+    /// `Offset` and `Offset2` of each object whose properties are kept. The reader states
+    /// neither for an end at the first face, the last face, or a shape.
+    offsets: BTreeMap<String, [f64; 2]>,
+    /// The objects in a Body the document hides.
+    concealed: BTreeSet<String>,
+}
+
+/// Reads [`Records`]; `bodies` says whether a Boolean takes another Body, which is when a
+/// hidden one matters.
+pub(super) fn records(ir: &CadIr, bodies: bool) -> Records {
+    let mut records = Records::default();
+    let Some(native) = ir.native.namespace("fcstd") else {
+        return records;
+    };
+    let word = |value: Option<Value>| value.and_then(|value| value.as_str().map(str::to_owned));
+    for property in arena(native, "properties") {
+        let side = match word(property.field("name")).as_deref() {
+            Some("Offset") => Some(0),
+            Some("Offset2") => Some(1),
+            // Every pad and pocket has one, so its object's properties are here.
+            Some("Type") => None,
+            _ => continue,
+        };
+        let Some(owner) = word(property.field("owner")) else {
+            continue;
+        };
+        let ends = records.offsets.entry(owner).or_insert([0.0; 2]);
+        let values = property.field("values").unwrap_or(Value::Null);
+        let stored = values
+            .as_array()
+            .and_then(|values| {
+                values
+                    .iter()
+                    .find(|value| text(value, "tag") == Some("Float"))
+            })
+            .and_then(|value| value.pointer("/attributes/value"))
+            .and_then(Value::as_str)
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(f64::NAN);
+        match (side, ends) {
+            (Some(0), [first, _]) => *first = stored,
+            (Some(1), [_, second]) => *second = stored,
+            _ => {}
+        }
+    }
+    if bodies {
+        let document = json!({"native": {"fcstd": {
+            "objects": arena(native, "objects"),
+            "properties": arena(native, "properties"),
+            "gui_view_providers": arena(native, "gui_view_providers"),
+            "gui_properties": arena(native, "gui_properties"),
+        }}});
+        records.concealed = in_hidden_bodies(&document);
+    }
+    records
+}
+
+fn arena<'a>(native: &'a NativeNamespace, name: &str) -> &'a [NativeRecord] {
+    native.arenas().get(name).map_or(&[][..], Vec::as_slice)
+}
+
+/// The objects listed by each Body the document hides, itself or through what holds it.
+fn in_hidden_bodies(document: &Value) -> BTreeSet<String> {
+    let hidden = crate::hidden::hidden_objects(document);
+    let native = document.pointer("/native/fcstd").unwrap_or(&Value::Null);
+    let bodies: BTreeSet<&str> = rows(native, "objects")
+        .filter(|object| text(object, "type_name") == Some("PartDesign::Body"))
+        .filter_map(|object| text(object, "id"))
+        .filter(|id| hidden.contains(id))
+        .collect();
+    rows(native, "properties")
+        .filter(|property| {
+            text(property, "name") == Some("Group")
+                && text(property, "owner").is_some_and(|owner| bodies.contains(owner))
+        })
+        .flat_map(|property| rows(property, "links"))
+        .filter_map(|link| text(link, "object"))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The Bodies whose results a Boolean step takes as its tools.
@@ -150,16 +233,16 @@ pub(super) fn nest_used_bodies(design: &Value) -> Option<(Value, BTreeMap<String
     if moves.is_empty() {
         return None;
     }
-    let mut bodies = BTreeMap::new();
-    for (tool, consumer, _) in &moves {
-        for body in [tool, consumer] {
-            if let Some(container) = containers.get(body.as_str()) {
-                for feature in feature_members(container) {
-                    bodies.insert(feature.to_owned(), body.clone());
-                }
-            }
-        }
-    }
+    // Once a second Body stays beside the result, a step of any Body could reach it.
+    let bodies: BTreeMap<String, String> = containers
+        .iter()
+        .filter(|(_, container)| {
+            kind(container) == Some("ordered") && text(payload(container), "kind") == Some("body")
+        })
+        .flat_map(|(&body, &container)| {
+            feature_members(container).map(move |feature| (feature.to_owned(), body.to_owned()))
+        })
+        .collect();
     // The whole order now belongs to the Body left at the root, and so does the component.
     let component = |body: &str| {
         let mut at = body;
@@ -234,7 +317,15 @@ pub(super) fn nest_used_bodies(design: &Value) -> Option<(Value, BTreeMap<String
 
 /// Restates what only the features' stored input states can settle: which face a limit or a
 /// draft picks, and which way a draft pulls. A step left unsettled is refused with its reason.
-pub(super) fn settle(plan: &mut Plan) {
+pub(super) fn settle(plan: &mut Plan, records: &Records) {
+    plan.concealed = plan
+        .features
+        .iter()
+        .filter(|(_, feature)| {
+            text(feature, "native_ref").is_some_and(|object| records.concealed.contains(object))
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
     for state in &mut plan.input_topologies {
         if text(state, "input_of").is_some_and(is_freecad) {
             place_planes(state);
@@ -244,10 +335,9 @@ pub(super) fn settle(plan: &mut Plan) {
     for (id, feature) in plan.features.iter().filter(|(id, _)| is_freecad(id)) {
         let operation = operation_of(feature);
         let restated = match kind(operation) {
-            Some("extrude") => limits(operation, id, plan),
+            Some("extrude") => limits(operation, id, plan, records),
             Some("revolve") => Ok(full_turn(operation)),
             Some("draft") => draft(operation, id, plan),
-            Some("sweep") => path(operation, plan),
             _ => continue,
         };
         settled.push((id.clone(), restated));
@@ -295,8 +385,8 @@ pub(super) fn project(
 
 /// A Boolean of the Body it is in with other Bodies.
 ///
-/// FreeCAD hides a used Body but keeps it, so the document's final model still holds it: the
-/// tools stay.
+/// A used Body that the document shows is part of its final model, so the tools stay. One it
+/// hides is not: the Boolean consumes it, and only the result is shown.
 fn combine(value: &Value, tools: &[&str], feature: &str, plan: &Plan) -> Projection {
     ops::refuse_stated(
         value,
@@ -357,6 +447,17 @@ fn combine(value: &Value, tools: &[&str], feature: &str, plan: &Plan) -> Project
                 .to_owned(),
         );
     }
+    let hidden = |body: &str| {
+        plan.bodies
+            .iter()
+            .any(|(id, held)| held == body && plan.concealed.contains(id))
+    };
+    let concealed = tools.iter().filter(|&&tool| hidden(tool)).count();
+    // A document that hides the result too keeps every body, as stored.
+    let consumed = concealed > 0 && !hidden(own);
+    if consumed && concealed != tools.len() {
+        return Err("a Boolean with both hidden and shown Bodies is not supported yet".to_owned());
+    }
     Ok((
         json!({"kind": "combine", "value": {
             "operands": {
@@ -364,7 +465,7 @@ fn combine(value: &Value, tools: &[&str], feature: &str, plan: &Plan) -> Project
                 "tools": {"kind": "containers", "value": tools},
             },
             "op": op,
-            "keep_tools": true,
+            "keep_tools": !consumed,
         }}),
         vec![base.to_owned()],
     ))
@@ -643,13 +744,27 @@ fn primitive(
 
 /// Limits as the extrude reader takes them: a picked face by its identity in the step's input,
 /// and the farthest face under this reader's own name.
-fn limits(operation: &Value, id: &str, plan: &Plan) -> Result<Option<Value>, String> {
+fn limits(
+    operation: &Value,
+    id: &str,
+    plan: &Plan,
+    records: &Records,
+) -> Result<Option<Value>, String> {
     let mut out = operation.clone();
     let mut changed = false;
     for end in ["start", "end"] {
         let Some(limit) = out.pointer_mut(&format!("/value/span/{end}")) else {
             continue;
         };
+        let unstated = match kind(limit) {
+            Some("next" | "last") => true,
+            Some("to_geometry") => limit.pointer("/value/offset").is_none_or(Value::is_null),
+            _ => false,
+        };
+        if unstated {
+            // The second side of two is the span's start, and reads `Offset2`.
+            no_offset(id, plan, records, usize::from(end == "start"))?;
+        }
         match kind(limit) {
             Some("last") => {
                 *limit = json!({"kind": LAST});
@@ -677,6 +792,25 @@ fn limits(operation: &Value, id: &str, plan: &Plan) -> Result<Option<Value>, Str
         }
     }
     Ok(changed.then_some(out))
+}
+
+/// Refuses an end the reader states without an offset unless the document says it has none.
+/// FreeCAD applies `Offset` to every end at a face or a shape.
+fn no_offset(id: &str, plan: &Plan, records: &Records, side: usize) -> Result<(), String> {
+    let offset = plan
+        .features
+        .get(id)
+        .and_then(|feature| text(feature, "native_ref"))
+        .and_then(|object| records.offsets.get(object))
+        .and_then(|ends| ends.get(side).copied());
+    match offset {
+        Some(offset) if offset == 0.0 => Ok(()),
+        Some(offset) if offset.is_finite() => Err(format!(
+            "its end is offset by {offset} mm, which the reader does not state; this is not \
+             supported yet"
+        )),
+        _ => Err("whether its end is offset is not stated; this is not supported yet".to_owned()),
+    }
 }
 
 /// A cut through everything about an axis is a cut all the way round.
@@ -985,198 +1119,6 @@ fn placed_plane(surface: &Value) -> Option<Value> {
         json!({"kind": "plane", "origin": xyz([x + tx, y + ty, z + tz]),
             "normal": xyz(normal), "u_axis": xyz(u_axis)}),
     )
-}
-
-/// A path whose curves are named in the order they are travelled. `None` when it already is,
-/// or when its curves are not lines and arcs that make one chain.
-fn path(operation: &Value, plan: &Plan) -> Result<Option<Value>, String> {
-    let mut out = operation.clone();
-    let Some(path) = out.pointer_mut("/value/path") else {
-        return Ok(None);
-    };
-    // Which property held the path is provenance; the picks say what it is.
-    let named = path
-        .as_object_mut()
-        .is_some_and(|fields| fields.remove("native").is_some());
-    let curves = match path.pointer("/picks/value").and_then(Value::as_array) {
-        Some(picks) => match picks.as_slice() {
-            [pick] if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch") => {
-                pick.pointer("/target/value")
-                    .and_then(Value::as_str)
-                    .and_then(|sketch| chain(sketch, plan))
-            }
-            picks if picks_faces(path) => Some(
-                picks
-                    .iter()
-                    .map(|pick| sketch_edge(pick, plan))
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
-            _ => None,
-        },
-        None => None,
-    };
-    let Some(curves) = curves else {
-        return Ok(named.then_some(out));
-    };
-    let picks: Vec<Value> = curves
-        .into_iter()
-        .map(|curve| json!({"target": {"kind": "sketch_entity", "value": curve}}))
-        .collect();
-    *path = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}});
-    Ok(Some(out))
-}
-
-/// The two ends of a line or arc in its sketch's coordinates.
-fn ends(entity: &Value) -> Option<[[f64; 2]; 2]> {
-    let geometry = entity
-        .get("definition")
-        .filter(|definition| kind(definition) == Some("free"))
-        .map(payload)?;
-    let value = payload(geometry);
-    let point = |value: &Value| Some([value.get("u")?.as_f64()?, value.get("v")?.as_f64()?]);
-    match kind(geometry)? {
-        "line" => Some([point(value.get("start")?)?, point(value.get("end")?)?]),
-        "arc" => {
-            let [u, v] = point(value.get("center")?)?;
-            let radius = value.get("radius")?.as_f64()?;
-            let at = |key: &str| {
-                let angle = value.get(key)?.as_f64()?;
-                Some([u + radius * angle.cos(), v + radius * angle.sin()])
-            };
-            Some([at("start")?, at("end")?])
-        }
-        _ => None,
-    }
-}
-
-/// The curves of a sketch that are neither points nor construction lines.
-fn drawn<'a>(sketch: &'a str, plan: &'a Plan) -> impl Iterator<Item = &'a Value> {
-    rows(&plan.design, "sketch_entities").filter(move |entity| {
-        text(entity, "sketch") == Some(sketch)
-            && entity.get("construction").and_then(Value::as_bool) != Some(true)
-            && entity
-                .pointer("/definition/value/kind")
-                .and_then(Value::as_str)
-                != Some("point")
-    })
-}
-
-/// The curves of a sketch of several, end to end. `None` when they do not make one open or
-/// closed chain of lines and arcs.
-fn chain(sketch: &str, plan: &Plan) -> Option<Vec<String>> {
-    let curves: Vec<(&str, [[f64; 2]; 2])> = drawn(sketch, plan)
-        .map(|entity| Some((text(entity, "id")?, ends(entity)?)))
-        .collect::<Option<_>>()?;
-    if curves.len() < 2 || curves.len() > 256 {
-        return None;
-    }
-    let meets = |a: [f64; 2], b: [f64; 2]| {
-        let ([au, av], [bu, bv]) = (a, b);
-        (au - bu).hypot(av - bv) <= MEET
-    };
-    let touching = |point: [f64; 2]| {
-        curves
-            .iter()
-            .flat_map(|(_, ends)| ends)
-            .filter(|end| meets(**end, point))
-            .count()
-    };
-    // One curve ends there: a loose end. Three or more: a fork.
-    if curves
-        .iter()
-        .any(|(_, ends)| ends.iter().any(|end| touching(*end) > 2))
-    {
-        return None;
-    }
-    let loose = curves.iter().enumerate().find_map(|(index, (_, [a, b]))| {
-        if touching(*a) == 1 {
-            Some((index, *b))
-        } else if touching(*b) == 1 {
-            Some((index, *a))
-        } else {
-            None
-        }
-    });
-    // A closed path starts with its first curve.
-    let (first, mut at) = match loose {
-        Some(found) => found,
-        None => curves.first().map(|(_, [_, end])| (0, *end))?,
-    };
-    let mut order = vec![first];
-    while order.len() < curves.len() {
-        let (index, next) = curves
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !order.contains(index))
-            .find_map(|(index, (_, [a, b]))| {
-                if meets(*a, at) {
-                    Some((index, *b))
-                } else if meets(*b, at) {
-                    Some((index, *a))
-                } else {
-                    None
-                }
-            })?;
-        order.push(index);
-        at = next;
-    }
-    order
-        .into_iter()
-        .map(|index| curves.get(index).map(|(id, _)| (*id).to_owned()))
-        .collect()
-}
-
-/// The sketch curve an edge pick names: the one of its sketch that has the edge's two ends.
-fn sketch_edge(pick: &Value, plan: &Plan) -> Result<String, String> {
-    const UNMATCHED: &str = "its path names an edge that is not matched to one curve of a sketch; this is not supported yet";
-    let feature = pick
-        .pointer("/target/value/within")
-        .filter(|within| kind(within) == Some("feature"))
-        .and_then(|within| payload(within).as_str())
-        .ok_or(UNMATCHED)?;
-    let sketch = plan
-        .features
-        .get(feature)
-        .and_then(super::sketch_of)
-        .ok_or("a path along the edges of a body is not supported yet")?;
-    let frame = rows(&plan.design, "sketches")
-        .find(|row| text(row, "id") == Some(sketch))
-        .and_then(|row| row.pointer("/plane/resolved"))
-        .ok_or(UNMATCHED)?;
-    let part = |key: &str| frame.get(key).and_then(vector).ok_or(UNMATCHED);
-    let (origin, x, y) = (part("origin")?, part("x_axis")?, part("y_axis")?);
-    let place = |[u, v]: [f64; 2]| {
-        let mut point = origin;
-        for (cell, (x, y)) in point.iter_mut().zip(x.into_iter().zip(y)) {
-            *cell += u * x + v * y;
-        }
-        point
-    };
-    let seen: Vec<[f64; 3]> = pick
-        .pointer("/witness/endpoints")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(vector)
-        .collect();
-    let [from, to] = seen.as_slice() else {
-        return Err(UNMATCHED.to_owned());
-    };
-    let meets = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= MEET);
-    let mut matches = drawn(sketch, plan).filter(|entity| {
-        ends(entity).is_some_and(|[a, b]| {
-            let (a, b) = (place(a), place(b));
-            (meets(a, *from) && meets(b, *to)) || (meets(a, *to) && meets(b, *from))
-        })
-    });
-    let curve = matches
-        .next()
-        .and_then(|entity| text(entity, "id"))
-        .ok_or(UNMATCHED)?;
-    if matches.next().is_some() {
-        return Err(UNMATCHED.to_owned());
-    }
-    Ok(curve.to_owned())
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

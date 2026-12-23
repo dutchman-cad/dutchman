@@ -435,7 +435,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
-    freecad::settle(&mut plan);
+    let records = freecad::records(ir, !plan.bodies.is_empty());
+    freecad::settle(&mut plan, &records);
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
         .order
@@ -709,6 +710,8 @@ struct Plan {
     owners: BTreeMap<String, Option<String>>,
     /// The Body each feature belongs to, in a FreeCAD design where one Body uses another.
     bodies: BTreeMap<String, String>,
+    /// The features in a Body that such a design hides.
+    concealed: BTreeSet<String>,
 }
 
 impl Plan {
@@ -856,6 +859,7 @@ impl Plan {
             owned,
             owners,
             bodies: BTreeMap::new(),
+            concealed: BTreeSet::new(),
         })
     }
 

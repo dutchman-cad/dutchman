@@ -61,6 +61,11 @@
       "volume": 11543.469161
     },
     {
+      "document": "draft_from_far_side.FCStd",
+      "step": "Taper",
+      "volume": 11543.469161
+    },
+    {
       "document": "draft_from_ledge.FCStd",
       "step": "Taper",
       "volume": 10710.921548
@@ -77,6 +82,11 @@
     },
     {
       "document": "boolean_cut.FCStd",
+      "step": "Combine",
+      "volume": 8337.168147
+    },
+    {
+      "document": "boolean_cut_hidden.FCStd",
       "step": "Combine",
       "volume": 8337.168147
     },
@@ -172,6 +182,21 @@
     }
   ],
   "refused": [
+    {
+      "document": "pad_up_to_first_offset.FCStd",
+      "step": "Bar",
+      "reason": "offset by -2 mm"
+    },
+    {
+      "document": "pad_up_to_last_offset.FCStd",
+      "step": "Bar",
+      "reason": "offset by 2 mm"
+    },
+    {
+      "document": "pad_up_to_shape_offset.FCStd",
+      "step": "Bar",
+      "reason": "offset by -2 mm"
+    },
     {
       "document": "pocket_up_to_face.FCStd",
       "step": "Cut",

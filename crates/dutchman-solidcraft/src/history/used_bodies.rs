@@ -3,10 +3,16 @@
 //! FreeCAD builds each Body apart, and a step changes only its own. SolidCraft keeps every body
 //! in one timeline, where a join, cut, or intersection reaches all of them, and the used Body
 //! stays in the design beside the result. So each step is limited to the body its own Body made.
+//!
+//! SolidCraft before 0.60 can't be told which body a step changes. A step that would need to be
+//! told stops the history there, and the steps before it are written as for any other design.
 
 use serde_json::{json, Value};
 
 use super::{Context, Mapped};
+
+const TOO_OLD: &str = "a step beside a second Body that a Boolean uses needs SolidCraft 0.60 or \
+    newer; choose a newer target to keep this feature editable";
 
 /// The Body the reader says a step belongs to.
 fn container(feature: &Value) -> Option<&str> {
@@ -61,19 +67,26 @@ fn limit(step: &mut Value, container: &str, ctx: &mut Context) -> Result<(), Str
         .unwrap_or("")
         .to_owned();
     let operation = step.get("operation").and_then(Value::as_str);
+    let old = ctx.target_version < crate::SolidCraftVersion::V0_60_0;
     if kind == "combine" {
+        if old {
+            return Err(TOO_OLD.to_owned());
+        }
         // Its operands already name their Bodies.
         return Ok(());
     }
     if operation == Some("new_body") {
         if ctx.containers.contains_key(container) {
             return Err(
-                "a Body made of separate solids and used in a Boolean is not supported yet"
+                "a Body made of separate solids, beside a Body that a Boolean uses, is not supported yet"
                     .to_owned(),
             );
         }
-        if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-            return Err("a Body used in a Boolean needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".to_owned());
+        if old {
+            // Nothing is limited, so the body needs no name of ours.
+            ctx.containers
+                .insert(container.to_owned(), container.to_owned());
+            return Ok(());
         }
         let stated = step
             .get("body_names")
@@ -114,6 +127,9 @@ fn limit(step: &mut Value, container: &str, ctx: &mut Context) -> Result<(), Str
             ))
         }
     };
+    if old {
+        return Err(TOO_OLD.to_owned());
+    }
     let name = ctx
         .containers
         .get(container)

@@ -142,6 +142,22 @@ def _(doc, body, plate):
     feature(body, "Pad", "Bar", s, Type="UpToLast")
 
 
+# FreeCAD applies an offset to these ends too, but the reader does not state it.
+def pad_offset(name, offset, **values):
+    @step(name)
+    def _(doc, body, plate):
+        t = tower(doc, body)
+        s = circle(sketch(body, "BarSketch", (5, 0, 0), *SIDE), -20, 15, 3)
+        if values["Type"] == "UpToShape":
+            values["UpToShape"] = [(t, [face(t, x=30, z=20)])]
+        feature(body, "Pad", "Bar", s, Offset=offset, **values)
+
+
+pad_offset("pad_up_to_first_offset", -2, Type="UpToFirst")
+pad_offset("pad_up_to_last_offset", 2, Type="UpToLast")
+pad_offset("pad_up_to_shape_offset", -2, Type="UpToShape")
+
+
 @step("pad_two_sides")
 def _(doc, body, plate):
     s = circle(sketch(body, "BossSketch", (0, 0, 10)), 20, 15, 5)
@@ -390,7 +406,7 @@ for solid in SOLIDS:
 
 
 # Booleans of two Bodies.
-def boolean(name, kind):
+def boolean(name, kind, hidden=False):
     @step(name)
     def _(doc, body, plate):
         tool = doc.addObject("PartDesign::Body", "ToolBody")
@@ -400,10 +416,13 @@ def boolean(name, kind):
         f = body.newObject("PartDesign::Boolean", "Combine")
         f.Type = kind
         f.setObjects([tool])
+        # The window's Boolean command hides the Body it uses.
+        tool.Visibility = not hidden
 
 
 boolean("boolean_fuse", "Fuse")
 boolean("boolean_cut", "Cut")
+boolean("boolean_cut_hidden", "Cut", hidden=True)
 
 
 @step("boolean_common")

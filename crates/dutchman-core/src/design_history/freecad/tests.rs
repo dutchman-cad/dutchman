@@ -5,15 +5,13 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use super::*;
 
 const STEP: &str = "fcstd:design:feature#Step";
-const PATH: &str = "fcstd:design:feature#Path";
-const PATH_SKETCH: &str = "fcstd:design:sketch#Path";
 
 fn lit(value: impl Into<Value>) -> Value {
     json!({"kind": "literal", "value": value.into()})
 }
 
 fn feature(id: &str, operation: Value) -> Value {
-    json!({"id": id, "definition": {"operation": operation}})
+    json!({"id": id, "native_ref": id, "definition": {"operation": operation}})
 }
 
 fn body(id: &str, members: &[&str]) -> Value {
@@ -83,9 +81,21 @@ fn selection(picks: Vec<Value>) -> Value {
         "native": ["fcstd:native:property#Step:Face"]})
 }
 
+/// Records that state the step's two offsets.
+fn offsets(first: f64, second: f64) -> Records {
+    Records {
+        offsets: BTreeMap::from([(STEP.to_owned(), [first, second])]),
+        ..Records::default()
+    }
+}
+
 fn settled(operation: Value) -> Result<Value, String> {
+    settled_with(operation, &offsets(0.0, 0.0))
+}
+
+fn settled_with(operation: Value, records: &Records) -> Result<Value, String> {
     let mut plan = plan(operation);
-    settle(&mut plan);
+    settle(&mut plan, records);
     match plan.order.refusals.get(STEP) {
         Some(reason) => Err(reason.clone()),
         None => Ok(operation_of(&plan.features[STEP]).clone()),
@@ -139,6 +149,37 @@ fn a_limit_face_known_only_by_its_freecad_name_is_refused() {
 }
 
 #[test]
+fn an_end_the_reader_states_no_offset_for_needs_the_document_to_say_there_is_none() {
+    let two_sided = |start: &str| {
+        json!({"kind": "extrude", "value": {"span": {"kind": "between",
+            "start": {"kind": start}, "end": {"kind": "amount", "value": lit(4.0)}}}})
+    };
+    let to_shape = up_to(
+        json!({"kind": "to_geometry", "value": {"target": selection(vec![resolved("High")])}}),
+    );
+    for operation in [
+        up_to(json!({"kind": "next"})),
+        up_to(json!({"kind": "last"})),
+        to_shape,
+    ] {
+        assert!(settled_with(operation.clone(), &offsets(-2.0, 0.0))
+            .unwrap_err()
+            .contains("offset by -2 mm"));
+        assert!(settled_with(operation.clone(), &Records::default())
+            .unwrap_err()
+            .contains("is not stated"));
+        // The other side's offset is not this end's.
+        assert!(settled_with(operation, &offsets(0.0, 3.0)).is_ok());
+    }
+    for start in ["next", "last"] {
+        assert!(settled_with(two_sided(start), &offsets(0.0, 3.0))
+            .unwrap_err()
+            .contains("offset by 3 mm"));
+        assert!(settled_with(two_sided(start), &offsets(3.0, 0.0)).is_ok());
+    }
+}
+
+#[test]
 fn only_freecad_steps_are_restated() {
     let operation = up_to(json!({"kind": "last"}));
     let restated = settled(operation.clone()).unwrap();
@@ -148,7 +189,7 @@ fn only_freecad_steps_are_restated() {
         vec![feature("test:design:feature#1", operation.clone())],
     ))
     .unwrap();
-    settle(&mut plan);
+    settle(&mut plan, &Records::default());
     assert_eq!(
         operation_of(&plan.features["test:design:feature#1"]),
         &operation
@@ -188,7 +229,7 @@ fn draft_from(neutral: Value, resolved: Value, reversed: bool) -> Value {
 /// The draft row the shared reader makes of a settled draft.
 fn draft_row(operation: Value) -> Value {
     let mut plan = plan(operation);
-    settle(&mut plan);
+    settle(&mut plan, &Records::default());
     assert!(plan.order.refusals.is_empty(), "{:?}", plan.order.refusals);
     let empty = json!({});
     let operation = operation_of(&plan.features[STEP]).clone();
@@ -330,99 +371,6 @@ fn a_leaning_cylinder_is_refused_and_an_upright_one_is_left_to_the_shared_reader
     assert_eq!(primitive_row(shape, lean(0.0), false), Ok(None));
 }
 
-fn line(id: &str, a: [f64; 2], b: [f64; 2]) -> Value {
-    let point = |[u, v]: [f64; 2]| json!({"u": u, "v": v});
-    json!({"id": id, "sketch": PATH_SKETCH, "construction": false,
-        "definition": {"kind": "free", "value": {"kind": "line",
-            "value": {"start": point(a), "end": point(b)}}}})
-}
-
-fn sweep_along(path: Value, curves: Vec<Value>) -> Result<Value, String> {
-    let mut stated = design(
-        vec![body("root", &[PATH, STEP])],
-        vec![
-            feature(PATH, json!({"kind": "sketch", "value": PATH_SKETCH})),
-            feature(STEP, json!({"kind": "sweep", "value": {"path": path}})),
-        ],
-    );
-    stated["sketches"] = json!([{"id": PATH_SKETCH, "owner": PATH, "plane": {"kind": "placed",
-        "resolved": {"origin": xyz([0.0, 0.0, 10.0]), "x_axis": xyz([1.0, 0.0, 0.0]),
-            "y_axis": xyz([0.0, 1.0, 0.0])}}}]);
-    stated["sketch_entities"] = json!(curves);
-    let mut plan = Plan::new(&stated).unwrap();
-    settle(&mut plan);
-    match plan.order.refusals.get(STEP) {
-        Some(reason) => Err(reason.clone()),
-        None => Ok(operation_of(&plan.features[STEP])["value"]["path"].clone()),
-    }
-}
-
-fn whole_path() -> Value {
-    selection(vec![
-        json!({"target": {"kind": "sketch", "value": PATH_SKETCH}}),
-    ])
-}
-
-fn curve_ids(path: &Value) -> Vec<&str> {
-    path["picks"]["value"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|pick| pick["target"]["value"].as_str().unwrap())
-        .collect()
-}
-
-#[test]
-fn a_whole_sketch_path_is_ordered_end_to_end() {
-    let curves = vec![
-        line("middle", [5.0, 5.0], [5.0, 0.0]),
-        line("first", [0.0, 0.0], [5.0, 0.0]),
-        line("last", [5.0, 5.0], [9.0, 5.0]),
-    ];
-    let path = sweep_along(whole_path(), curves).unwrap();
-    assert_eq!(curve_ids(&path), ["first", "middle", "last"]);
-    assert!(path.get("native").is_none());
-}
-
-#[test]
-fn a_forked_path_stays_a_whole_sketch() {
-    let curves = vec![
-        line("a", [0.0, 0.0], [5.0, 0.0]),
-        line("b", [5.0, 0.0], [9.0, 0.0]),
-        line("c", [5.0, 0.0], [5.0, 9.0]),
-    ];
-    let path = sweep_along(whole_path(), curves).unwrap();
-    assert_eq!(curve_ids(&path), [PATH_SKETCH]);
-}
-
-#[test]
-fn path_edges_are_the_sketch_curves_with_their_ends() {
-    let edge = |a: [f64; 3], b: [f64; 3]| {
-        json!({"target": {"kind": "native",
-            "value": {"within": {"kind": "feature", "value": PATH}}},
-            "native": {"codec": "fcstd", "value": {"kind": "text", "value": "Edge1"}},
-            "witness": {"endpoints": [xyz(a), xyz(b)], "curves": []}})
-    };
-    let curves = || {
-        vec![
-            line("a", [0.0, 0.0], [5.0, 0.0]),
-            line("b", [5.0, 0.0], [5.0, 9.0]),
-        ]
-    };
-    let picks = selection(vec![
-        edge([0.0, 0.0, 10.0], [5.0, 0.0, 10.0]),
-        edge([5.0, 9.0, 10.0], [5.0, 0.0, 10.0]),
-    ]);
-    assert_eq!(
-        curve_ids(&sweep_along(picks, curves()).unwrap()),
-        ["a", "b"]
-    );
-    let elsewhere = selection(vec![edge([0.0, 0.0, 0.0], [5.0, 0.0, 0.0])]);
-    assert!(sweep_along(elsewhere, curves())
-        .unwrap_err()
-        .contains("not matched to one curve"));
-}
-
 const BASE: &str = "fcstd:design:feature#Base";
 const TOOL: &str = "fcstd:design:feature#Tool";
 const BODY: &str = "fcstd:design:container#Body";
@@ -482,6 +430,50 @@ fn a_used_body_runs_just_before_its_boolean() {
             "tools": {"kind": "containers", "value": [TOOL_BODY]}},
             "op": "join", "keep_tools": true})
     );
+}
+
+#[test]
+fn a_hidden_used_body_is_consumed() {
+    let (nested, bodies) = nest_used_bodies(&two_bodies("join")).unwrap();
+    let empty = json!({});
+    let keeps = |records: &Records| {
+        let mut plan = Plan::new(&nested).unwrap();
+        plan.bodies = bodies.clone();
+        settle(&mut plan, records);
+        let row = project(
+            &boolean("join", &[TOOL_BODY]),
+            STEP,
+            &plan,
+            &Sketches::new(&empty),
+            &Binder::new(&empty),
+        );
+        row.unwrap().unwrap().0["value"]["keep_tools"].clone()
+    };
+    let hiding = |ids: &[&str]| Records {
+        concealed: ids.iter().map(|id| (*id).to_owned()).collect(),
+        ..Records::default()
+    };
+    assert_eq!(keeps(&Records::default()), true);
+    assert_eq!(keeps(&hiding(&[TOOL])), false);
+    // With the result hidden too, the document converts every body.
+    assert_eq!(keeps(&hiding(&[TOOL, BASE])), true);
+}
+
+#[test]
+fn a_third_bodys_steps_know_their_body() {
+    const OTHER: &str = "fcstd:design:feature#Other";
+    const OTHER_BODY: &str = "fcstd:design:container#OtherBody";
+    let mut stated = two_bodies("join");
+    stated["containers"]
+        .as_array_mut()
+        .unwrap()
+        .push(body(OTHER_BODY, &[OTHER]));
+    stated["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(feature(OTHER, json!({"kind": "native", "value": {}})));
+    let (_, bodies) = nest_used_bodies(&stated).unwrap();
+    assert_eq!(bodies[OTHER], OTHER_BODY);
 }
 
 #[test]

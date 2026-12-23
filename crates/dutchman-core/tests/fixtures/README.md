@@ -148,7 +148,7 @@ Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
 
 ### FreeCAD PartDesign steps
 
-`freecad-partdesign/` holds 37 small documents made for this project by running FreeCAD 26.3
+`freecad-partdesign/` holds 42 small documents made for this project by running FreeCAD 26.3
 (revision 49480) as an external program on `partdesign_steps.py`, which uses only FreeCAD's
 public Python scripting API. The script and the documents are dedicated CC0-1.0. Each document
 is a 40 × 30 × 10 mm plate with one PartDesign step, which its file name says, and a round
@@ -182,9 +182,11 @@ FreeCAD writes new ids and dates each time, so the SHA-256 of a new document dif
 | `additive_wedge.FCStd` | `a5eefcd229a955c5a5fd5c3d9a5c65f32f6275f5fbbf1e0dcbaa00c133db9d60` |
 | `boolean_common.FCStd` | `743954284ad64c0adf0c7a38c1dc0a22d1f3304325fbdbcc0a048a0551eabbaf` |
 | `boolean_cut.FCStd` | `5dee05579e163aa167daafb4dd34d5e6a67f46c882224b94da957609c912f07c` |
+| `boolean_cut_hidden.FCStd` | `717f4b85e7a692175ebf69584921350d2296cd194d25ce23c9415e65169a6e0d` |
 | `boolean_fuse.FCStd` | `99fdb15a202e1d06dae48f8c6b4bb8e1997b6e060a2f9ad9de6d8f4e8aac4264` |
 | `draft_datum.FCStd` | `d1018e2a452e9bd90c361fbad958f7e8d9b0f23ac82d7470a6f9205c1696e75f` |
 | `draft_face.FCStd` | `3560e74dd6fb6f3cec437f642674717c26f0e4729652439268f29d6dfd094adf` |
+| `draft_from_far_side.FCStd` | `7900a260ab34f81c3fcca9fbd21cadbbb395d7d75055a144b7056bbf5abd19c3` |
 | `draft_from_ledge.FCStd` | `1282e2a1ec47f4642eb1cf9b983ee31b28ca63e54a741fd549dfcbbc0d8399a1` |
 | `draft_from_side.FCStd` | `b8218ee2944b2385eadd4dc831e908a50f71ddae32e57d313e90ff19033d59ed` |
 | `draft_from_top.FCStd` | `664e35d57f8acd393f21f65fc8eba430fc7db02b38858a0d48a69d526fbcb4e1` |
@@ -194,7 +196,10 @@ FreeCAD writes new ids and dates each time, so the SHA-256 of a new document dif
 | `pad_up_to_face.FCStd` | `5c26c27174cd64755735a75be803126dae3703b4f74278020dd7602bca46e953` |
 | `pad_up_to_face_offset.FCStd` | `ae5f62b9a6d16f439d3c3f9422d7bc14880bc2f29e1c7003fc4d725440c0f259` |
 | `pad_up_to_first.FCStd` | `1fb3919e1a4943f4839b8e745a5866f9156a75121f2067f83fb22d7e5a82c6dc` |
+| `pad_up_to_first_offset.FCStd` | `9079d9fd5015148296205cf73bdac5a6a2c54bf441623c4b04a2eaf38d7ba35d` |
 | `pad_up_to_last.FCStd` | `e5605de9e35eae95d6af3daaef5d66345581b23b84f535f62c12156cca4ee54d` |
+| `pad_up_to_last_offset.FCStd` | `236ff9f153af356f4d1fc90bd71c33790576b6cbc26307190d461e8aabb8162e` |
+| `pad_up_to_shape_offset.FCStd` | `ba564afe4f3a2f36623f540a51b980df15766b8c584cf950fc4b0999fd838b76` |
 | `pocket_up_to_face.FCStd` | `84014cda36e52de387fcc20fd992505142da76ec5c955f0bd125922fd5c18af1` |
 | `pocket_up_to_first.FCStd` | `46c6efb86d027f90f5481050f25e3b37a0ded0b86db93f764c78794b5675fcd2` |
 | `subtractive_box.FCStd` | `37169ddf3cc88aacfa0f409f19b3b573750ee871f7b29d6607635b239610a774` |

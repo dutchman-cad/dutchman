@@ -466,7 +466,7 @@ fn propagate_visibility(document: &mut Value) -> BTreeSet<String> {
 
 /// cadmpeg retains decoded container membership and GUI properties even for a container
 /// with no shape. Use those records, never source XML, to propagate visibility to its shapes.
-fn hidden_objects(document: &Value) -> BTreeSet<&str> {
+pub(crate) fn hidden_objects(document: &Value) -> BTreeSet<&str> {
     let native = document.pointer("/native/fcstd").unwrap_or(&Value::Null);
     let providers: BTreeMap<&str, &str> = listed(native.get("gui_view_providers"))
         .iter()
