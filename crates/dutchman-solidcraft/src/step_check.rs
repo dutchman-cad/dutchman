@@ -557,4 +557,195 @@ mod tests {
             [None, Some(ROLLED_BACK)]
         );
     }
+
+    /// Rebuilds a 10 mm cube after every step, but half of one after the step `wrong`.
+    #[derive(Debug, Default)]
+    struct Rebuilds {
+        batch: bool,
+        wrong: u64,
+        launches: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    fn cube(height: f64) -> Value {
+        json!({"bodies": [{"volume_mm3": 100.0 * height, "center_of_mass": [5.0, 5.0, height / 2.0],
+            "bbox": {"min": [0, 0, 0], "max": [10, 10, height]}}], "timeline": []})
+    }
+
+    impl SolidCraftEvaluator for Rebuilds {
+        fn supports_measured_rollbacks(&self) -> bool {
+            self.batch
+        }
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            self.launches
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(cube(10.0))
+        }
+        fn run(
+            &self,
+            _: &[u8],
+            commands: &[Value],
+            _: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            self.launches
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if label != "checkpoints" {
+                return Err("not asked of this evaluator".to_owned());
+            }
+            Ok(commands
+                .iter()
+                .step_by(2)
+                .flat_map(|roll| {
+                    let wrong = roll["params"]["feature"].as_u64() == Some(self.wrong);
+                    [json!({"ok": true}), cube(if wrong { 5.0 } else { 10.0 })]
+                })
+                .collect())
+        }
+    }
+
+    /// A whole history of three steps, the first with a profile SolidCraft has to confirm,
+    /// and the 10 mm cube stored after each.
+    fn whole_history() -> (Model, String, history::Mapping, BTreeMap<usize, StoredStep>) {
+        use dutchman_core::design_history::states::measures::{MeasuredBody, StoredBox};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let model = dutchman_core::read(
+            dutchman_core::Format::FusionArchive,
+            &path,
+            &mut Report::default(),
+        )
+        .unwrap();
+        let step = crate::step::restate(&model, &mut Report::default()).unwrap();
+        let mut steps = history::History {
+            next_id: 4,
+            ..Default::default()
+        };
+        for id in 1..=3 {
+            steps
+                .features
+                .push(json!({"id": id, "type": "extrude", "name": format!("Edit {id}")}));
+            steps.sources.insert(id, id as usize - 1);
+        }
+        steps.unconfirmed.insert(1);
+        let writer = writer(Rebuilds::default());
+        let mut mapping = history::map(&model, &mut Report::default(), writer.resolved_version());
+        mapping.features = ["1", "2", "3"].map(|source| row(source, false)).to_vec();
+        mapping.result = Ok(steps);
+        let bounds = ([0.0; 3], [10.0; 3]);
+        let stored = StoredStep {
+            bodies: vec![MeasuredBody {
+                id: "test:brep:body#1".to_owned(),
+                bounds: Some(StoredBox {
+                    outer: bounds,
+                    inner: Some(bounds),
+                }),
+                faces: None,
+                volume: Some((1000.0, 0.0)),
+                centroid: Some(([5.0; 3], 0.0)),
+                pieces: 1,
+                as_it_ends: false,
+            }],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        let stored = (0..3).map(|row| (row, stored.clone())).collect();
+        (model, step, mapping, stored)
+    }
+
+    fn writer(evaluator: Rebuilds) -> SolidCraftWriter {
+        SolidCraftWriter::default()
+            .target_version(Some(crate::SolidCraftVersion::default()))
+            .evaluator(std::sync::Arc::new(evaluator))
+    }
+
+    fn shape_checks(mapping: &history::Mapping) -> Vec<Option<ShapeCheck>> {
+        mapping.features.iter().map(|row| row.shape_check).collect()
+    }
+
+    #[test]
+    fn a_difference_at_the_last_step_keeps_the_equal_steps_before_it() {
+        let (model, step, mut mapping, stored) = whole_history();
+        let writer = writer(Rebuilds {
+            batch: true,
+            wrong: 3,
+            ..Rebuilds::default()
+        });
+        let bound = Bound {
+            deadline: Instant::now() + writer.timeout,
+            singles: false,
+        };
+        assert!(writer.compare_steps(
+            &model,
+            &mut mapping,
+            stored,
+            &step,
+            &mut Report::default(),
+            bound,
+        ));
+        let check = writer
+            .partial(
+                &model,
+                &mut mapping,
+                &step,
+                None,
+                &mut Report::default(),
+                None,
+            )
+            .unwrap();
+        assert!(matches!(check, crate::Check::Partial(_)), "{check:?}");
+        // The first edit's profile is unconfirmed, and no body centers confirm it.
+        assert_eq!(mapping.result.as_ref().unwrap().features.len(), 2);
+        assert_eq!(
+            shape_checks(&mapping),
+            [
+                Some(ShapeCheck::Equal),
+                Some(ShapeCheck::Equal),
+                Some(ShapeCheck::Differs)
+            ]
+        );
+        assert_eq!(
+            mapping
+                .features
+                .iter()
+                .map(|row| row.status)
+                .collect::<Vec<_>>(),
+            [
+                FeatureStatus::Mapped,
+                FeatureStatus::Mapped,
+                FeatureStatus::Blocked
+            ]
+        );
+    }
+
+    #[test]
+    fn steps_are_not_compared_past_the_deadline_or_without_a_batch() {
+        for (batch, late, why) in [(true, true, OUT_OF_TIME), (false, false, NO_BATCH)] {
+            let (model, step, mut mapping, stored) = whole_history();
+            let launches = std::sync::Arc::default();
+            let writer = writer(Rebuilds {
+                batch,
+                wrong: 3,
+                launches: std::sync::Arc::clone(&launches),
+            });
+            let wait = if late { Duration::ZERO } else { writer.timeout };
+            let bound = Bound {
+                deadline: Instant::now() + wait,
+                singles: false,
+            };
+            assert!(!writer.compare_steps(
+                &model,
+                &mut mapping,
+                stored,
+                &step,
+                &mut Report::default(),
+                bound,
+            ));
+            assert_eq!(
+                shape_checks(&mapping),
+                [Some(ShapeCheck::NotCompared(why)); 3]
+            );
+            assert_eq!(launches.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
+    }
 }
