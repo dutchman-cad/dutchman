@@ -1137,12 +1137,12 @@ impl Sketches<'_> {
         if boundaries.is_empty() {
             let boundary = self.solid_boundary(sketch);
             let helpers_removed = self.without_helpers(sketch, &boundary);
-            let filtered = self.curve_boundary(sketch, &helpers_removed);
-            let dropped = filtered.as_ref().map_or_else(
-                |_| helpers_removed != boundary,
-                |kept| kept.as_array().map(Vec::len) != boundary.as_array().map(Vec::len),
-            );
-            if let Ok(filtered) = filtered {
+            let Ok(filtered) = self.curve_boundary(sketch, &helpers_removed) else {
+                return boundaries;
+            };
+            // Only a sketch that lost points or helpers here states its loops this way. For any
+            // other sketch without a stated profile, the writer infers one and checks the body.
+            if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
                 let rings = match self.prove_curve_boundary(sketch, &filtered) {
                     Ok(Loops::One(_)) => vec![(filtered, false)],
                     Ok(Loops::Holed { outer, holes }) => std::iter::once((outer, false))
@@ -1158,10 +1158,6 @@ impl Sketches<'_> {
                         .iter()
                         .filter_map(|(ring, hole)| self.whole_boundary(sketch, ring, *hole)),
                 );
-            }
-            // Without its helpers the sketch proves no loop, so one closed curve among
-            // others must not stand for it.
-            if dropped && boundaries.is_empty() {
                 return boundaries;
             }
         }
