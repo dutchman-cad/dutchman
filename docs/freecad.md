@@ -191,8 +191,9 @@ differ, the saved value is kept, and the report gives both. A formula with neith
 supported expression nor a scalar value is dropped with that reason.
 
 A document with several bodies outside an `App::Part` has no one order for its parameters yet:
-its spreadsheet and expressions are left out, sizes keep their saved values, and the report
-says so. Put each body in its own `App::Part` to keep them.
+its variables, spreadsheet, and expressions are left out, sizes keep their saved values, and
+the report says so. Put each body in its own `App::Part` to keep them. The parts then share one
+parameter for each cell, so a changed cell changes every part that uses it.
 
 These sizes are written as the parameter that sets them, so a changed cell changes the model
 as it does in FreeCAD:
@@ -241,10 +242,13 @@ Expressions such as `VarSet.Width / 2`, `<<Plate sizes>>.Width` (the object's la
 parameter changes the sketches and features that use it. An expression that cannot be linked
 keeps its saved value, with the reason in the report. That includes a label two objects share,
 a path into another document, and a part of a property, such as `VarSet.Offset.x`.
+Variable expressions are translated and checked as
+[spreadsheet formulas](#spreadsheet-parameters-and-expressions) are.
 
 When several bodies use a property, there is still one parameter, so changing it changes
 every one of them. Each body must be in its own `App::Part`. Variables are left out of a
-document with several bodies outside an `App::Part`, and the report says so.
+document with several bodies outside an `App::Part`, and the report says so. A dimension that
+reads another body's sketch stays linked to it.
 
 ## Helix features
 

@@ -3,7 +3,8 @@
 # Optional output folder: DUTCHMAN_FIXTURE_OUT.
 #
 # Two 20 x 10 x 10 mm blocks, in two bodies, whose width and height come from one spreadsheet.
-# The bodies of the first document are outside any App::Part.
+# The bodies of the first document are outside any App::Part. Each body of the second is in an
+# App::Part, and the second sketch takes its height from the first body's sketch.
 import os
 import FreeCAD as App
 import Part
@@ -60,3 +61,24 @@ doc.recompute()
 for body in bodies:
     assert abs(body.Shape.Volume - 2000) < 1e-6, body.Shape.Volume
 doc.saveAs(os.path.join(out, "spreadsheet_loose_bodies.FCStd"))
+
+doc = App.newDocument("SharedSheet")
+spreadsheet(doc)
+bodies, sketches = [], []
+for left in (0, 30):
+    body, sketch = block(doc, left)
+    holder = doc.addObject("App::Part", "Holder")
+    holder.addObject(body)
+    bodies.append(body)
+    sketches.append(sketch)
+sketches[1].setExpression(".Constraints.up", "Outline.Constraints.up")
+for width, up, height in [(24, 12, 15), (20, 10, 10)]:
+    sheet = doc.getObject("Sizes")
+    sheet.set("A1", "=%d mm" % width)
+    sheet.set("A2", "=%d mm" % height)
+    sketches[0].setDatum("up", App.Units.Quantity("%d mm" % up))
+    doc.recompute()
+    for body in bodies:
+        assert abs(body.Shape.Volume - width * up * height) < 1e-6, body.Shape.Volume
+        print(body.Name, width, up, height, body.Shape.Volume)
+doc.saveAs(os.path.join(out, "spreadsheet_two_parts.FCStd"))

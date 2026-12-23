@@ -63,6 +63,11 @@ spreadsheet `Sizes`: two sketches, a pad, a hole, and a linear pattern. The cell
 20 × 10 × 10 mm blocks, in two bodies outside any `App::Part`, sized by one spreadsheet. Its
 SHA-256 is `2e40580624a38baea225f0564e90a72b060797dfe747ea75b056c754b5e0b5a8`.
 
+`spreadsheet_two_parts.FCStd` is the second document of the same script: the two blocks are each
+in an `App::Part`, and the second sketch takes its height from the first one's. FreeCAD gives
+each block 2,000 mm³ as saved, and 4,320 mm³ at `Width` 24 mm, height 12 mm, and `Height` 15 mm.
+Its SHA-256 is `eec06328ae54899a61bada4642881cc904b892c3d241f7442d560d08d64048dc`.
+
 ## FreeCAD helix fixture
 
 `F13a-freecad-1.1.4.FCStd` is recipe F13, variant a, from the CC0-1.0 CAD fixture

@@ -14,8 +14,11 @@ use cadmpeg_ir::design::dimension::{ParameterRef, RefTarget};
 use cadmpeg_ir::design::expr::{
     self, Expression, ExpressionDialect, ExpressionToken, Neutral, Node,
 };
+use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::ParameterId;
-use cadmpeg_ir::design::parameter::{DesignParameter, ParameterDefinition, ParameterValue};
+use cadmpeg_ir::design::parameter::{
+    DesignParameter, ParameterDefinition, ParameterOwner, ParameterValue,
+};
 use cadmpeg_ir::design::units::{Quantity, ValueKind};
 use cadmpeg_ir::document::Design;
 use cadmpeg_ir::ids::IdentityKey;
@@ -135,11 +138,7 @@ pub(crate) fn link(ir: &mut CadIr, report: &mut Report) -> BTreeSet<String> {
         ) else {
             continue;
         };
-        let id = format!(
-            "{PARAMETER}{}:{}",
-            key_of(&object.id),
-            IdentityKey::encode_segment(&key.1)
-        );
+        let id = parameter_id(&object.id, &key.1);
         // cadmpeg already states the ones it reads as a size of the object.
         if present.contains(&id) {
             continue;
@@ -219,14 +218,16 @@ pub(crate) fn answered(linked: &BTreeSet<String>, code: &str, message: &str) -> 
             .is_some_and(|(id, _)| linked.contains(id))
 }
 
-/// Gives one component the parameters from [`link`], and its sketches their constraints, so the
-/// parameters drive the sketches of an assembly too. A component without features gets neither,
-/// and a document without such parameters is left as it is.
+/// Gives one component the parameters from [`link`], the document's spreadsheets, and its
+/// sketches their constraints, so variables drive the sketches of an assembly too: every body
+/// of a FreeCAD document reads them by name. Runs before the slice takes the parameters its
+/// rows name, which then keeps each sheet's cells. A component without features gets none of
+/// these, and a document without variables is left as it is.
 pub(crate) fn keep(slice: &mut Design, source: &Design) {
-    let stated = |parameter: &DesignParameter| {
-        parameter.owner.is_none() && parameter.id.as_str().starts_with(PARAMETER)
-    };
-    if slice.features.is_empty() || !source.parameters.iter().any(stated) {
+    let freecad = |parameter: &DesignParameter| parameter.id.as_str().starts_with(PARAMETER);
+    let stated = |parameter: &DesignParameter| parameter.owner.is_none() && freecad(parameter);
+    let sheets = !source.spreadsheets.is_empty() && source.parameters.iter().any(freecad);
+    if slice.features.is_empty() || !(sheets || source.parameters.iter().any(stated)) {
         return;
     }
     // The ones no expression uses too: nothing else says they are left out.
@@ -242,6 +243,27 @@ pub(crate) fn keep(slice: &mut Design, source: &Design) {
             .filter(|parameter| stated(parameter) && !present.contains(parameter.id.as_str()))
             .cloned(),
     );
+    if sheets {
+        let present: BTreeSet<String> = slice
+            .features
+            .iter()
+            .map(|feature| feature.id.as_str().to_owned())
+            .collect();
+        for feature in &source.features {
+            if matches!(
+                feature.definition.operation,
+                FeatureOperation::Spreadsheet(_)
+            ) && !present.contains(feature.id.as_str())
+            {
+                let mut feature = feature.clone();
+                // It builds nothing, so no one component's.
+                feature.component = None;
+                slice.features.push(feature);
+            }
+        }
+        slice.features.sort_by(|a, b| a.id.cmp(&b.id));
+        slice.spreadsheets.clone_from(&source.spreadsheets);
+    }
     let sketches: BTreeSet<&str> = slice.sketches.iter().map(|s| s.id.as_str()).collect();
     slice.sketch_constraints = source
         .sketch_constraints
@@ -249,6 +271,36 @@ pub(crate) fn keep(slice: &mut Design, source: &Design) {
         .filter(|constraint| sketches.contains(constraint.sketch.as_str()))
         .cloned()
         .collect();
+}
+
+/// Makes a variable of each FreeCAD parameter the component reads from a feature it does not
+/// hold, such as a dimension of another body's sketch. It keeps its identity, so the parts share
+/// it with the one that owns it. Without this the component's parameters cannot be read at all.
+pub(crate) fn detach(slice: &mut Design) {
+    let features: BTreeSet<&str> = slice.features.iter().map(|f| f.id.as_str()).collect();
+    for parameter in &mut slice.parameters {
+        let foreign = matches!(&parameter.owner, Some(ParameterOwner::Feature(owner))
+            if !features.contains(owner.as_str()));
+        if !foreign || !parameter.id.as_str().starts_with(PARAMETER) {
+            continue;
+        }
+        // Only a sketch dimension has no name, and takes its place in the sketch for one.
+        if parameter.name.is_none() {
+            let number = parameter.position.unwrap_or(0).saturating_add(1);
+            parameter.name = NonBlankString::new(format!("Constraint{number}"));
+        }
+        parameter.owner = None;
+        parameter.position = None;
+    }
+}
+
+/// The identity of the parameter [`link`] states for `property` of the object `object`.
+pub(crate) fn parameter_id(object: &str, property: &str) -> String {
+    format!(
+        "{PARAMETER}{}:{}",
+        key_of(object),
+        IdentityKey::encode_segment(property)
+    )
 }
 
 /// The key of an identity: `Sketch` of `fcstd:document:object#Sketch`.

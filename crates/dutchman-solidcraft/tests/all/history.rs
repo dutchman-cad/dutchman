@@ -21646,6 +21646,104 @@ fn a_spreadsheet_left_out_of_loose_bodies_is_reported() {
     );
 }
 
+/// Two bodies, each in an `App::Part`, sized by one spreadsheet; the second sketch takes its
+/// height from the first body's sketch (`spreadsheet_two_bodies.py`).
+fn two_parts_on_one_spreadsheet() -> Model {
+    let input =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spreadsheet_two_parts.FCStd");
+    dutchman_core::read(
+        dutchman_core::Format::FreeCadDocument,
+        &input,
+        &mut Report::default(),
+    )
+    .unwrap()
+}
+
+/// The names of the parameters that drive the last dimension, the height, of each sketch.
+fn sketch_heights(doc: &Value) -> Vec<String> {
+    doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "sketch")
+        .filter_map(|f| {
+            f["sketch"]["constraints"]
+                .as_array()?
+                .iter()
+                .filter_map(|constraint| constraint["param"].as_str())
+                .next_back()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+#[test]
+fn parts_of_one_document_share_its_spreadsheet_and_read_each_others_dimensions() {
+    let _integration_test = crate::parallel_test();
+    let (doc, report) = convert(
+        &two_parts_on_one_spreadsheet(),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let params = doc["params"].as_array().unwrap();
+    let expression = |name: &str| {
+        let row = params.iter().find(|p| p["name"] == name);
+        assert!(row.is_some(), "{name}: {params:?} {:?}", report.losses());
+        row.unwrap()["expr"].as_str().unwrap().to_owned()
+    };
+    for alias in ["Width", "Height"] {
+        let copies: Vec<_> = params
+            .iter()
+            .filter(|p| p["name"].as_str().is_some_and(|name| name.ends_with(alias)))
+            .collect();
+        assert_eq!(copies.len(), 1, "{params:?}");
+    }
+    let pads: Vec<&str> = doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "extrude")
+        .filter_map(|f| f["extent"]["distance"].as_str())
+        .collect();
+    assert_eq!(pads.len(), 2, "{}", doc["features"]);
+    for pad in pads {
+        assert_eq!(expression(pad), "Height");
+    }
+    let heights = sketch_heights(&doc);
+    let [first, second] = heights.as_slice() else {
+        panic!("two sketches with dimensions: {heights:?}");
+    };
+    assert_ne!(first, second);
+    assert_eq!(expression(first), "10 mm");
+    assert_eq!(&expression(second), first);
+}
+
+/// Every volume is what FreeCAD gives each block for the same edit.
+#[test]
+fn one_edit_changes_both_parts_as_in_freecad() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let saved = written(&two_parts_on_one_spreadsheet()).0;
+    let (doc, _) = convert(
+        &two_parts_on_one_spreadsheet(),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let heights = sketch_heights(&doc);
+    let up = heights.first().expect("a sketch with dimensions");
+    let edited = with_param(
+        &with_param(&with_param(&saved, "Width", "24 mm"), up, "12 mm"),
+        "Height",
+        "15 mm",
+    );
+    for (design, expected) in [(&saved, 2000.0), (&edited, 4320.0)] {
+        let found = volumes(&cli, design);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found.iter().all(|volume| (volume - expected).abs() < 0.01),
+            "{found:?}, FreeCAD gives {expected}"
+        );
+    }
+}
+
 #[test]
 fn sketch_choice_keeps_required_profiles_but_not_reference_sketches() {
     let _integration_test = crate::parallel_test();

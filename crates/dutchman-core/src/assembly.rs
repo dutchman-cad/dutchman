@@ -4781,6 +4781,7 @@ fn typed_part(
         carried_features,
         definition,
     )?;
+    crate::freecad_variables::detach(&mut ir.design);
     ir.set_scope(source.scope());
     Ok(ir)
 }

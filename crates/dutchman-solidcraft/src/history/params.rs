@@ -241,28 +241,22 @@ pub(crate) fn map(
 /// How the identities of a FreeCAD document start.
 const FREECAD: &str = "fcstd:";
 
-/// Whether `model` is from a FreeCAD document that states variables, which every body of the
-/// document reads: spreadsheet cells, and the properties of a variable set or added to an
-/// object. cadmpeg gives every other FreeCAD parameter an owner.
+/// Whether `model` is from a FreeCAD document with variables, which every body of the document
+/// reads by name: spreadsheets, and the properties of a variable set or added to an object.
+/// cadmpeg gives every other FreeCAD parameter an owner.
 fn freecad_variables(model: &dutchman_core::Model) -> bool {
     let design = &model.ir.design;
-    design.parameters.iter().any(|parameter| {
-        parameter.id.as_str().starts_with(FREECAD)
-            && (parameter.owner.is_none()
-                || design.spreadsheets.iter().any(|sheet| {
-                    sheet
-                        .cells()
-                        .iter()
-                        .any(|cell| cell.parameter.as_str() == parameter.id.as_str())
-                }))
-    })
+    !design.spreadsheets.is_empty()
+        || design.parameters.iter().any(|parameter| {
+            parameter.owner.is_none() && parameter.id.as_str().starts_with(FREECAD)
+        })
 }
 
 /// The parameters the parts of an assembly made from `model`'s document share, as the source
 /// identity of each written name (`written` is what [`map`] wrote). A FreeCAD document with
 /// variables states them once for all its bodies, so changing one has to change every body;
 /// any other source keeps a copy for each part. An identity includes the file's name: two
-/// linked files can each have a set with the same name.
+/// linked files can each have a set or a spreadsheet with the same name.
 pub(crate) fn shared(
     model: &dutchman_core::Model,
     written: &BTreeMap<String, String>,
@@ -280,8 +274,7 @@ pub(crate) fn shared(
         .collect()
 }
 
-/// Whether a FreeCAD document links sizes: it has variables, spreadsheet cells, or
-/// expressions, and states parameters for them to set.
+/// Whether a FreeCAD document links sizes: it has variables or expressions, and states parameters for them to set.
 fn freecad_links(model: &dutchman_core::Model) -> bool {
     let design = &model.ir.design;
     design

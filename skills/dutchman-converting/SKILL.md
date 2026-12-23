@@ -854,7 +854,8 @@ note. See the Fusion format documentation.
 FreeCAD variable set properties become editable parameters with their units and comments, and
 drive every sketch and feature that uses them; two sets with a property of the same name give
 `Set_Property` names. The report names each property left out, such as a yes or no value. If it
-says the variable sets were left out, put each body in its own App::Part and convert again. See
+says variable sets, spreadsheets, and expressions were left out, put each body in its own
+App::Part and convert again. See
 [Variable sets](https://github.com/dutchman-cad/dutchman/blob/main/docs/freecad.md#variable-sets-and-added-properties).
 
 FreeCAD numeric spreadsheet cells and supported formulas can remain editable parameters.
