@@ -872,6 +872,10 @@ pub fn outcome(report: &Value) -> String {
         text.push(' ');
         text.push_str(&note);
     }
+    if let Some(note) = step_note(report) {
+        text.push(' ');
+        text.push_str(&note);
+    }
     if let Some(note) = region_note(report) {
         text.push(' ');
         text.push_str(&note);
@@ -971,6 +975,40 @@ fn unchecked_note(report: &Value) -> Option<String> {
     Some(format!(
         "The position and shape of {subject}{named} couldn't be checked against the original. \
          {what}"
+    ))
+}
+
+/// How many kept features were not compared with the solids the source stores after each
+/// step. Nothing when it stores none: there was nothing to compare with.
+fn step_note(report: &Value) -> Option<String> {
+    if report.get("mode").and_then(Value::as_str) == Some("import") {
+        return None;
+    }
+    let features = report.pointer("/history/features")?.as_array()?;
+    let check =
+        |feature: &Value, key: &str| feature.get(key).and_then(Value::as_str).map(str::to_owned);
+    let stores = features.iter().any(|feature| {
+        check(feature, "shape_check").is_some()
+            && check(feature, "shape_check_reason").as_deref()
+                != Some(dutchman_core::NO_STORED_SOLID)
+    });
+    let count = features
+        .iter()
+        .filter(|feature| {
+            check(feature, "status").as_deref() == Some("mapped")
+                && check(feature, "shape_check").as_deref() == Some("not_compared")
+        })
+        .count();
+    if !stores || count == 0 {
+        return None;
+    }
+    let subject = if count == 1 {
+        "1 kept feature was".to_owned()
+    } else {
+        format!("{count} kept features were")
+    };
+    Some(format!(
+        "{subject} not compared with the solids the file stores after each step."
     ))
 }
 
@@ -1932,6 +1970,29 @@ mod plain_note_tests {
             {"level": "Info", "subject": "history", "message": "kept alongside"}]});
         let view = FileView::from_report(&report);
         assert_eq!(view.components[0].lines[0].text, "history: kept alongside");
+    }
+
+    #[test]
+    fn steps_not_compared_are_counted_only_where_solids_are_stored() {
+        let row = |check: &str, why: Option<&str>| {
+            serde_json::json!({"status": "mapped", "shape_check": check,
+                "shape_check_reason": why})
+        };
+        let report = |rows: Vec<Value>| serde_json::json!({"mode": "history", "history": {"features": rows}});
+        let none = dutchman_core::NO_STORED_SOLID;
+        let nothing_stored = report(vec![row("not_compared", Some(none))]);
+        assert_eq!(step_note(&nothing_stored), None);
+        let all_equal = report(vec![row("equal", None)]);
+        assert_eq!(step_note(&all_equal), None);
+        let some = report(vec![
+            row("equal", None),
+            row("not_compared", Some(none)),
+            row("not_compared", Some("the step is an imported body")),
+        ]);
+        assert_eq!(
+            step_note(&some).as_deref(),
+            Some("2 kept features were not compared with the solids the file stores after each step.")
+        );
     }
 
     #[test]

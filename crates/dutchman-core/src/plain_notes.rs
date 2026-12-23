@@ -85,6 +85,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/steps-not-compared",
+        "Some kept features were not compared with the solids the file stores after each step, so compare them with your source before you edit them.",
+        Shown::Yes,
+    ),
+    coded(
         "history/rebuild-failed",
         "SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept instead.",
         Shown::Yes,

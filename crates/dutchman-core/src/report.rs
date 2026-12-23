@@ -655,9 +655,12 @@ pub enum ShapeCheck {
     Equal,
     /// They differ, so the history stops before this step.
     Differs,
-    /// The file stores no solid for the step, or one side could not be measured.
-    NotCompared,
+    /// The step was not compared, for this reason.
+    NotCompared(&'static str),
 }
+
+/// Why a step of a file that stores no solid after it was not compared.
+pub const NO_STORED_SOLID: &str = "the file stores no solid for this step";
 
 /// What became of one source feature.
 #[derive(Clone, Debug, PartialEq, Eq)]

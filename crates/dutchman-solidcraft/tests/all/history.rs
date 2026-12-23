@@ -14,7 +14,9 @@ use crate::common;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use dutchman_core::{Check, FeatureStatus, Mode, Model, Report, Severity, ShapeCheck, Writer};
+use dutchman_core::{
+    Check, FeatureStatus, Mode, Model, Report, Severity, ShapeCheck, Writer, NO_STORED_SOLID,
+};
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -28360,13 +28362,23 @@ fn each_step_is_compared_with_the_solid_stored_after_it() {
         }
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    let checks = |wrong| {
+    // Only a SolidWorks state is known to hold every body.
+    let unnamed = model.ir.source.clone();
+    model.ir.source = serde_json::from_value(
+        json!({"identity": {"kind": "unclassified", "format": "sldprt"}, "attributes": {}}),
+    )
+    .unwrap();
+    let checks_of = |model: &Model, wrong| {
         let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RolledSteps {
             wrong,
             inner: RecordedEvaluator::default(),
         }));
-        let (_, report) = convert(&model, &writer);
-        report
+        let (_, report) = convert(model, &writer);
+        let noted = report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("history/steps-not-compared"));
+        let rows = report
             .outcome()
             .unwrap()
             .features
@@ -28383,19 +28395,21 @@ fn each_step_is_compared_with_the_solid_stored_after_it() {
                     row.reason.clone().unwrap_or_default(),
                 )
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (rows, noted)
     };
-    let equal = checks(None);
+    let (equal, noted) = checks_of(&model, None);
+    assert!(noted);
     assert_eq!(
         equal.iter().map(|row| row.1).collect::<Vec<_>>(),
         [
             Some(ShapeCheck::Equal),
             Some(ShapeCheck::Equal),
-            Some(ShapeCheck::NotCompared)
+            Some(ShapeCheck::NotCompared(NO_STORED_SOLID))
         ],
         "{equal:?}"
     );
-    let different = checks(Some(1));
+    let different = checks_of(&model, Some(1)).0;
     assert_eq!(
         (different[0].0, different[0].1),
         (FeatureStatus::Mapped, Some(ShapeCheck::Equal)),
@@ -28411,6 +28425,28 @@ fn each_step_is_compared_with_the_solid_stored_after_it() {
         "{different:?}"
     );
     assert_eq!(different[2].0, FeatureStatus::Blocked, "{different:?}");
+    // A state of another kind of file, or one named by a source record, may not hold every
+    // body: the same wrong step stops nothing.
+    let mut other = model.clone();
+    other.ir.source = unnamed;
+    let mut named = model.clone();
+    for evaluation in &mut named.ir.design.evaluations {
+        evaluation.native_ref =
+            cadmpeg_ir::native::native_record_id("test:native:state#1".to_owned());
+    }
+    for unproven in [other, named] {
+        let rows = checks_of(&unproven, Some(1)).0;
+        for row in &rows[..2] {
+            assert!(
+                matches!(row.1, Some(ShapeCheck::NotCompared(why)) if why.contains("not proven")),
+                "{rows:?}"
+            );
+        }
+        assert!(
+            rows.iter().all(|row| row.0 == FeatureStatus::Mapped),
+            "{rows:?}"
+        );
+    }
     // Without SolidCraft nothing is rebuilt, so nothing is compared or dropped.
     let (_, report) = convert(
         &model,

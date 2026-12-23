@@ -680,14 +680,26 @@ discovery, mapping, and measurements share one 120 s feature deadline; late resu
 
 ## Each step against its stored solid
 
-Some files store the solid after each feature. Where one does, SolidCraft's timeline is rolled
-back to each kept feature in one extra run per part, and its bodies are compared with that solid
-by the same volume, area, box, and position tolerances as the finished shape. The stored solid is
-measured from its exact faces. A feature that differs stops the history before it, whether or not
-a later feature stops it too and whether or not the finished shape matches, and the reason gives
-the measures of both. Each row says how it compared in `shape_check` (see [json.md](json.md)).
-A feature with no stored solid, or one that cannot be measured, is `not_compared`: that is not a
-fault and stops nothing.
+SolidWorks files can store the solid of a part after each feature. Where one does, SolidCraft's
+timeline is rolled back to each kept feature in an extra run per part, and its bodies are compared
+with that solid by the same volume, area, box, and position tolerances as the finished shape. The
+stored solid is measured from its exact faces. A feature that differs stops the history before it,
+whether or not a later feature stops it too and whether or not the finished shape matches, and the
+reason gives the measures of both.
+
+Each row says how it compared in `shape_check`, and why in `shape_check_reason` when it was not
+compared (see [json.md](json.md)). Not compared is not a fault and stops nothing. The summary
+counts those features when the file stores solids to compare with. A feature is not compared when:
+
+- the file stores no solid for it, or one that cannot be measured;
+- the file is a Fusion, FreeCAD, or Inventor file. They store states too, but the reader does not
+  say which bodies each state holds completely, so a right step could differ from one;
+- a base feature holds its body as the design ends, so no earlier state matches the rebuilt part;
+- the step is an imported body, re-applies to a body that already holds its result, or is past the
+  rollback bar;
+- SolidCraft is not there, is older than 0.52.0, or gives no measure of the step;
+- the time allowed for comparing a part's steps (the SolidCraft time limit, once per part) ran
+  out.
 
 ## Stored body fallback
 

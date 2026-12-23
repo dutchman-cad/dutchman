@@ -1210,7 +1210,10 @@ impl SolidCraftWriter {
             .features
             .iter()
             .enumerate()
-            .filter(|(_, feature)| feature.shape_check == Some(dutchman_core::ShapeCheck::Equal))
+            .filter(|(_, feature)| {
+                feature.status == FeatureStatus::Mapped
+                    && feature.shape_check == Some(dutchman_core::ShapeCheck::Equal)
+            })
             .map(|(row, _)| row)
             .collect();
         let check =
@@ -2864,6 +2867,7 @@ impl SolidCraftWriter {
 
             report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
+            step_check::note_uncompared(&mapping, model, report);
             let flat = |reason: String| Outcome {
                 mode: Mode::Import,
                 check: Check::Flattened(reason),

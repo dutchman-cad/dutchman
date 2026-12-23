@@ -986,6 +986,7 @@ fn prepare_history(
     };
 
     crate::report_sketches(&mapping.features, &mut part_report);
+    crate::step_check::note_uncompared(&mapping, part, &mut part_report);
     if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
             let original = writer.history_design(part, history, step, Live::Original, false)?;

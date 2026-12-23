@@ -1317,7 +1317,10 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
                 let check = match check {
                     ShapeCheck::Equal => "equal",
                     ShapeCheck::Differs => "differs",
-                    ShapeCheck::NotCompared => "not_compared",
+                    ShapeCheck::NotCompared(why) => {
+                        fields.insert("shape_check_reason".to_owned(), json!(why));
+                        "not_compared"
+                    }
                 };
                 fields.insert("shape_check".to_owned(), json!(check));
             }
@@ -2154,12 +2157,14 @@ mod tests {
             against: InferredAgainst::OriginalShape,
             deviation_nm: Some(1),
         });
+        let mut uncompared = feature("extrude", FeatureStatus::Mapped);
+        uncompared.shape_check = Some(ShapeCheck::NotCompared(dutchman_core::NO_STORED_SOLID));
         let mut blocked = feature("fillet", FeatureStatus::Blocked);
         blocked.reason = Some("feature \"Fillet3\" failed: not supported yet: the blend is larger than the neighbouring faces (site 387)".into());
         report.set_outcome(Outcome {
             mode: Mode::PartialHistory,
             check: Check::Partial("Synthetic stop".into()),
-            features: vec![mapped, blocked],
+            features: vec![mapped, uncompared, blocked],
         });
         report.push_part(PartHistory {
             name: "Test".into(),
