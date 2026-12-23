@@ -88,7 +88,7 @@ impl Mapped {
                 Some(curve)
             }
             Shape::Curve(_) => None,
-            Shape::Point(_) => None,
+            Shape::Point(_) | Shape::Center(_) => None,
         }
     }
 }
@@ -168,6 +168,9 @@ pub(crate) fn map(
             .and_then(Value::as_str)
             .unwrap_or("unnamed");
         let failure = |why| format!("sketch entity \"{entity_name}\": {why}");
+        if let Some(why) = unsized_but_dimensioned(entity, ctx) {
+            return Err(failure(why));
+        }
         if is_crossing {
             let mut construction = entity.clone();
             if let Some(fields) = construction.as_object_mut() {
@@ -308,6 +311,38 @@ pub(crate) fn map(
         "plane": plane,
         "sketch": sketch,
     }))
+}
+
+/// Why a circle of no radius cannot be left out: a radius or diameter dimension of the sketch
+/// gives it a size, so the stored zero is not what the source shows.
+fn unsized_but_dimensioned(entity: &Value, ctx: &Context) -> Option<String> {
+    let geometry = entity.get("geometry")?;
+    if geometry.get("kind").and_then(Value::as_str) != Some("circle")
+        || number(geometry.get("radius")) != Some(0.0)
+    {
+        return None;
+    }
+    let id = entity.get("id")?;
+    let size = ctx
+        .arena("sketch_constraints")
+        .iter()
+        .filter(|row| {
+            row.get("sketch") == entity.get("sketch")
+                && row.get("active").and_then(Value::as_bool) != Some(false)
+        })
+        .filter_map(|row| row.get("definition"))
+        .filter(|definition| {
+            matches!(
+                definition.get("kind").and_then(Value::as_str),
+                Some("radius" | "diameter")
+            ) && definition.get("entity") == Some(id)
+        })
+        .filter_map(|definition| definition.get("parameter")?.as_str())
+        .filter_map(|parameter| number(ctx.row("parameters", parameter)?.pointer("/value/value")))
+        .find(|size| *size > 0.0)?;
+    Some(format!(
+        "a sketch circle has no radius, but its dimension is {size} mm; repair the circle before converting"
+    ))
 }
 
 /// A sketch made by the writer rather than read from the source: SolidCraft's feature, and the
@@ -711,6 +746,8 @@ pub(crate) enum Shape {
     Point(usize),
     /// A curve.
     Curve(Curve),
+    /// A construction circle of no radius that was left out: its center is this point.
+    Center(usize),
 }
 
 /// A SolidCraft curve a source entity became.
@@ -1028,6 +1065,18 @@ impl Builder {
             "circle" => {
                 let center = p2(geometry.get("center")).ok_or_else(bad)?;
                 let radius = number(geometry.get("radius")).ok_or_else(bad)?;
+                if let Some(id) = source.filter(|_| construction && radius == 0.0) {
+                    let c = self.point(center, None);
+                    self.shapes.insert(id.to_owned(), Shape::Center(c));
+                    report.push(
+                        Severity::Degraded,
+                        "sketch",
+                        format!(
+                            "construction circle \"{id}\" has zero radius and is left out; constraints on its center use the point where it sits"
+                        ),
+                    );
+                    return Ok(());
+                }
                 if radius <= 0.0 {
                     return Err("a sketch circle has no positive radius; repair the circle before converting".to_owned());
                 }
@@ -2123,6 +2172,44 @@ mod tests {
                 "radius": 2.0, "start_angle": 0.0, "end_angle": sweep}));
             builder.entity(&arc, &mut Report::default()).unwrap();
             assert_eq!(builder.curves.len(), 1);
+        }
+    }
+
+    /// A sketch holding one circle of no radius, with `constraint` on it.
+    fn zero_circle_sketch(construction: bool, constraint: &Value) -> Result<Value, String> {
+        let mut plane = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        plane["id"] = json!("s");
+        let model = json!({
+            "sketches": [plane],
+            "sketch_entities": [
+                {"id": "edge", "sketch": "s", "construction": false, "endpoint_refs": [],
+                 "geometry": {"kind": "circle", "center": {"u": 0.0, "v": 0.0}, "radius": 9.0}},
+                {"id": "ring", "sketch": "s", "construction": construction, "endpoint_refs": [],
+                 "geometry": {"kind": "circle", "center": {"u": 1.0, "v": 2.0}, "radius": 0.0}}],
+            "sketch_constraints": [{"id": "k", "sketch": "s", "definition": constraint}],
+            "parameters": [{"id": "size", "value": {"kind": "length", "value": 6.0}}],
+        });
+        let mut ctx = Context::testing(&model);
+        map(
+            &json!({"id": "f", "name": "Sketch"}),
+            &json!({"sketch": {"kind": "planar", "sketch": "s"}}),
+            &mut ctx,
+            &mut Report::default(),
+        )
+    }
+
+    #[test]
+    fn only_a_construction_circle_without_a_stated_size_is_left_out() {
+        let free = json!({"kind": "fixed", "entity": "edge"});
+        let sketch = zero_circle_sketch(true, &free).unwrap();
+        assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 1);
+        // Its own dimension says it has a size, so the stored zero is not the design.
+        let sized = json!({"kind": "diameter", "entity": "ring", "parameter": "size"});
+        let why = zero_circle_sketch(true, &sized).unwrap_err();
+        assert!(why.contains("ring") && why.contains("6 mm"), "{why}");
+        for constraint in [&free, &sized] {
+            let why = zero_circle_sketch(false, constraint).unwrap_err();
+            assert!(why.contains("repair the circle"), "{why}");
         }
     }
 
