@@ -1204,7 +1204,7 @@ fn blend_trim(blends: &[&Value], binder: &Binder<'_>) -> Option<(f64, bool)> {
                 row.get("tangency_weight").filter(|v| !v.is_null())
             };
             if let Some(weight) = weight {
-                if binder.number(weight).ok()? != 1.0 {
+                if binder.plain(weight).ok()? != 1.0 {
                     return None;
                 }
             }
@@ -1243,7 +1243,7 @@ fn blend_trim(blends: &[&Value], binder: &Binder<'_>) -> Option<(f64, bool)> {
                     read(fields.get("first"))?.max(read(fields.get("second"))?)
                 }
                 ("distance_angle", false) => {
-                    let angle = read(fields.get("angle"))?;
+                    let angle = binder.angle(fields.get("angle")?).ok()?.abs();
                     if angle >= std::f64::consts::FRAC_PI_2 {
                         return None;
                     }
@@ -2091,7 +2091,7 @@ fn extrude_draft(
     let angle = |key: &str| {
         draft
             .get(key)
-            .map(|value| binder.number(value).map(|angle| 0.0 - angle))
+            .map(|value| binder.angle(value).map(|angle| 0.0 - angle))
             .transpose()
     };
     let (to_end, to_start) = (angle("end")?, angle("start")?);
@@ -3287,7 +3287,11 @@ fn blend(
             let value = dimension
                 .get(*field)
                 .ok_or("its blend dimension is missing")?;
-            converted.insert((*field).to_owned(), json!(binder.number(value)?));
+            let value = match *field {
+                "angle" => binder.angle(value),
+                _ => binder.number(value),
+            }?;
+            converted.insert((*field).to_owned(), json!(value));
         }
         if super::json::kind(dimension) == Some("variable") {
             let stations = dimension
@@ -3301,7 +3305,7 @@ fn blend(
         }
         row.insert(key.to_owned(), Value::Object(converted));
         if let Some(weight) = group.get("tangency_weight").filter(|v| !v.is_null()) {
-            row.insert("tangency_weight".to_owned(), json!(binder.number(weight)?));
+            row.insert("tangency_weight".to_owned(), json!(binder.plain(weight)?));
         }
         rows.push(row);
     }
@@ -3337,7 +3341,12 @@ fn direction_matters(dimension: &Value, binder: &Binder<'_>) -> Result<bool, Str
     };
     Ok(match kind(dimension) {
         Some("two_distances") => number("first")? != number("second")?,
-        Some("distance_angle") => (number("angle")? - std::f64::consts::FRAC_PI_4).abs() > 1e-12,
+        Some("distance_angle") => {
+            let angle = dimension
+                .get("angle")
+                .ok_or("its blend dimension is missing")?;
+            (binder.angle(angle)? - std::f64::consts::FRAC_PI_4).abs() > 1e-12
+        }
         _ => false,
     })
 }
@@ -3403,7 +3412,7 @@ fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result
 
 fn section_weight(set: &Value, binder: &Binder<'_>) -> Result<Option<f64>, String> {
     set.pointer("/section/weight")
-        .map(|weight| binder.number(weight))
+        .map(|weight| binder.plain(weight))
         .transpose()
 }
 
@@ -3427,7 +3436,7 @@ fn variable_stations(
                 .pointer_mut("/at/value/fraction")
                 .filter(|v| !v.is_null())
             {
-                let number = binder.number(fraction)?;
+                let number = binder.plain(fraction)?;
                 *fraction = json!(number);
             }
             if let Some(value) = point.get_mut("value").filter(|v| !v.is_null()) {

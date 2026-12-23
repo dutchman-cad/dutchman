@@ -66,10 +66,15 @@ fn no_symmetric_amount(limit: Option<&Value>) -> String {
 
 /// How much a symmetric amount spans in all, from what the source says it measures.
 fn total(span: &Value, binder: &Binder<'_>) -> Result<f64, String> {
+    total_of(span, |amount| binder.number(amount))
+}
+
+/// [`total`] with the reader of the amount, which is an angle for a revolve.
+fn total_of(span: &Value, read: impl Fn(&Value) -> Result<f64, String>) -> Result<f64, String> {
     let amount = span
         .get("amount")
         .ok_or_else(|| no_symmetric_amount(span.get("limit")))?;
-    let amount = binder.number(amount)?;
+    let amount = read(amount)?;
     if amount <= 0.0 {
         return Err("a symmetric amount is not positive".to_owned());
     }
@@ -1135,7 +1140,9 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
         }
     };
     if kind(span) == Some("symmetric") {
-        return Ok(json!({"kind": "symmetric", "termination": angle(total(span, binder)?)?}));
+        return Ok(
+            json!({"kind": "symmetric", "termination": angle(total_of(span, |amount| binder.angle(amount))?)?}),
+        );
     }
     if kind(span) != Some("between") {
         return Err("its span is malformed".to_owned());
@@ -1144,7 +1151,7 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
         match kind(limit) {
             Some("amount") => {
                 let value = payload(limit);
-                let amount = binder.number(value)?;
+                let amount = binder.angle(value)?;
                 if amount < 0.0 && kind(value) != Some("literal") {
                     return Err("a parameter-bound negative revolve angle is not supported yet; kept the final geometry".to_owned());
                 }

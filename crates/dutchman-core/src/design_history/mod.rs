@@ -124,7 +124,7 @@ pub(crate) fn with_numbers<T>(
     read: impl FnOnce(&dyn Fn(&Value) -> Result<f64, String>) -> T,
 ) -> T {
     let binder = parameters::Binder::new(design);
-    read(&|dimension: &Value| binder.number(dimension))
+    read(&|dimension: &Value| binder.any(dimension))
 }
 
 /// The ordered history of one scope, complete or none.

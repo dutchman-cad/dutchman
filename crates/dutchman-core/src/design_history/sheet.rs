@@ -380,9 +380,11 @@ fn rule(
             continue;
         }
         if let Some(value) = rule.get(source).filter(|v| !v.is_null()) {
-            let value = binder
-                .number(value)
-                .map_err(|why| format!("its sheet-metal rule {source}: {why}"))?;
+            let value = match source {
+                "k_factor" => binder.plain(value),
+                _ => binder.number(value),
+            }
+            .map_err(|why| format!("its sheet-metal rule {source}: {why}"))?;
             if (source == "thickness" && value <= 0.0)
                 || (source == "bend_radius" && value < 0.0)
                 || (source == "k_factor" && !(0.0..=1.0).contains(&value))
@@ -942,7 +944,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         );
     }
     if let Some(angle) = data.get("angle") {
-        row.insert("angle".into(), json!(binder.number(angle)?));
+        row.insert("angle".into(), json!(binder.angle(angle)?));
     }
     if let Some(width) = data.get("width") {
         if kind(width) != Some("full") {
