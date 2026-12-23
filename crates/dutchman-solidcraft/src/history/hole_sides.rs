@@ -19,6 +19,7 @@ const MALFORMED: &str = "its hole to both sides is malformed";
 const NEWER: &str = "a hole to both sides of its sketch needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable";
 const DEPTH: &str = "a hole of fixed depth to both sides of its sketch is not supported yet: the file does not settle how the depth divides between the two sides";
 const NEXT: &str = "a hole to the next face on both sides of its sketch needs one flat bore with complete stored cylindrical walls of one length at all its points; not supported yet without that proof";
+const UNSETTLED: &str = "its hole to both sides has an entry form or a thread, and no replay shows which side SolidCraft drills it on";
 const ENTRY: &str = "a counterbore or countersink on a hole to both sides is not supported yet here: SolidCraft does not start it at the sketch plane on the stated side";
 
 /// Maps a hole marked `both_sides`. The hole on the stated side goes to `ctx.extra`, which is
@@ -406,6 +407,26 @@ fn settle_pair(
         }
     }
     Ok(true)
+}
+
+/// The first pair still unsettled whose stated side matters: it has an entry form or a thread,
+/// and SolidCraft may drill it on the other side. A plain pair drills both sides either way.
+pub(super) fn unsettled(mapping: &Mapping) -> Option<Stop> {
+    let history = mapping.result.as_ref().ok()?;
+    history
+        .hole_sides
+        .iter()
+        .find(|(_, stated)| {
+            history
+                .features
+                .iter()
+                .find(|row| row.get("id").and_then(Value::as_u64) == Some(**stated))
+                .is_some_and(|row| {
+                    row.get("thread").is_some()
+                        || row.pointer("/hole/type").and_then(Value::as_str) != Some("simple")
+                })
+        })
+        .map(|(other, _)| (*other, UNSETTLED.to_owned()))
 }
 
 /// Where an edge lies from the sketch plane, seen along the stated drilling direction.

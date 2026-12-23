@@ -832,6 +832,8 @@ mod history_tests {
             reapplied: 0,
             total: 2,
             blends: Vec::new(),
+            next_ends: Default::default(),
+            hole_sides: Default::default(),
             hidden: Vec::new(),
             shown: Vec::new(),
             hides_absorbed: false,

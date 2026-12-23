@@ -840,10 +840,9 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin
-            | Self::HoleBothSides
-            | Self::MirroredPartCopy
-            | Self::ThinLoft => SolidCraftVersion::V0_60_0,
+            Self::CornerJoin | Self::HoleBothSides | Self::MirroredPartCopy | Self::ThinLoft => {
+                SolidCraftVersion::V0_60_0
+            }
         }
     }
 

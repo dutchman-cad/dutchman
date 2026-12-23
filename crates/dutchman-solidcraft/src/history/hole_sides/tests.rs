@@ -457,6 +457,25 @@ fn a_pair_without_a_replay_waits() {
 }
 
 #[test]
+fn an_unsettled_pair_stops_only_where_the_side_shows() {
+    for (form, thread, stops) in [
+        ("simple", false, false),
+        ("simple", true, true),
+        ("counterbore", false, true),
+        ("countersink", false, true),
+    ] {
+        let mut mapping = mapping(form);
+        if thread {
+            mapping.result.as_mut().unwrap().features[2]["thread"] = json!("M5x0.8");
+        }
+        let stop = unsettled(&mapping);
+        assert_eq!(stop.is_some(), stops, "{form} {thread}");
+        stop_at(&mut mapping, stop);
+        assert_eq!(mapping.features[2].status == FeatureStatus::Blocked, stops);
+    }
+}
+
+#[test]
 fn an_entry_form_away_from_the_sketch_plane_stops_the_history_there() {
     for (form, stops) in [("simple", false), ("counterbore", true)] {
         let mut mapping = mapping(form);

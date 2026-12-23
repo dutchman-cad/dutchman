@@ -649,89 +649,59 @@ fn a_contour_width_that_differs_to_each_side_is_reported() {
     assert_eq!(row["value"]["assumptions"], json!([TWO_SIDED_WIDTH]));
 }
 
-/// A contour flange whose thickness side is only a native code, in a document with one rule.
-fn coded_contour(code: f64) -> (Value, Value) {
+#[test]
+fn a_contour_keeps_the_stated_side_of_its_first_listed_curve() {
+    let value = |side: &str| {
+        let mut value = contour(json!({"kind":"symmetric","measure":"total",
+            "amount":{"kind":"literal","value":12.0}}));
+        value["kind"]["value"]["thickness"]["value"]["side"] = json!({"kind":side});
+        value
+    };
+    // The first listed line drawn the other way turns the chain around with it, so the
+    // stated side stays relative to that line.
+    for backwards in [false, true] {
+        let mut d = open_design();
+        if backwards {
+            let line = &mut d["sketch_entities"][0]["definition"]["value"]["value"];
+            let start = line["start"].take();
+            line["start"] = line["end"].take();
+            line["end"] = start;
+        }
+        let mut ids: Vec<Value> = d["sketch_entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entity| entity["id"].clone())
+            .collect();
+        // The sketch lists the upright line first; the chain otherwise starts at the other.
+        if !backwards {
+            ids.reverse();
+        }
+        for side in ["left", "right"] {
+            let construction = &run_in(&d, &value(side)).unwrap().0["value"]["construction"];
+            assert_eq!(construction["side"], side);
+            assert_eq!(
+                construction["profile"]["value"]["entities"],
+                json!(ids),
+                "{backwards}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_contour_whose_side_is_only_a_code_is_refused() {
     let mut d = open_design();
     table_rule(&mut d);
     let mut value = contour(json!({"kind":"symmetric","measure":"total",
         "amount":{"kind":"literal","value":12.0}}));
+    value["native_options"] = json!({"solidedge:thickness_side":real(2.0)});
     value["kind"]["value"]
         .as_object_mut()
         .unwrap()
         .remove("thickness");
-    value["native_options"] = json!({"solidedge:thickness_side":real(code),
-        "solidedge:neutral_factor":real(0.33)});
-    (d, value)
-}
-
-#[test]
-fn a_contour_without_a_thickness_takes_the_one_rule_and_its_side_code() {
-    for (code, side, reading) in [(1.0, "right", RIGHT_OF_LINES), (2.0, "left", LEFT_OF_LINES)] {
-        let (d, value) = coded_contour(code);
-        let row = run_in(&d, &value).unwrap().0;
-        let construction = &row["value"]["construction"];
-        assert_eq!(construction["thickness"], 2.0);
-        assert_eq!(construction["side"], side);
-        assert_eq!(construction["neutral_factor"], 0.33);
-        assert_eq!(construction["inside_radius"], 3.0);
-        assert_eq!(
-            row["value"]["assumptions"],
-            json!([RULE_THICKNESS, reading])
-        );
-        assert_eq!(
-            row["value"][READ_OPTIONS],
-            json!(["solidedge:thickness_side", "solidedge:neutral_factor"])
-        );
-    }
-}
-
-#[test]
-fn a_contour_side_code_is_read_along_the_drawn_lines() {
-    // Both lines drawn the other way: the chain turns around with them.
-    let (mut d, value) = coded_contour(2.0);
-    for entity in d["sketch_entities"].as_array_mut().unwrap() {
-        let line = &mut entity["definition"]["value"]["value"];
-        let start = line["start"].take();
-        line["start"] = line["end"].take();
-        line["end"] = start;
-    }
-    let row = run_in(&d, &value).unwrap().0;
-    assert_eq!(
-        row["value"]["construction"]["profile"]["value"]["entities"],
-        json!([
-            "test:design:sketch-entity#12",
-            "test:design:sketch-entity#11"
-        ])
-    );
-}
-
-#[test]
-fn a_contour_whose_thickness_or_side_is_not_known_is_refused() {
-    let refused = |d: &Value, value: &Value, reason: &str| {
-        let why = run_in(d, value).unwrap_err();
-        assert!(why.contains(reason), "{reason}: {why}");
-    };
-    let (d, value) = coded_contour(3.0);
-    refused(&d, &value, "side code is not supported yet");
-    let (mut d, mut value) = coded_contour(1.0);
-    value["native_options"] = json!({});
-    refused(&d, &value, "thickness is missing");
-    let (_, value) = coded_contour(1.0);
-    let second = d["sheet_metal_rules"][0].clone();
-    d["sheet_metal_rules"].as_array_mut().unwrap().push(second);
-    refused(&d, &value, "thickness is missing");
-    d["sheet_metal_rules"] = json!([]);
-    refused(&d, &value, "thickness is missing");
-    let (mut d, value) = coded_contour(1.0);
-    d["scopes"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"definition":"other","roots":["other-root"]}));
-    d["containers"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"kind":"ordered","value":{"id":"other-root","kind":"timeline","members":[]}}));
-    refused(&d, &value, "several parts");
+    let why = run_in(&d, &value).unwrap_err();
+    assert!(why.contains("which side"), "{why}");
 }
 
 /// A contour flange along the whole of one stored edge.

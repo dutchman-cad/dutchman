@@ -1663,6 +1663,20 @@ pub(crate) struct Mapping {
     keep_sketches: bool,
 }
 
+/// The names of the features in `written` that are parts of the same source step as `mapped`:
+/// the other half of a split extrude or of a hole to both sides, and the earlier bends of an
+/// attached contour flange. A later pattern repeats them all.
+fn other_parts<'a>(mapped: &Value, written: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let family = mapped.get("type").and_then(Value::as_str);
+    if !matches!(family, Some("extrude" | "hole" | "sheet_flange")) {
+        return Vec::new();
+    }
+    written
+        .filter(|part| part.get("type").and_then(Value::as_str) == family)
+        .filter_map(|part| part.get("name")?.as_str().map(str::to_owned))
+        .collect()
+}
+
 /// An empty mapped sketch is a retained placeholder, not evidence of source geometry.
 fn empty_sketch_reason(mapped: &Value) -> Option<String> {
     if mapped.get("type").and_then(Value::as_str) != Some("sketch") {
@@ -2568,20 +2582,13 @@ fn map_into(
                     if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
                         ctx.feature_ids.insert(id.to_owned(), output);
                     }
-                    // A split extrude or a hole to both sides is two features; a later
-                    // pattern repeats both.
-                    let family = mapped.get("type").and_then(Value::as_str);
-                    if matches!(family, Some("extrude" | "hole")) {
-                        let mut halves: Vec<String> = extras
-                            .iter()
-                            .filter_map(|index| history.features.get(*index))
-                            .filter(|extra| extra.get("type").and_then(Value::as_str) == family)
-                            .filter_map(|extra| extra.get("name")?.as_str().map(str::to_owned))
-                            .collect();
-                        if !halves.is_empty() {
-                            halves.push(name.clone());
-                            ctx.pattern_features.insert(id.to_owned(), halves);
-                        }
+                    let written = extras
+                        .iter()
+                        .filter_map(|index| history.features.get(*index));
+                    let mut halves = other_parts(&mapped, written);
+                    if !halves.is_empty() {
+                        halves.push(name.clone());
+                        ctx.pattern_features.insert(id.to_owned(), halves);
                     }
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
@@ -3241,7 +3248,9 @@ pub(crate) fn prove_blends(
     let mut stop = hole_sides::settle(mapping, &mut replay);
     prove_inputs(mapping, &mut replay, measure, &mut result);
     // An earlier step may have had no edges to replay with until its proof.
-    stop = stop.or_else(|| hole_sides::settle(mapping, &mut replay));
+    stop = stop
+        .or_else(|| hole_sides::settle(mapping, &mut replay))
+        .or_else(|| hole_sides::unsettled(mapping));
     hole_sides::stop_at(mapping, stop);
     next_end::prove(mapping, &mut result);
 }
@@ -5356,6 +5365,21 @@ mod tests {
     use super::*;
     use crate::testing::design;
     use crate::testing::{cube, design_with as with};
+
+    #[test]
+    fn a_later_pattern_repeats_every_part_of_one_step() {
+        let written = [
+            json!({"type": "sheet_flange", "name": "Flange (bend 1)"}),
+            json!({"type": "sketch", "name": "Sketch"}),
+        ];
+        let mapped = json!({"type": "sheet_flange", "name": "Flange"});
+        assert_eq!(
+            other_parts(&mapped, written.iter()),
+            ["Flange (bend 1)".to_owned()]
+        );
+        let remove = json!({"type": "remove", "name": "Copy"});
+        assert!(other_parts(&remove, written.iter()).is_empty());
+    }
 
     #[test]
     fn a_stopped_prefix_is_unreachable_only_when_nothing_after_it_builds() {
