@@ -106,11 +106,51 @@ fn a_relation_its_parts_do_not_meet_is_refused() {
 
 #[test]
 fn a_fixed_joint_holds_its_parts_where_they_are() {
-    let (wa, wb) = (IDENTITY, placed([1.0, 2.0, 3.0], 0.4, 0.5));
-    let joint = place(&row(json!({"kind": "fixed"})), [&wa, &wb], [&wa, &wb]).unwrap();
-    assert_eq!(joint.motion, Motion::Rigid);
-    let held = compose(&compose(&wa, &joint.frame_a), &facing(joint.flip));
-    assert!(same(&held, &compose(&wb, &joint.frame_b)));
+    let (a, b) = (IDENTITY, placed([1.0, 2.0, 3.0], 0.4, 0.5));
+    let wa = placed([4.0, 5.0, 6.0], 0.5, 0.8);
+    // The same frame, and it turned over about its x axis or half around its z axis.
+    let turns = [
+        (0.0, 0.0),
+        (std::f64::consts::PI, 0.0),
+        (0.0, std::f64::consts::PI),
+    ];
+    for (about_x, about_z) in turns {
+        let wb = compose(&wa, &placed([0.0; 3], about_x, about_z));
+        let joint = place(&row(json!({"kind": "fixed"})), [&a, &b], [&wa, &wb]).unwrap();
+        assert_eq!(joint.motion, Motion::Rigid);
+        let held = compose(&compose(&a, &joint.frame_a), &facing(joint.flip));
+        assert!(
+            same(&held, &compose(&b, &joint.frame_b)),
+            "{about_x} {about_z}"
+        );
+    }
+}
+
+#[test]
+fn an_unsolved_fixed_joint_or_twisted_slider_is_refused() {
+    let wa = placed([4.0, 5.0, 6.0], 0.5, 0.8);
+    let aside = compose(&wa, &placed([7.0, 0.0, 0.0], 0.0, 0.0));
+    let twisted = compose(&wa, &placed([0.0; 3], 0.0, 0.4));
+    for kind in ["fixed", "slider"] {
+        let joint = row(json!({"kind": kind}));
+        for wb in [&aside, &twisted] {
+            let refused = place(&joint, [&IDENTITY; 2], [&wa, wb]);
+            assert!(
+                refused.is_err_and(|reason| reason.contains("not where it holds them")),
+                "{kind}"
+            );
+        }
+        let mut off = joint.clone();
+        off["suppressed"] = json!(true);
+        assert!(
+            place(&off, [&IDENTITY; 2], [&wa, &twisted]).is_ok(),
+            "{kind}"
+        );
+    }
+    // What holds a part its sub-assembly grounds has a frame on each of its two parts.
+    let mut hold = row(json!({"kind": "fixed"}));
+    hold["holds_as_placed"] = json!(true);
+    assert!(place(&hold, [&IDENTITY; 2], [&wa, &aside]).is_ok());
 }
 
 #[test]

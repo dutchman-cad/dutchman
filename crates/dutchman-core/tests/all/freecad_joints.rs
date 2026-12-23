@@ -400,6 +400,7 @@ fn an_unsolved_joint_is_refused_and_moves_nothing() {
     // Each arm is left 7 mm along its own x axis from where the joint holds it.
     let stray = at([7.0, 0.0, 0.0], Z, 0.0);
     for (name, motion) in [
+        ("fixed-unsolved", IDENTITY),
         ("revolute-unsolved", at([0.0; 3], Z, 30.0)),
         ("slider-unsolved", at([0.0, 0.0, 6.0], Z, 0.0)),
         ("cylindrical-unsolved", at([0.0, 0.0, 6.0], Z, 20.0)),
@@ -416,6 +417,27 @@ fn an_unsolved_joint_is_refused_and_moves_nothing() {
             "{said:?}"
         );
     }
+}
+
+#[test]
+fn a_slider_twisted_about_its_axis_is_refused_and_moves_nothing() {
+    let assembly = converted("slider-twisted");
+    assert!(moving(&assembly).is_empty());
+    let twist = chain(&[on_part(), at([0.0; 3], Z, 25.0), inverse(&on_part())]);
+    let expected = chain(&[arm(&at([0.0, 0.0, 6.0], Z, 0.0)), twist]);
+    assert!(near(&world(&assembly, &path(&assembly, "Arm")), &expected));
+    let said = notes(&assembly);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("joint \"Test joint\": its parts are not where it holds them"),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_fixed_joint_with_a_reversed_connector_is_kept() {
+    let joint = pair("fixed-reversed", &arm(&REVERSED));
+    assert_eq!(joint.motion, Motion::Rigid);
 }
 
 #[test]

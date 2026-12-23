@@ -200,19 +200,27 @@ pub(super) fn place(
     };
     let gap = minus(column(wb, 3), column(wa, 3));
     let one_axis = on_one_axis(za, zb, gap);
+    // A fixed joint and a slider allow no turn about the axis. FreeCAD solves them with the x
+    // axes in line, the same way or opposed.
+    let untwisted = length(cross(column(wa, 0), column(wb, 0))) <= ASTRAY;
+    // What holds a part its sub-assembly grounds joins two parts where they are.
+    let as_it_is = row.get("holds_as_placed").and_then(Value::as_bool) == Some(true);
     // Where the connectors are when the joint holds them, now. A switched-off joint holds
     // nothing: where its parts are elsewhere, it keeps the frames the file states.
     let raised = compose(wa, &along_z(number("distance").unwrap_or(0.0)));
     let met = match &motion {
         // What a fixed joint holds is its parts, where they are.
-        Motion::Rigid if !suppressed => Some((*wa, compose(wa, &facing(flip)))),
+        Motion::Rigid if !suppressed => (as_it_is
+            || (one_axis && length(gap) <= APART && untwisted))
+            .then(|| (*wa, compose(wa, &facing(flip)))),
         Motion::Relation(relation) => meet(*relation, &raised, wb),
         Motion::Cylindrical { .. } if family == "axis_coincidence" => {
             meet_on_axis(wa, wb).map(|frame| (frame, frame))
         }
         // A hinge holds the origins together; a slider and a cylindrical joint, the axes.
         Motion::Revolute { .. } => (one_axis && length(gap) <= APART).then_some((*wa, *wb)),
-        Motion::Slider { .. } | Motion::Cylindrical { .. } => one_axis.then_some((*wa, *wb)),
+        Motion::Slider { .. } => (one_axis && untwisted).then_some((*wa, *wb)),
+        Motion::Cylindrical { .. } => one_axis.then_some((*wa, *wb)),
         _ => Some((*wa, *wb)),
     };
     let (wa, wb) = match met {

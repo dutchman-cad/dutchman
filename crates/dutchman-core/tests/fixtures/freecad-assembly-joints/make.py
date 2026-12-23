@@ -292,6 +292,10 @@ def main():
              motion=at(0, 0, 9, (1, 1, 0), 35))
     # A limit past half a turn: the hinge stands at 200 degrees of 0 to 270.
     pair("revolute-past-half", "Revolute", at(degrees=200), AngleMin=0, AngleMax=270)
+    pair("fixed-reversed", "Fixed", REVERSED)
+    pair("fixed-unsolved", "Fixed", IDENTITY, stray=at(7, 0, 0))
+    # Turned about the joint's axis, which is where the arm's connector is.
+    pair("slider-twisted", "Slider", at(z=6), stray=ON_PART * at(degrees=25) * ON_PART.inverse())
     pair("revolute-unsolved", "Revolute", at(degrees=30), stray=at(7, 0, 0))
     pair("slider-unsolved", "Slider", at(z=6), stray=at(7, 0, 0))
     pair("cylindrical-unsolved", "Cylindrical", at(z=6, degrees=20), stray=at(7, 0, 0))

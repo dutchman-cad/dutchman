@@ -404,7 +404,7 @@ pub(super) fn hold_in_sub_assemblies(
         };
         let held = serde_json::json!({
             "id": joint.get("id"), "name": joint.get("name"), "suppressed": false,
-            "as_placed": true,
+            "as_placed": true, "holds_as_placed": true,
             "operands": {"kind": "pair", "value": {"kind": {"kind": "fixed"},
                 "frame_sense": "aligned", "connectors": [side(inner), side(part)]}}
         });

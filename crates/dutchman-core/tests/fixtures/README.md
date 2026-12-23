@@ -135,7 +135,7 @@ Dimensions and placements are synthetic and chosen in the test helpers.
 
 ### FreeCAD Assembly workbench joints
 
-The 34 documents in `freecad-assembly-joints/` (245 KB together) were made by running FreeCAD
+The 37 documents in `freecad-assembly-joints/` (265 KB together) were made by running FreeCAD
 26.3 as an external program on `make.py` beside them, which uses only its public Python
 scripting API. Each is one Assembly of synthetic 20 × 10 × 5 mm boxes and small cylinders, with
 the joints its file name says and every placement written in the script. Every part starts where
