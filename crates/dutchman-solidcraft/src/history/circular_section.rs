@@ -4,7 +4,9 @@
 //! it. SolidCraft's sweep takes a sketch profile, so one circle of the stated diameter is
 //! drawn on the plane through a free end of the path. An open path has two free ends; a round
 //! section swept from either fills the same tube, so the choice between them states nothing
-//! the source leaves open. A closed path has no such end, and is refused.
+//! the source leaves open. A closed path has no such end, but the same holds for every point of
+//! it: the circle is drawn at the middle of a line of the path, clear of its corners, where the
+//! line states which way is square. A closed path without a line is refused.
 
 use serde_json::{json, Value};
 
@@ -14,6 +16,9 @@ use super::{name, Context};
 /// How far apart (mm) the ends of two path curves may be and still meet, as SolidCraft joins
 /// the curves of a path.
 const MEET: f64 = 1e-3;
+
+/// How far from parallel to its chord a line's direction may be.
+const STRAIGHT: f64 = 1e-9;
 
 /// The most curves one path is searched for its free ends.
 const MAX_CURVES: usize = 2048;
@@ -46,7 +51,15 @@ pub(super) fn place(section: &Value, path: &Value, ctx: &Context) -> Result<Sect
         .and_then(Value::as_str)
         .and_then(|id| ctx.params.get(id))
         .cloned();
-    let start = free_end(&ends(path, ctx)?)?;
+    let curves = ends(path, ctx)?;
+    let start = if is_ring(&curves) {
+        if !crate::VersionGate::ClosedPathSection.supported(ctx.target_version) {
+            return Err("a circular section along a closed path needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable".to_owned());
+        }
+        middle_of_a_line(&curves).ok_or_else(closed)?
+    } else {
+        free_end(&curves)?
+    };
     let normal = start
         .along
         .and_then(unit)
@@ -97,13 +110,66 @@ impl Section {
     }
 }
 
+/// Why a closed path without a line is refused.
+fn closed() -> String {
+    "a circular section along a closed path without a straight line is not mapped yet: no line \
+     states where to draw the section square to the path"
+        .to_owned()
+}
+
+/// Whether two curve ends meet.
+fn meet([a0, a1, a2]: V3, [b0, b1, b2]: V3) -> bool {
+    ((a0 - b0).powi(2) + (a1 - b1).powi(2) + (a2 - b2).powi(2)).sqrt() <= MEET
+}
+
+/// Whether `curves` form one closed ring, whatever order they are listed in: from the first
+/// curve, each end meets one other curve, and the walk passes every curve before it returns.
+fn is_ring(curves: &[[End; 2]]) -> bool {
+    let Some([start, mut at]) = curves.first().map(|[a, b]| [a.at, b.at]) else {
+        return false;
+    };
+    let mut current = 0usize;
+    for passed in 1..=curves.len() {
+        let (own, end) = (current, at);
+        let mut met = curves
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != own)
+            .flat_map(|(index, [a, b])| [(index, a.at, b.at), (index, b.at, a.at)])
+            .filter(|(_, near, _)| meet(*near, end));
+        let (Some((next, _, far)), None) = (met.next(), met.next()) else {
+            return false;
+        };
+        if next == 0 {
+            // Back at the first curve: at the end the walk set out from, with none left over.
+            return passed == curves.len() && meet(at, start);
+        }
+        (current, at) = (next, far);
+    }
+    false
+}
+
+/// The middle of the first of `curves` that is a line, with the direction it runs in.
+fn middle_of_a_line(curves: &[[End; 2]]) -> Option<End> {
+    curves.iter().find_map(|[a, b]| {
+        let ([a0, a1, a2], [b0, b1, b2]) = (a.at, b.at);
+        let chord = unit([b0 - a0, b1 - a1, b2 - a2])?;
+        // An arc shorter than a full turn leaves neither end along its chord.
+        let straight = [a.along, b.along].into_iter().all(|along| {
+            along.and_then(unit).is_some_and(|along| {
+                let off = cross(along, chord);
+                dot(off, off).sqrt() <= STRAIGHT
+            })
+        });
+        straight.then_some(End {
+            at: [(a0 + b0) / 2.0, (a1 + b1) / 2.0, (a2 + b2) / 2.0],
+            along: Some(chord),
+        })
+    })
+}
+
 /// The two ends of every curve of `path`, in model space.
 fn ends(path: &Value, ctx: &Context) -> Result<Vec<[End; 2]>, String> {
-    let closed = || {
-        "a circular section along a closed path is not mapped yet: the source does not state \
-         where the section starts"
-            .to_owned()
-    };
     let missing = || "its path uses a curve the sketch does not carry".to_owned();
     let sketch = path
         .pointer("/value/sketch")
@@ -167,9 +233,6 @@ fn ends(path: &Value, ctx: &Context) -> Result<Vec<[End; 2]>, String> {
 /// A free end of the one open chain `curves` form, whatever order they are listed in: the
 /// first listed that states its direction, or either when none does.
 fn free_end(curves: &[[End; 2]]) -> Result<End, String> {
-    let meet = |[a0, a1, a2]: V3, [b0, b1, b2]: V3| {
-        ((a0 - b0).powi(2) + (a1 - b1).powi(2) + (a2 - b2).powi(2)).sqrt() <= MEET
-    };
     let chain = || "its path is not one open chain of curves".to_owned();
     // The curves another end of which lies on the end `at` of curve `own`.
     let neighbors = |own: usize, at: V3| -> Vec<usize> {
@@ -189,11 +252,7 @@ fn free_end(curves: &[[End; 2]]) -> Result<End, String> {
     for (index, ends) in curves.iter().enumerate() {
         let [a, b] = ends;
         if meet(a.at, b.at) {
-            return Err(
-                "a circular section along a closed path is not mapped yet: the source does \
-                 not state where the section starts"
-                    .to_owned(),
-            );
+            return Err(closed());
         }
         let mut touching = Vec::new();
         for end in ends {
@@ -207,11 +266,8 @@ fn free_end(curves: &[[End; 2]]) -> Result<End, String> {
         next.push(touching);
     }
     if free.is_empty() && !curves.is_empty() {
-        return Err(
-            "a circular section along a closed path is not mapped yet: the source does not \
-             state where the section starts"
-                .to_owned(),
-        );
+        // Not one ring, or the caller would have started on it.
+        return Err(chain());
     }
     let [(first, _), _] = free.as_slice() else {
         return Err(chain());
@@ -305,13 +361,7 @@ mod tests {
 
     #[test]
     fn closed_branched_and_broken_paths_have_no_start() {
-        for closed in [
-            vec![line(A, B), line(B, C), line(C, A)],
-            vec![bare(A, A)],
-            vec![bare(A, B), bare(B, A)],
-        ] {
-            assert!(free_end(&closed).unwrap_err().contains("closed path"));
-        }
+        assert!(free_end(&[bare(A, A)]).unwrap_err().contains("closed path"));
         let far = [50.0, 0.0, 0.0];
         for broken in [
             vec![],
@@ -320,7 +370,47 @@ mod tests {
             // One open curve beside a separate ring.
             vec![line(A, far), line(B, C), line(C, D), line(D, B)],
         ] {
+            assert!(!is_ring(&broken));
             assert!(free_end(&broken).unwrap_err().contains("one open chain"));
         }
+    }
+
+    #[test]
+    fn a_closed_path_starts_in_the_middle_of_a_line() {
+        // Any order and sense; the first curve states no direction.
+        let ring = [bare(A, B), line(C, B), line(A, C)];
+        assert!(is_ring(&ring));
+        let start = middle_of_a_line(&ring).unwrap();
+        assert_eq!(start.at, [10.0, 5.0, 0.0]);
+        assert_eq!(start.along, Some([0.0, -1.0, 0.0]));
+        // Two curves may close a ring, and one without a line has no start.
+        let round = [bare(A, B), bare(B, A)];
+        assert!(is_ring(&round));
+        assert!(middle_of_a_line(&round).is_none());
+        // The ends of a half turn state directions square to its chord.
+        let half = line(A, B).map(|end| End {
+            along: Some([0.0, 1.0, 0.0]),
+            ..end
+        });
+        assert!(middle_of_a_line(&[half, half]).is_none());
+        assert_eq!(
+            middle_of_a_line(&[half, line(B, A)]).unwrap().at,
+            [5.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn only_one_whole_ring_is_a_closed_path() {
+        let far = |[x, y, z]: V3| [x + 100.0, y, z];
+        let ring = |a, b, c| [line(a, b), line(b, c), line(c, a)];
+        let one = ring(A, B, C);
+        assert!(is_ring(&one));
+        // Two rings apart, and a ring with a branch.
+        let two = [one, ring(far(A), far(B), far(C))].concat();
+        assert!(!is_ring(&two));
+        assert!(free_end(&two).unwrap_err().contains("one open chain"));
+        assert!(!is_ring(&[one.as_slice(), &[line(C, D)]].concat()));
+        assert!(!is_ring(&[line(A, B), line(B, C)]));
+        assert!(!is_ring(&[]));
     }
 }

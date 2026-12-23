@@ -47,6 +47,7 @@ mod open_region;
 pub(crate) mod order;
 pub(crate) mod params;
 mod part_split;
+mod path_corner;
 mod pattern;
 mod primitive;
 mod produced;

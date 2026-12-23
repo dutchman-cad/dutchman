@@ -733,6 +733,8 @@ pub enum VersionGate {
     /// A sweep path joining the curves of several sketches. SolidCraft has stored one since 0.45.0;
     /// the gate starts at the default target, which is inside the support window.
     CrossSketchPath,
+    /// A circular sweep section drawn in the middle of a line of its closed path. Proved on 0.69.
+    ClosedPathSection,
     /// Explicit flat tips compensate for changed entry-recess angle handling.
     EntryRecessTip,
     /// Editable sketch-profile coils.
@@ -900,6 +902,7 @@ impl VersionGate {
             Self::BranchedRegion => SolidCraftVersion::V0_60_0,
             Self::UnequalRevolve
             | Self::CrossSketchPath
+            | Self::ClosedPathSection
             | Self::StoredBodyTargets
             | Self::MeasuredSplit
             | Self::StoredResultSplit
@@ -7763,6 +7766,7 @@ mod version_tests {
         for gate in [
             VersionGate::UnequalRevolve,
             VersionGate::CrossSketchPath,
+            VersionGate::ClosedPathSection,
             VersionGate::StoredBodyTargets,
             VersionGate::MeasuredSplit,
             VersionGate::StoredResultSplit,

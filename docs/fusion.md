@@ -1649,6 +1649,14 @@ a path, so a later change to that parameter does not carry over, and the report 
 diameter of a round pipe follows its parameter. A twist, taper, or end scale that a parameter
 sets is not supported yet.
 
+A round pipe along a closed path is rebuilt on SolidCraft 0.69 and newer: its circle is drawn in
+the middle of a line of the path. A closed path of arcs and splines only is not supported yet.
+
+A sweep whose profile is not square to the start of its path stops the history when the path has a
+sharp corner. After such a corner SolidCraft builds the walls and the end face at another angle
+than Fusion does. Drawing the profile square to the path, or rounding the corner in the path,
+keeps the step editable.
+
 A loft section or guide rail picked from the curves of a 3D sketch is not supported yet:
 SolidCraft's solid loft takes sections from flat sketches and faces only. The reason says when
 the picked curves do not form a closed outline as whole curves, because the file then does not

@@ -1166,9 +1166,8 @@ fn a_circular_section_is_drawn_square_to_the_start_of_its_path() {
 }
 
 #[test]
-fn a_circular_section_needs_one_open_path_of_sketch_curves() {
+fn a_circular_section_needs_one_path_with_a_stated_direction() {
     let _integration_test = crate::parallel_test();
-    let ring = [BENT[0], BENT[1], BENT[2], BENT[0]];
     let circle = spatial_sweep_history(|entities, definition| {
         *entities = vec![spatial_entity(
             1,
@@ -1187,8 +1186,7 @@ fn a_circular_section_needs_one_open_path_of_sketch_curves() {
         definition["shape"] = round_section(3.0);
     });
     for (model, reason) in [
-        (round_polyline(&ring), "along a closed path"),
-        (circle, "along a closed path"),
+        (circle, "along a closed path without a straight line"),
         (spline, "no line or arc at either end"),
         (apart, "not one open chain of curves"),
     ] {
@@ -1204,6 +1202,108 @@ fn a_circular_section_needs_one_open_path_of_sketch_curves() {
         );
         assert!(
             history_line(&report).contains(reason),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+/// A closed path of three square and slanted corners.
+const RING: [[f64; 3]; 4] = [BENT[0], BENT[1], BENT[2], BENT[0]];
+
+#[test]
+fn a_circular_section_of_a_closed_path_is_drawn_in_the_middle_of_a_line() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let convert_for = |version: &str| {
+        convert(
+            &round_polyline(&RING),
+            &writer
+                .clone()
+                .target_version(Some(version.parse().unwrap())),
+        )
+    };
+    let (document, report) = convert_for("0.69.0");
+    let features = document["features"].as_array().unwrap();
+    let sweep = features.iter().find(|f| f["type"] == "sweep").unwrap();
+    assert_eq!(sweep["path"].as_array().unwrap().len(), 3);
+    let section = features
+        .iter()
+        .find(|f| f["id"] == sweep["sketch"])
+        .unwrap();
+    let plane = &section["plane"]["plane"];
+    assert_eq!(plane["origin"], json!([12.5, 0.0, 0.0]));
+    for axis in ["x_dir", "y_dir"] {
+        assert!(plane[axis][0].as_f64().unwrap().abs() < 1e-12);
+    }
+    assert!(
+        history_line(&report).contains("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+
+    let (document, report) = convert_for("0.68.0");
+    let features = document["features"].as_array().unwrap();
+    assert!(features.iter().all(|f| f["type"] != "sweep"));
+    assert!(
+        history_line(&report).contains("along a closed path needs SolidCraft 0.69 or newer"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+/// A square profile following a path of two lines, the first along Z when `slant` is 0 and the
+/// second turned a further `turn`, both in degrees.
+fn cornered_sweep(slant: f64, turn: f64) -> Model {
+    let base = sweep_history(|definition| {
+        definition["orientation"] = json!({"kind": "follow_path"});
+        definition["path"]["value"]["curves"] =
+            json!(["f3d:model:sketch-entity#21", "f3d:model:sketch-entity#22"]);
+    });
+    let mut wire = unshared_value(&base.ir).unwrap();
+    let on = |[u, v]: [f64; 2], degrees: f64| {
+        let angle = degrees.to_radians();
+        [u + 30.0 * angle.sin(), v + 30.0 * angle.cos()]
+    };
+    let corner = on([0.0, 0.0], slant);
+    let entities = wire["model"]["sketch_entities"].as_array_mut().unwrap();
+    entities.retain(|entity| entity["id"] != "f3d:model:sketch-entity#21");
+    for mut path in [
+        line(21, [0.0, 0.0], corner),
+        line(22, corner, on(corner, slant + turn)),
+    ] {
+        path["sketch"] = json!(PATH);
+        entities.push(path);
+    }
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..base
+    }
+}
+
+#[test]
+fn a_profile_at_a_slant_to_a_path_with_a_corner_stops_the_history() {
+    let _integration_test = crate::parallel_test();
+    for (slant, turn, mapped) in [
+        (0.0, 0.0, true),
+        (0.0, 30.0, true),
+        (10.0, 0.0, true),
+        (10.0, 30.0, false),
+        (10.0, -30.0, false),
+    ] {
+        let (document, report) = convert(
+            &cornered_sweep(slant, turn),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let swept = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "sweep");
+        assert_eq!(swept, mapped, "{slant} {turn}: {}", history_line(&report));
+        assert_eq!(
+            history_line(&report).contains("when the path has a sharp corner"),
+            !mapped,
             "{}",
             history_line(&report)
         );
@@ -1233,6 +1333,9 @@ fn solidcraft_sweeps_a_circular_section_along_its_path() {
             arc * area,
         ));
         cases.push((round_polyline(&BENT), 75.0 * area));
+    }
+    if dutchman_solidcraft::VersionGate::ClosedPathSection.supported(version) {
+        cases.push((round_polyline(&RING), (60.0 + 25.0_f64.hypot(35.0)) * area));
     }
     for (model, expected) in cases {
         let volume = volumes(&cli, &written(&model).0);
