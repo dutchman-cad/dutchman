@@ -1850,6 +1850,36 @@ fn freecad_imported_roots_keep_independent_sketch_owners() {
 }
 
 #[test]
+fn a_freecad_root_that_only_extrudes_a_new_body_keeps_its_history() {
+    let pad = "fcstd:design:feature#Pad001";
+    let extrude = |boolean: &str| {
+        json!({"id":pad,"definition":{"operation":{"kind":"extrude","value":{
+            "output":{"body":{"kind":"solid"},"boolean":{"kind":boolean}}}}}})
+    };
+    let with = |boolean: &str| {
+        let mut wire = independent_modeling_roots();
+        let features = wire["design"]["features"].as_array_mut().unwrap();
+        features.retain(|row| row["id"] != feature_id(2));
+        features.push(extrude(boolean));
+        wire["design"]["containers"][1]["value"]["members"] =
+            json!([{"kind":"feature","value":pad}]);
+        wire
+    };
+    let order = super::timeline::order(&with("new_body")["design"]).unwrap();
+    assert!(order.refusals.is_empty(), "{:?}", order.refusals);
+
+    // A join could reach the first root's body.
+    let order = super::timeline::order(&with("apply")["design"]).unwrap();
+    assert!(order.refusals.contains_key(pad));
+
+    // A moved body would be built in the wrong place.
+    let mut moved = with("new_body");
+    moved["design"]["containers"][1]["value"]["placement"] = json!({"inputs":[],"after":[]});
+    let order = super::timeline::order(&moved["design"]).unwrap();
+    assert!(order.refusals.contains_key(pad));
+}
+
+#[test]
 fn independent_shape_binder_planes_do_not_join_solid_timelines() {
     let mut wire = independent_modeling_roots();
     let plane = feature_id(3);

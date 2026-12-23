@@ -20820,7 +20820,7 @@ fn partial_history_replays_beside_the_unchanged_original() {
 }
 
 #[test]
-fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
+fn cc0_freecad_subshape_binder_keeps_both_pads() {
     let _integration_test = crate::parallel_test();
     if !dutchman_core::Format::FreeCadDocument.can_convert() {
         return;
@@ -20833,79 +20833,25 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
     let (document, report) = convert(&model, &writer);
     assert_eq!(
         report.outcome().unwrap().mode,
-        Mode::PartialHistory,
+        Mode::History,
         "{}; losses: {:?}",
         history_line(&report),
         report.losses()
     );
-    assert_partial(&document, &report, 2);
     let features = document["features"].as_array().unwrap();
     assert_eq!(
         features.iter().filter(|f| f["type"] == "extrude").count(),
-        1
+        2
     );
-    assert!(history_line(&report).contains("DatumReference"));
     if let Some(cli) = solidcraft() {
-        assert!(history_line(&report).contains("retained features replay in SolidCraft"));
         let (bytes, _) = written_with(&model, &writer);
         let mut measured = volumes(&cli, &bytes);
         measured.sort_by(f64::total_cmp);
-        // The visible original is two solids, 3000 + 6000 mm³, as the recipe's CC0 manifest
-        // records; the prefix's body is removed again before the import adds them.
-        assert_eq!(measured.len(), 2);
+        // Two solids, 3000 + 6000 mm³, as the recipe's CC0 manifest records.
+        assert_eq!(measured.len(), 2, "{measured:?}");
         for (actual, expected) in measured.iter().zip([3000.0, 6000.0]) {
             assert!((actual - expected).abs() < 1e-6, "{measured:?}");
         }
-        // Rolled back to before the Remove, the prefix is one 6000 mm³ body.
-        let replay = replayed_prefix_bodies(&cli, &bytes);
-        assert_eq!(replay.len(), 1, "{replay:?}");
-        assert_eq!(replay[0]["volume_mm3"], 6000.0);
-        let dir = tempfile::tempdir().unwrap();
-        let design = dir.path().join("F16b.solidcraft");
-        let script = dir.path().join("visibility.json");
-        let output = dir.path().join("visibility.out.json");
-        std::fs::write(&design, &bytes).unwrap();
-        std::fs::write(
-            &script,
-            json!([
-                {"command": "document.inspect", "params": {"measure": true}},
-                {"command": "inspect.silhouette", "params": {}}
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        let status = std::process::Command::new(&cli)
-            .arg("run")
-            .arg(&script)
-            .arg("--in")
-            .arg(&design)
-            .arg("--results")
-            .arg("--json-out")
-            .arg(&output)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let results: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
-        let bodies = results[0]["bodies"].as_array().unwrap();
-        assert_eq!(bodies.len(), 2);
-        let visible: Vec<_> = bodies.iter().filter(|b| b["visible"] == true).collect();
-        assert_eq!(visible.len(), 2);
-        assert_eq!(
-            visible
-                .iter()
-                .map(|b| b["volume_mm3"].as_f64().unwrap())
-                .sum::<f64>(),
-            9000.0
-        );
-        let mut names: Vec<_> = visible
-            .iter()
-            .map(|b| b["name"].as_str().unwrap())
-            .collect();
-        names.sort_unstable();
-        assert_eq!(names, ["Body", "SecondBody"]);
-        assert!(bodies.iter().all(|b| b["visible"] == true));
-        assert_eq!(replay[0]["name"], "Body1");
-        assert_eq!(results[1]["bodies"], 2);
     }
 }
 
