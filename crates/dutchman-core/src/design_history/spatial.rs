@@ -1,5 +1,5 @@
 //! Spatial sketch rows, retaining solved host coordinates and ordered Include selections.
-use super::json::{kind, payload, text, vector, xyz};
+use super::json::{bounded_label, kind, payload, text, vector, xyz};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -49,7 +49,7 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
         .collect::<Result<Vec<_>, _>>()?;
     let constraints = super::json::rows(design, "spatial_sketch_constraints")
         .filter(|r| text(r, "sketch") == Some(id))
-        .map(|r| constraint_row(r, id, &ids))
+        .map(|r| carried_or_counted(r, id, &ids))
         .collect::<Result<Vec<_>, _>>()?;
     let notes: Vec<_> = entities.iter().filter(|e| unused(e)).filter(|e| e.get("construction").and_then(Value::as_bool).is_none()).filter_map(|e| text(e, "id")).map(|id| format!("spatial entity {id} has no stated construction state; carried as construction because no feature picks it")).collect();
     let mut row = json!({"id":id,"profiles":[],"construction_notes":notes});
@@ -216,6 +216,70 @@ fn ordered_selection(source: &Value) -> Result<(), String> {
         return Err("spatial region winding and frame are not supported yet".into());
     }
     Ok(())
+}
+
+/// The projected relation, or, when it has no projected form yet, a row that holds only its
+/// kind. The curves are stored as the source last solved them, so they are complete without
+/// the relation; the sketch writer counts such a row by kind as not carried. The row names no
+/// parameter, so a dimension left out this way drives nothing. A relation that names an entity
+/// the sketch does not hold still refuses the sketch: its geometry is incomplete.
+fn carried_or_counted(
+    row: &Value,
+    sketch: &str,
+    entities: &BTreeSet<&str>,
+) -> Result<Value, String> {
+    let id = text(row, "id").ok_or("a spatial constraint has no id")?;
+    let relation = row
+        .get("relation")
+        .ok_or("a spatial constraint relation is missing")?;
+    let family = kind(relation).ok_or("a spatial constraint family is missing")?;
+    let mut named = Vec::new();
+    relation_entities(payload(relation), false, &mut named);
+    if let Some(missing) = named.into_iter().find(|id| !entities.contains(id)) {
+        return Err(format!("spatial {family} operand {missing} is missing"));
+    }
+    Ok(constraint_row(row, sketch, entities).unwrap_or_else(|_| {
+        let mut definition = json!({"kind":family});
+        if let (Some(native), Some(fields)) = (
+            text(payload(relation), "kind")
+                .filter(|_| family == "native")
+                .and_then(bounded_label),
+            definition.as_object_mut(),
+        ) {
+            fields.insert("native_kind".into(), json!(native));
+        }
+        json!({"id":id,"sketch":sketch,"definition":definition})
+    }))
+}
+
+/// Relation fields that hold sketch entity ids without an operand tag.
+const ENTITY_FIELDS: [&str; 11] = [
+    "of", "point", "pole", "contact", "pairs", "center", "centers", "edges", "circle", "seeds",
+    "entities",
+];
+
+/// Collects the sketch entities a relation names. `ids` says that `value` stands where the
+/// design layer puts bare entity ids. Model and frame operands name no sketch entity.
+fn relation_entities<'a>(value: &'a Value, ids: bool, named: &mut Vec<&'a str>) {
+    match value {
+        Value::String(id) if ids => named.push(id),
+        Value::Array(values) => {
+            for value in values {
+                relation_entities(value, ids, named);
+            }
+        }
+        Value::Object(fields) => match kind(value) {
+            Some("entity") => relation_entities(payload(value), true, named),
+            Some("model" | "frame") => {}
+            _ => {
+                for (key, value) in fields {
+                    let ids = ENTITY_FIELDS.contains(&key.as_str()) || (ids && key == "value");
+                    relation_entities(value, ids, named);
+                }
+            }
+        },
+        _ => {}
+    }
 }
 
 fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result<Value, String> {

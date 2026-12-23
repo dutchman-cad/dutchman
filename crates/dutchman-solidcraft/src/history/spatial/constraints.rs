@@ -260,11 +260,11 @@ fn map_limited(
                         .is_some_and(|entities| entities.len() > remaining));
             out.extend(mapped.into_iter().take(remaining));
         } else {
-            let kind = definition
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .replace('_', " ");
+            let text = |key: &str| definition.get(key).and_then(Value::as_str);
+            let kind = match (text("kind"), text("native_kind")) {
+                (Some("native"), Some(native)) => format!("native {native}"),
+                (kind, _) => kind.unwrap_or("unknown").replace('_', " "),
+            };
             *dropped.entry(kind).or_default() += 1;
         }
     }
@@ -517,5 +517,6 @@ mod tests {
         assert!(map("s", "sketch", &Builder::default(), &ctx, &mut report).is_empty());
         assert_eq!(report.losses().len(), 1);
         assert!(report.losses()[0].detail.contains("not supported yet"));
+        assert!(report.losses()[0].detail.contains("(native Fixed)"));
     }
 }

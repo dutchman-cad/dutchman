@@ -100,15 +100,19 @@ pub(super) fn native_pick_text(pick: &Value) -> Option<&str> {
         .flatten()
 }
 
+/// A kind or family label that is short plain ASCII, so a report can repeat it.
+pub(super) fn bounded_label(label: &str) -> Option<&str> {
+    (!label.trim().is_empty()
+        && label.len() <= 64
+        && label.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':' | b'.' | b' ')
+        }))
+    .then_some(label)
+}
+
 /// Append only a bounded kind/family label, never a feature or entity name.
 pub(super) fn kind_reason(reason: &str, label: Option<&str>) -> String {
-    match label.filter(|label| {
-        !label.trim().is_empty()
-            && label.len() <= 64
-            && label.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':' | b'.' | b' ')
-            })
-    }) {
+    match label.and_then(bounded_label) {
         Some(label) => format!("{reason} (\"{label}\")"),
         None => reason.to_owned(),
     }

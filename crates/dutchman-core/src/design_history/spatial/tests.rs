@@ -165,3 +165,114 @@ fn mixed_unstated_entities_keep_unused_helpers_and_mark_the_picked_sketch() {
     assert_eq!(sketch["construction_stated"], false);
     assert_eq!(sketch["construction_notes"].as_array().unwrap().len(), 1);
 }
+
+/// A line, a point, and the relations SolidWorks states on them: a native along-Z relation
+/// with its operand kinds as options, and a dimension from a point to a line.
+fn related() -> Value {
+    let mut source = design();
+    source["spatial_sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id":"p","sketch":"s","construction":false,"roles":[],
+            "definition":{"kind":"free","value":{"kind":"point","value":[1,2,9]}}}),
+        );
+    source["spatial_sketch_constraints"] = json!([
+        {"id":"along","sketch":"s","relation":{"kind":"native","value":{
+            "kind":"sldprt:along_z","operands":[{"kind":"entity","value":"e"}],"values":[]}},
+            "native_options":{"sldprt:operand.0.kind":{"kind":"text",
+                "value":{"kind":"literal","value":"line"}}},"source_settings":{}},
+        {"id":"dimension","sketch":"s","relation":{"kind":"distance","value":{
+            "a":{"kind":"entity","value":"p"},"b":{"kind":"entity","value":"e"},
+            "along":{"kind":"aligned"},"value":{"kind":"parameter","value":"d"}}},
+            "native_options":{},"source_settings":{}}
+    ]);
+    source
+}
+
+#[test]
+fn relations_with_no_projected_form_leave_only_their_kind() {
+    let (_, entities, constraints) = project(&related(), "s").unwrap();
+    assert_eq!(entities.len(), 2);
+    // Neither row names the dimension's parameter, so nothing can take it as editable.
+    assert_eq!(
+        constraints,
+        vec![
+            json!({"id":"along","sketch":"s",
+                "definition":{"kind":"native","native_kind":"sldprt:along_z"}}),
+            json!({"id":"dimension","sketch":"s","definition":{"kind":"distance"}}),
+        ]
+    );
+}
+
+#[test]
+fn options_drop_only_the_relation_that_holds_them() {
+    let mut source = related();
+    let mut length = json!({"id":"length","sketch":"s","relation":{"kind":"length","value":{
+        "of":["e"],"value":{"kind":"parameter","value":"d"}}}});
+    source["spatial_sketch_constraints"]
+        .as_array_mut()
+        .unwrap()
+        .push(length.clone());
+    length["id"] = json!("optioned");
+    length["native_options"] = json!({"sldprt:flag":{}});
+    source["spatial_sketch_constraints"]
+        .as_array_mut()
+        .unwrap()
+        .push(length);
+    let (_, _, constraints) = project(&source, "s").unwrap();
+    assert_eq!(constraints.len(), 4);
+    assert_eq!(
+        constraints[2]["definition"],
+        json!({"kind":"line_length","entity":"e","parameter":"d"})
+    );
+    assert_eq!(constraints[3]["definition"], json!({"kind":"length"}));
+}
+
+#[test]
+fn a_native_relation_name_that_is_not_a_plain_label_is_left_out() {
+    let mut source = related();
+    source["spatial_sketch_constraints"][0]["relation"]["value"]["kind"] = json!("a/b \"c\"");
+    let (_, _, constraints) = project(&source, "s").unwrap();
+    assert_eq!(constraints[0]["definition"], json!({"kind":"native"}));
+}
+
+#[test]
+fn a_sketch_with_a_missing_point_is_still_refused() {
+    let mut absent = related();
+    absent["spatial_sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entity| entity["id"] != "p");
+    assert!(project(&absent, "s").unwrap_err().contains("p is missing"));
+
+    let mut unread = related();
+    unread["spatial_sketch_entities"][1]["definition"]["value"] = json!({"kind":"point"});
+    assert_eq!(
+        project(&unread, "s").unwrap_err(),
+        "a spatial point is missing"
+    );
+
+    // Fields that hold an entity id without an operand tag are checked too.
+    for relation in [
+        json!({"kind":"midpoint","value":{"point":"gone","of":{"kind":"entity","value":"e"}}}),
+        json!({"kind":"fixed_length","value":{"of":["e","gone"]}}),
+        json!({"kind":"tangent","value":{"a":{"kind":"entity","value":"e"},
+            "b":{"kind":"entity","value":"e"},"contact":{"kind":"via","value":"gone"}}}),
+    ] {
+        let mut source = related();
+        source["spatial_sketch_constraints"][0]["relation"] = relation.clone();
+        let reason = project(&source, "s").unwrap_err();
+        assert!(reason.contains("gone is missing"), "{relation}: {reason}");
+    }
+}
+
+#[test]
+fn a_relation_to_model_geometry_does_not_look_like_a_missing_entity() {
+    let mut source = related();
+    source["spatial_sketch_constraints"][0]["relation"]["value"]["operands"][0] = json!({
+        "kind":"model","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}}}]}}});
+    let (_, _, constraints) = project(&source, "s").unwrap();
+    assert_eq!(constraints[0]["definition"]["kind"], "native");
+}

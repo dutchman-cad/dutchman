@@ -421,6 +421,106 @@ fn a_spatial_sketch_becomes_a_3d_sketch_and_a_sweep_follows_its_curves() {
     );
 }
 
+/// A circle swept along two connected lines of a 3D sketch. The sketch holds the relations as
+/// cadmpeg states a SolidWorks one: a native along-Z relation on the first line, and a
+/// dimension from a point to that line.
+fn related_spatial_sweep() -> Model {
+    let mut wire = cube_wire_with_history(10.0, first_profile(), None);
+    let model = &mut wire["model"];
+    model["sketches"][0]["profiles"] =
+        json!([[{"entity": "f3d:model:sketch-entity#1", "reversed": false}]]);
+    model["sketch_entities"] = json!([circle(1, [0.0, 0.0], 2.0)]);
+    model["sketch_constraints"] = json!([]);
+    model["spatial_sketches"] = json!([{"id": SPATIAL, "name": "Rail", "profiles": []}]);
+    model["spatial_sketch_entities"] = json!([
+        spatial_entity(
+            1,
+            json!({"kind": "line", "start": xyz([0.0, 0.0, 0.0]), "end": xyz([0.0, 0.0, 30.0])}),
+        ),
+        spatial_entity(
+            2,
+            json!({"kind": "line", "start": xyz([0.0, 0.0, 30.0]), "end": xyz([20.0, 0.0, 30.0])}),
+        ),
+        spatial_entity(
+            3,
+            json!({"kind": "point", "position": xyz([20.0, 0.0, 30.0])}),
+        ),
+    ]);
+    let definition = json!({"kind": "sweep", "value": {"shape": {"kind": "solid", "op": "new_body", "section": {"kind": "profile", "value": first_profile()}, "sections": []}, "path": {"kind": "spatial_sketch_curves",
+                 "value": {"sketch": SPATIAL, "curves": [spatial_id(1), spatial_id(2)]}}, "path_tangent": false, "linearize": false, "path_extent": {"along_fraction": 1.0, "against_fraction": 0.0}}});
+    model["features"] = json!([
+        model["features"][0].clone(),
+        {"id": "f3d:model:feature#3", "ordinal": 1, "name": "Rail sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "spatial_sketch", "value": {"sketch": SPATIAL}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
+        {"id": "f3d:model:feature#2", "ordinal": 2, "name": "Block", "suppressed": false, "dependencies": ["f3d:model:feature#1", "f3d:model:feature#3"], "outputs": ["synthetic:cube:body#0"], "definition": {"kind": "operation", "value": definition}, "source_properties": {}, "source_content": []},
+    ]);
+    model["parameters"] = json!([{"id": "f3d:model:parameter#44", "owner": "f3d:model:feature#3", "ordinal": 0, "name": "reach", "expression": "20 mm", "value": {"kind": "length", "value": 20.0}, "dependencies": [], "properties": {}}]);
+    let mut model = cube_model(&wire);
+    // The legacy rows have no form for these relations, so state them in the design layer.
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["design"]["spatial_sketch_constraints"] = json!([
+        {"id": "f3d:model:sketch-constraint#441", "sketch": SPATIAL,
+            "relation": {"kind": "native", "value": {"kind": "sldprt:along_z",
+                "operands": [{"kind": "entity", "value": spatial_id(1)}], "values": []}},
+            "native_options": {"sldprt:operand.0.kind": {"kind": "text",
+                "value": {"kind": "literal", "value": "line"}}},
+            "source_settings": {}},
+        {"id": "f3d:model:sketch-constraint#442", "sketch": SPATIAL,
+            "relation": {"kind": "distance", "value": {
+                "a": {"kind": "entity", "value": spatial_id(3)},
+                "b": {"kind": "entity", "value": spatial_id(1)},
+                "along": {"kind": "aligned"},
+                "value": {"kind": "parameter", "value": "f3d:model:parameter#44"}}},
+            "native_options": {}, "source_settings": {}},
+    ]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_spatial_sketch_keeps_its_curves_when_its_relations_are_not_carried() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(&related_spatial_sweep(), &spatial_044_writer());
+    let features = document["features"].as_array().unwrap();
+    let rail = features
+        .iter()
+        .find(|f| f["name"] == "Rail sketch")
+        .unwrap();
+    let wires = rail["sketch"]["wires"].as_array().unwrap();
+    assert_eq!(wires[0]["fit"], json!([[0.0, 0.0, 0.0], [0.0, 0.0, 30.0]]));
+    assert_eq!(
+        wires[1]["fit"],
+        json!([[0.0, 0.0, 30.0], [20.0, 0.0, 30.0]])
+    );
+    // The sketch keeps its solved size: no dimension in it takes the parameter.
+    assert_eq!(rail["sketch"]["wire_constraints"], json!([]));
+    let sweep = features.iter().find(|f| f["type"] == "sweep").unwrap();
+    assert_eq!(sweep["path_sketch"], rail["id"]);
+    assert_eq!(sweep["path"], json!(["w1", "w2"]));
+    assert!(
+        history_line(&report).contains("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let counted: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            loss.subject == "3D sketch \"Rail sketch\"" && loss.detail.contains("not carried")
+        })
+        .map(|loss| loss.detail.as_str())
+        .collect();
+    assert_eq!(counted.len(), 2, "{report:?}");
+    for kind in ["(distance)", "(native sldprt:along_z)"] {
+        assert!(
+            counted.iter().any(
+                |detail| detail.starts_with("1 3D sketch constraint not carried")
+                    && detail.contains(kind)
+            ),
+            "{kind}: {counted:?}"
+        );
+    }
+}
+
 #[test]
 fn circles_points_and_unmappable_geometry_in_a_spatial_sketch_are_reported() {
     let _integration_test = crate::parallel_test();
