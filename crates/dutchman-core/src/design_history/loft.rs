@@ -12,12 +12,12 @@ pub(super) fn project(
 ) -> Result<(Value, Vec<String>), String> {
     let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the loft is not completely readable: {e}"))?;
-    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
-        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+    let sketches_rows: Vec<Value> = super::json::rows(plan.design, "sketches")
+        .chain(super::json::rows(plan.design, "spatial_sketches"))
         .cloned()
         .collect();
-    let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
-        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+    let entity_rows: Vec<Value> = super::json::rows(plan.design, "sketch_entities")
+        .chain(super::json::rows(plan.design, "spatial_sketch_entities"))
         .cloned()
         .collect();
     let sketches = index(&sketches_rows)?;

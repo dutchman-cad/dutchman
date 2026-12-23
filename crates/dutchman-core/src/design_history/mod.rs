@@ -204,17 +204,19 @@ pub struct Projected {
 /// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
 /// An absent or unreadable timeline alone is insufficient evidence.
 pub fn without_design_history(ir: &CadIr) -> bool {
-    let Ok(design) = serde_json::to_value(&ir.design) else {
-        return false;
-    };
-    let containers: Vec<_> = json::rows(&design, "containers").collect();
+    serde_json::to_value(&ir.design).is_ok_and(|design| states_no_history(&design))
+}
+
+/// [`without_design_history`] for a design already serialized.
+fn states_no_history(design: &Value) -> bool {
+    let containers: Vec<_> = json::rows(design, "containers").collect();
     let [container] = containers.as_slice() else {
         return false;
     };
     // Sketch owners in a root group still describe editable sketch history. Only
     // snapshot features (or no features at all) identify a history-free design.
-    let snapshot = ir.design.features.is_empty()
-        || json::rows(&design, "features").any(|feature| {
+    let snapshot = json::rows(design, "features").next().is_none()
+        || json::rows(design, "features").any(|feature| {
             feature
                 .pointer("/definition/operation/kind")
                 .and_then(Value::as_str)
@@ -223,7 +225,7 @@ pub fn without_design_history(ir: &CadIr) -> bool {
     snapshot
         && kind(container) == Some("unordered")
         && text(payload(container), "kind") == Some("group")
-        && json::rows(&design, "features").all(|feature| {
+        && json::rows(design, "features").all(|feature| {
             matches!(
                 feature
                     .pointer("/definition/operation/kind")
@@ -294,6 +296,11 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PROJECTION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Builds the model-history rows (`features`, `sketches`, `sketch_entities`) the history
 /// mappers read from `ir.design`, as JSON rows of the document view. The document itself keeps
 /// no such rows: the design layer is its only history.
@@ -301,13 +308,15 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
+    #[cfg(test)]
+    PROJECTION_CALLS.with(|calls| calls.set(calls.get() + 1));
     let design = serde_json::to_value(&ir.design).ok()?;
     project_design(ir, &design, report)
 }
 
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
-    if without_design_history(ir) {
+    if states_no_history(design) {
         return project_without_history(design, report);
     }
     if ir.design.features.is_empty() {
@@ -452,42 +461,13 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
     }).collect();
-    let mut design = design.clone();
-    // Attached sketches may pick a linked plane rather than carry a second
-    // copy of its solved frame. Give the sketch reader the same proven plane.
-    if let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) {
-        for feature in features {
-            if feature
-                .pointer("/definition/operation/value/link")
-                .is_none()
-            {
-                continue;
-            }
-            let Ok(projected) = datum::project_in(feature, &plan) else {
-                continue;
-            };
-            if projected.get("kind").and_then(Value::as_str) != Some("datum_plane") {
-                continue;
-            }
-            if let (Some(frame), Some(construction)) = (
-                projected.pointer("/value/frame"),
-                feature
-                    .pointer_mut("/definition/operation/value/element/value")
-                    .and_then(Value::as_object_mut),
-            ) {
-                construction.insert(
-                    "resolved".into(),
-                    json!({"origin":frame.get("origin"),
-                    "normal":frame.get("normal"),"x_axis":frame.get("u_axis")}),
-                );
-            }
-        }
-    }
-    let sketches = sketch::Sketches::new(&design);
-    let binder = parameters::Binder::new(&design);
+    // Attached sketches may pick a linked plane rather than carry a second copy of its solved
+    // frame. Give the sketch reader the same proven plane.
+    let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
+    let binder = parameters::Binder::new(design);
     // Both lists are read once, so the check below stays linear in the feature count.
     let referenced = referenced_by_others(&plan.features);
-    let sketch_owners: BTreeSet<&str> = json::rows(&plan.design, "sketches")
+    let sketch_owners: BTreeSet<&str> = json::rows(plan.design, "sketches")
         .filter_map(|sketch| text(sketch, "owner"))
         .collect();
     for id in &plan.order.members {
@@ -534,7 +514,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     }
     // Sketches outside the timeline remain reference geometry. Their owning
     // feature supplies identity, not an invented position in editable history.
-    for record in json::rows(&design, "sketches") {
+    for record in json::rows(design, "sketches") {
         let Some(id) = text(record, "id") else {
             continue;
         };
@@ -558,7 +538,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     }
     // 3D sketches no timeline row binds stay reference geometry the same way: a later feature
     // may name their curves, and an owner whose own sketch has no stated plane still leaves them.
-    for record in json::rows(&design, "spatial_sketches") {
+    for record in json::rows(design, "spatial_sketches") {
         let Some(id) = text(record, "id") else {
             continue;
         };
@@ -569,7 +549,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         {
             continue;
         }
-        match spatial::project(&design, id) {
+        match spatial::project(design, id) {
             Ok((mut row, entities, constraints)) => {
                 if let Some(fields) = row.as_object_mut() {
                     fields.remove("construction_notes");
@@ -674,8 +654,11 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
 }
 
 /// The history the design states, ahead of any row.
-struct Plan {
-    design: Value,
+///
+/// It borrows the serialized design, which holds every stored state: a copy of it would double
+/// the memory of a large history.
+struct Plan<'a> {
+    design: &'a Value,
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
@@ -687,7 +670,7 @@ struct Plan {
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
-    features: BTreeMap<String, Value>,
+    features: BTreeMap<String, &'a Value>,
     /// The id of the feature row that carries each sketch, by sketch id.
     sketch_features: BTreeMap<String, String>,
     /// The sketches each timeline feature owns and no timeline feature carries, by owner id.
@@ -701,7 +684,7 @@ struct Plan {
     owners: BTreeMap<String, Option<String>>,
 }
 
-impl Plan {
+impl<'a> Plan<'a> {
     fn collect_join_proofs(&mut self, index: &states::StateIndex<'_>) {
         self.proven_joins = self
             .order
@@ -739,10 +722,10 @@ impl Plan {
             .collect();
     }
 
-    fn new(design: &Value) -> Result<Self, String> {
+    fn new(design: &'a Value) -> Result<Self, String> {
         let mut order = timeline::order(design)?;
-        let features: BTreeMap<String, Value> = json::rows(design, "features")
-            .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature.clone())))
+        let features: BTreeMap<String, &Value> = json::rows(design, "features")
+            .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature)))
             .collect();
         for id in &order.members {
             if !features.contains_key(id) {
@@ -794,7 +777,7 @@ impl Plan {
         let in_timeline: BTreeSet<&str> = order.members.iter().map(String::as_str).collect();
         let mut sketch_features = BTreeMap::new();
         for id in &order.members {
-            if let Some(sketch) = features.get(id).and_then(sketch_of) {
+            if let Some(sketch) = features.get(id).copied().and_then(sketch_of) {
                 sketch_features.insert(sketch.to_owned(), id.clone());
             }
         }
@@ -830,7 +813,7 @@ impl Plan {
             .map(|(position, id)| (id.clone(), position))
             .collect();
         Ok(Self {
-            design: design.clone(),
+            design,
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             proven_joins: BTreeMap::new(),
@@ -846,6 +829,33 @@ impl Plan {
             owned,
             owners,
         })
+    }
+
+    /// The datum features whose linked plane is proven, by their place in the design's feature
+    /// list, each a copy that states the plane as its resolved frame. Nothing else in the design
+    /// differs, so only these features are copied.
+    fn linked_planes(&self) -> BTreeMap<usize, Value> {
+        json::rows(self.design, "features")
+            .enumerate()
+            .filter_map(|(index, feature)| {
+                feature.pointer("/definition/operation/value/link")?;
+                let projected = datum::project_in(feature, self).ok()?;
+                if kind(&projected) != Some("datum_plane") {
+                    return None;
+                }
+                let frame = projected.pointer("/value/frame")?;
+                let mut linked = feature.clone();
+                linked
+                    .pointer_mut("/definition/operation/value/element/value")
+                    .and_then(Value::as_object_mut)?
+                    .insert(
+                        "resolved".into(),
+                        json!({"origin":frame.get("origin"),
+                        "normal":frame.get("normal"),"x_axis":frame.get("u_axis")}),
+                    );
+                Some((index, linked))
+            })
+            .collect()
     }
 
     /// The feature the consumer's single stored input state follows, when it states one.
@@ -912,7 +922,7 @@ impl Plan {
                     .is_none_or(|v| v.as_object().is_some_and(serde_json::Map::is_empty))
             })
             && self.owned.get(id).is_none_or(Vec::is_empty)
-            && !json::rows(&self.design, "evaluations").any(|evaluation| {
+            && !json::rows(self.design, "evaluations").any(|evaluation| {
                 contains_reference(evaluation.get("of").unwrap_or(&Value::Null), id)
             })
             && !self.features.iter().any(|(other, feature)| {
@@ -929,7 +939,7 @@ impl Plan {
         out: &mut Rows,
         report: &mut Report,
     ) {
-        let Some(feature) = self.features.get(id) else {
+        let Some(feature) = self.features.get(id).copied() else {
             return;
         };
         let name = text(feature, "name").unwrap_or(id).to_owned();
@@ -1021,7 +1031,7 @@ impl Plan {
                     payload(operation)
                         .as_str()
                         .ok_or_else(|| "the 3D sketch it binds is not resolved".to_owned())
-                        .and_then(|id| spatial::project(&self.design, id))
+                        .and_then(|id| spatial::project(self.design, id))
                 },
                 Err,
             );
@@ -1085,7 +1095,7 @@ impl Plan {
             out.sketch_feature(header, built, report);
             // The solved frame does not replace its construction provenance:
             // binders picked by the sketch are still used helpers.
-            if let Some(plane) = json::rows(&self.design, "sketches")
+            if let Some(plane) = json::rows(self.design, "sketches")
                 .find(|row| text(row, "id") == Some(sketch))
                 .and_then(|row| row.get("plane"))
             {
@@ -1201,7 +1211,7 @@ impl Plan {
 /// no order, and the history is declined.
 fn sort_scopes(
     design: &Value,
-    features: &BTreeMap<String, Value>,
+    features: &BTreeMap<String, &Value>,
     order: &mut timeline::Order,
 ) -> Result<(), String> {
     if order.scopes.len() < 2 {
@@ -1214,7 +1224,7 @@ fn sort_scopes(
     for (index, scope) in order.scopes.iter().enumerate() {
         for id in &scope.members {
             scope_of.insert(id, index);
-            if let Some(sketch) = features.get(id).and_then(sketch_of) {
+            if let Some(sketch) = features.get(id).copied().and_then(sketch_of) {
                 builder.insert(sketch, index);
             }
         }
@@ -1615,7 +1625,7 @@ impl Rows {
         self.features.push(row);
     }
 
-    fn finish(self, report: &mut Report, plan: &Plan) -> Option<(Value, Projected)> {
+    fn finish(self, report: &mut Report, plan: &Plan<'_>) -> Option<(Value, Projected)> {
         if self.features.is_empty() {
             return None;
         }
@@ -1624,7 +1634,7 @@ impl Rows {
             sketches: self.sketches.len(),
             unprojected: self.unprojected,
         };
-        let constraints = sketch::constraints(&plan.design, &self.sketches);
+        let constraints = sketch::constraints(plan.design, &self.sketches);
         let rows = json!({
             "sketch_constraints": constraints,
             "feature_input_topologies": plan.input_topologies,
@@ -1814,11 +1824,11 @@ fn contains_reference(value: &Value, id: &str) -> bool {
 }
 
 /// The features that another feature's definition, placement, or driver names.
-fn referenced_by_others(features: &BTreeMap<String, Value>) -> BTreeSet<&str> {
+fn referenced_by_others<'a>(features: &BTreeMap<String, &'a Value>) -> BTreeSet<&'a str> {
     fn collect<'a>(
         value: &'a Value,
         owner: &str,
-        features: &BTreeMap<String, Value>,
+        features: &BTreeMap<String, &Value>,
         found: &mut BTreeSet<&'a str>,
     ) {
         match value {

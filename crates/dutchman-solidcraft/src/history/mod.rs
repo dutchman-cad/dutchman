@@ -2131,11 +2131,8 @@ fn map_into(
         let _ = dutchman_core::design_history::project(&model.ir, report);
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
-    let mut document = dutchman_core::ir_wire::to_value(&model.ir)
+    let mut document = dutchman_core::ir_wire::to_value_with_report(&model.ir, report)
         .map_err(|err| format!("cannot read the model: {err}"))?;
-    // The JSON history view projects with a temporary report. Keep source-option
-    // diagnostics in the conversion report as well as the projected operands.
-    let _ = dutchman_core::design_history::project(&model.ir, report);
     check_version(&document)?;
     restore_sketch_feature_profiles(&mut document, &model.ir);
     let source_ir = &model.ir;
@@ -2977,6 +2974,21 @@ pub(crate) struct SketchWire {
 impl SketchWire {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// The feature rows the design layer projects for `ir`, when the wire of `ir` is already
+    /// built. `None` when it is not, or when the Onshape reader's own rows stand in their place.
+    pub(crate) fn projected_features(&self, ir: &cadmpeg_ir::CadIr) -> Option<&[Value]> {
+        if ir.native.namespace("onshape").is_some() {
+            return None;
+        }
+        let wire = self.wire.get()?.as_ref()?;
+        // A wire with no feature rows is that of a design that projects none.
+        Some(
+            wire.get("features")
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice),
+        )
     }
 
     #[cfg(test)]

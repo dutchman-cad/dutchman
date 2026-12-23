@@ -295,14 +295,17 @@ pub fn resolved_blend_input(
     ir: &cadmpeg_ir::CadIr,
     feature: &str,
 ) -> Result<Option<Value>, String> {
-    let design = serde_json::to_value(&ir.design)
+    // Most blends hold no resolved pick, so look at this feature alone before the whole design.
+    let own = ir
+        .design
+        .features
+        .iter()
+        .filter(|row| row.id.as_str() == feature)
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "its stored design could not be read".to_owned())?;
-    let resolved = design
-        .get("features")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|row| row.get("id").and_then(Value::as_str) == Some(feature))
+    let resolved = own
+        .iter()
         .filter_map(|row| {
             row.pointer("/definition/operation/value/sets")
                 .and_then(Value::as_array)
@@ -318,6 +321,8 @@ pub fn resolved_blend_input(
     if !resolved {
         return Ok(None);
     }
+    let design = serde_json::to_value(&ir.design)
+        .map_err(|_| "its stored design could not be read".to_owned())?;
     resolved_blend_state(ir, &design, feature).map(Some).ok_or_else(|| {
         "its native edge pick carries a resolved edge, but Dutchman could not bind it to a unique stored dependency edge; this selection is not supported yet".to_owned()
     })
@@ -389,8 +394,8 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     }
     let producer = producer?;
     // Dependencies and timeline order are independently retained in the projected rows.
-    let wire = crate::ir_wire::to_value(ir).ok()?;
-    let rows = wire.pointer("/model/features")?.as_array()?;
+    let (projected, _) = crate::design_history::project(ir, &mut crate::Report::default())?;
+    let rows = projected.get("features")?.as_array()?;
     let consumer = rows
         .iter()
         .find(|f| f.get("id").and_then(Value::as_str) == Some(id))?;

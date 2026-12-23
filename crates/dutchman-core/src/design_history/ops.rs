@@ -373,7 +373,7 @@ fn known_options(value: &Value, known: &[&str]) -> Result<(), String> {
 /// The datum features `value` names, each once.
 fn datum_references(
     value: &Value,
-    features: &std::collections::BTreeMap<String, Value>,
+    features: &std::collections::BTreeMap<String, &Value>,
 ) -> std::collections::BTreeSet<String> {
     let mut references = Vec::new();
     crate::assembly::strings(value, &mut references);
@@ -3204,8 +3204,9 @@ mod boolean_target_tests {
 
     #[test]
     fn all_targets_apply_to_one_or_two_input_bodies() {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
         for bodies in [json!(["body-a"]), json!(["body-a", "body-b"])] {
             plan.input_topologies = vec![json!({"input_of":"consumer","bodies":bodies})];
             for op in ["join", "cut", "intersect"] {
@@ -3229,8 +3230,9 @@ mod boolean_target_tests {
 
     #[test]
     fn unread_join_has_one_target_only_with_one_proven_input_body() {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
         let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
             "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
         plan.input_topologies
@@ -3245,8 +3247,9 @@ mod boolean_target_tests {
 
     #[test]
     fn explicit_targets_must_equal_the_complete_input_body_set() {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
         let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
             "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
             "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#producer"},"resolved":[{"kind":"body","value":"test:geometry:body#1"}]}]}}}});
