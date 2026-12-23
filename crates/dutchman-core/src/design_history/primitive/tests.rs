@@ -51,3 +51,31 @@ fn partial_spheres_and_unknown_shapes_are_refused() {
         assert!(project(&json!({"shape":shape,"output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}), &binder).is_err());
     }
 }
+#[test]
+fn whole_spheres_and_tori_that_state_their_full_range_are_kept() {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let n = |v: f64| json!({"kind":"literal","value":v});
+    let r = |v: f64| json!({"kind":"radius","value":n(v)});
+    let row = |shape: Value| {
+        project(
+            &json!({"shape":shape,"output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}),
+            &binder,
+        )
+    };
+    let sphere = |low: f64, high: f64, around: f64| json!({"kind":"sphere","value":{"radius":r(6.0),"latitudes":[n(low),n(high)],"longitude":n(around)}});
+    let torus = |low: f64, high: f64, around: f64| json!({"kind":"torus","value":{"radii":[r(9.0),r(2.0)],"latitudes":[n(low),n(high)],"longitude":n(around)}});
+    let whole = row(sphere(-FRAC_PI_2, FRAC_PI_2, TAU)).unwrap().0;
+    assert_eq!(whole.pointer("/value/radius"), Some(&json!(6.0)));
+    let whole = row(torus(-PI, PI, TAU)).unwrap().0;
+    assert_eq!(whole.pointer("/value/major_radius"), Some(&json!(9.0)));
+    for part in [
+        sphere(0.0, FRAC_PI_2, TAU),
+        sphere(-FRAC_PI_2, FRAC_PI_2, PI),
+        torus(-PI, 0.0, TAU),
+        torus(-PI, PI, PI),
+    ] {
+        assert!(row(part).unwrap_err().contains("partial"));
+    }
+}

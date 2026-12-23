@@ -210,6 +210,33 @@ FreeCAD writes new ids and dates each time, so the SHA-256 of a new document dif
 | `subtractive_torus_part.FCStd` | `3cf81273dd93d46105141596d5620a16a9b5b1d296778f27f20d21dae64dd57b` |
 | `subtractive_wedge.FCStd` | `a5bf498ab87b20b9556f5c7c1ad4ba0794e52f359b4aa1c4dc4ed89c0b6cf7b9` |
 
+### FreeCAD Part workbench trees
+
+The `part-*.FCStd` files were made by running FreeCAD 26.3.0 as an external program on
+`freecad_part.py`, which uses only FreeCAD's public Python scripting API. They hold authored
+synthetic objects with generic sizes. The script compares FreeCAD's volume with its own
+arithmetic before it keeps a document, and writes each object's visibility into
+`GuiDocument.xml`, because the console saves none: the inputs of a Boolean are hidden, as the
+app leaves them. The files are CC0-1.0.
+
+| File | What it holds | Shown volume, mm³ | SHA-256 |
+|---|---|---|---|
+| `part-cut-of-fuse.FCStd` | A 30 × 20 × 10 mm box fused with a cylinder, and a cylinder cut from both. | 6961.327352 | `2add3199492c4496c6cd2d2456d23712c3994b30682f4034e2cb97c2ec7d886f` |
+| `part-extrude.FCStd` | A 24 × 16 mm sketch with a round hole, extruded 9 mm. | 3201.530995 | `8d6b94aabc868cd607cfe79a1f3cfe285c9477f033abb9ec2a4978da3427017d` |
+| `part-nested.FCStd` | A common of a cut of a multi-fuse; the result sorts before some of its inputs by name. | 5696.814211 | `9f69094e546d47726d9f5ef51f74825b3c124692ce56eb5c0a8eb530e2d154f1` |
+| `part-reuse.FCStd` | A cut and a common of the same two boxes, the common placed 40 mm along X. | 3000 and 1000 | `d2b23c55555cec15fea8dff59d489b52c67aeb5ba86450d678ea3dd6e60ab184` |
+| `part-solids.FCStd` | A turned box, a torus about Y, a sphere, a turned cone, a compound, and a full revolution, fused and placed with a quarter turn. | 5849.062578 | `d53ea92924a78a82674050aff6f9dd407eb79dbf800eb45911499d8661a360a6` |
+| `part-refused.FCStd` | A cut, and a filleted box whose edge pick is not supported yet. | 3717.256661 and 991.415927 | `a1fd6db94da6bb5d6eae3c2801eaba90ed4b6811d4fa7b21fc12f30721c47a42` |
+| `part-failed.FCStd` | A cut, and a shown fillet that FreeCAD fails to compute. | 750 | `9f712f4caf98625c8430f9cc8ac53b4acf9033dd8f65a9008c0e236944d91286` |
+| `part-overlap.FCStd` | A compound of two overlapping boxes, with a square hole cut from it. | 1960 | `e70de4767b0485f22aa562a2a151d258fb0b5ca49525dc446be18cdbcc1f9d30` |
+| `part-skew.FCStd` | A skewed cylinder with a square hole. | 745.398163 | `57f073711ccbf63e5cada7f65293f33d024c30819cfea3099add2021a4f38825` |
+| `part-placed.FCStd` | A cut inside an `App::Part` placed 50 mm up. | 750 | `3925b57d54c01a40cf72985bb0da657c8d30d6833e87847a77d17f96f9ee28f9` |
+
+Regenerate with `DUTCHMAN_FIXTURE_OUT=<dir> flatpak run --env=QT_QPA_PLATFORM=offscreen
+--filesystem=<dir> --command=FreeCADCmd org.freecad.FreeCAD freecad_part.py`. A new run has
+new dates inside, so its hashes differ. `../all/freecad_part.rs` checks the projected rows, and
+`dutchman-solidcraft/tests/all/freecad_part.rs` converts and replays the same files.
+
 ### Neutral TechDraw content fixtures
 
 `techdraw.FCStd`, `techdraw-pages.FCStd`,

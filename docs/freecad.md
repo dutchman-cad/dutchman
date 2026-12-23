@@ -121,6 +121,11 @@ and the report says which version to choose. A pad or pocket that ends at a face
   older than SolidCraft 0.60, the history stops at the first step that could reach both Bodies.
   In a part of an assembly, a Boolean with another Body stops that part's history.
 
+- **Part workbench objects**, when the document holds no PartDesign Body or assembly beside
+  them: boxes, cylinders, cones, spheres, and tori; `Cut`, `Fuse`, `Common`, and `MultiFuse`;
+  `Extrusion` and `Revolution` of a sketch; and `Compound`. Each keeps its sizes on its own
+  step. See [Part workbench trees](#part-workbench-trees).
+
 Hidden container visibility takes precedence over a child's own shown flag, including
 nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.
 
@@ -154,6 +159,38 @@ an incorrect endpoint from the decoder. These do not have verified editable hist
 Replay differences and unfinished replay checks of repeated full-turn endpoints fall back
 to geometry, as reported. With verification off or no usable CLI, history remains unverified.
 The endpoint mapping does not repair a misdecoded axis or instance set.
+
+### Part workbench trees
+
+A Part document is a tree of objects, and a SolidCraft history is a line of steps. Dutchman
+arranges the tree by what each object uses:
+
+- An object comes after its inputs. A Boolean changes the body of its base, so the base's step
+  makes the body the document shows in the end.
+- An object that another Boolean uses again stays as a tool, or is copied first when the
+  Boolean would change it (`A copy`). A copy needs a SolidCraft 0.45 or newer target.
+- A placement of a Boolean, an extrusion, or a revolution becomes a move after it
+  (`Common placement`). So does the placement of a box turned off the model axes, and of a
+  torus about an axis other than Z. These moves need SolidCraft 0.45 or newer too.
+- A compound joins its objects into one body. That keeps the shape only when they neither
+  touch nor overlap. Dutchman compares the boxes around them, from the sizes and positions in
+  the file. When the boxes do not show the objects apart, the report says so, and the join stays
+  only if a SolidCraft check matches the result with the original. Without that check, the
+  history stops at the compound. An extrusion or a revolution has no box here, so a compound
+  that holds one is never shown to be apart, however far apart its objects are.
+- A hidden object that no shown object uses is left out, with an Info note. A shown object
+  that has no shape, such as a fillet that fails to compute, is refused.
+- An object that is refused while the tree is arranged, such as an unsupported primitive or a
+  Boolean of a sketch, stops only the objects that use it. The others come first in the
+  history, and the report names the object and its reason. The document's original geometry
+  then stays visible, with the finished steps as a partial history.
+- A step that is refused later, while it is written for SolidCraft, stops every step after it.
+  So do a copy or a move before SolidCraft 0.45, and a compound join that no check compared.
+
+In such a tree these are not supported yet, and the report gives the reason: a cylinder or a cone that turns
+through part of a circle, a skewed cylinder, part of a sphere or a torus, other primitives (wedge, ellipsoid,
+prism, and plane), a `MultiCommon` of more than two objects, a Boolean that uses imported or
+copied geometry, objects beside a PartDesign Body, and fillets and chamfers of Part objects.
 
 Whole-sketch hole placements exclude construction geometry, including reference origin
 points. Explicit entity selections can still use construction points or circle centers.
