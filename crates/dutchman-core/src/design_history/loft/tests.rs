@@ -745,3 +745,57 @@ fn a_thin_loft_without_one_stated_side_is_refused() {
         assert!(error.contains(reason), "{reason}: {error}");
     }
 }
+
+/// A lofted flange as the Solid Edge reader states it, after another one that made the part's
+/// only body: a join whose target is unread, a one-sided wall, round corners and two native
+/// options.
+#[test]
+fn a_lofted_flange_joins_the_only_body_before_it() {
+    let mut doc = document();
+    let mut flange = doc["design"]["features"][2]["definition"]["operation"]["value"].clone();
+    flange["output"] = json!({
+        "body":{"kind":"thin","thickness":one_side("right"),
+            "corner_round":{"kind":"round","value":length(3.0)}},
+        "boolean":{"kind":"apply","op":{"kind":"join"},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+    flange["native_options"] = json!({
+        "solidedge:neutral_factor":{"kind":"real","value":length(0.33)},
+        "solidedge:lofted_flange_option_code":{"kind":"integer","value":{"kind":"literal","value":57}}});
+    let mut first = doc["design"]["features"][2].clone();
+    first["id"] = json!("first");
+    first["definition"]["operation"]["value"] = flange.clone();
+    first["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"new_body"});
+    doc["design"]["features"][2]["definition"]["operation"]["value"] = flange.clone();
+    doc["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(first);
+    doc["design"]["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":"a"},{"kind":"feature","value":"b"},
+        {"kind":"feature","value":"first"},{"kind":"feature","value":"loft"}]);
+    doc["design"]["evaluations"] = json!([]);
+    for (index, sketch) in [(0, 1), (1, 2)] {
+        doc["design"]["features"][index]["definition"]["operation"]["value"] =
+            json!(format!("test:design:sketch#{sketch}"));
+    }
+    let settled = |doc: &Value| {
+        let plan = Plan::new(&doc["design"]).unwrap();
+        let mut doc = doc.clone();
+        let output =
+            &mut doc["design"]["features"][2]["definition"]["operation"]["value"]["output"];
+        *output = settle_sole_body(output, "loft", &plan);
+        operand(&doc)
+    };
+    let row = settled(&doc).unwrap();
+    assert_eq!(row["op"], "join");
+    assert_eq!(row["solid"], true);
+    assert_eq!(
+        row["wall"],
+        json!({"thickness":2.0,"side":"right","inside_radius":3.0})
+    );
+    assert_eq!(row["native_option_names"].as_array().map(Vec::len), Some(2));
+    // With no body before it, the unread target stays refused.
+    doc["design"]["features"][3]["suppressed"] = json!(true);
+    let refusal = settled(&doc).unwrap_err();
+    assert!(refusal.contains("combination targets"), "{refusal}");
+}

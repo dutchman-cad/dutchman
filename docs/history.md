@@ -828,15 +828,17 @@ differ slightly in volume in SolidCraft, which matches points around a circle di
 [Inventor page](inventor.md).
 A loft of a thin wall between two open sections, such as a Solid Edge lofted flange, rebuilds as a
 loft between two closed section sketches that Dutchman writes just before it. Each sketch is the
-outline of the wall: the section's lines, their copies one thickness to the stated side, and
-rounded corners with the inside radius on the inner face and that radius plus the thickness on the
-outer face. The thickness and the inside radius are dimensions in each of the two sketches, so
-change both sketches to edit the wall; they don't follow later edits of the source's own sketches.
-Sections can have any number of corners up to 50 lines, but both need the same number, lie in
-parallel planes, and run in the same directions line by line. Other thin lofts keep the original
-geometry with the reason. The thickness is laid out in the section planes, so the rebuilt body must
-match the original; without that check the original stays visible. This needs SolidCraft 0.60 or
-newer.
+outline of the wall: the section's lines, their copies one thickness to the stated side, and rounded
+corners with the inside radius on the inner face and that radius plus the thickness on the outer
+face. The stated side is relative to the direction of the first line the section lists; the other
+lines may be stored in either direction. The wall joins the part's only body where the source
+doesn't say which body it joins; with more bodies it stays as final geometry. The thickness and the
+inside radius are dimensions in each of the two sketches, so change both sketches to edit the wall;
+they don't follow later edits of the source's own sketches. Sections can have any number of corners
+up to 50 lines, but both need the same number, lie in parallel planes, and run in the same
+directions line by line. Other thin lofts keep the original geometry with the reason. The thickness
+is laid out in the section planes, so the rebuilt body must match the original; without that check
+the original stays visible. This needs SolidCraft 0.60 or newer.
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
 and text without solved outlines still prevent history replay.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
