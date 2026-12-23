@@ -17787,10 +17787,10 @@ fn a_two_sided_parameter_stays_on_the_side_it_sets() {
             10.0,
             first_profile(),
             Some(json!({"kind": "two_sided",
-                "first": {"termination": {"kind": "blind", "length": 10.0}},
+                "first": {"termination": {"kind": "blind", "length": 10.0,
+                    "length_parameter": {"kind": "parameter", "value": "f3d:model:parameter#1"}}},
                 "second": {"termination": {"kind": "blind", "length": 4.0}}})),
         );
-        wire["model"]["parameters"][0]["properties"] = json!({"source_kind": "AlongDistance"});
         if reversed {
             wire["model"]["features"][1]["definition"]["value"]["value"]["direction"] =
                 json!({"kind": "reversed_profile_normal"});
