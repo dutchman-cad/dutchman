@@ -519,7 +519,8 @@ fn a_spatial_sketch_keeps_its_curves_when_its_relations_are_not_carried() {
         .map(|loss| loss.detail.as_str())
         .collect();
     assert_eq!(counted.len(), 2, "{report:?}");
-    for kind in ["(distance)", "(native sldprt:along_z)"] {
+    // A Fusion source names a relation it has no projected form for by its own word.
+    for kind in ["(distance)", "(along z)"] {
         assert!(
             counted.iter().any(
                 |detail| detail.starts_with("1 3D sketch constraint not carried")
