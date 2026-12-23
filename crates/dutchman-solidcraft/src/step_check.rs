@@ -60,7 +60,7 @@ fn stored_solids(ir: &cadmpeg_ir::CadIr, source_id: &str) -> Option<Vec<Solid>> 
         return None;
     }
     let mut empty = cadmpeg_ir::CadIr::empty();
-    empty.tolerances = ir.tolerances.clone();
+    empty.tolerances = ir.tolerances;
     steps::measure_state(state.records().clone(), empty)
 }
 
@@ -152,7 +152,7 @@ impl SolidCraftWriter {
                         Severity::Degraded,
                         model.name.as_str(),
                         "history/body-mismatch",
-                        &format!("{name}: {reason}"),
+                        format!("{name}: {reason}"),
                     );
                     history::shorten(mapping, row, reason);
                     if let Some(feature) = mapping.features.get_mut(row) {
