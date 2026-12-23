@@ -559,6 +559,11 @@ fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
         assert_eq!(check(absent, vec![]).unwrap().0["kind"], "hole");
     }
     let before = state(json!([body]));
+    // "All bodies" needs no proof: a hole without a list goes through every body.
+    assert_eq!(
+        check(json!({"kind":"all"}), vec![]).unwrap().0["kind"],
+        "hole"
+    );
     let (projected, _) = check(targets(&[body]), vec![before.clone()]).unwrap();
     assert_eq!(projected["kind"], "hole");
     assert_eq!(projected["value"]["shape"]["diameter"], 4.0);

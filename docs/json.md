@@ -3099,6 +3099,11 @@ feature name, and the feature's row has the status `left_out`. The rebuilt part 
 match the original before the history is shown. A later step that uses the construction
 geometry has the status `blocked`, and its reason names the construction step.
 
+The `design-history/target-with-copies` informational note, with the feature name as
+subject, says that the design names the target body only by the step that made it, and that
+the copies a pattern or mirror made of that body are taken as part of it. The report fields
+are unchanged.
+
 Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys
 on the feature and its rule without listing their values. The rebuilt geometry

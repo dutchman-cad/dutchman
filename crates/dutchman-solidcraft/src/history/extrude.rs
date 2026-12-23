@@ -580,7 +580,14 @@ fn map_ends(
             && ctx.arena("feature_result_topologies").is_empty()
             && sole_unnamed_seed(preceding))
         {
-            return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
+            // A row that only names a target states no result, so it leaves nothing ambiguous.
+            let results = ctx.arena("feature_result_topologies");
+            let sole_target = ctx.target_version >= crate::SolidCraftVersion::V0_60_0
+                && results.iter().all(only_names_a_target)
+                && sole_unnamed_seed(preceding);
+            if !sole_target {
+                return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
+            }
         }
     }
     let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
@@ -588,6 +595,7 @@ fn map_ends(
     if surface && operation != "new_body" {
         return Err("sheet extrude boolean operations are not supported yet".to_owned());
     }
+    let targets = scoped_targets(feature, definition, ctx, operation)?;
     let body_names = body_names(feature, ctx, operation);
     if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
@@ -700,7 +708,42 @@ fn map_ends(
     if let (Some(names), Some(fields)) = (body_names, out.as_object_mut()) {
         fields.insert("body_names".to_owned(), json!(names));
     }
+    if let (Some(targets), Some(fields)) = (targets, out.as_object_mut()) {
+        fields.insert("targets".to_owned(), json!(targets));
+    }
     Ok(out)
+}
+
+/// Whether a result row states no stored result, only that a later step names the body of
+/// this one as its target.
+fn only_names_a_target(row: &Value) -> bool {
+    row.get("named_by_target").and_then(Value::as_bool) == Some(true)
+}
+
+/// The names of the bodies an extrude changes, when the design states that it changes only
+/// some of the bodies before it.
+fn scoped_targets(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    operation: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(selection) = definition.get("scoped_targets") else {
+        return Ok(None);
+    };
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("it changes only some of the bodies before it, which needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".into());
+    }
+    if operation == "new_body" {
+        return Err("a new body with target bodies is not supported yet".into());
+    }
+    // The checks of these cuts compare a region with every body before the cut.
+    if cuts_a_region(definition) {
+        return Err("an open profile or outside cut of only some of the bodies before it is not supported yet".into());
+    }
+    super::modify::body_names(feature, selection, ctx)
+        .map(Some)
+        .map_err(|reason| format!("its target bodies could not be mapped: {reason}"))
 }
 
 /// Only split cases the single-feature writer previously refused. Keep all existing

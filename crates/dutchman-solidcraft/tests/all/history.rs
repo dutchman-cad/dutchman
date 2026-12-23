@@ -25001,6 +25001,222 @@ fn solidcraft_keeps_a_history_without_its_construction_surface_only_when_it_matc
     }
 }
 
+/// The timeline `features`, whose sketch `n` is a square of side 10 mm with its corner at the
+/// given place on the XY plane.
+fn design_squares(features: Vec<Value>, places: &[(u32, [f64; 2])]) -> Model {
+    let sketches: Vec<(u32, u32)> = places.iter().map(|(n, _)| (*n, *n)).collect();
+    let model = design_cube(features, &sketches, None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for (n, [x, y]) in places {
+        let id = format!("se:design:sketch#{n}");
+        let sketch = wire["design"]["sketches"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == json!(id))
+            .unwrap();
+        sketch["plane"]["resolved"]["origin"] = json!({"x": x, "y": y, "z": 0.0});
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+/// A Boolean with the bodies that the steps `makers` made.
+fn design_apply(op: &str, makers: &[u32]) -> Value {
+    let picks: Vec<Value> = makers
+        .iter()
+        .map(|n| {
+            json!({"target": {"kind": "entity", "value": {"kind": "generated",
+                "value": {"kind": "body", "feature": format!("se:design:feature#{n}")}}}})
+        })
+        .collect();
+    json!({"kind": "apply", "op": {"kind": op}, "targets": {"kind": "selected",
+        "at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}}})
+}
+
+/// The step `n`: the square of its own sketch, `height` mm high.
+fn design_step(n: u32, height: f64, boolean: Value) -> Value {
+    design_feature(
+        n,
+        &format!("Step {n}"),
+        design_extrude(
+            n,
+            design_span(json!({"kind": "at_origin"}), design_amount(height)),
+            boolean,
+        ),
+    )
+}
+
+/// A mirror of the steps `seeds` across the plane through (5, 5, 0) with `normal`.
+fn design_mirror(n: u32, seeds: &[u32], normal: [f64; 3], x_axis: [f64; 3]) -> Value {
+    let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    let picks: Vec<Value> = seeds
+        .iter()
+        .map(|n| {
+            json!({"target": {"kind": "feature_result", "value": format!("se:design:feature#{n}")}})
+        })
+        .collect();
+    design_feature(
+        n,
+        &format!("Step {n}"),
+        json!({"kind": "pattern", "value": {
+            "seeds": {"kind": "features", "features": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": picks}}},
+            "layout": {"kind": "mirror", "value": {"plane": {"inputs": [], "after": [],
+                "resolved_in": {}, "resolved": {"origin": xyz([5.0, 5.0, 0.0]),
+                    "normal": xyz(normal), "x_axis": xyz(x_axis)}}}},
+            "instances": {"kind": "implicit", "value": []},
+            "native_options": {}, "source_settings": {}}}),
+    )
+}
+
+/// Two blocks of 1000 mm3 with a gap of 2 mm, and a cut 4 mm deep over a corner of both.
+fn two_blocks_and_a_cut(makers: &[u32]) -> Model {
+    design_squares(
+        vec![
+            design_step(1, 10.0, json!({"kind": "new_body"})),
+            design_step(2, 10.0, json!({"kind": "new_body"})),
+            design_step(3, 4.0, design_apply("cut", makers)),
+        ],
+        &[(1, [0.0, 0.0]), (2, [12.0, 0.0]), (3, [5.0, 5.0])],
+    )
+}
+
+fn step<'a>(document: &'a Value, name: &str) -> &'a Value {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["name"] == name)
+        .unwrap()
+}
+
+#[test]
+fn a_cut_of_some_bodies_names_the_body_that_its_step_made() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = projected(two_blocks_and_a_cut(&[1, 2]));
+    assert!(step(&document, "Step 3").get("targets").is_none());
+    assert!(history_line(&report).starts_with("6 of 6"), "{report:?}");
+
+    let (document, report) = projected(two_blocks_and_a_cut(&[2]));
+    assert!(history_line(&report).starts_with("6 of 6"), "{report:?}");
+    let names = &step(&document, "Step 2")["body_names"];
+    assert_eq!(names.as_array().map(Vec::len), Some(1), "{document}");
+    assert_eq!(&step(&document, "Step 3")["targets"], names);
+}
+
+#[test]
+fn a_cut_of_some_bodies_names_the_release_for_older_targets() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = convert(
+        &two_blocks_and_a_cut(&[2]),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0)),
+    );
+    assert!(
+        history_line(&report).contains("needs SolidCraft 0.60 or newer"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_cuts_only_the_bodies_that_the_design_lists() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // The cut takes 5 x 5 x 4 mm from the first block and 3 x 5 x 4 mm from the second.
+    for (makers, expected) in [(&[1_u32, 2][..], [900.0, 940.0]), (&[2], [940.0, 1000.0])] {
+        let mut found = volumes(&cli, &written(&two_blocks_and_a_cut(makers)).0);
+        found.sort_by(f64::total_cmp);
+        assert_eq!(found.len(), 2, "{makers:?}: {found:?}");
+        for (found, expected) in found.iter().zip(expected) {
+            assert!((found - expected).abs() < 1e-6, "{makers:?}: {found}");
+        }
+    }
+}
+
+#[test]
+fn solidcraft_follows_a_listed_body_into_the_body_that_a_later_step_joins() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let through = design_feature(
+        5,
+        "Step 5",
+        design_extrude(
+            5,
+            design_span(json!({"kind": "at_origin"}), json!({"kind": "through_all"})),
+            design_apply("cut", &[1]),
+        ),
+    );
+    let model = design_squares(
+        vec![
+            design_step(1, 10.0, json!({"kind": "new_body"})),
+            design_step(2, 10.0, json!({"kind": "new_body"})),
+            design_step(3, 4.0, design_apply("cut", &[1, 2])),
+            design_step(4, 2.0, design_apply("join", &[1, 2])),
+            through,
+        ],
+        &[
+            (1, [0.0, 0.0]),
+            (2, [12.0, 0.0]),
+            (3, [5.0, 5.0]),
+            (4, [5.0, 0.0]),
+            (5, [-5.0, -5.0]),
+        ],
+    );
+    // The cut leaves 900 and 940 mm3. The bridge is 200 mm3, of which 50 and 30 mm3 lie in the
+    // blocks. The last cut takes 5 x 5 x 10 mm: 1840 + 120 - 250.
+    let found = volumes(&cli, &written(&model).0);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!((found[0] - 1710.0).abs() < 1e-6, "{found:?}");
+}
+
+#[test]
+fn solidcraft_mirrors_the_copies_of_an_earlier_mirror() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // Each corner cut takes 2 x 2 x 3 mm. The first mirror adds one corner. The second adds a
+    // copy for each seed: the copy of the first mirror alone, or that copy and the cut.
+    for (seeds, corners) in [(&[3_u32][..], 3.0), (&[2, 3], 4.0)] {
+        let model = design_squares(
+            vec![
+                design_step(1, 10.0, json!({"kind": "new_body"})),
+                design_step(2, 3.0, design_apply("cut", &[1])),
+                design_mirror(3, &[2], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                design_mirror(4, seeds, [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            ],
+            &[(1, [0.0, 0.0]), (2, [8.0, 8.0])],
+        );
+        let found = volumes(&cli, &written(&model).0);
+        assert_eq!(found.len(), 1, "{seeds:?}: {found:?}");
+        let expected = 1000.0 - 12.0 * corners;
+        assert!((found[0] - expected).abs() < 1e-6, "{seeds:?}: {found:?}");
+    }
+}
+
+#[test]
+fn solidcraft_cuts_a_full_turn_from_the_listed_body() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let mut groove = design_revolve(2, std::f64::consts::TAU);
+    groove["value"]["output"]["boolean"] = design_apply("cut", &[1]);
+    let model = design_squares(
+        vec![
+            design_feature(1, "Step 1", design_revolve(1, std::f64::consts::TAU)),
+            design_feature(2, "Step 2", groove),
+        ],
+        &[(1, [0.0, 0.0]), (2, [8.0, 8.0])],
+    );
+    // A cylinder of radius 10 and height 10 without its outer 2 mm over the last 2 mm.
+    let expected = std::f64::consts::PI * (1000.0 - (100.0 - 64.0) * 2.0);
+    let found = volumes(&cli, &written(&model).0);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!((found[0] - expected).abs() < 1e-3, "{found:?}");
+}
+
 /// A design-silent line across the square of sketch 1 splits its profile region in two when
 /// it is read as geometry.
 fn dividing_line() -> Model {
