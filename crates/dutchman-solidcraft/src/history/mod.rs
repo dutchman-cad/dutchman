@@ -2410,8 +2410,10 @@ fn map_into(
             // The source states no plane or 3D curves for this sketch (a Fusion sketch on a
             // non-planar face reads this way). Later features name the curves they use
             // directly, so they still map; only this sketch is a loss.
-            let reason =
-                "a sketch whose plane or 3D curves the source does not state is not supported yet";
+            // The reader's own reason says which sketch it is and what is missing.
+            let reason = binding.get("reason").and_then(Value::as_str).unwrap_or(
+                "a sketch whose plane or 3D curves the source does not state is not supported yet",
+            );
             report.push_coded(
                 Severity::Degraded,
                 describe(feature),

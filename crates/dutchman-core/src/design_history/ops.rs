@@ -487,6 +487,7 @@ pub(super) fn profile<'a>(
     let (sketch, _) = plan
         .sketch_features
         .get_key_value(sketch)
+        .or_else(|| plan.stored_sketches.get_key_value(sketch))
         .ok_or("its profile sketch is not part of the history")?;
     Ok((sketch.as_str(), carrier))
 }
@@ -498,10 +499,29 @@ pub(super) fn carrier<'a>(
     plan: &'a Plan,
     sketches: &Sketches<'_>,
 ) -> Result<&'a str, String> {
+    if !sketches.holds(sketch) {
+        return Err(unusable(sketch, sketches));
+    }
+    // A sketch kept with stored bodies has no row of its own, but its owner's place in the
+    // timeline is stated, and the mapper draws the sketch just before the feature that uses it.
     let carrier = plan
         .sketch_features
         .get(sketch)
-        .ok_or_else(|| format!("its profile sketch {sketch} is not part of the history"))?;
+        .or_else(|| plan.stored_sketches.get(sketch))
+        .ok_or_else(|| {
+            let place = if sketches
+                .owner(sketch)
+                .is_some_and(|owner| plan.elsewhere.contains(owner))
+            {
+                "in another part"
+            } else {
+                "outside the timeline of this part"
+            };
+            format!(
+                "it uses the sketch {}, which is {place}; this is not supported yet",
+                sketches.label(sketch)
+            )
+        })?;
     // An input selection can only see a preceding sketch, including a sketch
     // synthesized immediately before its owner. Never turn a forward reference
     // into an apparently editable feature with different evaluation semantics.
@@ -527,10 +547,59 @@ pub(super) fn carrier<'a>(
             "its input profile names a sketch that is not available before this feature".to_owned(),
         );
     }
-    sketches
-        .build(sketch)
-        .map_err(|reason| format!("its profile sketch {sketch} is not projected: {reason}"))?;
+    sketches.build(sketch).map_err(|reason| {
+        format!(
+            "its profile sketch {} is not projected: {reason}",
+            sketches.label(sketch)
+        )
+    })?;
     Ok(carrier)
+}
+
+/// The refusal of a feature that needs a planar sketch the design does not hold.
+pub(super) fn unusable(sketch: &str, sketches: &Sketches<'_>) -> String {
+    format!(
+        "it uses a sketch that is not available: {}",
+        sketches.absence(sketch)
+    )
+}
+
+/// The sketch a bare profile pick names, whole or by one of its regions.
+fn named_sketch(pick: &Value) -> Option<&str> {
+    if pick.as_object()?.len() != 1 {
+        return None;
+    }
+    let target = pick.get("target")?;
+    match kind(target)? {
+        "sketch" => payload(target).as_str(),
+        "sketch_region" | "sketch_loop_region" => text(payload(target), "sketch"),
+        _ => None,
+    }
+}
+
+/// The profile of a new body whose one sketch the design does not hold. The row keeps the name
+/// and the reason, so the mapper can import the body the source stores for exactly this feature.
+/// A join, cut, or intersection has no such body and is refused.
+fn absent_profile(
+    selection: Option<&Value>,
+    operation: &Value,
+    sketches: &Sketches<'_>,
+) -> Option<Value> {
+    let selection = selection?;
+    if operation
+        .pointer("/output/boolean/kind")
+        .and_then(Value::as_str)
+        != Some("new_body")
+        || selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || selection.get("native").is_some()
+    {
+        return None;
+    }
+    let picks = selection.pointer("/picks/value")?.as_array()?;
+    let sketch = named_sketch(picks.first()?)?;
+    (sketches.lacks(sketch) && picks.iter().all(|pick| named_sketch(pick) == Some(sketch)))
+        .then(|| json!({"kind":"sketch","value":sketch,"reason":unusable(sketch, sketches)}))
 }
 
 /// The Boolean of a feature's output: `Some` when the design states one.
@@ -1102,7 +1171,10 @@ fn extrude(
         {
             (json!({"kind": "unresolved"}), Vec::new())
         }
-        profile => swept_profile(profile, feature, plan, sketches, true)?,
+        profile => match absent_profile(profile, operation, sketches) {
+            Some(absent) => (absent, Vec::new()),
+            None => swept_profile(profile, feature, plan, sketches, true)?,
+        },
     };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
@@ -1276,7 +1348,10 @@ fn revolve(
         Some(profile)
             if profile.pointer("/picks/kind").and_then(Value::as_str) != Some("unread") =>
         {
-            swept_profile(Some(profile), feature, plan, sketches, true)?
+            match absent_profile(Some(profile), operation, sketches) {
+                Some(absent) => (absent, Vec::new()),
+                None => swept_profile(Some(profile), feature, plan, sketches, true)?,
+            }
         }
         _ => (json!({"kind":"unresolved"}), Vec::new()),
     };
@@ -1324,6 +1399,14 @@ fn revolve(
                                     && picks.iter().all(|pick| {
                                         pick.pointer("/target/kind").and_then(Value::as_str)
                                             == Some("sketch_entity")
+                                    })
+                                    // The axis is already solved. A curve the design does not
+                                    // hold only says where it came from, so it is left out.
+                                    && picks.iter().all(|pick| {
+                                        pick.pointer("/target/value")
+                                            .and_then(Value::as_str)
+                                            .and_then(|id| sketches.sketch_of(id))
+                                            .is_some_and(|sketch| sketches.holds(sketch))
                                     })
                             })
                     {

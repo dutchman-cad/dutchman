@@ -2504,6 +2504,9 @@ and directs the user to the desktop app download.
 `history/sketch-unresolved` is a `Degraded` loss naming a sketch feature in `subject` whose
 plane or 3D curves the source does not state. The feature row has status `left_out` with that
 reason, and the history continues: later features that name the sketch's curves map with them.
+When the design names a sketch it does not hold, the reason names that sketch and says whether
+it is not in the design, is in another part, or is in the design without a readable plane or
+readable curves. A feature that needs such a sketch gives the same reason.
 
 `history/body-fallback-imported` is a `Degraded` loss naming the feature in `subject`.
 Its stored result becomes a timeline Import and the feature row has status

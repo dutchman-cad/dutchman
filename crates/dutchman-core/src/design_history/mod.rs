@@ -54,6 +54,7 @@ pub mod retention;
 mod shape_binder;
 mod sheet;
 mod sketch;
+mod sketch_names;
 mod spatial;
 mod spatial_profiles;
 pub mod states;
@@ -313,6 +314,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     if ir.design.features.is_empty() {
         return None;
     }
+    let restated = sketch_names::restate(design);
+    let design = restated.as_ref().unwrap_or(design);
     let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -690,6 +693,10 @@ struct Plan {
     features: BTreeMap<String, Value>,
     /// The id of the feature row that carries each sketch, by sketch id.
     sketch_features: BTreeMap<String, String>,
+    /// The timeline feature of stored bodies that owns each sketch without a row, by sketch id.
+    stored_sketches: BTreeMap<String, String>,
+    /// The features of the other documents this one inserts.
+    elsewhere: BTreeSet<String>,
     /// The sketches each timeline feature owns and no timeline feature carries, by owner id.
     owned: BTreeMap<String, Vec<String>>,
     /// Timeline position of each feature, for input-state selection checks.
@@ -798,6 +805,7 @@ impl Plan {
                 sketch_features.insert(sketch.to_owned(), id.clone());
             }
         }
+        let mut stored_sketches = BTreeMap::new();
         let mut owned: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut sketches: Vec<(&str, &str)> = json::rows(design, "sketches")
             .filter_map(|sketch| Some((text(sketch, "id")?, text(sketch, "owner")?)))
@@ -815,6 +823,7 @@ impl Plan {
                 .and_then(Value::as_str)
                 == Some("stored")
             {
+                stored_sketches.insert(sketch.to_owned(), owner.to_owned());
                 continue;
             }
             sketch_features.insert(sketch.to_owned(), synthetic(owner, sketch));
@@ -843,6 +852,8 @@ impl Plan {
             order,
             features,
             sketch_features,
+            stored_sketches,
+            elsewhere: source_members,
             owned,
             owners,
         })
@@ -1073,6 +1084,19 @@ impl Plan {
             return;
         }
         if let Some(sketch) = sketch_of(feature) {
+            // A sketch builds no body, so one that cannot be read stops only the features that
+            // need it. The mapper leaves the step out with this reason and goes on.
+            if refusal.is_none() && !sketches.holds(sketch) {
+                let mut row = out.row(&header);
+                set_operation(
+                    &mut row,
+                    json!({"kind": "sketch", "value": {"sketch": {
+                        "kind": "unresolved", "reason": sketches.absence(sketch)}}}),
+                );
+                out.rolled_back += usize::from(header.rolled_back);
+                out.features.push(row);
+                return;
+            }
             let built = match refusal {
                 Some(reason) => Err(reason),
                 None => {

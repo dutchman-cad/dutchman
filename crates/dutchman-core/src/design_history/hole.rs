@@ -488,9 +488,12 @@ fn points(
         return Err("a whole sketch beside other picks is not projected yet".to_owned());
     }
     let carrier = carrier(sketch, feature, plan, sketches)?.to_owned();
-    sketches
-        .build(sketch)
-        .map_err(|reason| format!("its sketch {sketch} is not projected: {reason}"))?;
+    sketches.build(sketch).map_err(|reason| {
+        format!(
+            "its sketch {} is not projected: {reason}",
+            sketches.label(sketch)
+        )
+    })?;
     if whole {
         row.insert(
             "profile".to_owned(),

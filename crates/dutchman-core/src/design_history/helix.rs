@@ -67,7 +67,11 @@ pub(super) fn project(
     } else {
         None
     };
-    let row = normalize(operation, &sketches, &earlier, binder, resolved)?;
+    let row = normalize(operation, &sketches, &earlier, binder, resolved).map_err(|reason| {
+        _sketches
+            .first_lacking(operation)
+            .map_or(reason, |sketch| super::ops::unusable(sketch, _sketches))
+    })?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
 }

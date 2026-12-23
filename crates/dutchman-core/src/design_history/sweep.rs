@@ -53,7 +53,11 @@ pub(super) fn project(
     } else {
         None
     };
-    let mut row = normalize(&normalized, &selections)?;
+    let mut row = normalize(&normalized, &selections).map_err(|reason| {
+        _sketches
+            .first_lacking(&normalized)
+            .map_or(reason, |sketch| super::ops::unusable(sketch, _sketches))
+    })?;
     if let Some(section) = section {
         if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
             shape.insert("section".into(), section);
@@ -103,7 +107,11 @@ pub(super) fn project(
             .and_then(|feature| feature.pointer("/definition/operation/value"))
             .and_then(Value::as_str)
         {
-            _sketches.build(sketch)?;
+            // The edge is already resolved. A sketch the design does not hold only says which
+            // step drew it, and that step is still named.
+            if _sketches.holds(sketch) {
+                _sketches.build(sketch)?;
+            }
             dependencies.push(owner.to_owned());
         }
     }
