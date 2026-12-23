@@ -54,9 +54,19 @@ pub struct StateBody {
 /// anything about that face.
 pub(super) type PinnedFaces = BTreeMap<String, Result<Value, &'static str>>;
 
+/// What the stored state at a pinned position proves to the feature that picks from it.
+#[derive(Default)]
+pub(super) struct PinnedState {
+    /// The pinned feature comes after the picking one, so the link to it cannot be kept.
+    pub(super) later: bool,
+    pub(super) faces: PinnedFaces,
+}
+
 /// Where a feature stands: its scope, the position before it and the position after it.
 struct Place<'a> {
     scope: &'a DesignScope,
+    /// Which of the scope's root timelines holds the feature.
+    timeline: usize,
     before: Position,
     after: Position,
     /// The nearest feature before this one in its own container whose end state is this
@@ -189,7 +199,8 @@ impl<'a> OutputIndex<'a> {
         for scope in &ir.design.scopes {
             let first = order.len();
             let mut seen = BTreeSet::new();
-            for root in &scope.roots {
+            let mut timelines = Vec::new();
+            for (timeline, root) in scope.roots.iter().enumerate() {
                 walk(
                     &containers,
                     &bodyless,
@@ -198,11 +209,15 @@ impl<'a> OutputIndex<'a> {
                     &mut order,
                     &mut positions,
                 );
+                timelines.resize(order.len() - first, timeline);
             }
-            for (id, before, after, input_after) in order.iter().skip(first) {
+            for ((id, before, after, input_after), timeline) in
+                order.iter().skip(first).zip(timelines)
+            {
                 // The scan returned the first occurrence, including across scopes.
                 places.entry(id.as_str().to_owned()).or_insert(Place {
                     scope,
+                    timeline,
                     before: before.clone(),
                     after: after.clone(),
                     input_after: input_after.clone(),
@@ -1502,29 +1517,40 @@ impl<'a> StateIndex<'a> {
         (sampled.get("faces")?.as_array()?.len() == records.faces.len()).then_some(sampled)
     }
 
-    /// The surfaces of `faces` in the state after an earlier feature that `at` pins a pick of
-    /// `feature` to. `None` unless that feature comes before `feature` in its own timeline. A
-    /// face the state does not hold, and every face when no current state is stored at exactly
-    /// that position, is absent.
+    /// The surfaces of `faces` in the state after another feature that `at` pins a pick of
+    /// `feature` to. `None` unless that feature comes before `feature` in its scope, or after it
+    /// in the same timeline. A face the state does not hold, and every face when no current
+    /// state is stored at exactly that position, is absent.
     pub(super) fn pinned_faces(
         &self,
         feature: &str,
         at: &Value,
         faces: &BTreeSet<&str>,
-    ) -> Option<PinnedFaces> {
+    ) -> Option<PinnedState> {
         let position: Position = serde_json::from_value(at.get("value")?.clone()).ok()?;
         let Position::After(Member::Feature(after)) = &position else {
             return None;
         };
         let place = self.outputs.places.get(feature)?;
-        let earlier = self.outputs.places.get(after.as_str())?;
+        let pinned = self.outputs.places.get(after.as_str())?;
         let pin_rank = self.outputs.positions.get(&position)?;
-        if earlier.scope.definition != place.scope.definition
-            || pin_rank > self.outputs.positions.get(&place.before)?
+        let later = pin_rank > self.outputs.positions.get(&place.before)?;
+        if pinned.scope.definition != place.scope.definition
+            || (later && (after.as_str() == feature || pinned.timeline != place.timeline))
         {
             return None;
         }
-        let state = input_evaluation(self, feature, Some(&position))
+        let nothing = Some(PinnedState {
+            later,
+            faces: PinnedFaces::new(),
+        });
+        // An input state never follows its feature, so a later position is looked up as is.
+        let evaluation = if later {
+            self.pinned_evaluations.get(&position).copied().flatten()
+        } else {
+            input_evaluation(self, feature, Some(&position))
+        };
+        let state = evaluation
             .filter(|evaluation| {
                 evaluation.scope == place.scope.definition
                     && evaluation.status
@@ -1532,11 +1558,11 @@ impl<'a> StateIndex<'a> {
             })
             .and_then(|evaluation| self.resolve(evaluation));
         let Some(state) = state else {
-            return Some(PinnedFaces::new());
+            return nothing;
         };
         let records = state.state.records();
         if holds_later_body(self, place.scope, records, *pin_rank) {
-            return Some(PinnedFaces::new());
+            return nothing;
         }
         let held = records
             .faces
@@ -1579,7 +1605,7 @@ impl<'a> StateIndex<'a> {
                 (face.id.as_str().to_owned(), surface)
             })
             .collect();
-        Some(held)
+        Some(PinnedState { later, faces: held })
     }
 
     /// A pinned selection names an exact position, never a nearest-state fallback.

@@ -1701,7 +1701,7 @@ fn level_face(records: &Value) -> (String, Value) {
 }
 
 #[test]
-fn a_pinned_state_proves_only_the_faces_it_holds_after_an_earlier_feature() {
+fn a_pinned_state_proves_only_the_faces_it_holds_after_another_feature() {
     let face = level_face(&elsewhere(&history(|_, _| Vec::new())));
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
     let wanted: std::collections::BTreeSet<&str> = [face.0.as_str(), "synthetic:absent:face#0"]
@@ -1711,14 +1711,25 @@ fn a_pinned_state_proves_only_the_faces_it_holds_after_an_earlier_feature() {
     let held = index
         .pinned_faces(&feature_id(2), &pinned_at(1), &wanted)
         .unwrap();
-    assert_eq!(held.len(), 1);
-    assert_eq!(held[&face.0], Ok(face.1.clone()));
-    // The consumer itself and a later feature do not come before it.
-    for (consumer, pin) in [(2, 2), (1, 2)] {
-        assert!(index
-            .pinned_faces(&feature_id(consumer), &pinned_at(pin), &wanted)
-            .is_none());
-    }
+    assert!(!held.later);
+    assert_eq!(held.faces.len(), 1);
+    assert_eq!(held.faces[&face.0], Ok(face.1.clone()));
+    // The consumer itself states nothing it could be built on.
+    assert!(index
+        .pinned_faces(&feature_id(2), &pinned_at(2), &wanted)
+        .is_none());
+    // A later feature of the same timeline is read too, and marked as later. The state after
+    // it holds nothing here, and then the face.
+    let held = index
+        .pinned_faces(&feature_id(1), &pinned_at(2), &wanted)
+        .unwrap();
+    assert!(held.later && held.faces.is_empty());
+    let ir = history(|earlier, _| vec![state(2, 2, earlier)]);
+    let held = super::StateIndex::new(&ir)
+        .pinned_faces(&feature_id(1), &pinned_at(2), &wanted)
+        .unwrap();
+    assert!(held.later);
+    assert_eq!(held.faces[&face.0], Ok(face.1.clone()));
     // No state at the position, or only a stale one, holds nothing.
     for stale in [false, true] {
         let ir = history(|earlier, _| {
@@ -1733,7 +1744,7 @@ fn a_pinned_state_proves_only_the_faces_it_holds_after_an_earlier_feature() {
         let held = super::StateIndex::new(&ir)
             .pinned_faces(&feature_id(2), &pinned_at(1), &wanted)
             .unwrap();
-        assert!(held.is_empty(), "stale: {stale}");
+        assert!(held.faces.is_empty(), "stale: {stale}");
     }
     // A moved body's surfaces are not the design's planes.
     let ir = history(|earlier, _| {
@@ -1748,7 +1759,42 @@ fn a_pinned_state_proves_only_the_faces_it_holds_after_an_earlier_feature() {
     let held = super::StateIndex::new(&ir)
         .pinned_faces(&feature_id(2), &pinned_at(1), &wanted)
         .unwrap();
-    assert!(held[&face.0].clone().unwrap_err().contains("moved body"));
+    assert!(held.faces[&face.0]
+        .clone()
+        .unwrap_err()
+        .contains("moved body"));
+}
+
+#[test]
+fn a_later_pin_into_another_timeline_or_scope_states_nothing() {
+    let wanted = std::collections::BTreeSet::new();
+    // A second root timeline of the one scope, then a scope of its own.
+    let one = history(|_, _| Vec::new());
+    let mut wire = crate::ir_wire::to_value(&one).unwrap();
+    let design = &mut wire["design"];
+    let mut second = design["containers"][0].clone();
+    second["value"]["id"] = json!("test:design:container#2");
+    second["value"]["members"] = json!([{"kind":"feature","value":feature_id(2)}]);
+    design["containers"][0]["value"]["members"] = json!([{"kind":"feature","value":feature_id(1)}]);
+    design["containers"].as_array_mut().unwrap().push(second);
+    design["scopes"][0]["roots"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("test:design:container#2"));
+    let roots = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let scopes = crate::design_history::tests::two_scopes(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Other", extrude(2, Some(blind(2.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        &[2],
+    );
+    for ir in [roots, scopes] {
+        assert!(super::StateIndex::new(&ir)
+            .pinned_faces(&feature_id(1), &pinned_at(2), &wanted)
+            .is_none());
+    }
 }
 
 #[test]

@@ -414,6 +414,44 @@ pub(super) fn pinned_after(selection: &Value) -> Option<&str> {
     .flatten()
 }
 
+/// What to report about an extrude whose start or end face is pinned to a later step: the
+/// row holds the face's plane, and nothing of the link to that step.
+pub(super) fn later_pin_notes(operation: &Value, feature: &str, plan: &super::Plan) -> Vec<String> {
+    // A span that stops at the sketch travels to its stated start.
+    let toward_start = operation.pointer("/span/end/kind").and_then(Value::as_str);
+    let span_start = if toward_start == Some("at_origin") {
+        "end"
+    } else {
+        "start"
+    };
+    let ends: std::collections::BTreeSet<&str> = [
+        ("/origin/value/faces", "start"),
+        ("/span/start/value/target", span_start),
+        ("/span/end/value/target", "end"),
+    ]
+    .into_iter()
+    .filter(|(pointer, _)| {
+        operation
+            .pointer(pointer)
+            .and_then(pinned_after)
+            .and_then(|after| {
+                plan.pinned_faces
+                    .get(&(feature.to_owned(), after.to_owned()))
+            })
+            .is_some_and(|pinned| pinned.later)
+    })
+    .map(|(_, end)| end)
+    .collect();
+    ends.into_iter()
+        .map(|end| {
+            format!(
+                "its {end} face is pinned to a later step, so it {end}s on that face's plane \
+                 and does not follow the later step"
+            )
+        })
+        .collect()
+}
+
 /// One statement of a plane, and the row the model view takes for it.
 struct StatedPlane {
     origin: [f64; 3],
@@ -458,9 +496,10 @@ impl StatedPlane {
     }
 }
 
-/// The plane of faces picked at the state after an earlier feature. Each pick's plane is the
+/// The plane of faces picked at the state after another feature. Each pick's plane is the
 /// one its face has in that state, which must agree with the plane the pick records; a face
-/// the state does not hold, or a state that is not stored, leaves the recorded plane.
+/// the state does not hold, or a state that is not stored, leaves the recorded plane. A pin
+/// to a later feature needs both statements.
 fn pinned_plane(
     value: &Value,
     feature: &str,
@@ -476,7 +515,7 @@ fn pinned_plane(
         .and_then(Value::as_array)
         .filter(|rows| !rows.is_empty() && rows.len() <= 10_000)
         .ok_or("its extent face picks are missing or exceed the limit")?;
-    let held = plan
+    let pinned = plan
         .pinned_faces
         .get(&(feature.to_owned(), after.to_owned()))
         .ok_or(
@@ -526,9 +565,25 @@ fn pinned_plane(
             })
             .transpose()?;
         let stored = id
-            .and_then(|id| held.get(id))
+            .and_then(|id| pinned.faces.get(id))
             .map(|surface| StatedPlane::read(surface.as_ref().map_err(|why| (*why).to_owned())?))
             .transpose()?;
+        // Nothing before the extrude states a later step's face, so one statement of its
+        // plane is no proof: the pick and the stored state must both give it.
+        if pinned.later && recorded.is_none() {
+            return Err(
+                "its extent face is pinned to a later step and its pick records no plane, \
+                 which is not supported yet"
+                    .into(),
+            );
+        }
+        if pinned.later && stored.is_none() {
+            return Err(
+                "its extent face is pinned to a later step and is in no stored state there, \
+                 which is not supported yet"
+                    .into(),
+            );
+        }
         let plane = match (stored, recorded) {
             (Some(stored), Some(recorded)) => {
                 if !stored.coincides(&recorded) {
@@ -1647,11 +1702,16 @@ mod pinned_plane_tests {
             .unwrap();
         plan.input_topologies = vec![json!({"id":"input","input_of":"f","input_after":previous,
                 "faces":["held-now"],"face_geometry":[]})];
+        let faces = held
+            .iter()
+            .map(|(face, surface)| ((*face).to_owned(), surface.clone()))
+            .collect();
         plan.pinned_faces.insert(
             ("f".into(), "early".into()),
-            held.iter()
-                .map(|(face, surface)| ((*face).to_owned(), surface.clone()))
-                .collect(),
+            super::super::states::PinnedState {
+                later: false,
+                faces,
+            },
         );
         plan
     }
@@ -1742,11 +1802,55 @@ mod pinned_plane_tests {
             let reason = read(picks, &plan).unwrap_err();
             assert!(reason.contains(why), "{why}: {reason}");
         }
-        // A pin without a stored-state entry is to a later feature or another timeline.
+        // A pin without a stored-state entry is to the extrude itself, or to a feature that is
+        // neither earlier in its scope nor later in its timeline.
         let mut unordered = plan;
         unordered.pinned_faces.clear();
         let reason = read(vec![pick(Some("a"), Some(plane_at(7.0)))], &unordered).unwrap_err();
         assert!(reason.contains("does not come before"), "{reason}");
+    }
+
+    #[test]
+    fn a_later_pin_needs_the_recorded_plane_and_the_stored_face() {
+        let mut plan = plan("previous", &[("a", Ok(plane_at(7.0)))]);
+        for pinned in plan.pinned_faces.values_mut() {
+            pinned.later = true;
+        }
+        let both = pick(Some("a"), Some(plane_at(7.0)));
+        assert_eq!(z(&read(vec![both.clone()], &plan).unwrap()), 7.0);
+        for (one, why) in [
+            (pick(Some("a"), None), "records no plane"),
+            (pick(Some("gone"), Some(plane_at(7.0))), "no stored state"),
+            (pick(None, Some(plane_at(7.0))), "no stored state"),
+            (
+                pick(Some("a"), Some(plane_at(8.0))),
+                "plane its pick records",
+            ),
+        ] {
+            let reason = read(vec![one], &plan).unwrap_err();
+            assert!(reason.contains(why), "{why}: {reason}");
+        }
+        let target = selection(vec![both]);
+        let limit = json!({"kind":"to_geometry","value":{"target": target}});
+        let origin = json!({"kind":"at_origin"});
+        let end = "its end face is pinned to a later step, so it ends on that face's plane and \
+                   does not follow the later step";
+        // A span that stops at the sketch ends on its stated start face.
+        for span in [
+            json!({"kind":"between","start":origin,"end":limit}),
+            json!({"kind":"between","start":limit,"end":origin}),
+        ] {
+            let operation = json!({"span": span});
+            assert_eq!(later_pin_notes(&operation, "f", &plan), [end]);
+        }
+        let from = json!({"origin":{"kind":"faces","value":{"faces":target}}});
+        let notes = later_pin_notes(&from, "f", &plan);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].starts_with("its start face"), "{notes:?}");
+        for pinned in plan.pinned_faces.values_mut() {
+            pinned.later = false;
+        }
+        assert!(later_pin_notes(&from, "f", &plan).is_empty());
     }
 
     #[test]

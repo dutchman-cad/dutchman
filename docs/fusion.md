@@ -1400,11 +1400,18 @@ just before the extrude. Dutchman then takes the plane that face has in the pinn
 the extrude starts or ends on that plane, whether or not the face is still there. The face's
 plane in the stored state and the plane the pick records must agree; when only one of the two
 is there, it is used. An end becomes a distance from the start, so it does not follow later
-edits to the face. The history still stops, with its reason, when the pinned feature does not
-come before the extrude in the same timeline, when neither plane is there, when the two or
-several picked faces do not lie on one plane, for a face that is not planar, on a moved body,
-or in a component occurrence, for an offset from the face, and for a plane that is not
-parallel to the sketch.
+edits to the face.
+
+The pinned state can also come after the extrude, in the same timeline. Then both the plane
+the pick records and the face in the stored state at that position must be there, and they
+must agree. The extrude starts or ends on that fixed plane, and the report says for that
+feature that it does not follow the later step.
+
+The history still stops, with its reason, when the pin is to the extrude itself, or to a
+feature of another component or timeline, when neither plane is there (for a later step, when
+either one is missing), when the two or several picked faces do not lie on one plane, for a
+face that is not planar, on a moved body, or in a component occurrence, for an offset from the
+face, and for a plane that is not parallel to the sketch.
 
 Design-history sketch projection preserves unique entity references when an assembly
 member qualifier is omitted. Stored stream paths remain part of the identity, and

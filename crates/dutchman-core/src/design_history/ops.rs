@@ -2317,6 +2317,10 @@ fn extrude(
     if !row.contains_key("extent") {
         return Err("it states no extent".to_owned());
     }
+    let notes = extent::later_pin_notes(operation, feature, plan);
+    if !notes.is_empty() {
+        row.insert("construction_notes".to_owned(), json!(notes));
+    }
     Ok((json!({"kind": "extrude", "value": row}), dependencies))
 }
 

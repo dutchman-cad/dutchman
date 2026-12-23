@@ -27630,6 +27630,85 @@ fn a_design_only_extrude_ends_on_a_face_pinned_to_an_earlier_state() {
 }
 
 #[test]
+fn a_design_only_extrude_ends_on_a_face_pinned_to_a_later_state() {
+    let _integration_test = crate::parallel_test();
+    let plane = |z: f64| {
+        json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": z},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0}, "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}})
+    };
+    let block = |n: u32, name: &str, span: Value| {
+        design_feature(
+            n,
+            name,
+            design_extrude(n, span, json!({"kind": "new_body"})),
+        )
+    };
+    let blind = |length: f64| design_span(json!({"kind": "at_origin"}), design_amount(length));
+    let top = "synthetic:later:face#top";
+    for (face, witness, refusal) in [
+        (top, Some(10.0), None),
+        (top, None, Some("records no plane")),
+        (
+            "synthetic:later:face#gone",
+            Some(10.0),
+            Some("no stored state"),
+        ),
+        (top, Some(8.0), Some("plane its pick records")),
+    ] {
+        let mut pick = json!({"target": {"kind": "native", "value": {}},
+            "resolved": [{"kind": "face", "value": face}]});
+        if let Some(z) = witness {
+            pick["witness"] = json!({"curves": [], "surface": plane(z)});
+        }
+        let to_face = design_span(
+            json!({"kind": "at_origin"}),
+            json!({"kind": "to_geometry", "value": {"target": {
+                "at": {"kind": "pinned", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": "se:design:feature#3"}}},
+                "picks": {"kind": "named", "value": [pick]}}}}),
+        );
+        let mut model = design_cube(
+            vec![
+                block(1, "Base", blind(10.0)),
+                block(2, "To face", to_face),
+                block(3, "Later", blind(4.0)),
+            ],
+            &[(1, 1), (2, 2), (3, 3)],
+            None,
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let cube = serde_json::to_value(&model.ir.geometry).unwrap();
+        let later: Value = serde_json::from_str(
+            &cube
+                .to_string()
+                .replace("synthetic:cube:", "synthetic:later:"),
+        )
+        .unwrap();
+        wire["design"]["evaluations"] = json!([{
+            "id": "se:design:evaluation#1", "scope": "se:design:product-definition#1",
+            "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": "se:design:feature#3"}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": later, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}}]);
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = projected(model);
+        let line = history_line(&report);
+        let noted = report.losses().iter().any(|loss| {
+            loss.subject == "To face" && loss.detail.contains("does not follow the later step")
+        });
+        if let Some(why) = refusal {
+            assert!(line.contains(why), "{why}: {line}");
+            assert!(!noted, "{why}");
+        } else {
+            assert!(line.starts_with("6 of 6 features rebuilt"), "{line}");
+            assert_eq!(document["features"][3]["extent"]["distance"], "10 mm");
+            assert!(noted, "{:?}", report.losses());
+        }
+    }
+}
+
+#[test]
 fn a_design_only_extrude_maps_like_the_same_extrude_stated_as_model_rows() {
     let _integration_test = crate::parallel_test();
     let legacy = cube_with_history(10.0, first_profile(), None);

@@ -892,9 +892,10 @@ struct Plan<'a> {
     input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
     input_topology_limit_exceeded: bool,
     input_topologies_by_feature: BTreeMap<String, Vec<usize>>,
-    /// The face carriers of states extrude picks are pinned to, by consumer and by the earlier
-    /// feature whose end state is pinned. An absent entry is a pin that is not an earlier one.
-    pinned_faces: BTreeMap<(String, String), states::PinnedFaces>,
+    /// The face carriers of states extrude picks are pinned to, by consumer and by the other
+    /// feature whose end state is pinned. An absent entry is a pin to the consumer itself, or
+    /// to a feature that is neither earlier in its scope nor later in its timeline.
+    pinned_faces: BTreeMap<(String, String), states::PinnedState>,
     proven_joins: BTreeMap<String, String>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
@@ -1328,7 +1329,7 @@ impl<'a> Plan<'a> {
     /// Reads the states that extrude start and end faces are pinned to, apart from the
     /// feature's input. Each consumer keeps one input topology; these are only its proofs.
     fn collect_pinned_faces(&mut self, index: &states::StateIndex<'_>) {
-        let mut found: BTreeMap<(String, String), states::PinnedFaces> = BTreeMap::new();
+        let mut found: BTreeMap<(String, String), states::PinnedState> = BTreeMap::new();
         for id in &self.order.members {
             let Some(operation) = self
                 .features
@@ -1363,10 +1364,9 @@ impl<'a> Plan<'a> {
                     continue;
                 };
                 if let Some(held) = index.pinned_faces(id, at, &faces) {
-                    found
-                        .entry((id.clone(), after.to_owned()))
-                        .or_default()
-                        .extend(held);
+                    let state = found.entry((id.clone(), after.to_owned())).or_default();
+                    state.later = held.later;
+                    state.faces.extend(held.faces);
                 }
             }
         }
@@ -2213,6 +2213,11 @@ impl Rows {
                     .pointer_mut("/value/construction")
                     .and_then(Value::as_object_mut)
                     .and_then(|fields| fields.remove("require_axis_plane"));
+                // What the row cannot say itself, told once the row is accepted.
+                let notes = definition
+                    .get_mut("value")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|value| value.remove("construction_notes"));
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
                 if kind(operation) == Some("datum") && payload(operation).get("link").is_some() {
@@ -2322,6 +2327,15 @@ impl Rows {
                             "design-history/native-options-unread",
                             format!("sheet-metal source settings were not read: {unread_source_settings_count} keys; rebuilt geometry must match the original"),
                         );
+                    }
+                    for note in notes
+                        .as_ref()
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        report.push(Severity::Info, &header.name, note);
                     }
                     self.features.push(row);
                     return;
