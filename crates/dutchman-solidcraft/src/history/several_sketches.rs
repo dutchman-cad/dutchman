@@ -1,4 +1,5 @@
-//! One source sweep over several whole sketches, written as one sweep for each sketch.
+//! One source sweep over several whole sketches, or a cut from several open chains of one
+//! sketch, written as one sweep for each sketch or chain.
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
@@ -9,7 +10,62 @@ use super::{
 
 const MAX_SWEEPS: usize = 256;
 const ONE_SIDE: &str = "it states one material side for all its sketches; Dutchman used that side for each open sketch, and the areas of all sketches are taken together";
+const EACH_CHAIN: &str = "its profile holds separate open lines or chains: Dutchman cuts each one along its own extension on the stated side, and the cuts are taken together";
 const AREAS_ADDED: &str = "its profile is several whole sketches: Dutchman sweeps each one and adds their areas together, also where one sketch lies inside another";
+
+/// `feature` with one sweep for each open chain, when it is a cut whose one sketch holds
+/// several. Each chain cuts along its own extensions, so the chains share no region.
+pub(super) fn one_sweep_per_chain(feature: &Value, ctx: &Context) -> Option<Value> {
+    let source = feature.pointer("/definition/value")?;
+    if feature.pointer("/definition/kind").and_then(Value::as_str) != Some("operation")
+        || source.pointer("/value/additional_sweeps").is_some()
+    {
+        return None;
+    }
+    let mut chains = by_chain(source, ctx).into_iter();
+    let mut first = chains.next()?;
+    let more: Vec<Value> = chains.collect();
+    if more.is_empty() {
+        return None;
+    }
+    first
+        .get_mut("value")?
+        .as_object_mut()?
+        .insert("additional_sweeps".to_owned(), Value::Array(more));
+    let mut split = feature.clone();
+    *split.pointer_mut("/definition/value")? = first;
+    Some(split)
+}
+
+/// The recipe of each open chain of an extruded cut; any other recipe stays as it is.
+fn by_chain(recipe: &Value, ctx: &Context) -> Vec<Value> {
+    let stated = |field: &str| recipe.get("value").and_then(|value| value.get(field));
+    let whole = recipe.get("kind").and_then(Value::as_str) == Some("extrude")
+        && stated("op").and_then(Value::as_str) == Some("cut")
+        && stated("open_side").is_some()
+        && stated("open_chain").is_none();
+    let chains = whole
+        .then(|| sketch_entities(recipe, ctx))
+        .flatten()
+        .and_then(|entities| open_region::separate_chains(&entities))
+        .unwrap_or_default();
+    let split: Vec<Value> = chains
+        .into_iter()
+        .filter_map(|chain| {
+            let mut recipe = recipe.clone();
+            recipe
+                .get_mut("value")?
+                .as_object_mut()?
+                .insert("open_chain".to_owned(), Value::Array(chain));
+            Some(recipe)
+        })
+        .collect();
+    if split.is_empty() {
+        vec![recipe.clone()]
+    } else {
+        split
+    }
+}
 
 /// Maps the row and each of its `additional_sweeps`. The last sweep is returned and keeps the
 /// source name; the others go to `ctx.extra`, which is written before it.
@@ -45,6 +101,13 @@ fn recipes(feature: &Value, ctx: &Context) -> Result<Vec<Value>, String> {
     }
     let mut recipes = vec![first];
     recipes.extend(more);
+    let mut recipes: Vec<Value> = recipes
+        .iter()
+        .flat_map(|recipe| by_chain(recipe, ctx))
+        .collect();
+    if recipes.len() > MAX_SWEEPS {
+        return Err("its number of whole-sketch profiles is not supported yet".into());
+    }
     for recipe in &recipes {
         if recipe.get("kind").and_then(Value::as_str) != Some(family) {
             return Err(malformed.into());
@@ -72,22 +135,24 @@ fn recipes(feature: &Value, ctx: &Context) -> Result<Vec<Value>, String> {
 
 /// Whether the recipe takes a whole sketch that holds closed loops only.
 fn closed_sketch(recipe: &Value, ctx: &Context) -> bool {
-    let Some(sketch) = recipe
+    sketch_entities(recipe, ctx).is_some_and(|entities| open_region::only_closed(&entities))
+}
+
+/// The rows of the whole sketch that the recipe takes; `None` for another profile.
+fn sketch_entities(recipe: &Value, ctx: &Context) -> Option<Vec<Value>> {
+    let sketch = recipe
         .pointer("/value/profile")
         .map(profile::planar)
-        .filter(|profile| profile.get("kind").and_then(Value::as_str) == Some("sketch"))
-        .and_then(|profile| profile.get("value"))
-        .and_then(Value::as_str)
-    else {
-        return false;
-    };
-    let entities: Vec<Value> = ctx
-        .arena("sketch_entities")
-        .iter()
-        .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch))
-        .cloned()
-        .collect();
-    open_region::only_closed(&entities)
+        .filter(|profile| profile.get("kind").and_then(Value::as_str) == Some("sketch"))?
+        .get("value")?
+        .as_str()?;
+    Some(
+        ctx.arena("sketch_entities")
+            .iter()
+            .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch))
+            .cloned()
+            .collect(),
+    )
 }
 
 fn sweeps(
@@ -105,6 +170,10 @@ fn sweeps(
     // Written as through all, the cuts give one result in any order.
     let to_next = family == "extrude" && next_end::group_as_through_all(&mut recipes, ctx)?;
     let label = name(feature).unwrap_or("Sweep");
+    let chained = recipes
+        .iter()
+        .any(|recipe| recipe.pointer("/value/open_chain").is_some());
+    let part = if chained { "profile" } else { "sketch" };
     let earlier_bodies = ctx.builds;
     let mut prefix = preceding.to_vec();
     // The names of the body that the first sweep makes: `None` when it makes no body.
@@ -127,7 +196,7 @@ fn sweeps(
                 if let Some(fields) = half.as_object_mut() {
                     fields.insert(
                         "name".to_owned(),
-                        json!(format!("{label} (sketch {}, first side)", index + 1)),
+                        json!(format!("{label} ({part} {}, first side)", index + 1)),
                     );
                 }
             }
@@ -159,14 +228,18 @@ fn sweeps(
             report.push(
                 Severity::Info,
                 describe(feature),
-                if sided { ONE_SIDE } else { AREAS_ADDED },
+                match (chained, sided) {
+                    (true, _) => EACH_CHAIN,
+                    (false, true) => ONE_SIDE,
+                    (false, false) => AREAS_ADDED,
+                },
             );
             return Ok(sweep);
         }
         if let Some(fields) = sweep.as_object_mut() {
             fields.insert(
                 "name".to_owned(),
-                json!(format!("{label} (sketch {})", index + 1)),
+                json!(format!("{label} ({part} {})", index + 1)),
             );
         }
         prefix.push(sweep.clone());
@@ -516,13 +589,27 @@ mod tests {
     fn prove(
         ctx: &mut Context,
         last: Value,
-        mut result: impl FnMut(
+        result: impl FnMut(
             &mut super::super::History,
             u64,
             bool,
             bool,
         ) -> Result<super::super::infer::Fit, String>,
     ) -> Vec<Value> {
+        proved(ctx, last, result).unwrap()
+    }
+
+    /// [`prove`], or why no history stays at all.
+    fn proved(
+        ctx: &mut Context,
+        last: Value,
+        mut result: impl FnMut(
+            &mut super::super::History,
+            u64,
+            bool,
+            bool,
+        ) -> Result<super::super::infer::Fit, String>,
+    ) -> Result<Vec<Value>, String> {
         let mut features = std::mem::take(&mut ctx.extra);
         features.push(last);
         let main = features.len() - 1;
@@ -556,12 +643,12 @@ mod tests {
             },
             |_, _, _| Ok(super::super::infer::Fit::Unknown),
         );
-        let rows = mapping.result.unwrap().features;
+        let rows = mapping.result?.features;
         for row in &rows {
             let fields = row.as_object().unwrap();
             assert!(fields.keys().all(|key| !key.starts_with('_')), "{row}");
         }
-        rows
+        Ok(rows)
     }
 
     fn extrudes(rows: &[Value]) -> Vec<&Value> {
@@ -605,6 +692,85 @@ mod tests {
             ]
         );
         assert_eq!(extrudes(&rows).len(), 2);
+    }
+
+    /// Maps one cut whose sketch "a" holds the two lines `lines`, to `extent`.
+    fn two_line_cut(
+        model: &Value,
+        lines: &[Value],
+        side: &str,
+        extent: &Value,
+    ) -> (Vec<Value>, Report) {
+        let mut ctx = Context::testing(model);
+        let (_, mapped) = super::super::sketch::synthesized(1, "a", FRAME, lines).unwrap();
+        ctx.sketches.insert("a".into(), mapped);
+        ctx.builds = true;
+        let mut step = sweep(["cut", "cut"]);
+        let recipe = step["definition"]["value"]["value"]
+            .as_object_mut()
+            .unwrap();
+        recipe.remove("additional_sweeps");
+        recipe.insert("open_side".to_owned(), json!(side));
+        recipe.insert("extent".to_owned(), extent.clone());
+        let split = one_sweep_per_chain(&step, &ctx).unwrap();
+        assert!(one_sweep_per_chain(&split, &ctx).is_none());
+        let mut report = Report::default();
+        let last = map(&split, &mut ctx, &mut report, &[]).unwrap();
+        let mut rows = std::mem::take(&mut ctx.extra);
+        rows.push(last);
+        (rows, report)
+    }
+
+    #[test]
+    fn each_open_line_of_one_sketch_gets_its_own_cut() {
+        // The extensions of the two lines cross inside the block.
+        let mut lines = segment("a", [-1.0, -2.0], [-1.0, -1.0]);
+        let mut second = segment("a", [0.0, 1.0], [2.0, 1.0]);
+        second[0]["id"] = json!("a-1");
+        lines.extend(second);
+        let model = block_model(&lines, &[]);
+        let blind = json!({"termination":{"kind":"blind","length":4.0}});
+        let one = json!({"kind":"one_sided","side":blind});
+        let two = json!({"kind":"two_sided","first":blind,"second":blind});
+        for side in ["left", "right"] {
+            let (rows, report) = two_line_cut(&model, &lines, side, &one);
+            assert_eq!(report.losses()[0].detail, EACH_CHAIN);
+            let cuts = extrudes(&rows);
+            let names: Vec<_> = cuts.iter().map(|row| row["name"].clone()).collect();
+            assert_eq!(names, ["Ribs (profile 1)", "Ribs"]);
+            for (cut, line) in cuts.iter().zip(&lines) {
+                assert_eq!(cut["operation"], "cut");
+                let bounds = &cut[extrude::OUTSIDE_BOUNDS];
+                assert_eq!(bounds["open_side"], side);
+                assert_eq!(bounds["entities"], json!([line]));
+            }
+            assert_ne!(cuts[0]["sketch"], cuts[1]["sketch"]);
+        }
+        let (rows, _) = two_line_cut(&model, &lines, "left", &two);
+        assert_eq!(extrudes(&rows).len(), 4);
+    }
+
+    #[test]
+    fn only_an_open_cut_is_split_by_its_chains() {
+        let mut lines = segment("a", [-1.0, 0.0], [1.0, 0.0]);
+        let model = block_model(&lines, &[]);
+        let ctx = Context::testing(&model);
+        let mut step = sweep(["cut", "cut"]);
+        let recipe = step["definition"]["value"]["value"]
+            .as_object_mut()
+            .unwrap();
+        recipe.remove("additional_sweeps");
+        recipe.insert("open_side".to_owned(), json!("left"));
+        assert!(one_sweep_per_chain(&step, &ctx).is_none());
+        let mut second = segment("a", [-1.0, 1.0], [1.0, 1.0]);
+        second[0]["id"] = json!("a-1");
+        lines.extend(second);
+        let model = block_model(&lines, &[]);
+        let ctx = Context::testing(&model);
+        assert!(one_sweep_per_chain(&step, &ctx).is_some());
+        let mut join = step.clone();
+        join["definition"]["value"]["value"]["op"] = json!("join");
+        assert!(one_sweep_per_chain(&join, &ctx).is_none());
     }
 
     #[test]
@@ -695,13 +861,18 @@ mod tests {
         let (mut ctx, last, _) = open_step(&model, &a, &b, "cut");
         let first = ctx.extra[1]["id"].as_u64().unwrap();
         // The last sweep agrees with the source, and still cannot keep the step.
-        let rows = prove(&mut ctx, last.unwrap(), |_, id, _, _| {
+        // These rows hold no earlier step, so refusing this one leaves no history.
+        let reason = proved(&mut ctx, last.unwrap(), |_, id, _, _| {
             if id == first {
                 return Err("the region does not hold the body".to_owned());
             }
             matches()
-        });
-        assert!(extrudes(&rows).is_empty(), "{rows:?}");
+        })
+        .unwrap_err();
+        assert!(
+            reason.contains("the region does not hold the body"),
+            "{reason}"
+        );
     }
 
     #[test]

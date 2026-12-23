@@ -1034,6 +1034,42 @@ fn a_worked_out_value_fits_only_a_field_of_its_unit() {
 }
 
 #[test]
+fn a_creo_parameter_of_no_readable_kind_is_left_out_alone() {
+    let mut unread = parameter("creo:unread", 0, None);
+    unread.as_object_mut().unwrap().remove("kind");
+    unread.as_object_mut().unwrap().remove("unit");
+    let mut mass = parameter("creo:mass", 1, None);
+    mass["kind"]["value"] = json!({"length":0,"mass":1,"angle":0,"time":0});
+    mass.as_object_mut().unwrap().remove("unit");
+    let kept = parameter("creo:kept", 2, None);
+    let result = read(&document(vec![unread.clone(), mass, kept]), "part");
+    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].id, "creo:kept");
+
+    // Another source's parameters are still stated all or none.
+    unread["id"] = json!("p");
+    let result = read(&document(vec![unread, parameter("q", 1, None)]), "part");
+    assert_eq!(result.source, Source::Declined);
+}
+
+#[test]
+fn creo_relation_parameters_are_kept_without_sketches() {
+    let rows = vec![
+        parameter("creo:relsym:parameter#0", 0, None),
+        parameter("creo:relsym:dimension#4", 1, None),
+    ];
+    let result = read(&document(rows), "part");
+    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+    let retained: Vec<bool> = result
+        .rows
+        .iter()
+        .map(|row| row.retain_without_sketches)
+        .collect();
+    assert_eq!(retained, [true, false]);
+}
+
+#[test]
 fn a_member_missing_beside_another_member_is_not_bound_to_an_unqualified_row() {
     let missing = |rows: &[&str], wanted: &str| {
         let rows: Vec<_> = rows

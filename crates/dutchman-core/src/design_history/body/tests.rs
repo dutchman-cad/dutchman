@@ -1958,6 +1958,48 @@ fn delete_and_move_resolve_only_proven_input_bodies() {
                 .contains("provide a resolved input body or face/edge witness"));
         }
     }
+    // A pick only the source can read is the body the states show was taken out, as long as
+    // there are as many such bodies as different picks.
+    let unread = |id: u32| {
+        json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[id]}}})
+    };
+    let removal = |picks: Vec<Value>| {
+        json!({"kind":"delete_bodies","value":{"retain":"delete_selected",
+            "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
+            "native_options":{},"source_settings":{}}})
+    };
+    let removed = |plan: &Plan, picks: Vec<Value>| {
+        project(&removal(picks), "consumer", plan, &sketches, &binder)
+            .map(|(row, _)| row["value"]["bodies"]["value"]["bodies"].clone())
+    };
+    assert!(removes_an_unread_body(&removal(vec![unread(7)])));
+    assert!(removed(&plan, vec![unread(7)]).is_err());
+    plan.removed_bodies = [("consumer".to_owned(), vec!["test:model:body#2".to_owned()])].into();
+    assert_eq!(
+        removed(&plan, vec![unread(7)]).unwrap(),
+        json!(["test:model:body#2"])
+    );
+    assert!(removed(&plan, vec![unread(7), unread(7)]).is_err());
+    assert!(removed(&plan, vec![unread(7), unread(8)]).is_err());
+    // Two bodies went and the step picks one: either could be meant, so the reason stays.
+    plan.removed_bodies = [(
+        "consumer".to_owned(),
+        vec![
+            "test:model:body#1".to_owned(),
+            "test:model:body#2".to_owned(),
+        ],
+    )]
+    .into();
+    assert!(removed(&plan, vec![unread(7)])
+        .unwrap_err()
+        .contains("provide a resolved input body or face/edge witness"));
+    assert_eq!(
+        removed(&plan, vec![unread(7), unread(8)]).unwrap(),
+        json!(["test:model:body#1", "test:model:body#2"])
+    );
+    plan.removed_bodies = [("consumer".to_owned(), vec!["test:model:body#9".to_owned()])].into();
+    assert!(removed(&plan, vec![unread(7)]).is_err());
     let op = json!({"kind":"delete_bodies","value":{"retain":"keep_selected","native_options":{},"source_settings":{}}});
     assert!(project(&op, "consumer", &plan, &sketches, &binder)
         .unwrap_err()

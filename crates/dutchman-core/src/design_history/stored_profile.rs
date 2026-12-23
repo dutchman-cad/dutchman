@@ -100,6 +100,7 @@ pub(super) fn collect(
     states: &StateIndex<'_>,
 ) -> BTreeMap<String, Result<Vec<Value>, String>> {
     let mut out = BTreeMap::new();
+    let mut found = Vec::new();
     for id in &plan.order.members {
         let step = plan
             .features
@@ -108,9 +109,14 @@ pub(super) fn collect(
             .filter(|operation| kind(operation) == Some("extrude"))
             .and_then(|operation| read(payload(operation), sketches, binder));
         if let Some(step) = step {
-            if let Some(found) = prove(id, &step, sketches, states).transpose() {
-                out.insert(id.clone(), found);
-            }
+            found.push((id, step));
+        }
+    }
+    // In the order the states build on each other, so that each is composed once.
+    found.sort_by_cached_key(|(id, _)| states.step_visit(id));
+    for (id, step) in found {
+        if let Some(regions) = prove(id, &step, sketches, states).transpose() {
+            out.insert(id.clone(), regions);
         }
     }
     // These reads are not the dimensions of the step that is projected next.

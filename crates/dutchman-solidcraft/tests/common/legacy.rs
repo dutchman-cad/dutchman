@@ -1542,7 +1542,7 @@ fn extrude(value: &Value) -> Option<Value> {
         "profile_plane" => json!({"kind": "profile_plane"}),
         "from_face" => {
             json!({"kind":"faces","value":{"faces":extent_faces(&value["start"]["face"])?,
-            "offset":lit(value["start"]["offset"].clone())}})
+            "offset":lit(value["start"].get("offset").cloned().unwrap_or_else(|| json!(0.0)))}})
         }
         // The model view states this along the sketch normal, the design along its direction.
         "offset_profile_plane" => {

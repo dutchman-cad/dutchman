@@ -289,10 +289,17 @@ pub(crate) fn map(
         depth = None;
         ends_at_point = true;
     }
+    // A kept open side removes nothing. That is the source's hole only where the source
+    // states the direction.
+    if direction_assumed(definition) && keeps_open_side(points.as_ref()) {
+        return Err(UNCONFIRMED_OPEN_SIDE.to_owned());
+    }
     if definition.get("taper_angle").is_some_and(|t| !t.is_null()) {
         return Err("a tapered hole is not mapped yet".to_owned());
     }
 
+    // Without a finished check, an unconfirmed direction stays beside the original.
+    ctx.native_loft_replay_required |= direction_assumed(definition);
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
@@ -405,6 +412,22 @@ pub(crate) fn map(
         report.push(Severity::Degraded, describe(feature), note);
     }
     Ok(out)
+}
+
+const UNCONFIRMED_OPEN_SIDE: &str = "its drilling direction is not confirmed by the file, and as \
+                                     read it points away from the body and would remove nothing";
+
+/// Whether nothing in the file confirms the sense the hole drills in.
+fn direction_assumed(definition: &Value) -> bool {
+    definition.get("direction_assumed").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether sketch locations are flipped to the side away from the body.
+fn keeps_open_side(points: Option<&Value>) -> bool {
+    points
+        .and_then(|points| points.get("flip"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 /// Where a hole ends: the depth of its bore to the shoulder, and how it is written, as a depth
@@ -1092,6 +1115,10 @@ fn spatial_placements(
     }
     let mut entries = Vec::new();
     let mut single = definition.clone();
+    // Each placement is read alone. The sketch it may add for its own side is dropped, as
+    // one sketch of all the locations replaces it, but the side it found still counts.
+    let sketches = ctx.extra.len();
+    let mut open_side = false;
     for item in placements {
         // An axis takes its side from the entry face, as a single one does.
         if !matches!(
@@ -1103,8 +1130,13 @@ fn spatial_placements(
         *single
             .get_mut("placements")
             .ok_or("its placements are missing")? = json!([item]);
-        let (position, direction, _) = placement(feature, &single, ctx)?;
+        let (position, direction, points) = placement(feature, &single, ctx)?;
+        open_side |= keeps_open_side(points.as_ref());
         entries.push((position, direction));
+    }
+    ctx.extra.truncate(sketches);
+    if open_side && direction_assumed(definition) {
+        return Err(UNCONFIRMED_OPEN_SIDE.to_owned());
     }
     let &(origin, direction) = entries.first().ok_or("its placements are missing")?;
     // Match an entry sketch's outward-facing normal; drilling runs against it.
@@ -3248,8 +3280,13 @@ mod tests {
     }
 
     fn on_datum(extra: Value, target: &str) -> (Result<Value, String>, usize) {
-        let model = json!({});
-        let mut ctx = Context::testing(&model);
+        on_datum_over(&json!({}), extra, target)
+    }
+
+    fn on_datum_over(model: &Value, extra: Value, target: &str) -> (Result<Value, String>, usize) {
+        let mut ctx = Context::testing(model);
+        ctx.feature_names
+            .insert("box".to_owned(), "Box1".to_owned());
         ctx.target_version = target.parse().unwrap();
         ctx.planes.insert(
             "plane".to_owned(),
@@ -3269,7 +3306,7 @@ mod tests {
             definition[key] = value.clone();
         }
         let mapped = map(
-            &json!({"name": "Hole"}),
+            &json!({"name": "Hole", "ordinal": 1}),
             &definition,
             &mut ctx,
             &mut Report::default(),
@@ -3296,14 +3333,44 @@ mod tests {
         }
     }
 
+    /// A 10 mm box at the origin whose top face, `entry`, is stored with its boundary.
+    fn box_with_top_face() -> Value {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let row = |kind: &str, n: usize| format!("{kind}{n}");
+        let each = |build: &dyn Fn(usize) -> Value| (0..4).map(build).collect::<Vec<_>>();
+        json!({
+            "features": [{"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}}],
+            "faces": [{"id": "entry", "surface": "top", "sense": "forward",
+                "loops": {"loops": ["rim"]}}],
+            "surfaces": [{"id": "top", "geometry": {"kind": "solved", "value": {"kind": "plane",
+                "origin": {"x": 0.0, "y": 0.0, "z": 10.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}],
+            "loops": [{"id": "rim", "boundary": {"coedges": each(&|n| json!(row("coedge", n)))}}],
+            "coedges": each(&|n| json!({"id": row("coedge", n), "edge": row("edge", n),
+                "sense": "forward"})),
+            "edges": each(&|n| json!({"id": row("edge", n), "carrier": {"curve": "straight"},
+                "ends": {"start": row("vertex", n), "end": row("vertex", (n + 1) % 4)}})),
+            "curves": [{"id": "straight", "geometry": {"kind": "solved",
+                "value": {"kind": "line"}}}],
+            "vertices": each(&|n| json!({"id": row("vertex", n), "point": row("point", n)})),
+            "points": corners.iter().enumerate().map(|(n, [x, y])| json!({"id": row("point", n),
+                "position": {"x": x, "y": y, "z": 10.0}})).collect::<Vec<_>>(),
+        })
+    }
+
     #[test]
     fn a_picked_entry_face_does_not_replace_the_end_of_a_hole_from_a_datum() {
         let face = json!({"face": {"kind": "faces", "value": ["entry"]}});
+        let model = box_with_top_face();
         // The picked face keeps the stated position, so the hole ends 6 below z = 10.
-        let mapped = on_datum(face.clone(), "0.60.0").0.unwrap();
+        let mapped = on_datum_over(&model, face.clone(), "0.60.0").0.unwrap();
         assert!(mapped.get("depth").is_none(), "{mapped}");
         assert_eq!(mapped["to"], json!([3.0, 4.0, 4.0]));
-        assert!(on_datum(face, "0.59.0")
+        assert!(on_datum_over(&model, face, "0.59.0")
             .0
             .unwrap_err()
             .contains("preserve its end position"));
@@ -3519,6 +3586,80 @@ mod tests {
                 assert_eq!(out["points"]["flip"], true);
             } else {
                 assert!(out.get("points").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn an_assumed_direction_never_keeps_the_open_side() {
+        for (z, outward) in [(1.0, true), (-1.0, false)] {
+            let directed = hole(json!({"direction_assumed": true,
+                "placements": [{"kind": "directed",
+                    "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+                    "direction": {"x": 0.0, "y": 0.0, "z": z}}]}));
+            let model = json!({"features": [
+                {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                    "kind": "block", "value": {"op": "new_body",
+                        "dimensions": [10.0, 10.0, 10.0],
+                        "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                      [0.0, 0.0, 1.0, 0.0]]}}}},
+            ]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.60.0".parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            ctx.sketches.insert("s".to_owned(), sketch());
+            let out = map(
+                &json!({"name": "Hole", "ordinal": 2}),
+                &directed,
+                &mut ctx,
+                &mut Report::default(),
+            );
+            if outward {
+                assert!(out.unwrap_err().contains("would remove nothing"));
+            } else {
+                assert!(out.unwrap().get("points").is_none());
+                // Only a finished comparison may show this hole as the model.
+                assert!(ctx.native_loft_replay_required);
+            }
+        }
+    }
+
+    #[test]
+    fn an_assumed_direction_never_keeps_the_open_side_at_several_placements() {
+        let model = json!({"features": [
+            {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body",
+                    "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}},
+        ]});
+        for (assumed, z, refused) in [(true, 1.0, true), (true, -1.0, false), (false, 1.0, false)] {
+            let placements: Vec<_> = [3.0, 6.0]
+                .into_iter()
+                .map(|x| {
+                    json!({"kind": "directed", "position": {"x": x, "y": 4.0, "z": 10.0},
+                        "direction": {"x": 0.0, "y": 0.0, "z": z}})
+                })
+                .collect();
+            let definition = hole(json!({"profile": null, "direction_assumed": assumed,
+                "placements": placements}));
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.60.0".parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            let out = map(
+                &json!({"name": "Hole", "ordinal": 2}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            );
+            if refused {
+                assert!(out.unwrap_err().contains("would remove nothing"));
+            } else {
+                assert!(out.is_ok(), "{out:?}");
+                // The one sketch of both locations.
+                assert_eq!(ctx.extra.len(), 1);
             }
         }
     }
@@ -3816,6 +3957,8 @@ mod tests {
 ///
 /// The walls are those of the finished body. With `strict`, a wall that a later feature can have
 /// cut proves nothing: one that is not whole, or one with another wall of the same bore behind it.
+/// A wall that ends on a slanted face counts only when no later feature changes the body, which
+/// could have made that face. The depth then runs [`SLANT_OVERRUN`] past the face.
 fn first_ends(
     feature: &Value,
     ctx: &Context,
@@ -3835,8 +3978,13 @@ fn first_ends(
         let doubtful =
             |end: f64| strict && (walls.partial || (changes && walls.goes_on_after(end)));
         match walls.end_from(recess) {
-            Some(end) if !doubtful(end) => ends.push(end),
-            None if !walls.partial => missing = missing.saturating_add(1),
+            Some((end, false)) if !doubtful(end) => ends.push(end),
+            Some((end, true)) if !walls.partial && !changes => {
+                ends.push(end + radius * SLANT_OVERRUN)
+            }
+            None if !walls.partial && walls.slanted.is_empty() => {
+                missing = missing.saturating_add(1)
+            }
             _ => cut = cut.saturating_add(1),
         }
     }
@@ -3873,7 +4021,7 @@ pub(super) fn stored_first_depths(
 ) -> Option<(Option<f64>, Option<f64>)> {
     let near = crate::tolerances::FACE_POSITION_MM;
     let walls = body.walls(entry, direction, radius);
-    if walls.partial {
+    if walls.partial || !walls.slanted.is_empty() {
         return None;
     }
     // One side: the heights of each wall, measured away from the entry.
@@ -3897,23 +4045,39 @@ pub(super) fn stored_first_depths(
     (along.is_some() || against.is_some()).then_some((along, against))
 }
 
+/// How far past the far end of a slanted face a hole runs, as a share of its radius. Nothing
+/// lies there, and a flat bottom that only touches the face would leave a degenerate solid.
+const SLANT_OVERRUN: f64 = 0.1;
+
+/// One rim of a bore wall, by its heights along the direction.
+enum Rim {
+    /// A whole circle.
+    Round(f64),
+    /// A whole ellipse on a flat face at a slant to the bore.
+    Slanted { near: f64, far: f64 },
+}
+
 /// The walls of a bore in the one stored solid.
 struct Walls {
     /// Where each wall between two whole circular rims starts and ends along the direction.
     whole: Vec<(f64, f64)>,
-    /// Whether the bore also has a wall without two such rims.
+    /// Walls from a whole circular rim to a flat face at a slant, which ends them at its
+    /// farthest point.
+    slanted: Vec<(f64, f64)>,
+    /// Whether the bore also has a wall of neither kind.
     partial: bool,
 }
 
 impl Walls {
-    /// Where the one whole wall that starts at `start` ends.
-    fn end_from(&self, start: f64) -> Option<f64> {
+    /// Where the one wall that starts at `start` ends, and whether it ends on a slanted face.
+    fn end_from(&self, start: f64) -> Option<(f64, bool)> {
         let near = crate::tolerances::FACE_POSITION_MM;
-        let mut ends = self
-            .whole
-            .iter()
-            .filter(|(low, high)| (low - start).abs() <= near && high - start > near)
-            .map(|(_, high)| *high);
+        let whole = self.whole.iter().map(|wall| (wall, false));
+        let slanted = self.slanted.iter().map(|wall| (wall, true));
+        let mut ends = whole
+            .chain(slanted)
+            .filter(|((low, high), _)| (low - start).abs() <= near && high - start > near)
+            .map(|((_, high), slant)| (*high, slant));
         let end = ends.next()?;
         ends.next().is_none().then_some(end)
     }
@@ -3921,7 +4085,10 @@ impl Walls {
     /// Whether the bore has another wall behind `end`.
     fn goes_on_after(&self, end: f64) -> bool {
         let near = crate::tolerances::FACE_POSITION_MM;
-        self.whole.iter().any(|(_, high)| *high > end + near)
+        self.whole
+            .iter()
+            .chain(&self.slanted)
+            .any(|(_, high)| *high > end + near)
     }
 }
 
@@ -3969,13 +4136,44 @@ impl<'a> StoredBody<'a> {
         *self.rows.get(&(arena, id.as_str()?))?
     }
 
-    /// The walls of the bore of `radius` about `direction` through `entry`. Only two whole
-    /// circular rims give a length: partial and intersected walls need more proof.
+    /// Whether a face other than `face` that uses `edge` is flat, and every one of them is.
+    fn flat_beyond(&self, face: &Value, edge: &str) -> bool {
+        let uses = |other: &'a Value| {
+            let loops = other.pointer("/loops/loops").and_then(Value::as_array);
+            loops.into_iter().flatten().any(|lp| {
+                let coedges = self
+                    .row("loops", lp)
+                    .and_then(|lp| lp.pointer("/boundary/coedges")?.as_array());
+                coedges.into_iter().flatten().any(|coedge| {
+                    let used = self.row("coedges", coedge).and_then(|c| c.get("edge"));
+                    used.and_then(Value::as_str) == Some(edge)
+                })
+            })
+        };
+        let flat = |other: &'a Value| {
+            other
+                .get("surface")
+                .and_then(|id| self.row("surfaces", id))
+                .and_then(|surface| surface.pointer("/geometry/value/kind")?.as_str())
+                == Some("plane")
+        };
+        let mut beyond = self
+            .faces
+            .iter()
+            .filter(|other| other.get("id") != face.get("id") && uses(*other))
+            .peekable();
+        beyond.peek().is_some() && beyond.all(flat)
+    }
+
+    /// The walls of the bore of `radius` about `direction` through `entry`. Two whole circular
+    /// rims give a length, and so does a whole circle with a whole ellipse on a flat face beyond
+    /// it: other partial and intersected walls need more proof.
     fn walls(&self, entry: V3, direction: V3, radius: f64) -> Walls {
         let row = |arena, id| self.row(arena, id);
         let near = crate::tolerances::FACE_POSITION_MM;
         let mut walls = Walls {
             whole: Vec::new(),
+            slanted: Vec::new(),
             partial: false,
         };
         for face in self.faces {
@@ -4005,45 +4203,67 @@ impl<'a> StoredBody<'a> {
             if on_bore().is_none() {
                 continue;
             }
-            let rims = || -> Option<(f64, f64)> {
+            let rims = || -> Option<(Rim, Rim)> {
                 let loops = face.pointer("/loops/loops")?.as_array()?;
-                if loops.len() != 2 {
+                let [first, second] = loops.as_slice() else {
                     return None;
-                }
-                let mut heights = Vec::new();
-                for lp in loops {
+                };
+                let rim = |lp| -> Option<Rim> {
                     let lp = row("loops", lp)?;
                     let coedges = lp.pointer("/boundary/coedges")?.as_array()?;
                     let [coedge] = coedges.as_slice() else {
                         return None;
                     };
-                    let edge = row("edges", row("coedges", coedge)?.get("edge")?)?;
+                    let edge_id = row("coedges", coedge)?.get("edge")?;
+                    let edge = row("edges", edge_id)?;
                     let curve = row("curves", edge.pointer("/carrier/curve")?)?
                         .pointer("/geometry/value")?;
                     let range = edge.pointer("/carrier/param_range")?.as_array()?;
                     let span = number(range.get(1))? - number(range.first())?;
                     let center = v3(curve.get("center"))?;
                     let normal = unit(v3(curve.get("axis"))?)?;
-                    if curve.get("kind")?.as_str()? != "circle"
-                        || (span.abs() - std::f64::consts::TAU).abs() > 1e-9
-                        || (number(curve.get("radius"))? - radius).abs() > near
-                        || dot(normal, direction).abs() < 1.0 - 1e-9
+                    if (span.abs() - std::f64::consts::TAU).abs() > 1e-9
                         || dot(sub(center, entry), sub(center, entry))
                             - dot(sub(center, entry), direction).powi(2)
                             > near * near
                     {
                         return None;
                     }
-                    heights.push(dot(sub(center, entry), direction));
-                }
-                heights.sort_by(f64::total_cmp);
-                let low = *heights.first()?;
-                let high = *heights.get(1)?;
-                (high - low > near).then_some((low, high))
+                    let height = dot(sub(center, entry), direction);
+                    let cosine = dot(normal, direction).abs();
+                    match curve.get("kind")?.as_str()? {
+                        "circle" => ((number(curve.get("radius"))? - radius).abs() <= near
+                            && cosine >= 1.0 - 1e-9)
+                            .then_some(Rim::Round(height)),
+                        // A plane at a slant cuts the cylinder in an ellipse with these radii.
+                        "ellipse" => {
+                            let major = number(curve.get("major_radius"))?;
+                            let section = (number(curve.get("minor_radius"))? - radius).abs()
+                                <= near
+                                && major - radius > near
+                                && (major * cosine - radius).abs() <= near
+                                && self.flat_beyond(face, edge_id.as_str()?);
+                            // How far the rim leaves the height of its center.
+                            let reach = (major * major - radius * radius).sqrt();
+                            section.then_some(Rim::Slanted {
+                                near: height - reach,
+                                far: height + reach,
+                            })
+                        }
+                        _ => None,
+                    }
+                };
+                Some((rim(first)?, rim(second)?))
             };
             match rims() {
-                Some(wall) => walls.whole.push(wall),
-                None => walls.partial = true,
+                Some((Rim::Round(a), Rim::Round(b))) if (a - b).abs() > near => {
+                    walls.whole.push((a.min(b), a.max(b)));
+                }
+                Some(
+                    (Rim::Round(start), Rim::Slanted { near: first, far })
+                    | (Rim::Slanted { near: first, far }, Rim::Round(start)),
+                ) if first - start > near => walls.slanted.push((start, far)),
+                _ => walls.partial = true,
             }
         }
         walls
@@ -4074,7 +4294,88 @@ mod stored_first_tests {
     fn depth(entry: V3, radius: f64) -> Option<f64> {
         let geometry = geometry();
         let body = StoredBody::new(&geometry).unwrap();
-        body.walls(entry, [0.0, 0.0, 1.0], radius).end_from(0.0)
+        let walls = body.walls(entry, [0.0, 0.0, 1.0], radius);
+        walls.end_from(0.0).map(|(end, _)| end)
+    }
+
+    /// The wall of [`geometry`] ended on a flat face at a slant: the normal of the face is
+    /// (0.6, 0, 0.8), so the rim is an ellipse of radii 2.5 and 2 that reaches from 5.5 to 8.5.
+    fn slanted() -> Value {
+        let mut model = geometry();
+        model["curves"][1]["geometry"]["value"] = json!({"kind":"ellipse",
+            "major_radius":2.5,"minor_radius":2.0,
+            "center":{"x":0.0,"y":0.0,"z":7.0},"axis":{"x":0.6,"y":0.0,"z":0.8},
+            "major_direction":{"x":0.8,"y":0.0,"z":-0.6}});
+        model["faces"].as_array_mut().unwrap().push(
+            json!({"id":"floor","shell":"shell","sense":"forward","surface":"flat","loops":{"loops":["rim"]}}));
+        model["surfaces"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"flat","geometry":{"value":{"kind":"plane"}}}));
+        model["loops"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"rim","boundary":{"coedges":["cr"]}}));
+        model["coedges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"cr","edge":"ef"}));
+        model
+    }
+
+    #[test]
+    fn a_hole_to_a_slanted_face_runs_past_the_far_side_of_the_face() {
+        let definition = json!({
+            "placements":[{"kind":"directed","position":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}}],
+            "shape":{"diameter":4.0,"construction":{"kind":"form","value":{"kind":{"kind":"simple"}}}},
+            "extent":{"kind":"to_first"}
+        });
+        let mut model = slanted();
+        let mut ctx = Context::testing(&model);
+        let out = map(
+            &json!({"name":"Bore"}),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap();
+        // The far side of the rim at 8.5 and a tenth of the radius past it.
+        assert_eq!(out["depth"], "8.7 mm");
+
+        // A later cut could have made the slanted face.
+        model["features"] = json!([{"id":"later","ordinal":2,"definition":{"kind":"operation","value":{"kind":"extrude","value":{}}}}]);
+        let mut ctx = Context::testing(&model);
+        let why = map(
+            &json!({"name":"Bore","ordinal":1}),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap_err();
+        assert!(why.contains("with a wall that is not whole"), "{why}");
+    }
+
+    #[test]
+    fn a_slanted_rim_needs_the_radii_of_its_slant_and_a_flat_face() {
+        let body = |model: &Value| {
+            let body = StoredBody::new(model).unwrap();
+            let walls = body.walls([0.0; 3], [0.0, 0.0, 1.0], 2.0);
+            (walls.end_from(0.0), walls.partial)
+        };
+        assert_eq!(body(&slanted()), (Some((8.5, true)), false));
+        let mut curved = slanted();
+        curved["surfaces"][1]["geometry"]["value"]["kind"] = json!("cylinder");
+        assert_eq!(body(&curved), (None, true));
+        let mut other = slanted();
+        other["curves"][1]["geometry"]["value"]["major_radius"] = json!(3.0);
+        assert_eq!(body(&other), (None, true));
+        // A pair of holes on both sides takes whole walls only.
+        let model = slanted();
+        let body = StoredBody::new(&model).unwrap();
+        assert_eq!(
+            stored_first_depths(&body, [0.0; 3], [0.0, 0.0, 1.0], 2.0),
+            None
+        );
     }
 
     #[test]

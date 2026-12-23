@@ -1197,7 +1197,9 @@ geometry, apart from fillets and chamfers, is a blind extrude of a sketch, one-s
 states for the face fits exactly one of that extrude's faces: its end cap, its start cap, or
 the side made from one line, arc, or circle. The report says the face was found this way. A
 later step other than a hole, fillet, or chamfer, or a surface that fits no face or two
-faces, leaves the shell unrebuilt.
+faces, leaves the shell unrebuilt. A Creo file doesn't say which body a step makes, so such a
+shell states no body when that extrude sweeps one region: SolidCraft then shells the only body
+there is. An extrude of separate outlines makes several bodies, and the shell is not rebuilt.
 
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later
@@ -2259,6 +2261,24 @@ larger, or has clearly more area, the result is partial too: "geometry is missin
 the preview in the file has an area of 900.0 mm², the result only 700.0 mm². Export the part as
 STEP from the program that made it to get the whole shape." We don't compare them when the
 preview may show something else, such as another configuration or hidden bodies.
+
+A solid can also have every face and still be wrong, for example when a face is trimmed on the
+wrong side. So for a single part or a part of an assembly, we compare the volume SolidCraft
+measures with the source file's own: a volume stated for checking, or a closed display mesh of
+the same shape. When they clearly disagree, the report names the solid with both volumes, the
+design is still written, and the exit code is 3. Compare that solid with your source before
+using it.
+
+In an assembly, the parts are first looked for in the opened assembly. A part that can't be told
+apart there is opened once by itself, which makes the conversion take longer. The parts that
+weren't compared are named together, with the reason.
+
+Many files have nothing reliable to compare with: no such volume, or a mesh that is open, too
+coarse, or perhaps older than the model. The JSON report and `--verbose` then say that the shape
+was not compared, and the exit code doesn't change. They say so too when the file has something
+to compare with, but SolidCraft didn't open the result or couldn't verify the history. A part
+already reported as smaller than its display mesh gets that one message. `--no-verify` skips the
+comparison.
 
 A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
 code. The result line then starts with "incomplete" and names the part.

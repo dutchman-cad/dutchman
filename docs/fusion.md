@@ -28,7 +28,8 @@ A Move/Copy Body pick binds the same way, to a body its own input holds. Shell, 
 Offset Face picks that carry the name are still refused. The
 rule is not only Fusion's: cadmpeg's SolidWorks and FreeCAD readers also state picks this way.
 A pick with no resolved identity, or whose cached surface differs from the face's, stays a named
-loss, and so does a step whose pick cadmpeg reports as assumed.
+loss, and so does a step whose pick cadmpeg reports as assumed. An extrude of a face of an
+imported base is the exception: it is kept when its result matches the source's.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved
@@ -74,7 +75,8 @@ component occurrence frames and inserted-component placements resolve, and const
 mirrors read their selected work plane. Known simple and clearance hole forms no longer
 report an assumed diameter; tapped holes still report how their stored bore is interpreted.
 A Fusion coordinate system or joint origin that cadmpeg keeps as a native construction
-reference builds no geometry, so history continues past it when unused. Consumers that
+reference builds no geometry, so history continues past it when unused. The same holds for
+any plane, axis, point, or frame step whose position can't be read. Consumers that
 already carry resolved placements need no separate datum; unresolved consumers remain
 reported with a reason.
 
@@ -127,6 +129,14 @@ the final geometry with "an extrude that combines with only some bodies needs So
 from the input state instead where the older rule reaches it, from SolidCraft 0.60. A native
 pick with no resolved identity names nothing: unless the picks are proven to be every input
 body, the extrude stops the history.
+
+A step that removes bodies can pick one only by a number of the source. It is then the body that
+the state before the step holds and the state after it does not. The step stops the history when
+the number of such bodies is not the number of different picks.
+
+A target body keeps the name of the step that made it. The bodies a step makes are those its
+stored end state holds and the state before it does not. After a sketch or a work plane, which
+store no state, the state before is the one of the last step that changed a body.
 
 On SolidCraft 0.44 and newer, a consumed boolean tool with no final body row
 keeps a name only when its identity is proved: the source retains exactly one
@@ -588,8 +598,8 @@ not taken as the outward side, as it belongs to the surface.
 This keeps Offset Face, Delete Face, Move Face, and Shell editable, and extrudes whose profile is
 one flat body face: the profile is that whole face with its holes, and the extrude runs along its
 outward side. The target must be SolidCraft 0.60 or newer. The step stops, with the reason, when no rebuilt face lies on the plane, when more
-than one does, when the face looks the other way or has another boundary, when two picks find the
-same face, or when the faces of one step belong to several bodies. The nearest or largest face is
+faces do than there are picks that state them, when the face looks the other way or has another
+boundary, when there are more picks of the same faces than faces, or when the faces of one step belong to several bodies. The nearest or largest face is
 never chosen instead. Offset Face, Move Face, and Shell name the body the face was found on. Delete
 Face cannot name one yet, so it stops when faces of several bodies share the plane.
 
@@ -778,7 +788,8 @@ sketches is not projected yet, and the design keeps its final geometry with a na
 A Fusion sketch starts at the model origin projected onto its plane. When the decoder gives a
 sketch on a construction plane that plane's own anchor point as its origin, it is written at the
 projected origin instead, so a cut sketched on it removes material where Fusion does. A sketch moved
-in Fusion keeps its own origin.
+in Fusion keeps its own origin. This rule is for Fusion only: a sketch of any other source keeps the
+origin that the source states.
 
 ## A design whose timeline did not decode
 
@@ -1047,6 +1058,12 @@ transform, and each component as a product definition.
   this component's coordinates. A component placed more than once also takes the sketch when
   exactly one of its instances puts the selected profile on the part. If none or several do,
   the history stops at the feature that uses it.
+  A step owned by a component without bodies goes to the part whose body it changed when the
+  stored result shows where the step was made: a fillet, chamfer, shell, face offset or face
+  removal works on the body's own faces, an extrude must have a face on its sketch plane and
+  side faces along its profile, and a revolve must have a cylinder and a flat face about its
+  axis where its profile has them. The part's component can have been moved since. When the result
+  shows no place, or more than one, the history stops at the step.
   Root-owned history goes to the design's loose-body component when it exists.
   Each sketch is written under the part that owns it, once per part however often it is
   placed, and a sketch owned by a component that holds no bodies goes under that component;
@@ -1055,6 +1072,9 @@ transform, and each component as a product definition.
   A sketch the part's history builds nothing on, or that the source hides, starts hidden.
   The component's history is then mapped and checked like a single part's; when it does not
   map, the component keeps its bodies as an import and the report names its first blocker.
+  Steps of a design inserted more than once go to the part whose body they change when every
+  insertion holds that part at the same place inside the design. Where the insertions differ, the
+  steps are in no part.
 - **When it does not,** the design converts as stored and the report says so (Degraded,
   `components`): the geometry is written once, so a placement whose geometry the file does
   not store separately is not shown.
@@ -1097,6 +1117,8 @@ transform, and each component as a product definition.
   layout) is left out as before.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
+  A joint that is suppressed in the file is written suppressed. It moves no part, and no
+  part is grounded because of it.
   A joint's rest position isn't carried over. A joint whose limits can't be read is written
   without them. The report says both. A joint whose position an expression sets is written
   without the expression, so it can move.
@@ -1169,8 +1191,8 @@ transform, and each component as a product definition.
   it is. A component empty in its source becomes an empty
   SolidCraft component, so the joints to it are kept. A joint is left out, and reported as
   Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
-  another design, or grounds a part inside a component placed more than once (grounding it would
-  ground every copy).
+  another design, names its parts by way of the assembly they are in (not supported yet), or
+  grounds a part inside a component placed more than once (grounding it would ground every copy).
 
 ### Upstream gaps
 

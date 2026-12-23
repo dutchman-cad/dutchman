@@ -1623,6 +1623,23 @@ mod tests {
     }
 
     #[test]
+    fn a_mirrored_copy_keeps_its_plane_and_follows_its_source() {
+        // The plane names the datum it came from and states where it lies.
+        let mut plane = construction(
+            json!({"origin": xyz([0.0; 3]), "normal": xyz([0.0, 0.0, 1.0]), "x_axis": xyz([1.0, 0.0, 0.0])}),
+        );
+        plane["inputs"] = json!([{"reference": {"kind": "picks", "value": picks(&[1])}}]);
+        let layout = json!({"kind": "mirror", "value": {"plane": plane}});
+        let value = project(layout.clone()).unwrap();
+        assert_eq!(value["seeds"][0]["value"], feature_id(1));
+        assert_eq!(value["pattern"]["plane_normal"], xyz([0.0, 0.0, 1.0]));
+        // Feature 2 is the pattern itself: a seed that is not before it is refused.
+        assert!(project_seeds(of_features(&[2]), layout)
+            .unwrap_err()
+            .contains("is not available before this feature"));
+    }
+
+    #[test]
     fn a_mirror_states_its_plane_and_a_composite_keeps_its_stages() {
         let plane = construction(
             json!({"origin": xyz([1.0, 2.0, 3.0]), "normal": xyz([1.0, 0.0, 0.0]), "x_axis": xyz([0.0, 1.0, 0.0])}),

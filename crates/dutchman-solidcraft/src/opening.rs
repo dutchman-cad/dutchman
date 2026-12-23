@@ -133,6 +133,7 @@ impl SolidCraftWriter {
                         &format!("SolidCraft did not name a failed feature: {why}"),
                     );
                 }
+                crate::edge_gaps::record(&result, &bytes, cli.as_ref(), budget, report);
                 return Ok(bytes);
             }
             let mut archive =
@@ -349,6 +350,7 @@ impl SolidCraftWriter {
             }
             if removed.is_empty() {
                 not_located(report, &unlocated);
+                crate::edge_gaps::record(&result, &bytes, cli.as_ref(), budget, report);
                 return Ok(bytes);
             }
             features.retain(|feature| {

@@ -192,34 +192,6 @@ fn a_large_tangent_arc_at_an_end_closes_on_both_sides() {
     }
 }
 #[test]
-fn every_run_of_two_parallel_lines_gives_the_strip_without_a_meeting() {
-    let down = |x: f64| line([x, 1.0], [x, -1.0], 0).row;
-    let up = |x: f64| line([x, -1.0], [x, 1.0], 1).row;
-    for rows in [
-        [down(-1.0), up(1.0)],
-        [up(-1.0), down(1.0)],
-        [up(-1.0), up(1.0)],
-    ] {
-        for side in ["left", "right"] {
-            let closed = super::enclose(&rows, BOX, Some(side)).unwrap();
-            assert!(closed.meeting.is_none(), "{rows:?} {side}");
-            assert!((area(&rows, side) - 20.0).abs() < EPS, "{rows:?} {side}");
-        }
-    }
-}
-/// A construction line beside two parallel lines is no part of the profile.
-#[test]
-fn a_construction_line_does_not_hide_the_strip() {
-    let mut helper = line([-3.0, 0.0], [3.0, 0.0], 2).row;
-    helper["construction"] = json!(true);
-    let rows = [
-        line([-1.0, -1.0], [-1.0, 1.0], 0).row,
-        line([1.0, -1.0], [1.0, 1.0], 1).row,
-        helper,
-    ];
-    assert!((area(&rows, "left") - 20.0).abs() < EPS);
-}
-#[test]
 fn single_line_and_line_arc_close_exactly() {
     let straight = line([-1.0, 0.0], [1.0, 0.0], 0).row;
     for side in ["left", "right"] {
@@ -231,60 +203,57 @@ fn single_line_and_line_arc_close_exactly() {
         assert!(region.contains(&arc));
     }
 }
+/// Separate chains are found with their extensions crossing, meeting nowhere, or parallel, and
+/// each closes a region of its own.
 #[test]
-fn parallel_chains_keep_a_slot_with_either_side() {
-    let a = line([-1.0, 1.0], [-1.0, -1.0], 0).row;
-    let b = line([1.0, -1.0], [1.0, 1.0], 1).row;
-    assert!(enclose(&[a.clone(), b.clone()], BOX, Some("left")).is_ok());
-    assert!(enclose(&[a, b], BOX, Some("right")).is_ok());
-}
-#[test]
-fn parallel_lines_cut_the_slot_between_them_for_either_side() {
-    for (first, second) in [
-        (([-1.0, 1.0], [-1.0, -1.0]), ([1.0, -1.0], [1.0, 1.0])),
-        (([-1.0, -1.0], [-1.0, 1.0]), ([1.0, -1.0], [1.0, 1.0])),
-        (([-1.0, 1.0], [-1.0, -1.0]), ([1.0, 1.0], [1.0, -1.0])),
-        (([-1.0, -1.0], [-1.0, 1.0]), ([1.0, 1.0], [1.0, -1.0])),
-    ] {
-        let rows = [
-            line(first.0, first.1, 0).row,
-            line(second.0, second.1, 1).row,
-        ];
-        for side in ["left", "right"] {
-            let slot = area(&rows, side);
-            assert!(
-                (slot - 20.0).abs() < EPS,
-                "{first:?} {second:?} {side} {slot}"
-            );
-        }
-    }
-}
-/// Two chains whose lines are not parallel keep the stated side.
-#[test]
-fn separate_chains_with_disjoint_sides_are_refused() {
-    let rows = [
-        line([-2.0, -1.0], [-2.0, 1.0], 0).row,
-        line([2.5, 1.0], [2.0, -1.0], 1).row,
+fn separate_chains_are_cut_one_by_one() {
+    let row = |a: P, b: P, id: usize| line(a, b, id).row;
+    let mut helper = row([-3.0, 0.0], [3.0, 0.0], 9);
+    helper["construction"] = json!(true);
+    let cases = [
+        // Parallel lines, 3 and 2 from the left and the right side of the rectangle.
+        (
+            row([-2.0, -1.0], [-2.0, 1.0], 0),
+            row([3.0, 1.0], [3.0, -1.0], 1),
+            30.0,
+            20.0,
+        ),
+        // The extension of the first line crosses that of the second line.
+        (
+            row([-1.0, -1.0], [-1.0, -2.0], 0),
+            row([1.0, 1.0], [2.0, 1.0], 1),
+            60.0,
+            40.0,
+        ),
     ];
-    assert!(enclose(&rows, BOX, Some("right")).is_ok());
-    assert!(enclose(&rows, BOX, Some("left"))
-        .unwrap_err()
-        .contains("no unique overlapping"));
-}
-/// The case is named for either stated side, and for the mirrored profile.
-#[test]
-fn crossing_extensions_of_two_chains_are_refused() {
-    for mirror in [1.0, -1.0] {
-        let rows = [
-            line([mirror * -1.0, -1.0], [mirror * -1.0, -2.0], 0).row,
-            line([mirror * 1.0, 1.0], [mirror * 2.0, 1.0], 1).row,
-        ];
+    for (first, second, one, two) in cases {
+        let rows = [first.clone(), helper.clone(), second.clone()];
+        let ids = |row: &Value| vec![row["id"].clone()];
+        assert_eq!(separate_chains(&rows).unwrap(), [ids(&first), ids(&second)]);
         for side in ["left", "right"] {
             assert!(enclose(&rows, BOX, Some(side))
                 .unwrap_err()
-                .contains("two separate open profile chains cross"));
+                .contains("several separate chains"));
+        }
+        for (row, left) in [(first, one), (second, two)] {
+            let row = std::slice::from_ref(&row);
+            assert!((area(row, "left") - left).abs() < EPS, "{row:?}");
+            assert!((area(row, "right") - (100.0 - left)).abs() < EPS, "{row:?}");
         }
     }
+    let chain = [
+        row([-1.0, 0.0], [0.0, 0.0], 0),
+        row([0.0, 0.0], [0.0, 1.0], 1),
+    ];
+    assert!(separate_chains(&chain).is_none());
+    let mut closed = vec![
+        row([-1.0, -1.0], [1.0, -1.0], 0),
+        row([1.0, -1.0], [0.0, 1.0], 1),
+        row([0.0, 1.0], [-1.0, -1.0], 2),
+        row([-3.0, 2.0], [3.0, 2.0], 3),
+    ];
+    closed.push(row([-3.0, 3.0], [3.0, 3.0], 4));
+    assert!(separate_chains(&closed).is_none());
 }
 #[test]
 fn crossing_extensions_and_mixed_loops_are_refused() {

@@ -217,6 +217,7 @@ pub(crate) fn map(
 
     let constraints = modern.then(|| constraints::map(sketch_id, &subject, &builder, ctx, report));
 
+    let mut out = sketch_feature(id, &name, &builder);
     ctx.spatial.insert(
         sketch_id.to_owned(),
         Mapped {
@@ -224,21 +225,6 @@ pub(crate) fn map(
             wires: builder.shapes,
         },
     );
-    let mut out = json!({
-        "id": id,
-        "name": name,
-        "type": "sketch",
-        "suppressed": false,
-        "plane": {"type": "origin", "name": "XY"},
-        "sketch": {
-            "points": [{"id": "origin", "pos": [0.0, 0.0], "fixed": true}],
-            "curves": [],
-            "constraints": [],
-            "counters": {"q": builder.points, "w": builder.lines},
-            "view": {"three_d": true},
-            "wires": builder.wires,
-        },
-    });
     if let Some(constraints) = constraints {
         if let Some(sketch) = out.get_mut("sketch").and_then(Value::as_object_mut) {
             if let Some(counters) = sketch
@@ -288,6 +274,39 @@ pub(super) fn ends(geometry: &Value) -> Result<Option<[super::circular_section::
     })))
 }
 
+/// The SolidCraft 3D sketch feature holding the builder's wires.
+fn sketch_feature(id: u64, name: &str, builder: &Builder) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "type": "sketch",
+        "suppressed": false,
+        "plane": {"type": "origin", "name": "XY"},
+        "sketch": {
+            "points": [{"id": "origin", "pos": [0.0, 0.0], "fixed": true}],
+            "curves": [],
+            "constraints": [],
+            "counters": {"q": builder.points, "w": builder.lines},
+            "view": {"three_d": true},
+            "wires": builder.wires,
+        },
+    })
+}
+
+/// A 3D sketch feature of `edges`, each in the geometry form of a spatial sketch entity, and
+/// the wires it holds in their order. Every edge must be written.
+pub(super) fn path_sketch(id: u64, edges: &[Value]) -> Result<(Value, Vec<String>), String> {
+    let mut builder = Builder::default();
+    for edge in edges {
+        entity_geometry("path", edge, &mut builder)?;
+    }
+    let wires = builder
+        .shapes
+        .remove("path")
+        .ok_or("its path has no curves")?;
+    Ok((sketch_feature(id, &format!("Path{id}"), &builder), wires))
+}
+
 /// The wires one entity's `geometry` becomes, or why none.
 fn entity_geometry(entity: &str, geometry: &Value, builder: &mut Builder) -> Result<(), String> {
     let kind = geometry
@@ -332,7 +351,7 @@ fn entity_geometry(entity: &str, geometry: &Value, builder: &mut Builder) -> Res
             }
         }
         "nurbs" => {
-            let (fit, pts) = nurbs(geometry.get("curve"))?;
+            let (fit, pts) = nurbs(geometry.get("curve"), None)?;
             builder.splines += usize::from(fit.len() > 2 || pts.len() > 2);
             builder.wire(entity, &fit, &pts, None);
         }
@@ -429,8 +448,12 @@ impl Circle {
     }
 }
 
-/// Fit points and a dense polyline of a NURBS curve given as CADIR JSON.
-fn nurbs(curve: Option<&Value>) -> Result<(Vec<V3>, Vec<V3>), String> {
+/// Fit points and a dense polyline of a NURBS curve given as CADIR JSON. `samples` sets the
+/// polyline's steps in each polynomial piece, for a caller that measures along it.
+pub(super) fn nurbs(
+    curve: Option<&Value>,
+    samples: Option<usize>,
+) -> Result<(Vec<V3>, Vec<V3>), String> {
     let curve = curve.ok_or("a spline without its NURBS data")?;
     let degree = curve
         .get("degree")
@@ -503,7 +526,7 @@ fn nurbs(curve: Option<&Value>) -> Result<(Vec<V3>, Vec<V3>), String> {
     let per_piece = if polyline {
         1
     } else {
-        (512 / breaks.len().saturating_sub(1).max(1)).clamp(4, 48)
+        samples.unwrap_or_else(|| (512 / breaks.len().saturating_sub(1).max(1)).clamp(4, 48))
     };
     let mut pts: Vec<V3> = Vec::new();
     for pair in breaks.windows(2) {

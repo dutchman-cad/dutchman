@@ -79,6 +79,7 @@ Run without options to start Dutchman Sync in the system tray. Starting it again
 window. Folders and settings are shared with the Dutchman app (docs/keep-up-to-date.md).";
 
 pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
+    dutchman_core::parallel::limit_reader_threads();
     if let Some(code) = dutchman::worker::run_if_worker() {
         return code;
     }

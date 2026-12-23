@@ -209,8 +209,11 @@ struct Plane {
 impl Plane {
     /// Whether `at` is farther from the plane than a mesh vertex can be.
     fn is_off(&self, at: [f64; 3]) -> bool {
-        let height: f64 = (0..3)
-            .map(|axis| (at[axis] - self.origin[axis]) * self.normal[axis])
+        let height: f64 = at
+            .iter()
+            .zip(self.origin)
+            .zip(self.normal)
+            .map(|((at, origin), normal)| (at - origin) * normal)
             .sum();
         height.abs() > PREVIEW_CORNER_MM
     }

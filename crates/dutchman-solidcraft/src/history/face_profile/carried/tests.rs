@@ -152,7 +152,7 @@ fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>
     let main = match kind {
         "offset" | "move" => move_face::map(&feature, definition, &mut ctx),
         "delete" => delete_face::map(&feature, definition, &mut ctx),
-        "shell" => shell::map(&feature, definition, &mut ctx),
+        "shell" => shell::map(&feature, definition, &mut ctx, std::slice::from_ref(&first)),
         _ => extrude::map(&feature, definition, &mut ctx, std::slice::from_ref(&first)),
     }?;
     let mut features = vec![first];
@@ -264,6 +264,26 @@ fn an_offset_stops_unless_each_plane_holds_one_face() {
     refused("offset", &offset(&[tilted]), &cube(), none);
     let twice = "repeats a rebuilt face";
     refused("offset", &offset(&[top(), top()]), &cube(), twice);
+}
+
+#[test]
+fn as_many_picks_of_one_plane_as_there_are_faces_on_it_take_them_all() {
+    // The two tops are at x 0 to 10 and x 20 to 30; the picks may state different points.
+    let other = plane_row([-5.0, 3.0, 10.0], [0.0, 0.0, 1.0]);
+    let features = written("offset", &offset(&[top(), other.clone()]), &two_tops()).unwrap();
+    let faces = features.last().unwrap()["faces"].as_array().unwrap();
+    assert_eq!(faces.len(), 2);
+    let (a, b) = (point(&faces[0]), point(&faces[1]));
+    assert!((a[2] - 10.0).abs() < 1e-9 && (b[2] - 10.0).abs() < 1e-9);
+    assert!((a[0] < 10.0) != (b[0] < 10.0), "{a:?} {b:?}");
+    // A third pick of the plane has no face left to take.
+    let twice = "repeats a rebuilt face";
+    refused(
+        "offset",
+        &offset(&[top(), other, top()]),
+        &two_tops(),
+        twice,
+    );
 }
 
 #[test]

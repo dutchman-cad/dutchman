@@ -1569,6 +1569,26 @@ fn a_whole_onshape_flange_spans_its_edge() {
     assert_eq!(row["value"]["edges"]["value"]["edges"], json!(["far"]));
 }
 
+#[test]
+fn a_flange_with_no_stated_edge_is_left_to_the_mapper() {
+    let edges = json!({"at":{"kind":"input"},"picks":{"kind":"unread"}});
+    let value = sheet(
+        "flange",
+        json!({"edges":edges,"height":{"kind":"distance","value":{"kind":"literal","value":5.0}},
+        "angle":{"kind":"literal","value":1.0},"height_datum":"inner_sharp",
+        "bend":{"radius":{"kind":"literal","value":1.0},"radius_side":"inside"}}),
+    );
+    let (row, _) = run(value.clone()).unwrap();
+    assert_eq!(row["value"]["edges"], json!({"kind":"unread"}));
+    assert_eq!(row["value"]["height_datum"], "inner_faces");
+    assert!(row["value"].get("width").is_none());
+    assert!(row["value"].get("bend_position").is_none());
+    // A native remainder is a selection Dutchman did not read in full.
+    let mut native = value;
+    native["kind"]["value"]["edges"]["native"] = json!("synthetic");
+    assert!(run(native).unwrap_err().contains("complete named"));
+}
+
 /// A design whose sketch is an open L of two lines, listed with the second line first.
 fn open_design() -> Value {
     let mut d = design();

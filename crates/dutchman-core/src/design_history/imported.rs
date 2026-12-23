@@ -1,5 +1,9 @@
 //! SolidWorks imports have no recipe. Never replay a changed final body as their base.
-use super::{json::kind, states::StateIndex, Plan};
+use super::{
+    json::kind,
+    states::{StateBody, StateIndex},
+    Plan,
+};
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -34,7 +38,99 @@ fn base(bodies: &[String], proof: &str) -> Value {
     json!({"kind":"base_feature","value":{"bodies":{"kind":"resolved","value":{"bodies":bodies,"native":proof}}}})
 }
 
-pub(super) fn prepare(plan: &mut Plan, ir: &CadIr, states: &StateIndex<'_>) {
+/// What the checks of an import ask of the stored states.
+pub(super) trait Reads {
+    fn made_by(&self, id: &str) -> Vec<StateBody>;
+    fn imported_outputs(&self, id: &str) -> Option<BTreeSet<String>>;
+    /// The bodies the states name as the feature's result, or that first appear after it.
+    fn outputs(&self, id: &str) -> BTreeSet<String>;
+    fn consumed_by(&self, id: &str) -> Vec<StateBody>;
+}
+
+impl Reads for StateIndex<'_> {
+    fn made_by(&self, id: &str) -> Vec<StateBody> {
+        StateIndex::made_by(self, id)
+    }
+
+    fn imported_outputs(&self, id: &str) -> Option<BTreeSet<String>> {
+        StateIndex::imported_outputs(self, id)
+    }
+
+    fn outputs(&self, id: &str) -> BTreeSet<String> {
+        self.named_outputs(id)
+            .into_iter()
+            .chain(self.final_outputs(id))
+            .collect()
+    }
+
+    fn consumed_by(&self, id: &str) -> Vec<StateBody> {
+        StateIndex::consumed_by(self, id)
+    }
+}
+
+#[derive(Default)]
+struct Answer {
+    made: Vec<StateBody>,
+    complete: Option<BTreeSet<String>>,
+    outputs: BTreeSet<String>,
+    consumed: Vec<StateBody>,
+}
+
+/// What [`Reads`] says of the features [`first`] names, read ahead of the checks.
+#[derive(Default)]
+pub(super) struct Answers(BTreeMap<String, Answer>);
+
+impl Answers {
+    pub(super) fn read(&mut self, plan: &Plan, states: &StateIndex<'_>, id: &str) {
+        // Only the imports themselves are asked what they made.
+        let (made, complete) = if imports(plan, id) {
+            (states.made_by(id), states.imported_outputs(id))
+        } else {
+            Default::default()
+        };
+        let answer = Answer {
+            made,
+            complete,
+            outputs: Reads::outputs(states, id),
+            consumed: states.consumed_by(id),
+        };
+        self.0.insert(id.to_owned(), answer);
+    }
+}
+
+impl Reads for Answers {
+    fn made_by(&self, id: &str) -> Vec<StateBody> {
+        self.0.get(id).map_or_else(Vec::new, |a| a.made.clone())
+    }
+
+    fn imported_outputs(&self, id: &str) -> Option<BTreeSet<String>> {
+        self.0.get(id)?.complete.clone()
+    }
+
+    fn outputs(&self, id: &str) -> BTreeSet<String> {
+        self.0
+            .get(id)
+            .map_or_else(BTreeSet::new, |a| a.outputs.clone())
+    }
+
+    fn consumed_by(&self, id: &str) -> Vec<StateBody> {
+        self.0.get(id).map_or_else(Vec::new, |a| a.consumed.clone())
+    }
+}
+
+fn imports(plan: &Plan, id: &str) -> bool {
+    plan.features
+        .get(id)
+        .and_then(|feature| feature.pointer("/definition/operation"))
+        .is_some_and(is_imported)
+}
+
+/// The place of the first import in the timeline: the checks read the states from there on.
+pub(super) fn first(plan: &Plan) -> Option<usize> {
+    plan.order.members.iter().position(|id| imports(plan, id))
+}
+
+pub(super) fn prepare(plan: &mut Plan, ir: &CadIr, states: &impl Reads) {
     for (ordinal, id) in plan.order.members.iter().enumerate() {
         let operation = |id: &String| {
             plan.features
@@ -104,14 +200,6 @@ fn strings(value: &Value, depth: usize, out: &mut BTreeSet<String>) -> bool {
     }
 }
 
-fn outputs(states: &StateIndex<'_>, id: &str) -> BTreeSet<String> {
-    states
-        .named_outputs(id)
-        .into_iter()
-        .chain(states.final_outputs(id))
-        .collect()
-}
-
 // Topology records form an identity graph. Include descendants and referenced
 // edges/vertices, so face and edge picks cannot evade the body-level check.
 fn entities(ir: &CadIr, body: &str) -> Result<BTreeSet<String>, String> {
@@ -160,7 +248,7 @@ fn entities(ir: &CadIr, body: &str) -> Result<BTreeSet<String>, String> {
 fn unchanged_final(
     plan: &Plan,
     ir: &CadIr,
-    states: &StateIndex<'_>,
+    states: &impl Reads,
     id: &str,
     later: &[&String],
 ) -> Result<Value, String> {
@@ -173,7 +261,7 @@ fn unchanged_final(
         .iter()
         .map(|b| b.id.as_str().to_owned())
         .collect();
-    let own = outputs(states, id);
+    let own = states.outputs(id);
     if own.len() > 1 || !own.is_subset(&final_ids) {
         return Err(refuse("the imported body's final identity is ambiguous"));
     }
@@ -196,7 +284,7 @@ fn unchanged_final(
                 "a later feature may modify, consume, split, or pattern the imported body",
             ));
         }
-        let mut made = outputs(states, next);
+        let mut made = states.outputs(next);
         if stored {
             made.extend(
                 op.pointer("/value/bodies")

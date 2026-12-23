@@ -1578,7 +1578,7 @@ mod tests {
             .map(|i| json!({"id": format!("synthetic:point#{i}"), "x": i}))
             .collect();
         let batch = json!({"points": rows});
-        let started = std::time::Instant::now();
+        let started = dutchman_core::time::Instant::now();
         merge_records(&mut records, &mut indexes, batch.clone()).unwrap();
         merge_records(&mut records, &mut indexes, batch).unwrap();
         assert_eq!(records["points"].as_array().unwrap().len(), 8000);

@@ -741,6 +741,16 @@ fn decoded_no_geometry_message(
     {
         return "this file has no solid body or features; there is nothing to convert. Add a solid body in the source CAD program, then save or export the design again".to_owned();
     }
+    // cadmpeg reports this only for a part that stores no body partition.
+    if matches!(format, Format::SolidEdgePart | Format::SolidEdgeSheetMetal)
+        && ir.geometry.bodies.is_empty()
+        && ir.design.features.is_empty()
+        && losses
+            .iter()
+            .any(|loss| loss.code.to_string() == "solidedge/body.decode-pending")
+    {
+        return "this Solid Edge file stores no solid body, so there is nothing to convert. If Solid Edge shows a solid in it, export a STEP file and convert that instead".to_owned();
+    }
     let mut message = no_geometry_message(format);
     let codes: std::collections::BTreeSet<_> = losses
         .iter()
@@ -4964,6 +4974,21 @@ mod tests {
         // The advice of a format stays beside the reader's error.
         let creo = decoded_no_geometry_message(Format::CreoPart, &ir, &losses);
         assert!(creo.contains("Export a STEP file from Creo"), "{creo}");
+    }
+
+    #[test]
+    fn a_solid_edge_part_with_no_stored_body_has_nothing_to_convert() {
+        let ir = cadmpeg_ir::CadIr::empty();
+        let losses = [mesh_only_untransferred("solidedge", "body.decode-pending")];
+        for format in [Format::SolidEdgePart, Format::SolidEdgeSheetMetal] {
+            let message = decoded_no_geometry_message(format, &ir, &losses);
+            assert!(message.contains("stores no solid body"), "{message}");
+            assert!(message.contains("nothing to convert"), "{message}");
+        }
+        // Another reader loss does not prove that no body is stored.
+        let other = [mesh_only_untransferred("solidedge", "body.not-read")];
+        let message = decoded_no_geometry_message(Format::SolidEdgePart, &ir, &other);
+        assert!(!message.contains("nothing to convert"), "{message}");
     }
 
     #[test]

@@ -360,10 +360,13 @@ fn map_ends(
         }
         let mut enclosure_profiles = profiles.clone();
         if let Some(side) = open_side {
-            enclosure_profiles
+            let fields = enclosure_profiles
                 .as_object_mut()
-                .ok_or("an open cut has no profile selection")?
-                .insert("open_side".to_owned(), side.clone());
+                .ok_or("an open cut has no profile selection")?;
+            fields.insert("open_side".to_owned(), side.clone());
+            if let Some(chain) = definition.get("open_chain") {
+                fields.insert("open_chain".to_owned(), chain.clone());
+            }
         }
         let (region, proof) = if definition.get("op").and_then(Value::as_str) == Some("join") {
             if open_side.is_none() {
@@ -616,10 +619,13 @@ fn map_ends(
                 Some("from_face" | "from_plane")
             ));
     // A start plane alone is a start offset, which every target takes.
-    let object_ends = extent.contains_key("to")
-        || extent.contains_key(PLANE_END)
-        || extent.contains_key("from")
-        || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face");
+    // Only a face profile needs this: an extrude of a sketch takes object ends on any target
+    // its own gates allow.
+    let object_ends = face_profile
+        && (extent.contains_key("to")
+            || extent.contains_key(PLANE_END)
+            || extent.contains_key("from")
+            || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face"));
     // A face found by its plane is written again on its outward side whether or not that side
     // is the assumed one, so its travel toward a fixed end cannot be restated.
     if carried && object_ends {
@@ -778,6 +784,25 @@ fn map_ends(
             )?;
             start_height = height;
             extent.insert("start_offset".to_owned(), json!(mm(height)));
+            // The height is along the sketch normal, which the replay may turn over: the
+            // plane stays, so its distance changes sign and the offset along the travel
+            // does not.
+            if let Some(face) = ctx
+                .blends
+                .iter_mut()
+                .rev()
+                .filter_map(|pending| pending.face.as_mut())
+                .find(|face| face_profile && face.sketch == sketch_feature)
+            {
+                face.mirrored_start = Some(object_start_height(
+                    point,
+                    normal,
+                    sketch.origin,
+                    sketch.normal.map(|axis| -axis),
+                    object_offset,
+                    forward,
+                )?);
+            }
         } else {
             let slanted = crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version);
             let (point, tilted) =
@@ -1003,6 +1028,14 @@ fn map_ends(
         );
     }
     let operation = first_body(operation(definition.get("op"))?, ctx);
+    // A Solid Edge part that ends as one body keeps every copy of its first protrusion in that
+    // body, so a cut through every body cuts the source's one.
+    let one_body = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("solidedge:"))
+        && ctx.arena("bodies").len() == 1;
+    let sole_unnamed_seed = |preceding: &[Value]| unnamed_seed(preceding, one_body);
     if operation == "cut"
         && extent.get("through_all").and_then(Value::as_bool) == Some(true)
         && ctx.named_bodies.is_empty()
@@ -1655,8 +1688,9 @@ pub(super) fn result_only() -> super::blend::Pending {
 }
 
 /// Prove that every written solid operation acts on the sole original seed.
-/// Datums are resolved separately and add no written timeline feature.
-fn sole_unnamed_seed(preceding: &[Value]) -> bool {
+/// Datums are resolved separately and add no written timeline feature. With `one_body`, the
+/// source keeps the copies of that seed in its one body, so repeating the seed is allowed.
+fn unnamed_seed(preceding: &[Value], one_body: bool) -> bool {
     let mut seeded = false;
     for (index, feature) in preceding.iter().enumerate() {
         match feature.get("type").and_then(Value::as_str) {
@@ -1689,7 +1723,9 @@ fn sole_unnamed_seed(preceding: &[Value]) -> bool {
                         let Some(candidate) = matches.next() else {
                             return false;
                         };
-                        matches.next().is_none() && repeat_preserves_body(candidate)
+                        matches.next().is_none()
+                            && (repeat_preserves_body(candidate)
+                                || one_body && opens_body(candidate))
                     })
                 {
                     return false;
@@ -1701,9 +1737,17 @@ fn sole_unnamed_seed(preceding: &[Value]) -> bool {
     seeded
 }
 
+fn opens_body(feature: &Value) -> bool {
+    matches!(
+        feature.get("type").and_then(Value::as_str),
+        Some("extrude" | "revolve")
+    ) && feature.get("operation").and_then(Value::as_str) == Some("new_body")
+}
+
 fn repeat_preserves_body(feature: &Value) -> bool {
     match feature.get("type").and_then(Value::as_str) {
-        Some("hole") => true,
+        // A blend repeated on other edges changes the bodies that hold them and makes none.
+        Some("hole" | "fillet" | "chamfer") => true,
         Some("extrude" | "revolve") => matches!(
             feature.get("operation").and_then(Value::as_str),
             Some("join" | "cut")
@@ -2617,8 +2661,9 @@ pub(super) fn operation(op: Option<&Value>) -> Result<&'static str, String> {
     }
 }
 
-/// The name of the one body a new-body extrude makes when the final model leaves it out and
-/// cadmpeg lists it in the extrude's result state, so a later feature can select it.
+/// The name of the one body a new-body extrude makes when cadmpeg lists it in the extrude's
+/// result state and not among its outputs, because the final model leaves it out or a later
+/// feature changes it. The later feature can then select it.
 fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     let id = feature.get("id").and_then(Value::as_str)?;
     let states: Vec<&Value> = ctx
@@ -2639,9 +2684,25 @@ fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>
     let [local] = bodies.as_slice() else {
         return None;
     };
-    let name = (1..)
-        .map(|next| format!("Body {next}"))
-        .find(|candidate| !ctx.body_name_taken(candidate))?;
+    // A later step changes this body, and the final model still holds it: it is that body from
+    // here on, with its name and color.
+    let kept = ctx.row("bodies", local);
+    let name = kept
+        .and_then(|row| row.get("name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty() && !ctx.body_name_taken(name))
+        .map(str::to_owned)
+        .or_else(|| {
+            (1..)
+                .map(|next| format!("Body {next}"))
+                .find(|candidate| !ctx.body_name_taken(candidate))
+        })?;
+    if let Some(row) = kept {
+        if let Some(look) = row.get("color").and_then(look) {
+            ctx.looks.insert(name.clone(), look);
+        }
+        ctx.named_bodies.push(((*local).to_owned(), name.clone()));
+    }
     ctx.generated_bodies
         .push(((id.to_owned(), (*local).to_owned()), name.clone()));
     Some(vec![name])
@@ -2846,6 +2907,40 @@ mod tests {
         assert!(boolean_targets(&json!({"id":"other","ordinal":3}), &definition, &ctx).is_err());
         ctx.named_bodies.truncate(1);
         assert!(boolean_targets(&consumer, &definition, &ctx).is_err());
+    }
+
+    #[test]
+    fn a_new_body_a_later_step_changes_keeps_its_final_name_and_can_be_a_target() {
+        let made = ["test:brep:body#1", "test:brep:body#2"];
+        let model = json!({
+            "bodies":[{"id":made[0],"name":"Lid","color":{"r":1.0,"g":0.0,"b":0.0,"a":1.0}}],
+            "feature_result_topologies":[
+                {"id":"r1","output_of":"lid","members":[{"kind":"body","id":made[0]}]},
+                {"id":"r2","output_of":"tool","members":[{"kind":"body","id":made[1]}]}],
+            "feature_input_topologies":[{"id":"input","input_of":"consumer",
+                "bodies":["test:brep:body#0",made[0],made[1]]}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.named_bodies
+            .push(("test:brep:body#0".into(), "Box".into()));
+        for (feature, name) in [("lid", "Lid"), ("tool", "Body 1")] {
+            assert_eq!(
+                body_names(&json!({"id":feature}), &mut ctx, "new_body"),
+                Some(vec![name.to_owned()])
+            );
+        }
+        assert!(!ctx.unnamed_bodies);
+        assert!(ctx.looks.contains_key("Lid"));
+        let consumer = json!({"id":"consumer","ordinal":3});
+        let targets = |ids: &[&str]| json!({"targets":{"kind":"historical","value":{"state":"input","bodies":ids}}});
+        assert_eq!(
+            boolean_targets(&consumer, &targets(&made), &ctx).unwrap(),
+            Some(vec!["Lid".into(), "Body 1".into()])
+        );
+        // Two producers that list one id say nothing about which body it is.
+        ctx.generated_bodies
+            .push((("other".into(), made[1].into()), "Body 2".into()));
+        assert!(boolean_targets(&consumer, &targets(&made[1..]), &ctx).is_err());
     }
 
     #[test]
@@ -3139,6 +3234,7 @@ mod tests {
 
     #[test]
     fn unnamed_seed_accepts_only_body_preserving_histories() {
+        let sole_unnamed_seed = |preceding: &[Value]| super::unnamed_seed(preceding, false);
         let seed = json!({"type":"extrude", "operation":"new_body", "name":"Seed"});
         let join = json!({"type":"extrude", "operation":"join", "name":"Join"});
         let cut = json!({"type":"extrude", "operation":"cut", "name":"Cut"});
@@ -3199,6 +3295,17 @@ mod tests {
             assert!(!sole_unnamed_seed(&[seed.clone(), json!({"type":kind})]));
         }
         assert!(!sole_unnamed_seed(&[]));
+
+        for kind in ["fillet", "chamfer"] {
+            assert!(sole_unnamed_seed(&[
+                seed.clone(),
+                json!({"type":kind, "name":"Round"}),
+                json!({"type":"pattern", "features":["Round"]})
+            ]));
+        }
+        let repeated = [seed, json!({"type":"pattern", "features":["Seed"]})];
+        assert!(super::unnamed_seed(&repeated, true));
+        assert!(!sole_unnamed_seed(&repeated));
     }
 
     #[test]
@@ -3688,6 +3795,9 @@ fn enclose_outside(
             return Err("an outside cut profile is not resolved; not supported yet".to_owned());
         }
     }
+    if let Some(chain) = profiles.get("open_chain").and_then(Value::as_array) {
+        entities.retain(|entity| entity.get("id").is_some_and(|id| chain.contains(id)));
+    }
     let id = ctx.id();
     let copy = enclosed_sketch_side(
         id,
@@ -4029,18 +4139,19 @@ pub(crate) fn rebuild_outside(
     let entities: Vec<Value> =
         serde_json::from_value(bounds.get("entities").cloned().ok_or(refused)?)
             .map_err(|_| refused.to_owned())?;
-    let margin = bounds
-        .get("margin")
-        .and_then(Value::as_f64)
-        .ok_or(refused)?;
     let sketch = cut.get("sketch").and_then(Value::as_u64).ok_or(refused)?;
     if bodies.is_empty() || bodies.len() > 10_000 {
         return Err(refused.to_owned());
     }
+    // A revolved region is sized around its axis and records no rectangle margin.
     if super::revolve::open::is_region(cut) {
         let copy = super::revolve::open::rebuilt(sketch, frame, &entities, bounds, bodies)?;
         return replace_region(history, at, sketch, copy);
     }
+    let margin = bounds
+        .get("margin")
+        .and_then(Value::as_f64)
+        .ok_or(refused)?;
     let mut points = Vec::new();
     if bounds.get("open_side").is_some() {
         let (origin, x, y) = frame;
@@ -4243,6 +4354,44 @@ mod measured_outside_tests {
         assert!(rebuild_outside(&mut history, 1, &[oversized]).is_err());
         assert_eq!(history.features, before);
     }
+
+    /// A revolved region records its extent around the axis and no rectangle margin.
+    #[test]
+    fn rebuild_grows_a_revolved_region_to_the_measured_body() {
+        let entities = json!([{"id":"profile", "geometry":{"kind":"line",
+            "start":{"u":-2.0,"v":2.0}, "end":{"u":2.0,"v":2.0}}}]);
+        let bounds = json!({
+            "origin":[0.0, 0.0, 0.0], "x":[1.0, 0.0, 0.0], "y":[0.0, 1.0, 0.0],
+            "entities":entities, "open_side":"left",
+            "axis":{"origin":[0.0, 0.0, 0.0], "direction":[1.0, 0.0, 0.0],
+                "low":-3.0, "high":3.0, "radius":3.0},
+        });
+        let mut history = super::super::History {
+            features: vec![
+                json!({"id":1, "name":"Open revolve region 1", "sketch":{}}),
+                json!({"id":2, "sketch":1, OUTSIDE_BOUNDS:bounds}),
+            ],
+            ..Default::default()
+        };
+        let body = crate::verify::Placed {
+            center: Some([0.0; 3]),
+            lengths: Some([8.0; 3]),
+            size: None,
+            volume: None,
+            faces: None,
+        };
+        let holds = |history: &super::super::History| {
+            super::super::revolve::open::contains(
+                &history.features[1][OUTSIDE_BOUNDS]["axis"],
+                &[body],
+            )
+        };
+        assert_eq!(holds(&history), Some(false));
+        rebuild_outside(&mut history, 1, &[body]).unwrap();
+        assert_eq!(holds(&history), Some(true));
+        assert_eq!(history.features[0]["name"], "Open revolve region 1");
+        assert_ne!(history.features[0]["sketch"], json!({}));
+    }
 }
 
 #[cfg(test)]
@@ -4415,49 +4564,6 @@ mod open_cut_tests {
             selection["profiles"][0]["holes"].as_array().unwrap().len(),
             1
         );
-    }
-
-    /// Two parallel lines give the strip between them for either stated side, also after a rebuild.
-    #[test]
-    fn a_strip_is_rebuilt_for_either_stated_side() {
-        let row = |id: &str, a: [f64; 2], b: [f64; 2]| {
-            json!({"id":id,"geometry":{"kind":"line",
-                "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
-        };
-        // Both lines have the strip on their left.
-        let entities = vec![
-            row("first", [-1.0, 1.0], [-1.0, -1.0]),
-            row("second", [1.0, -1.0], [1.0, 1.0]),
-        ];
-        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        for side in ["left", "right"] {
-            let region = enclosed_sketch_side(
-                1,
-                frame,
-                entities.clone(),
-                vec![[-4.0; 3], [4.0; 3]],
-                0.01,
-                None,
-                Some(&json!(side)),
-            )
-            .unwrap();
-            let bounds = &region[OUTSIDE_BOUNDS];
-            let cut = json!({"id":2,"sketch":1, OUTSIDE_BOUNDS:bounds});
-            let mut history = super::super::History {
-                features: vec![region, cut],
-                ..Default::default()
-            };
-            let body = crate::verify::Placed {
-                center: Some([0.0; 3]),
-                lengths: Some([40.0; 3]),
-                size: None,
-                volume: None,
-                faces: None,
-            };
-            rebuild_outside(&mut history, 1, &[body]).unwrap();
-            let bounds = &history.features[1][OUTSIDE_BOUNDS];
-            assert_eq!(bounds["open_side"], side);
-        }
     }
 
     #[test]

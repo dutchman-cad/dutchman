@@ -841,6 +841,7 @@ mod history_tests {
             blends: Vec::new(),
             next_ends: Default::default(),
             next_groups: Default::default(),
+            late_joins: Default::default(),
             hole_sides: Default::default(),
             hidden: Vec::new(),
             shown: Vec::new(),
@@ -856,7 +857,6 @@ mod history_tests {
             replayed_bodies: None,
             rest_from: None,
             sources: Default::default(),
-            next_ends: Default::default(),
             frozen: Vec::new(),
             frozen_losses: Vec::new(),
         }
@@ -1468,6 +1468,7 @@ fn strip_outside_marks(features: &mut [Value]) {
         fields.remove(crate::history::SEVERAL_RESULT);
         fields.remove(crate::history::OUTSIDE_NOTE);
         fields.remove(crate::history::NEXT_RESULT);
+        fields.remove(crate::history::NAMES);
     }
 }
 

@@ -336,8 +336,9 @@ pub(crate) fn map(
         }
     }
     // The wall's thickness is laid out in the section planes; the rebuilt body must confirm it.
-    ctx.native_loft_replay_required |=
-        wall.is_some() || definition.get("native_option_names").is_some();
+    ctx.native_loft_replay_required |= wall.is_some()
+        || definition.get("native_option_names").is_some()
+        || definition.get("unstated_body").is_some();
     preceding.extend(apex_sketches);
     Ok(out)
 }
