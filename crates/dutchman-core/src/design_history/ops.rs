@@ -667,16 +667,15 @@ pub(super) fn carrier<'a>(
     sketches: &Sketches<'_>,
 ) -> Result<&'a str, String> {
     let carrier = plan.sketch_features.get(sketch).ok_or_else(|| {
+        // The sketch's id is the reader's own and says nothing to a person.
         if sketches.stated(sketch) {
-            format!(
-                "its profile sketch {sketch} is not part of the history (the design holds the \
-                 sketch, but no step of this history carries it)"
-            )
+            "its profile sketch is not part of the history (the design holds the sketch, but no \
+             step of this history carries it), which is not supported yet"
+                .to_owned()
         } else {
-            format!(
-                "its profile sketch {sketch} is not part of the history (the sketch was not read \
-                 from the source design)"
-            )
+            "its profile sketch is not part of the history (the sketch was not read from the \
+             source design)"
+                .to_owned()
         }
     })?;
     // An input selection can only see a preceding sketch, including a sketch
