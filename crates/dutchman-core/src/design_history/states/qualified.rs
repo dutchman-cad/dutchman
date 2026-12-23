@@ -143,6 +143,16 @@ fn reading(code: &str) -> Option<Reading> {
         "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
             Reading::Named(const { &[form(HELD, " as the current geometry does", Bodies)] })
         }
+        // Newer than 0.7.11: a removed body may still be in the states after its removal.
+        "f3d/history.state-body-consumer-unresolved" => Reading::Named(
+            const {
+                &[form(
+                    "the states after its timeline items keep the bodies ",
+                    " whose removal has no one known timeline item: ",
+                    Bodies,
+                )]
+            },
+        ),
         "f3d/history.state-owner-assumed" => Reading::Named(
             const {
                 &[form(
