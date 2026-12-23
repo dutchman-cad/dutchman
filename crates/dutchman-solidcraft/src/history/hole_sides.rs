@@ -16,7 +16,7 @@ use super::{describe, extrude, face_profile, hole, name, Context, History, Mappi
 use crate::tolerances::FACE_POSITION_MM as NEAR;
 
 const MALFORMED: &str = "its hole to both sides is malformed";
-const NEWER: &str = "a hole to both sides of its sketch needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable";
+const NEWER: &str = "a hole to both sides of its sketch needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable";
 const DEPTH: &str = "a hole of fixed depth to both sides of its sketch is not supported yet: the file does not settle how the depth divides between the two sides";
 const NEXT: &str = "a hole to the next face on both sides of its sketch needs one flat bore with complete stored cylindrical walls of one length at all its points; not supported yet without that proof";
 const UNSETTLED: &str = "its hole to both sides has an entry form or a thread, and no replay shows which side SolidCraft drills it on";

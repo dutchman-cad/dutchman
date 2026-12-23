@@ -916,3 +916,16 @@ fn symmetric_and_two_sided_cadir_extrusions_reach_the_macro() {
         assert!(script.contains(call), "{script}");
     }
 }
+
+#[test]
+fn a_second_modeling_timeline_is_refused_not_left_out() {
+    for consumer in [false, true] {
+        let message = refusal(&common::with_second_timeline(pad(), consumer));
+        let why = if consumer {
+            "cross-root modeling order"
+        } else {
+            "multiple modeling timelines"
+        };
+        assert!(message.contains(why), "{consumer}: {message}");
+    }
+}

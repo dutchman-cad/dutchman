@@ -164,7 +164,7 @@ mod tests {
     fn a_face_no_point_can_be_picked_on_is_found_by_its_plane() {
         let shell = |carrier: bool| {
             let mut ctx = Context::testing(&Value::Null);
-            ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
             // Its extrude was not rebuilt here, so no point can be picked.
             let mut definition = json!({"removed_faces": {"kind": "produced",
                 "value": {"feature": "block", "surfaces": []}},

@@ -341,6 +341,18 @@ fn place_at_identity_if_unstated(fields: &mut serde_json::Map<String, Value>) {
     }
 }
 
+/// The id the source gives the occurrence of the placed row `id`: a component placed inside
+/// several copies of another gets a new id for each further copy (see `Products::fresh_id`).
+pub(crate) fn source_occurrence_id(id: &str) -> std::borrow::Cow<'_, str> {
+    if id.starts_with('[') {
+        let mut values = serde_json::Deserializer::from_str(id).into_iter::<(String, usize)>();
+        if let Some(Ok((original, _))) = values.next() {
+            return original.into();
+        }
+    }
+    id.into()
+}
+
 struct Products<'a> {
     definitions: &'a BTreeMap<&'a str, &'a Value>,
     rows: &'a BTreeMap<&'a str, &'a Value>,

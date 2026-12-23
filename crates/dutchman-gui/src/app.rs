@@ -7898,7 +7898,7 @@ mod tests {
         assert_eq!(report["solidcraft"]["status"], "older_than_target");
         assert!(dutchman::json::solidcraft_notice(&report)
             .unwrap()
-            .contains("older than 0.60"));
+            .contains("older than 0.69"));
     }
 
     #[test]

@@ -1699,6 +1699,8 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
+    /// Mirrors whose copy goes without a name only because the target is too old to give it one.
+    unnamed_mirror_copies: Vec<String>,
     /// The source names of split bodies whose extrude could only number them.
     split_names: Vec<SplitName>,
     /// Bodies an earlier feature makes that the final model leaves out, under their names:
@@ -1861,6 +1863,7 @@ impl<'a> Context<'a> {
             removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
+            unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,
@@ -2521,7 +2524,7 @@ fn map_checked_until(
     // A sole captured mirror result already has an identity, so it does not
     // enter the missing-identity trial above. Its consumed tool still receives
     // the same complete source check before we report it as confirmed.
-    if target_version >= crate::SolidCraftVersion::V0_60_0
+    if target_version >= crate::SolidCraftVersion::V0_69_0
         && result.as_ref().is_ok_and(|history| {
             history.stop.is_none()
                 && history.features.iter().any(|combine| {
@@ -2561,14 +2564,14 @@ fn map_checked_until(
     }
     // Older engines ignore explicit import body names. Keeping a linked-root
     // prefix beside that import would lose the namespace separating its bodies.
-    if target_version < crate::SolidCraftVersion::V0_60_0
+    if target_version < crate::SolidCraftVersion::V0_69_0
         && result.as_ref().is_ok_and(|history| {
             history.stop.as_deref().is_some_and(|reason| {
                 reason.contains("multiple modeling timelines") || reason.contains("cross-root")
             })
         })
     {
-        result = Err("partial history with independent roots needs SolidCraft 0.60 or newer to preserve imported body names; the original geometry is retained".to_owned());
+        result = Err("partial history with independent roots needs SolidCraft 0.69 or newer to preserve imported body names; the original geometry is retained".to_owned());
     }
     report.append(notes);
     let mut mapping = Mapping {

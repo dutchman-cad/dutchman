@@ -20,7 +20,7 @@ need earlier mapped body names; feature-local body selections remain unsupported
 | Planar sketches: points, lines, circles, ellipses, polygons, with typed and native constraints. | Mapped, ellipses as whole ellipses; typed constraints mapped. Of the native ones, a circle center alignment is kept when the circle or arc is built on the point it names (a hole center), and an angle dimension between two lines is kept, driven by its parameter, when that parameter's value matches exactly one of the angles the lines make. A distance dimension measured to an axis line, whose parameter is twice the distance, is kept between a point and a line or between two parallel lines when the parameter's value is exactly twice the distance the sketch shows: it is driven by a model parameter that holds half of the source one (`d7_half` = `(d7) / 2`). The rest are reported as not carried. A right angle (where the angle and its supplement both match) and an angle with no parameter value are reported, because which angle Inventor shows is kept in native flags Dutchman does not read. The report names each constraint it drops by its position in the sketch and, for a dimension, its parameter (`#4 "d3"`). |
 | Periodic (closed) sketch B-splines, with a full knot vector and polynomial or equal-weight poles. | Mapped exactly by endpoint knot insertion into a clamped SolidCraft control spline. Nonuniform spacing and repeated interior knots become chains of exact spline pieces with shared endpoints, up to 200 pieces; uniform splines stay one spline. Unequal weights remain unsupported because SolidCraft control splines have no weights. |
 | Extrude, hole, constant-radius fillet, equal-distance chamfer, when every property, dimension, and selection resolves. | Extrude: mapped when cadmpeg resolves its profile to sketch profiles or regions, blind, through all, or to a resolved plane parallel to the sketch (including a placed work plane; after earlier features, as a blind distance on SolidCraft 0.46 or newer); resolved parallel planar faces on earlier named bodies also map. Native face selections, tilted terminating planes, vertex selections, and to-next-face ends are not mapped yet. Holes map where their placement resolves, drilled the way the hole points; constant-radius fillets and equal-setback chamfers map with proven feature input edge geometry (see guide.md). |
-| Sheet-metal Cut with a resolved profile, direction, and extent (through all or a depth). | Mapped as a cut extrude, like any other cut, and later supported features keep their history. Its options to cut across bends and normal to the flat pattern are not carried. A Cut with anything unresolved keeps the reason that names it. |
+| Sheet-metal Cut with a resolved profile, direction, and extent (through all or a depth). | Mapped as a cut extrude, like any other cut, and later supported features keep their history. Its options "Cut Across Bend" and "Cut Normal" are not supported yet: the cut goes straight along its direction, and the report names each option that is on. A Cut with anything unresolved keeps the reason that names it. |
 | Sheet-metal Corner Seam. | Not mapped yet: reported as "Inventor corner seams aren't supported yet". Features before it keep their history. |
 | A through-all cut after a body named by its unique captured feature result, even when that body has no final-model output ID. | Mapped on SolidCraft 0.45 or newer. Missing or ambiguous captured result identities keep the existing refusal. |
 | Resolved revolve with a sketch profile, axis, and fixed angle. | Maps full turns and one-sided partial solid sweeps when selected profile bounds prove the sweep side about the oriented axis; see [revolve coverage](guide.md). |
@@ -291,7 +291,7 @@ for a square, for example.
 This applies to a solid loft with two sections and no rails, from a regular polygon to a circle
 centered on it in a parallel plane. Other polygons, such as a rectangle that is not a square,
 and circles off the center keep the circle without a note: which circle points Inventor matches
-their corners to is not established. Targets older than SolidCraft 0.60 keep the circle.
+their corners to is not established. Targets older than SolidCraft 0.69 keep the circle.
 
 The second try runs only when the whole history is rebuilt. A design with a later step that is
 not supported keeps the circle. A design's lofts of this kind are changed together.
@@ -365,7 +365,7 @@ and picks other than explicit bodies remain refused with separate reasons, excep
 pick with a resolved body is accepted when the sweep's own stored input state holds that body. Cached
 rule results do not prove which bodies a replay should select. A target body must
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
-explicit solid targets require SolidCraft 0.60 or newer. Replay and verification
+explicit solid targets require SolidCraft 0.69 or newer. Replay and verification
 checks continue to apply.
 
 Shell projection keeps resolved uniform wall thickness and its stated side. Face
@@ -399,7 +399,7 @@ stored state after that feature must hold exactly one new body, and the input of
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
 bodies as well, an extrusion or a hole on only some of them stays refused. A sweep, a helical
-sweep, a coil, and a solid primitive keep the list on SolidCraft 0.60 and newer. A Boolean or hole
+sweep, a coil, and a solid primitive keep the list on SolidCraft 0.69 and newer. A Boolean or hole
 features whose bodies cannot be told apart still maps when the names account for every input body
 (docs/history.md).
 
@@ -415,7 +415,7 @@ later changes to that taper parameter do not carry over. Non-zero taper, unread
 angles and growth taper remain unsupported.
 
 Flat spirals that state pitch and turns map to an editable equation-curve sweep on
-SolidCraft 0.60 and newer. Pitch and turns retain their feature parameter bindings. The
+SolidCraft 0.69 and newer. Pitch and turns retain their feature parameter bindings. The
 section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
 Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
 axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within

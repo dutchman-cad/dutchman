@@ -692,14 +692,14 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 69];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 70];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
-pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
+pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 69];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 58, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 61, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -822,13 +822,13 @@ pub enum VersionGate {
     MeasuredSplit,
     /// Body splits of Onshape sources: by a plane or by swept sketch curves, with the pieces
     /// the source discards removed. SolidCraft has had both features longer; the gate starts at
-    /// the oldest release of the support window.
+    /// the default target, which is inside the support window.
     PartSplit,
-    /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has it in the oldest
-    /// supported release; older targets keep the original geometry.
+    /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has had it longer; the
+    /// gate starts at the default target, and older targets keep the original geometry.
     SheetFold,
     /// A hole to both sides of its sketch plane, written as two holes with the sketch-point side
-    /// control. New work, so it starts at the oldest release of the support window.
+    /// control. New work, so it starts at the default target, inside the support window.
     HoleBothSides,
     /// A mirrored part copy: the linked body, a Mirror that names its copy, and a Remove of the
     /// unmirrored body. The gate starts at the default target, which is inside the support
@@ -842,6 +842,9 @@ pub enum VersionGate {
     /// had them since 0.52.0; the gate starts at the default target, which is inside the support
     /// window.
     SlantedPlaneExtent,
+    /// Blind holes with a drill point that start on a datum, written to end at their shoulder.
+    /// Flat-bottomed ones have ended there since 0.60, so they keep that gate.
+    DatumPointedHoleEnd,
     /// Edge flanges whose inner faces meet at the picked edge (`position: material_outside`).
     /// SolidCraft has the value since design format 37, which is before 0.28 (format 45); the gate
     /// starts at the default target, which is inside the support window. Older targets keep the
@@ -877,7 +880,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
-            Self::SignedRevolve | Self::UnequalRevolve => SolidCraftVersion::V0_60_0,
+            Self::SignedRevolve => SolidCraftVersion::V0_60_0,
             Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
@@ -888,7 +891,9 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin
+            Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::HollowCoil => SolidCraftVersion::V0_60_0,
+            Self::UnequalRevolve
             | Self::CrossSketchPath
             | Self::StoredBodyTargets
             | Self::MeasuredSplit
@@ -900,8 +905,8 @@ impl VersionGate {
             | Self::MirroredPartCopy
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
-            | Self::FlangeMaterialOutside
-            | Self::HollowCoil => SolidCraftVersion::V0_60_0,
+            | Self::DatumPointedHoleEnd
+            | Self::FlangeMaterialOutside => SolidCraftVersion::V0_69_0,
         }
     }
 
@@ -1020,6 +1025,9 @@ impl SolidCraftVersion {
     pub const V0_68_0: Self = Self([0, 68, 0]);
     /// SolidCraft 0.65.0.
     pub const V0_65_0: Self = Self([0, 65, 0]);
+    /// The default target since 0.60 left the release window; history added after that starts
+    /// here.
+    pub const V0_69_0: Self = Self([0, 69, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
@@ -1770,6 +1778,14 @@ pub(crate) fn compare_recorded(
             "{} recorded bodies imported, {solids} expected",
             expected.bodies.len()
         ));
+    }
+    if expected
+        .bodies
+        .iter()
+        .chain(&replayed.bodies)
+        .any(|body| body.unmeasured)
+    {
+        problems.push("SolidCraft could not measure every body".to_owned());
     }
     if !problems.is_empty() {
         return Outcome::Unverified(problems.join("; "));
@@ -5195,6 +5211,70 @@ mod tests {
         .remove(0)
     }
 
+    /// Answers a measurement with the recorded bodies or the replay, by its label.
+    #[derive(Debug)]
+    struct Recorded {
+        original: Value,
+        history: Value,
+    }
+
+    impl SolidCraftEvaluator for Recorded {
+        fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            Ok(if label == "original" {
+                self.original.clone()
+            } else {
+                self.history.clone()
+            })
+        }
+
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("not used by the recorded comparison".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_recorded_comparison_rules_out_only_what_it_measured() {
+        let half = |z: f64| {
+            serde_json::json!({"name": "Half", "volume_mm3": 500.0, "area_mm2": 400.0,
+                "bbox": {"min": [0.0, 0.0, z], "max": [10.0, 10.0, z + 5.0]}})
+        };
+        let lost = serde_json::json!({"name": "Lost", "error": "nonpositive mass or volume"});
+        let sheet = serde_json::json!({"name": "Sheet", "volume_mm3": null, "area_mm2": 100.0,
+            "bbox": {"min": [0.0, 0.0, 5.0], "max": [10.0, 10.0, 5.0]}});
+        let mut failed = serde_json::json!({"bodies": [half(5.0)]});
+        failed["evaluation_failed"] = serde_json::json!("synthetic failure");
+        let bodies = |rows: Vec<Value>| serde_json::json!({ "bodies": rows });
+        let compare = |original: Value, history: Value| {
+            let host = Recorded { original, history };
+            compare_recorded(&host, Duration::from_secs(1), b"", b"", 1)
+        };
+        let recorded = || bodies(vec![half(0.0)]);
+        assert_eq!(compare(recorded(), recorded()), Outcome::Matches);
+        // The other piece, and both pieces, are measured and differ.
+        for history in [vec![half(5.0)], vec![half(0.0), half(5.0)]] {
+            let found = compare(recorded(), bodies(history));
+            assert!(matches!(found, Outcome::Differs(_)), "{found:?}");
+        }
+        // Nothing measured rules a reading out, even when the counts already differ.
+        for history in [
+            bodies(vec![lost.clone()]),
+            bodies(vec![half(5.0), lost.clone()]),
+            bodies(vec![half(5.0), sheet]),
+            failed,
+        ] {
+            let found = compare(recorded(), history);
+            assert!(matches!(found, Outcome::Unverified(_)), "{found:?}");
+        }
+        for original in [
+            bodies(vec![lost]),
+            bodies(vec![]),
+            bodies(vec![half(0.0), half(5.0)]),
+        ] {
+            let found = compare(original, recorded());
+            assert!(matches!(found, Outcome::Unverified(_)), "{found:?}");
+        }
+    }
+
     #[test]
     fn an_unmeasured_body_never_matches_an_open_sheet() {
         let eval = parse(&serde_json::json!({"bodies": [
@@ -6469,12 +6549,12 @@ mod cli_tests {
 
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
-        assert_eq!(WINDOW_OLDEST, [0, 58, 0]);
+        assert_eq!(WINDOW_OLDEST, [0, 61, 0]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
         assert!(DEFAULT_SOLIDCRAFT <= NEWEST_SOLIDCRAFT);
-        assert_eq!(SolidCraftVersion::default().to_string(), "0.60.0");
+        assert_eq!(SolidCraftVersion::default().to_string(), "0.69.0");
         let [major, minor] = DEFAULT_SOLIDCRAFT;
         assert_eq!(
             SolidCraftVersion::default(),
@@ -6517,7 +6597,6 @@ mod cli_tests {
         let detected = SolidCraftVersion::detected(&verification);
         version_cache::TEST_WAITS.with(|waits| waits.set(None));
         assert_eq!(detected, SolidCraftVersion(WINDOW_OLDEST));
-        assert_ne!(detected, SolidCraftVersion::default());
         assert!(version_timed_out(&verification));
         // Finish well before the fake CLI's 30 s sleep; allow runner scheduling delays.
         assert!(
@@ -6771,14 +6850,14 @@ mod version_tests {
     #[test]
     fn selected_targets_warn_without_changing_supported_release_checks() {
         let target = SolidCraftVersion::default();
-        for found in ["0.18.2", "0.52.0", "0.59.9"] {
+        for found in ["0.18.2", "0.52.0", "0.60.0", "0.68.9"] {
             assert!(target_version_notice(target, found)
                 .unwrap()
-                .contains("older than 0.60"));
+                .contains("older than 0.69"));
         }
-        assert!(target_version_notice(target, "0.60.0").is_none());
-        assert!(target_version_notice(target, "0.61.0").is_none());
-        assert!(target_version_notice(target, "0.62.0").is_none());
+        assert!(target_version_notice(target, "0.69.0").is_none());
+        assert!(target_version_notice(target, "0.69.2").is_none());
+        assert!(target_version_notice(target, "0.70.0").is_none());
         assert!(target_version_notice(target, "0.18.1").is_none());
         assert!(target_version_notice("0.61.0".parse().unwrap(), "0.60")
             .unwrap()
@@ -7519,6 +7598,55 @@ mod version_tests {
     }
 
     #[test]
+    fn history_added_after_060_left_the_window_starts_at_069() {
+        let older: SolidCraftVersion = "0.68.9".parse().unwrap();
+        for gate in [
+            VersionGate::UnequalRevolve,
+            VersionGate::CrossSketchPath,
+            VersionGate::StoredBodyTargets,
+            VersionGate::MeasuredSplit,
+            VersionGate::PartSplit,
+            VersionGate::SheetFold,
+            VersionGate::HoleBothSides,
+            VersionGate::MirroredPartCopy,
+            VersionGate::ThinLoft,
+            VersionGate::SlantedPlaneExtent,
+            VersionGate::FlangeMaterialOutside,
+            VersionGate::DatumPointedHoleEnd,
+        ] {
+            assert!(!gate.supported(older));
+            assert!(gate.supported(SolidCraftVersion::V0_69_0));
+        }
+    }
+
+    #[test]
+    fn target_070_keeps_069_writer_capabilities() {
+        // SolidCraft 0.70 still opens our format 23 design.
+        let target: SolidCraftVersion = "0.70.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.69.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TwoDistanceFillet,
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         let [major, minor] = NEWEST_SOLIDCRAFT;
         let newer = format!("{major}.{}.0", minor + 1);
@@ -7568,36 +7696,39 @@ mod version_tests {
             ("0.59.0", "older_than_target"),
             ("0.59.1", "older_than_target"),
             ("0.59.9", "older_than_target"),
-            ("0.60.0", "current"),
-            ("0.60.1", "current"),
-            ("0.60.9", "current"),
-            ("0.61.0", "current"),
-            ("0.61.1", "current"),
-            ("0.61.9", "current"),
-            ("0.62.0", "current"),
-            ("0.62.1", "current"),
-            ("0.62.9", "current"),
-            ("0.63.0", "current"),
-            ("0.63.1", "current"),
-            ("0.63.9", "current"),
-            ("0.64.0", "current"),
-            ("0.64.1", "current"),
-            ("0.64.9", "current"),
-            ("0.65.0", "current"),
-            ("0.65.1", "current"),
-            ("0.65.9", "current"),
-            ("0.66.0", "current"),
-            ("0.66.1", "current"),
-            ("0.66.9", "current"),
-            ("0.67.0", "current"),
-            ("0.67.1", "current"),
-            ("0.67.9", "current"),
-            ("0.68.0", "current"),
-            ("0.68.1", "current"),
-            ("0.68.9", "current"),
+            ("0.60.0", "older_than_target"),
+            ("0.60.1", "older_than_target"),
+            ("0.60.9", "older_than_target"),
+            ("0.61.0", "older_than_target"),
+            ("0.61.1", "older_than_target"),
+            ("0.61.9", "older_than_target"),
+            ("0.62.0", "older_than_target"),
+            ("0.62.1", "older_than_target"),
+            ("0.62.9", "older_than_target"),
+            ("0.63.0", "older_than_target"),
+            ("0.63.1", "older_than_target"),
+            ("0.63.9", "older_than_target"),
+            ("0.64.0", "older_than_target"),
+            ("0.64.1", "older_than_target"),
+            ("0.64.9", "older_than_target"),
+            ("0.65.0", "older_than_target"),
+            ("0.65.1", "older_than_target"),
+            ("0.65.9", "older_than_target"),
+            ("0.66.0", "older_than_target"),
+            ("0.66.1", "older_than_target"),
+            ("0.66.9", "older_than_target"),
+            ("0.67.0", "older_than_target"),
+            ("0.67.1", "older_than_target"),
+            ("0.67.9", "older_than_target"),
+            ("0.68.0", "older_than_target"),
+            ("0.68.1", "older_than_target"),
+            ("0.68.9", "older_than_target"),
             ("0.69.0", "current"),
             ("0.69.1", "current"),
             ("0.69.9", "current"),
+            ("0.70.0", "current"),
+            ("0.70.1", "current"),
+            ("0.70.9", "current"),
             (newer.as_str(), "newer"),
             ("0.17.99", "too_old"),
         ] {

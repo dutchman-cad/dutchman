@@ -448,8 +448,8 @@ fn spiral(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("spiral sweeps need SolidCraft 0.60 or newer; choose a newer target".into());
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("spiral sweeps need SolidCraft 0.69 or newer; choose a newer target".into());
     }
     let c = definition
         .get("construction")
@@ -730,7 +730,7 @@ mod spiral_tests {
     }
     fn context(model: &Value) -> Context<'_> {
         let mut ctx = Context::testing(model);
-        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         ctx.next_id = 2;
         let (_, mapped) = synthesized(
             1,
@@ -830,8 +830,8 @@ mod spiral_tests {
         ctx.target_version = crate::SolidCraftVersion::V0_46_0;
         assert!(mapped(&definition(), &mut ctx)
             .unwrap_err()
-            .contains("0.60"));
-        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+            .contains("0.69"));
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         let mut d = definition();
         d["construction"]["cone_angle"] = json!(0.1);
         assert!(mapped(&d, &mut ctx).unwrap_err().contains("taper"));

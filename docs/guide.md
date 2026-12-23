@@ -287,8 +287,12 @@ If one part alone is too large, simplify it in the source application and conver
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target. Partial histories with independent roots require SolidCraft 0.60 or newer to preserve imported body names. Blind holes starting on a datum require 0.60 or newer to preserve their end positions; older targets retain the original geometry with a named reason.
+converted history. Dutchman targets SolidCraft 0.69 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target. Partial histories with independent roots require SolidCraft 0.69 or newer to preserve imported body names. Blind holes starting on a datum require 0.60 or newer to preserve their end positions, or 0.69 or newer when they have a drill point; older targets retain the original geometry with a named reason.
 
+
+A design can hold several modeling timelines, such as two bodies built side by side. Dutchman keeps the
+first one editable and imports the shapes of the others beside it, on SolidCraft 0.69 and newer. A step
+that uses another timeline's result stops the history there, with the reason in the report.
 
 ## Your first conversion
 
@@ -665,7 +669,7 @@ the split: their count, volumes, areas, boxes, and centers. When no later featur
 geometry and the file records no such state, the final solids are compared instead. Exactly
 one result must match; an Info note then says the options were not read. Without a recorded
 state, with no match or several, or with `--no-verify`, the split is refused and conversion
-keeps the original geometry. This needs SolidCraft 0.60 or newer; older targets keep the original
+keeps the original geometry. This needs SolidCraft 0.69 or newer; older targets keep the original
 geometry with a named version reason.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
@@ -1885,6 +1889,8 @@ geometry with a reason asking for SolidCraft 0.52 or newer.
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
 new-body extrude or sheet-metal base flange without a decoded body name, provided only
 sketches intervene.
+An Inventor sheet-metal Cut converts as a plain cut along its direction; when "Cut Across Bend"
+or "Cut Normal" is on, the report names the option, so check that cut at bends and slanted walls.
 Multiple unnamed producers, intervening body operations, and stored result bodies
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
@@ -1897,7 +1903,7 @@ loop list (at most three loops). Only a unique complete-shape match replaces the
 face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
 measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
 `history/profile-selection-confirmed`. On
-SolidCraft 0.60 and newer a face profile can also start at another face and end
+SolidCraft 0.69 and newer a face profile can also start at another face and end
 at a face or a parallel work plane. Older targets keep the original geometry
 and report `history/face-extrude-object`. So does an object end after a starting
 face with an offset.
@@ -2025,7 +2031,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.69. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.67**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.70. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.70 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,

@@ -300,7 +300,7 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
         "0.29.0", "0.30.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0", "0.45.0", "0.46.0",
         "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.53.0", "0.54.0", "0.55.0", "0.56.0",
         "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
-        "0.66.0", "0.67.0", "0.68.0", "0.69.0",
+        "0.66.0", "0.67.0", "0.68.0", "0.69.0", "0.70.0",
     ] {
         let mut report = Report::default();
         let mut bytes = Vec::new();
@@ -474,9 +474,9 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
     assert!(report.losses().iter().any(|loss| {
         loss.subject == "part 2"
             && loss.severity == dutchman_core::Severity::Degraded
-            && loss
-                .detail
-                .starts_with("placed as an empty component: it has no bodies")
+            && loss.detail.starts_with(
+                "placed as an empty component: \"Spacer\": no bodies were found for it",
+            )
     }));
     let completeness = report.completeness().unwrap();
     assert_eq!(completeness.placed, 1);

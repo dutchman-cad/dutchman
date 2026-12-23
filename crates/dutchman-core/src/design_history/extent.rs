@@ -1,6 +1,7 @@
 //! Spans and limits of extrusions and revolutions as the extents the mappers read.
 
 use serde_json::{json, Value};
+use std::borrow::Cow;
 
 use super::json::{at_input, kind, payload, state_input_after, vector};
 use super::parameters::Binder;
@@ -96,6 +97,29 @@ fn through_all() -> Value {
     json!({"termination": {"kind": "through_all"}})
 }
 
+/// Restates the one side of a span that has no length as `at_origin`: a side of zero distance
+/// ends on the profile plane, so the sweep has only its other side. A span whose other end is
+/// on the plane too stays as stated, since it has no length at all.
+pub(super) fn settle_zero_side<'a>(span: &'a Value, binder: &Binder<'_>) -> Cow<'a, Value> {
+    let zero = |limit: &Value| {
+        kind(limit) == Some("amount") && binder.number(payload(limit)).is_ok_and(|a| a == 0.0)
+    };
+    let flat = |limit: &Value| kind(limit) == Some("at_origin") || zero(limit);
+    if kind(span) != Some("between") {
+        return Cow::Borrowed(span);
+    }
+    for (side, other) in [("start", "end"), ("end", "start")] {
+        if span.get(side).is_some_and(zero) && span.get(other).is_some_and(|l| !flat(l)) {
+            let mut settled = span.clone();
+            if let Some(limit) = settled.get_mut(side) {
+                *limit = json!({"kind": "at_origin"});
+            }
+            return Cow::Owned(settled);
+        }
+    }
+    Cow::Borrowed(span)
+}
+
 /// The extent of an extrusion, and whether it runs against the direction the design states.
 pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool), String> {
     if kind(span) == Some("symmetric") {
@@ -107,6 +131,7 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
     if kind(span) != Some("between") {
         return Err("its span is malformed".to_owned());
     }
+    let span = &*settle_zero_side(span, binder);
     let start = end(span.get("start").ok_or("the span has no start")?, binder)?;
     let stop = end(span.get("end").ok_or("the span has no end")?, binder)?;
     if matches!(start, End::Amount(a) if a == 0.0) || matches!(stop, End::Amount(a) if a == 0.0) {
@@ -1165,6 +1190,7 @@ pub(super) fn extrude_selected(
     binder: &Binder<'_>,
     resolve: impl Fn(&Value) -> Result<Value, String>,
 ) -> Result<(Value, bool), String> {
+    let span = &*settle_zero_side(span, binder);
     let start = span.get("start").unwrap_or(&Value::Null);
     let stop = span.get("end").unwrap_or(&Value::Null);
     let object = |v: &Value| {
@@ -1535,6 +1561,41 @@ mod tests {
             input_faces(&Value::Null, "f", &states).unwrap_err(),
             "its input topology exceeds the face resolution limit"
         );
+    }
+
+    #[test]
+    fn a_side_of_zero_length_leaves_only_the_other_side() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let amount = |value: f64| json!({"kind":"amount","value":{"kind":"literal","value":value}});
+        let span = |start: &Value, end: &Value| json!({"kind":"between","start":start,"end":end});
+        for (start, end, length, against) in [
+            (amount(0.0), amount(37.0), 37.0, false),
+            (amount(0.0), amount(-37.0), 37.0, true),
+            (amount(37.0), amount(0.0), 37.0, true),
+            (amount(-37.0), amount(-0.0), 37.0, false),
+        ] {
+            assert_eq!(
+                extrude(&span(&start, &end), &binder).unwrap(),
+                (json!({"kind":"one_sided","side":blind(length)}), against)
+            );
+        }
+        assert_eq!(
+            extrude(&span(&amount(0.0), &json!({"kind":"through_all"})), &binder).unwrap(),
+            (json!({"kind":"one_sided","side":through_all()}), false)
+        );
+        // Nothing to sweep on either side stays a refusal.
+        let origin = json!({"kind":"at_origin"});
+        for (start, end) in [
+            (amount(0.0), amount(0.0)),
+            (origin.clone(), amount(0.0)),
+            (amount(0.0), origin),
+        ] {
+            assert_eq!(
+                extrude(&span(&start, &end), &binder).unwrap_err(),
+                "an extent of zero length is not projected"
+            );
+        }
     }
 
     #[test]

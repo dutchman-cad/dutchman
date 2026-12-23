@@ -141,14 +141,16 @@ pub(crate) fn write(
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<Vec<u8>, Error> {
     // Use the source catalog before mirrored definitions are added or repeats shared.
-    for part in dutchman_core::parts::catalog(model) {
-        if !part.assembly && part.bodies == 0 {
-            report.push(
-                Severity::Degraded,
-                format!("part {}", part.number),
-                "placed as an empty component: it has no bodies; check the source part and convert again",
-            );
-        }
+    for part in dutchman_core::parts::empty_parts(model) {
+        report.push(
+            Severity::Degraded,
+            format!("part {}", part.number),
+            format!(
+                "placed as an empty component: \"{}\": {}",
+                part.name,
+                part.cause.words()
+            ),
+        );
     }
     let admitted = crate::placements::prepare(assembly, writer.joints, report)?;
     let assembly = &admitted;

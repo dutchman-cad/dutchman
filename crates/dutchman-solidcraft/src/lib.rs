@@ -1873,6 +1873,7 @@ impl SolidCraftWriter {
                 .strip_prefix("replay differs (")
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(&why);
+            let error = &self.listed_only_reason(model, mapping, error);
             let identified = self.retry_listed_only(model, mapping, error, report)
                 || self.stop_replay(mapping, error, report);
             // An unverified pattern is represented as a replay difference so its
@@ -2255,6 +2256,7 @@ impl SolidCraftWriter {
                 }
                 verify::Outcome::Differs(why) => {
                     finished = None;
+                    let why = self.listed_only_reason(model, mapping, &why);
                     if !self.retry_listed_only(model, mapping, &why, report)
                         && !self.stop_replay(mapping, &why, report)
                     {
@@ -2857,6 +2859,21 @@ impl SolidCraftWriter {
         true
     }
 
+    /// `why`, naming the release it takes where [`Self::retry_listed_only`] would have repaired
+    /// the refused blend on a newer target.
+    fn listed_only_reason(&self, model: &Model, mapping: &history::Mapping, why: &str) -> String {
+        let features = mapping
+            .result
+            .as_ref()
+            .map_or(&[][..], |history| history.features.as_slice());
+        let solid_edge = model
+            .ir
+            .source
+            .as_ref()
+            .is_some_and(|source| source.format() == "solidedge");
+        listed_only_release(solid_edge, self.resolved_version(), features, why)
+    }
+
     fn stop_replay(&self, mapping: &mut history::Mapping, why: &str, report: &mut Report) -> bool {
         let Ok(history) = &mut mapping.result else {
             return false;
@@ -3107,7 +3124,7 @@ impl SolidCraftWriter {
         // The pairing moves a volume and nothing else a check reads. Releases before this one
         // have not been measured with the spline section.
         if matches!(&outcome, verify::Outcome::Differs(why) if volume_differs(why))
-            && self.resolved_version() >= SolidCraftVersion::V0_60_0
+            && self.resolved_version() >= SolidCraftVersion::V0_69_0
         {
             let lofts = history::spline_loft::circle_lofts(history, model);
             if let Some((splined, notes)) = history::spline_loft::as_splines(history, &lofts) {
@@ -3164,7 +3181,7 @@ impl SolidCraftWriter {
             .source
             .as_ref()
             .is_some_and(|source| source.format() == "solidedge");
-        if !solid_edge || self.resolved_version() < SolidCraftVersion::V0_60_0 {
+        if !solid_edge || self.resolved_version() < SolidCraftVersion::V0_69_0 {
             return None;
         }
         let at = history::blend_listed_edges(features, why)?;
@@ -5022,8 +5039,60 @@ pub struct MappedHistory {
     pub parameter_values: std::collections::BTreeMap<String, String>,
 }
 
-/// Maps history without writing a container or running SolidCraft.
+/// Maps history without writing a container or running SolidCraft. A history that stops early
+/// is an error, so no caller can write its first steps as the whole design.
 pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
+    let mapping = map_unreplayed(model, report);
+    MappedHistory {
+        features: mapping.result.and_then(|history| match history.stop {
+            Some(why) => Err(why),
+            None => Ok(history.features),
+        }),
+        sketches: mapping.references.features,
+        outcomes: mapping.features,
+        parameter_values: parameter_values(model, &mapping.references.params),
+    }
+}
+
+/// The mapped rows of a history, told apart by whether they are all of it.
+#[derive(Debug)]
+pub enum HistoryPrefix {
+    /// Every step is in the rows.
+    Whole(Vec<Value>),
+    /// The history stops early, so the rows leave out later steps and any bodies they build.
+    Stopped {
+        /// The features before the stop, in timeline order.
+        rows: Vec<Value>,
+        /// Why it stops there.
+        stop: String,
+    },
+}
+
+/// [`mapped_history`] for a caller that keeps the rows before a stop and says where it is.
+pub struct MappedPrefix {
+    /// The rows, or why there are none.
+    pub history: Result<HistoryPrefix, String>,
+    /// One mapping result per source feature.
+    pub outcomes: Vec<FeatureOutcome>,
+}
+
+/// Maps history as [`mapped_history`] does, keeping the features before a stop. A design with
+/// several modeling timelines stops where the first one's features end.
+pub fn mapped_history_prefix(model: &Model, report: &mut Report) -> MappedPrefix {
+    let mapping = map_unreplayed(model, report);
+    MappedPrefix {
+        history: mapping.result.map(|history| match history.stop {
+            Some(stop) => HistoryPrefix::Stopped {
+                rows: history.features,
+                stop,
+            },
+            None => HistoryPrefix::Whole(history.features),
+        }),
+        outcomes: mapping.features,
+    }
+}
+
+fn map_unreplayed(model: &Model, report: &mut Report) -> history::Mapping {
     let mut mapping = history::map(model, report, SolidCraftVersion::default());
     // Blends are proven only on SolidCraft's replay of the history before them.
     history::prove_blends(
@@ -5037,18 +5106,10 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
     for feature in &mut mapping.features {
         feature.output = Default::default();
     }
-    MappedHistory {
-        features: mapping.result.and_then(|mut history| match history.stop {
-            Some(why) => Err(why),
-            None => {
-                history::drop_names(&mut history.features);
-                Ok(history.features)
-            }
-        }),
-        sketches: mapping.references.features,
-        outcomes: mapping.features,
-        parameter_values: parameter_values(model, &mapping.references.params),
+    if let Ok(history) = &mut mapping.result {
+        history::drop_names(&mut history.features);
     }
+    mapping
 }
 
 /// The value of each parameter in `params` (the rows the mapped history names), as a quantity:
@@ -5095,6 +5156,44 @@ fn parameter_values(
 /// preserve the original beside rebuilt features.
 pub fn restate_step(model: &Model, report: &mut Report) -> Result<String, Error> {
     step::restate(model, report)
+}
+
+/// Below 0.69 a Solid Edge blend that SolidCraft refused for its tangent chains is not retried
+/// with its listed edges, so the reason it is left with says which release does that.
+fn listed_only_release(
+    solid_edge: bool,
+    target: SolidCraftVersion,
+    features: &[serde_json::Value],
+    why: &str,
+) -> String {
+    if solid_edge
+        && target < SolidCraftVersion::V0_69_0
+        && history::blend_listed_edges(&mut features.to_vec(), why).is_some()
+    {
+        return format!("{why}; blending only its listed edges needs SolidCraft 0.69 or newer");
+    }
+    why.to_owned()
+}
+
+#[cfg(test)]
+mod listed_only_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_solid_edge_blend_names_the_release_below_0_69() {
+        let features = [serde_json::json!({"name": "Fillet1", "type": "fillet",
+            "edges": [{}, {}]})];
+        let why = "feature \"Fillet1\" failed: with it off, tangent_chain: false, only the picked \
+                   edges are blended";
+        let older: SolidCraftVersion = "0.68.0".parse().unwrap();
+        assert!(listed_only_release(true, older, &features, why)
+            .ends_with("needs SolidCraft 0.69 or newer"));
+        assert_eq!(listed_only_release(false, older, &features, why), why);
+        assert_eq!(
+            listed_only_release(true, SolidCraftVersion::V0_69_0, &features, why),
+            why
+        );
+    }
 }
 
 #[cfg(test)]

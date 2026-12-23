@@ -17,7 +17,7 @@ use super::{extrude, infer::Fit, shorten, Context, History, Mapping, ResultCheck
 pub(crate) const NEXT_RESULT: &str = "_next_result";
 
 const JOIN: &str = "a join to the next face is not supported yet without stored input face geometry: the first face it meets is not known, and a join through everything would add material past that face";
-const NEWER: &str = "a cut to the next face without a stored first face requires SolidCraft 0.60 or newer; choose a newer target to keep this feature editable";
+const NEWER: &str = "a cut to the next face without a stored first face requires SolidCraft 0.69 or newer; choose a newer target to keep this feature editable";
 const STOPPED: &str = "its end at the next face is not supported yet here: the history stops at a later step, so the finished body cannot show that nothing lies behind the first face, and the body before the step does not show it either";
 const KEPT: &str = "The cut ends at the next face in the source and now runs through everything, which gives the same shape here. The link to the next face is not kept: material added behind the cut later is cut too";
 
@@ -71,7 +71,7 @@ pub(super) fn as_through_all(
     if definition.get("solid").and_then(Value::as_bool) == Some(false) {
         return Ok(None);
     }
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
         return Err(NEWER.to_owned());
     }
     let mut all = definition.clone();
@@ -106,7 +106,7 @@ pub(super) fn group_as_through_all(recipes: &mut [Value], ctx: &Context) -> Resu
         run_through(definition);
         found = true;
     }
-    if found && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+    if found && ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
         return Err(NEWER.to_owned());
     }
     Ok(found)

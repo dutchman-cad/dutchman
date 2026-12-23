@@ -108,7 +108,12 @@ pub(super) fn insert(
 /// Imports the stored bodies `ids` at `feature`'s place in the timeline, unless a later
 /// feature changes them in a way that would apply twice.
 fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
-    let later = later_changes(feature, ids, ctx);
+    let mut later = later_changes(feature, ids, ctx);
+    // A step can list a body it left as it was, such as a split of another body. The stored
+    // states can show that: then the final bodies are the ones this feature made.
+    if !later.is_empty() && stands_as_final(feature, ids, ctx) {
+        later.clear();
+    }
     if let Some(twice) = later.iter().find(|row| !reapplies_to(row, ctx)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
@@ -128,6 +133,15 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
         );
     }
     Ok(mapped)
+}
+
+/// Whether the stored states show the bodies `ids` right after `feature` as the design ends.
+fn stands_as_final(feature: &Value, ids: &[&str], ctx: &Context) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .zip(ctx.states())
+        .is_some_and(|(id, states)| states.stands_as_final(id, ids))
 }
 
 /// The reason an extrude cannot be written when the source keeps its wall thickness outside
@@ -1408,8 +1422,8 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
 
 /// Replace an exactly resolved input inventory with the retained Adjust result.
 pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("Adjust pattern result imports need SolidCraft 0.60 or newer; keep the original geometry for this target".into());
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("Adjust pattern result imports need SolidCraft 0.69 or newer; keep the original geometry for this target".into());
     }
     require_history_version(ctx)?;
     let feature_id = feature
@@ -1612,6 +1626,9 @@ mod tests {
         assert!(result.is_err());
         assert!(ctx.extra.is_empty());
         assert!(ctx.named_bodies.is_empty());
+        ctx.target_version = "0.68.0".parse().unwrap();
+        let older = adjusted_pattern(&json!({"id":"grid","name":"Grid"}), &mut ctx).unwrap_err();
+        assert!(older.contains("need SolidCraft 0.69 or newer"), "{older}");
     }
 
     #[test]

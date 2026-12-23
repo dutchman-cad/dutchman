@@ -124,12 +124,12 @@ body identities are not established by those outputs.
 
 An extrude whose typed record says its join, cut or intersection applies to only some
 bodies, each picked as a body an earlier feature made, combines with only those bodies on
-SolidCraft 0.60 and newer; those stored targets take the place of the scope inferred from
+SolidCraft 0.69 and newer; those stored targets take the place of the scope inferred from
 its outputs. A pick must name one body an earlier feature has named, or the extrude stops
 the history with "its target bodies are not resolved" and the reason. Older targets keep
 the final geometry with "an extrude that combines with only some bodies needs SolidCraft
-0.60 or newer". A pick that also carries the resolved identity of its input body is listed
-from the input state instead where the older rule reaches it, from SolidCraft 0.60. A native
+0.69 or newer". A pick that also carries the resolved identity of its input body is listed
+from the input state instead where the older rule reaches it, from SolidCraft 0.69. A native
 pick with no resolved identity names nothing: unless the picks are proven to be every input
 body, the extrude stops the history.
 
@@ -393,6 +393,10 @@ named, empty component, any bodies of it sit with the design's own bodies at the
 position, and a Degraded `components` note names it. When no component has attributed
 bodies, the design still converts as stored.
 
+A placed part that ends up with no bodies is named in the report with its reason: its shape is
+stored only as a mesh, it links to a design that is not in the file, or no bodies were found
+for it.
+
 As-built joints build no geometry and do not stop the part's feature history. Typed
 assembly-joint timeline rows also need no part feature, and neither do rows that copy a
 component or move it into another component (Copy/Paste and Cut/Paste of components): the
@@ -491,7 +495,7 @@ A hole that starts on the plane of the sketch holding its points keeps those poi
 another sketch's plane or axis is not supported yet.
 
 A hole that names only some of the bodies it could drill is written with those bodies, on
-SolidCraft 0.60 or newer; older targets retain the original geometry. One body pick can list
+SolidCraft 0.69 or newer; older targets retain the original geometry. One body pick can list
 several bodies, when each is a body the model holds just before the feature.
 
 Closed-edge blends need an exact historical curve carrier in addition to their
@@ -583,7 +587,7 @@ an extrude that re-applies to a base body cadmpeg gives only as the design ends 
 face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
 SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
 
-On SolidCraft 0.60 and newer, face profiles can end at a resolved face or parallel work plane
+On SolidCraft 0.69 and newer, face profiles can end at a resolved face or parallel work plane
 and start from a resolved face. A start at a parallel plane is a start offset, on every target.
 Object travel and plane start offsets stay in world space when replay mirrors the profile
 sketch. An object end after a starting face with an offset, object ends that need the two sides
@@ -600,7 +604,7 @@ not taken as the outward side, as it belongs to the surface.
 
 This keeps Offset Face, Delete Face, Move Face, and Shell editable, and extrudes whose profile is
 one flat body face: the profile is that whole face with its holes, and the extrude runs along its
-outward side. The target must be SolidCraft 0.60 or newer. The step stops, with the reason, when no rebuilt face lies on the plane, when more
+outward side. The target must be SolidCraft 0.69 or newer. The step stops, with the reason, when no rebuilt face lies on the plane, when more
 faces do than there are picks that state them, when the face looks the other way or has another
 boundary, when there are more picks of the same faces than faces, or when the faces of one step belong to several bodies. The nearest or largest face is
 never chosen instead. Offset Face, Move Face, and Shell name the body the face was found on. Delete
@@ -935,10 +939,15 @@ any point stated with the pick lies in a chosen region. The report then has
 `design-history/profile-region-from-body` for that extrude.
 
 The extrude is named as not rebuilt when no choice matches, or when several do; the message
-then gives their number. It is also not rebuilt when there is nothing to compare: no body is
-stored after the step, no stored body changed, the sketch has an ellipse or spline, or the
-extrude is symmetric, runs to both sides, or starts at a face. Revolves don't use stored bodies
-for this.
+then gives their number. It is also not rebuilt when the sketch has an ellipse or spline, or
+the extrude is symmetric, runs to both sides, or starts at a face. Revolves don't use stored
+bodies for this.
+
+When the stored bodies give no answer at all, and the file records one or two such picks by
+name or by point, the SolidCraft conversion tries the sketch's possible regions and compares
+each rebuilt result with the source body. The extrude stays editable only when exactly one
+matches, and the report says the region was inferred. Without SolidCraft, or without a stored
+shape to compare with, it is not rebuilt.
 
 A revolve's axis can name a line of its profile sketch or of another sketch. Dutchman keeps that
 link when all the named curves are in one sketch and lie on the axis the file states. Picks in
@@ -1540,7 +1549,7 @@ A sweep, a helical sweep, a coil, or a solid primitive (box, cylinder, cone, sph
 can join, cut, or intersect only the bodies it names. Each named body must be in the
 feature's own stored input state and must have a name from an earlier feature. A list of
 every input body is written as before, without a list. A list of some bodies needs
-SolidCraft 0.60 or newer: sweeps and coils keep it as their target bodies, and primitives
+SolidCraft 0.69 or newer: sweeps and coils keep it as their target bodies, and primitives
 keep it as the feature's participants. A body that is unknown, already used up, or ambiguous
 stops the history with a reason; the step never changes other bodies instead.
 
@@ -1684,12 +1693,12 @@ checkpoints keep the original geometry with a named reason.
 Fusion feature patterns using Adjust compute retain their stored result when identical
 copies cannot be proven. The import replaces the resolved input bodies at that point in
 the timeline, and later history continues on the retained bodies. This requires SolidCraft
-0.60 or newer and complete stored input and output states. A rectangular pattern with
+0.69 or newer and complete stored input and output states. A rectangular pattern with
 only its original slot keeps the native pattern because it makes no adjusted copies.
 Patterns using identical compute keep their existing output.
 
 Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft
-0.60 and newer when every section has one material region and the same hole count.
+0.69 and newer when every section has one material region and the same hole count.
 Inner loops correspond in boundary order. Different hole counts stop the history with
 a named reason; ambiguous selections of several whole-sketch loops remain unsupported.
 
@@ -1726,7 +1735,7 @@ An extrude that ends at an offset from a flat face keeps that offset. A positive
 farther along the extrude's own direction and a negative one ends short of the face, whichever
 way the face looks. A face whose boundary is known becomes a To Object end with its offset, at
 a slant only on SolidCraft 0.44 and newer. When only the plane of the face is known and it is
-parallel to the sketch, the end becomes a distance, on SolidCraft 0.60 and newer after earlier
+parallel to the sketch, the end becomes a distance, on SolidCraft 0.69 and newer after earlier
 geometry. An offset from a curved face, and an offset that brings the end back to the start or
 behind it, stop the history with a named reason.
 

@@ -133,7 +133,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let mut face_side = false;
     if let Some(second) = other_side {
         if !crate::VersionGate::UnequalRevolve.supported(ctx.target_version) {
-            return Err("unequal two-sided revolves are not supported yet on targets before SolidCraft 0.60.0; kept the final geometry".to_owned());
+            return Err("unequal two-sided revolves are not supported yet on targets before SolidCraft 0.69.0; kept the final geometry".to_owned());
         }
         if surface || face_profile.is_some() {
             return Err("unequal two-sided revolves of a surface or a face are not mapped yet (their sweep side is not proven)".to_owned());

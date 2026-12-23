@@ -24,7 +24,7 @@ pub(crate) fn map(
         .get("targets")
         .filter(|selection| !selection.is_null())
         .map(|selection| {
-            if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+            if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
                 return Err(
                     "scoped hole targets are not supported yet by this SolidCraft version"
                         .to_owned(),
@@ -279,8 +279,17 @@ pub(crate) fn map(
                 .push(super::face_profile::datum_hole_entry(placements)?);
         }
     } else if let Some(length) = depth.filter(|_| from_datum && !recessed) {
-        if !crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version) {
+        if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
+            && depth.is_some()
+            && hole.get("type").and_then(Value::as_str) == Some("simple")
+            && ctx.target_version < crate::SolidCraftVersion::V0_60_0
+        {
             return Err("a blind hole starting on a datum needs SolidCraft 0.60 or newer to preserve its end position".to_owned());
+        }
+        if hole.get("type").and_then(Value::as_str) != Some("simple")
+            && !crate::VersionGate::DatumPointedHoleEnd.supported(ctx.target_version)
+        {
+            return Err("a blind hole with a drill point starting on a datum needs SolidCraft 0.69 or newer to preserve its end position".to_owned());
         }
         // SolidCraft measures a depth from the body's entry face. An absolute end point
         // keeps the bore's end, or its shoulder when it has a drill point, across the gap
@@ -1008,17 +1017,17 @@ fn placement(
                 // placement, which mirrors an outward direction into the body. Use the
                 // sketch-point side control when the preceding body proves this is a no-op.
                 // Datum starts are new work, so they take the window's side-control gate.
-                let datum_start =
+                let on_datum =
                     definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum");
                 // An inferred entry has only its direction to say which side it is on,
                 // so it takes the side control as soon as the target has it.
                 let inferred = definition.get("infer_target_face").and_then(Value::as_bool)
                     == Some(true)
-                    && ctx.target_version >= crate::SolidCraftVersion::V0_60_0;
-                if inferred
-                    || (datum_start
-                        && crate::VersionGate::DirectedThroughHoleSide
-                            .supported(ctx.target_version))
+                    && ctx.target_version >= crate::SolidCraftVersion::V0_69_0;
+                // Every release from 0.69 also has the side control the condition asks for.
+                let datum_start = on_datum || inferred;
+                if (datum_start
+                    && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version))
                     || (definition.pointer("/extent/kind").and_then(Value::as_str)
                         == Some("through_all")
                         && crate::VersionGate::DirectedThroughHoleSide
@@ -1037,7 +1046,7 @@ fn placement(
                         synthesized(0, "Hole locations", (position, x, y), &entities)?;
                     let flip = material_side(feature, &mapped, ctx)
                         .is_some_and(|toward| dot(direction, toward) < -1e-9);
-                    if datum_start || flip {
+                    if on_datum || flip {
                         let id = ctx.id();
                         let (sketch, mapped) =
                             synthesized(id, "Hole locations", (position, x, y), &entities)?;
@@ -3155,7 +3164,7 @@ mod tests {
     #[test]
     fn an_explicit_hole_target_list_names_only_its_bodies() {
         let definition = hole(json!({"targets": {"kind": "bodies", "value": ["second"]}}));
-        let row = mapped_for("0.60.0", &definition).unwrap();
+        let row = mapped_for("0.69.0", &definition).unwrap();
         assert_eq!(row["targets"], json!(["Second"]));
     }
 
@@ -3320,16 +3329,16 @@ mod tests {
         for (to_tip, end) in [(false, 7.0), (true, 9.5)] {
             let bottom = json!({"bottom": {"kind": "angled", "included_angle": angle,
                 "depth_to_tip": to_tip}});
-            let (mapped, _) = on_datum(bottom.clone(), "0.60.0");
+            let (mapped, _) = on_datum(bottom.clone(), "0.69.0");
             let mapped = mapped.unwrap();
             assert_eq!(mapped["hole"]["type"], "drilled");
             assert!(mapped.get("depth").is_none(), "{mapped}");
             let z = mapped["to"][2].as_f64().unwrap();
             assert!((z - end).abs() < 1e-9, "{mapped}");
-            assert!(on_datum(bottom, "0.59.0")
+            assert!(on_datum(bottom, "0.68.0")
                 .0
                 .unwrap_err()
-                .contains("preserve its end position"));
+                .contains("needs SolidCraft 0.69 or newer"));
         }
     }
 
@@ -3481,7 +3490,7 @@ mod tests {
         ]});
         let mut ctx = Context::testing(&model);
         // The outward forms need SolidCraft 0.54.0; never depend on the test machine's default.
-        ctx.target_version = "0.60.0".parse().unwrap();
+        ctx.target_version = "0.69.0".parse().unwrap();
         ctx.feature_names
             .insert("box".to_owned(), "Box1".to_owned());
         ctx.sketches.insert("s".to_owned(), sketch());
@@ -3513,8 +3522,8 @@ mod tests {
     }
 
     #[test]
-    fn an_outward_inferred_hole_takes_the_side_control_from_0_60() {
-        for (version, outward) in [("0.59.0", false), ("0.60.0", true)] {
+    fn an_outward_inferred_hole_takes_the_side_control_from_0_69() {
+        for (version, outward) in [("0.68.0", false), ("0.69.0", true)] {
             let model = json!({"features": [
                 {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
                     "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
@@ -3605,7 +3614,7 @@ mod tests {
                                       [0.0, 0.0, 1.0, 0.0]]}}}},
             ]});
             let mut ctx = Context::testing(&model);
-            ctx.target_version = "0.60.0".parse().unwrap();
+            ctx.target_version = "0.69.0".parse().unwrap();
             ctx.feature_names
                 .insert("box".to_owned(), "Box1".to_owned());
             ctx.sketches.insert("s".to_owned(), sketch());
@@ -3645,7 +3654,7 @@ mod tests {
             let definition = hole(json!({"profile": null, "direction_assumed": assumed,
                 "placements": placements}));
             let mut ctx = Context::testing(&model);
-            ctx.target_version = "0.60.0".parse().unwrap();
+            ctx.target_version = "0.69.0".parse().unwrap();
             ctx.feature_names
                 .insert("box".to_owned(), "Box1".to_owned());
             let out = map(

@@ -1595,8 +1595,8 @@ pub(super) fn axial_cylinder_end(
         return Ok(None);
     }
     let why = "an extrude along its terminal cylinder axis is not supported yet";
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err(format!("{why}: this target needs SolidCraft 0.60 or newer"));
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err(format!("{why}: this target needs SolidCraft 0.69 or newer"));
     }
     if !cylinder.curved.iter().any(|c| c.3) {
         return Err(format!("{why}: a complete terminal cylinder is missing"));
@@ -3923,9 +3923,9 @@ mod tests {
             assert!(reason.starts_with("an extrude along its terminal cylinder axis"));
             assert_eq!(ctx.terminal_faces.len(), count);
             let older = axial_cylinder_end(&feature, &value, &ctx, direction).unwrap_err();
-            assert!(older.contains("needs SolidCraft 0.60 or newer"), "{older}");
+            assert!(older.contains("needs SolidCraft 0.69 or newer"), "{older}");
             let supported = ctx.target_version;
-            ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
             let missing = axial_cylinder_end(&feature, &value, &ctx, direction).unwrap_err();
             ctx.target_version = supported;
             assert!(

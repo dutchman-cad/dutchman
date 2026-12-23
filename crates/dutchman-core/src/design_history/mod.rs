@@ -294,6 +294,10 @@ pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 pub const CODE_TEXT_LEFT_OUT: &str = "design-history/text-left-out";
 /// What the report says of a joint or rigid group that the design reader could not decode.
 pub const UNREAD_JOINT: &str = "this joint can't be read yet. It changes no body, but parts may not sit where the joint puts them.";
+/// An Inventor sheet-metal Cut follows the unfolded sheet across its bends.
+pub const CODE_CUT_ACROSS_BEND: &str = "design-history/sheet-cut-across-bend";
+/// An Inventor sheet-metal Cut makes its walls square to the flat faces.
+pub const CODE_CUT_NORMAL: &str = "design-history/sheet-cut-normal";
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,15 +313,30 @@ pub struct Projected {
     pub stated: BTreeMap<String, StatedFeature>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread copied a design into JSON rows.
+    static DESIGN_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
 /// An absent or unreadable timeline alone is insufficient evidence.
 pub fn without_design_history(ir: &CadIr) -> bool {
+    // Almost every design has an ordered timeline: answer that without copying any row.
+    if !matches!(
+        ir.design.containers.as_slice(),
+        [cadmpeg_ir::design::container::Container::Unordered { .. }]
+    ) {
+        return false;
+    }
     history_design(ir).is_ok_and(|design| states_no_history(&design))
 }
 
 /// The design layer as the history readers see it. An evaluation is there for what it
 /// evaluates only: its stored records are read typed, and their JSON is many times their size.
 pub(crate) fn history_design(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    #[cfg(test)]
+    DESIGN_COPIES.with(|copies| copies.set(copies.get().saturating_add(1)));
     let source = &ir.design;
     // Every field is named, so that an arena cadmpeg adds cannot be left out unnoticed.
     let mut design = serde_json::to_value(cadmpeg_ir::document::Design {
@@ -2084,6 +2103,7 @@ impl<'a> Plan<'a> {
             };
             report.push_coded(Severity::Info, &header.name, CODE_ONLY_BODY, what);
         }
+        report_sheet_cut_options(operation, &header.name, report);
         let linked = built
             .is_ok()
             .then(|| self.references.get(id))
@@ -2237,6 +2257,34 @@ fn dependency_order(needs: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
         sorted.push(next);
     }
     Some(sorted)
+}
+
+/// Names each option of an Inventor sheet-metal Cut that is on, also when the Cut itself is
+/// refused. cadmpeg states a Cut as an extrusion with both options as literal native options,
+/// and leaves one out when it could not read it. Whether the cut touches a bend is not known
+/// here, so an option that is on is always named.
+fn report_sheet_cut_options(operation: &Value, name: &str, report: &mut Report) {
+    for (key, code, detail) in [
+        (
+            "inventor:cut_across_bends",
+            CODE_CUT_ACROSS_BEND,
+            "the sheet-metal cut option \"Cut Across Bend\" is not supported yet: it cuts the unfolded sheet, and a SolidCraft cut goes straight through the folded part; check this cut where it meets a bend",
+        ),
+        (
+            "inventor:cut_normal_to_flat",
+            CODE_CUT_NORMAL,
+            "the sheet-metal cut option \"Cut Normal\" is not supported yet: it makes the cut's walls square to the flat faces, and a SolidCraft cut keeps them along the cut direction; check this cut where it meets a slanted wall",
+        ),
+    ] {
+        let on = payload(operation)
+            .get("native_options")
+            .and_then(|options| options.get(key))
+            .filter(|option| kind(option) == Some("bool"))
+            .and_then(|option| literal_bool(payload(option)));
+        if on == Some(true) {
+            report.push_coded(Severity::Degraded, name, code, detail);
+        }
+    }
 }
 
 /// Says which entities of a sketch the design defines without a curve: they carry no

@@ -269,8 +269,8 @@ pub(super) fn contour_flange(
     let (low, high) = travel(extent)?;
     // SolidCraft measures a symmetric width from the sketch plane to each side.
     let symmetric = extent.get("kind").and_then(Value::as_str) == Some("symmetric");
-    if symmetric && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("a symmetric contour flange is not supported yet for this SolidCraft version; choose SolidCraft 0.60.0 or newer".to_owned());
+    if symmetric && ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("a symmetric contour flange is not supported yet for this SolidCraft version; choose SolidCraft 0.69.0 or newer".to_owned());
     }
     let low = if symmetric { 0.0 } else { low };
     let length = high - low;
@@ -362,8 +362,8 @@ fn attached_contour(
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Result<Value, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("a contour flange attached to an edge is not supported yet for this SolidCraft version; choose SolidCraft 0.60.0 or newer".to_owned());
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("a contour flange attached to an edge is not supported yet for this SolidCraft version; choose SolidCraft 0.69.0 or newer".to_owned());
     }
     let thickness = number(definition.get("thickness"))
         .filter(|t| *t > 0.0)
@@ -875,7 +875,7 @@ pub(super) fn fold(
     const TOL: f64 = 1e-6;
     if !crate::VersionGate::SheetFold.supported(ctx.target_version) {
         return Err(
-            "a sheet fold needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable"
+            "a sheet fold needs SolidCraft 0.69.0 or newer; choose a newer target to keep this feature editable"
                 .to_owned(),
         );
     }
@@ -1039,7 +1039,7 @@ fn solidcraft_position(
             if crate::VersionGate::FlangeMaterialOutside.supported(target) {
                 Ok("material_outside")
             } else {
-                Err("a flange with its material outside the edge needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned())
+                Err("a flange with its material outside the edge needs SolidCraft 0.69.0 or newer; choose a newer target to keep this feature editable".to_owned())
             }
         }
         _ => Err("this flange bend position is not supported yet".to_owned()),
@@ -1356,7 +1356,7 @@ pub(super) fn edge_flange(
 /// plain blind pad and the wall states neither a rule nor a thickness: the pad's depth is then
 /// the thickness of a wall on an edge between its cap and its side. `wall` proves that edge.
 fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Option<(usize, Value)> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0
         || definition.get("rule").is_some()
         || definition.get("thickness").is_some()
     {
@@ -3350,7 +3350,7 @@ mod tests {
         assert!(
             contour_flange(&json!({}), &definition(extent), &mut ctx, &[])
                 .unwrap_err()
-                .contains("choose SolidCraft 0.60.0 or newer")
+                .contains("choose SolidCraft 0.69.0 or newer")
         );
     }
 
@@ -3706,7 +3706,7 @@ mod fold_tests {
     }
 
     fn mapped(z: f64, flipped: bool, change: Value) -> Result<Value, String> {
-        folded(z, flipped, change, &[], crate::SolidCraftVersion::V0_60_0)
+        folded(z, flipped, change, &[], crate::SolidCraftVersion::V0_69_0)
     }
 
     #[test]
@@ -3777,7 +3777,7 @@ mod fold_tests {
             let error = mapped(z, false, change.clone()).unwrap_err();
             assert!(error.contains(reason), "{change}: {error}");
         }
-        let target = crate::SolidCraftVersion::V0_60_0;
+        let target = crate::SolidCraftVersion::V0_69_0;
         let changed = [json!({"type": "sheet_fold"})];
         assert!(folded(0.0, false, json!({}), &changed, target)
             .unwrap_err()
@@ -3785,7 +3785,7 @@ mod fold_tests {
         let older = crate::SolidCraftVersion::V0_54_0;
         assert!(folded(0.0, false, json!({}), &[], older)
             .unwrap_err()
-            .contains("0.60.0 or newer"));
+            .contains("0.69.0 or newer"));
     }
 }
 
@@ -3847,7 +3847,7 @@ mod typed_tests {
 
     #[test]
     fn each_flange_position_has_its_own_solidcraft_name() {
-        let new = crate::SolidCraftVersion::V0_60_0;
+        let new = crate::SolidCraftVersion::V0_69_0;
         let old = "0.59.0".parse().unwrap();
         for (position, name) in [
             ("inside", "inside"),
@@ -3860,7 +3860,7 @@ mod typed_tests {
         assert_eq!(solidcraft_position(Some("at_edge"), old), Ok("outside"));
         assert!(solidcraft_position(Some("material_outside"), old)
             .unwrap_err()
-            .contains("needs SolidCraft 0.60.0 or newer"));
+            .contains("needs SolidCraft 0.69.0 or newer"));
         // SolidCraft's own word for a bend that starts at the edge is no source position.
         for position in [Some("outside"), Some("tangent_to_side"), None] {
             assert!(solidcraft_position(position, new)
@@ -3938,7 +3938,7 @@ mod typed_tests {
     fn template_resolves_rule_by_identity() {
         let model = json!({"sheet_metal_rules": [{"id": "r", "thickness": 2.0}]});
         let mut ctx = Context::new(&model);
-        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         assert!(matches!(
             typed(
                 &json!({}),

@@ -1163,6 +1163,38 @@ fn pattern_result_inventory_uses_its_exact_state_even_for_existing_bodies() {
         .is_none());
 }
 
+#[test]
+fn a_projection_copies_the_design_once_and_no_stored_geometry() {
+    use crate::design_history::{project, project_design, DESIGN_COPIES};
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    assert!(ir.design.evaluations.iter().all(|e| e.content.is_some()));
+    let full = serde_json::to_value(&ir.design).unwrap();
+
+    DESIGN_COPIES.with(|copies| copies.set(0));
+    let mut report = crate::Report::default();
+    let (rows, written) = project(&ir, &mut report).unwrap();
+    assert_eq!(DESIGN_COPIES.with(std::cell::Cell::get), 1);
+
+    // The feature still reads its input faces, and the rows and the report are the ones a
+    // copy of the whole design gives.
+    assert_eq!(
+        rows["feature_input_topologies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    let mut full_report = crate::Report::default();
+    assert_eq!(
+        project_design(&ir, &full, &mut full_report).unwrap(),
+        (rows, written)
+    );
+    assert_eq!(
+        format!("{:?}", report.losses()),
+        format!("{:?}", full_report.losses())
+    );
+}
+
 /// The cube, then a second extrusion that `op` combines with the bodies `picks` name.
 fn combined(op: &str, picks: &Value, evaluations: impl FnOnce(&Value) -> Vec<Value>) -> CadIr {
     let ir = history(|earlier, _| evaluations(earlier));
@@ -3280,5 +3312,38 @@ fn a_window_ends_at_the_next_state_that_resolves() {
         // The last state before steps 4 to 7 does not resolve, so all bodies count as new.
         let unknown = at == 0 || (3..=6).contains(&at);
         assert_eq!(window.bodies.is_empty(), !unknown, "{at}");
+    }
+}
+
+/// A state right after the first step holding the final cube proves it stood there as the
+/// design ends; one point elsewhere, or another body, proves nothing.
+#[test]
+fn a_body_stands_as_final_only_when_every_record_matches() {
+    for (moved, renamed, expected) in [
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let ir = history(|earlier, _| {
+            let mut records = earlier.clone();
+            if !renamed {
+                let text = serde_json::to_string(earlier).unwrap();
+                records =
+                    serde_json::from_str(&text.replace("synthetic:earlier:", "synthetic:cube:"))
+                        .unwrap();
+            }
+            if moved {
+                records["points"][0]["position"] = records["points"][1]["position"].clone();
+            }
+            vec![state(1, 1, &records)]
+        });
+        let index = super::StateIndex::new(&ir);
+        assert_eq!(
+            index.stands_as_final(&feature_id(1), &["synthetic:cube:body#0"]),
+            expected,
+            "moved {moved}, renamed {renamed}"
+        );
+        assert!(!index.stands_as_final(&feature_id(2), &["synthetic:cube:body#0"]));
+        assert!(!index.stands_as_final(&feature_id(1), &[]));
     }
 }

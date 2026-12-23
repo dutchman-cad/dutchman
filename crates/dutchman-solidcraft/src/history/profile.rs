@@ -144,6 +144,8 @@ fn only_line_region(entities: &[&Value]) -> bool {
     })
 }
 
+const UNSETTLED_PARTS: &str = "it picks a part of a sketch without saying which region, and the sketch does not hold exactly one closed region";
+
 /// The sketch a profile reference uses, and the SolidCraft profile selection for it.
 pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String, Value), String> {
     let profile = planar(profile.ok_or("it has no profile")?);
@@ -299,6 +301,13 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
         "sketch_entities" => entities(value.get("entities"), mapped)?,
         // Native picks carry no neutral point or index. Infer only a single material
         // region, including a surrounding loop with holes under even-odd nesting.
+        // The design reader found neither the sketch nor a stored body to settle the pick, so
+        // no reading of the sketch alone is taken: only one that infer::map measures.
+        "sketch_selection"
+            if value.get("needs_body_check").and_then(Value::as_bool) == Some(true) =>
+        {
+            return Err(UNSETTLED_PARTS.to_owned());
+        }
         "sketch_selection" => {
             let count = profile_count(ctx, sketch);
             let source = ctx
@@ -2942,6 +2951,16 @@ mod tests {
             "a profile cadmpeg does not resolve, in a sketch whose curves divide its one \
              profile into several regions, is not mapped yet"
         );
+    }
+
+    #[test]
+    fn a_pick_that_needs_a_body_check_is_never_read_from_the_sketch_alone() {
+        let one = json!({"sketches": [{"id": "s", "profiles": [
+            [{"entity": "e0", "reversed": false}, {"entity": "e1", "reversed": false}, {"entity": "e2", "reversed": false}],
+        ]}]});
+        let pick = json!({"kind": "sketch_selection",
+            "value": {"sketch": "s", "selections": ["unnamed"], "needs_body_check": true}});
+        assert_eq!(select(&one, pick).unwrap_err(), super::UNSETTLED_PARTS);
     }
 
     #[test]
