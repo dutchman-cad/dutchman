@@ -330,6 +330,10 @@ named, empty component, any bodies of it sit with the design's own bodies at the
 position, and a Degraded `components` note names it. When no component has attributed
 bodies, the design still converts as stored.
 
+A placed part that ends up with no bodies is named in the report with its reason: its shape is
+stored only as a mesh, it links to a design that is not in the file, or no bodies were found
+for it.
+
 As-built joints build no geometry and do not stop the part's feature history. Typed
 assembly-joint timeline rows also need no part feature, and neither do rows that copy a
 component or move it into another component (Copy/Paste and Cut/Paste of components): the

@@ -139,6 +139,125 @@ fn list(assembly: &Assembly, parent: Option<usize>, depth: usize, out: &mut Vec<
     }
 }
 
+/// Why a part is placed with no bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyCause {
+    /// The file stores the part's shape as a mesh and as no solid or surface.
+    MeshOnly,
+    /// The part is a design the file links to and does not hold.
+    UnresolvedLink,
+    /// The decoded design names no body for the part and does not say why.
+    Unstated,
+}
+
+impl EmptyCause {
+    /// What the report says after naming the part: what happened, then what to do next.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::MeshOnly => {
+                "the file stores its shape only as a mesh, not as a solid; convert the mesh to a \
+                 solid in the source program, then convert again to get a solid part"
+            }
+            Self::UnresolvedLink => {
+                "it links to a design that is not in this file; export again with the linked \
+                 design included, then convert again"
+            }
+            Self::Unstated => {
+                "no bodies were found for it in this file; open it in the source program to see \
+                 whether it should have any"
+            }
+        }
+    }
+}
+
+/// A part that is placed with no bodies and holds no other parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmptyPart {
+    /// Its number, as [`catalog`] numbers it.
+    pub number: usize,
+    /// Its name in the design. Private: keep it on this machine.
+    pub name: String,
+    /// Why it has no bodies.
+    pub cause: EmptyCause,
+}
+
+/// Every part of the assembly `model` that has no bodies and holds no parts, in number order.
+pub fn empty_parts(model: &Model) -> Vec<EmptyPart> {
+    let mut out = Vec::new();
+    if let Some(assembly) = &model.assembly {
+        let mut number = 0;
+        list_empty(assembly, &mut vec![&model.ir], &mut number, &mut out);
+    }
+    out
+}
+
+/// `homes` are the documents that can state a part's definition, the outermost first: a
+/// sub-assembly read from its own file states its own components.
+fn list_empty<'a>(
+    assembly: &'a Assembly,
+    homes: &mut Vec<&'a cadmpeg_ir::CadIr>,
+    number: &mut usize,
+    out: &mut Vec<EmptyPart>,
+) {
+    for (index, part) in assembly.parts.iter().enumerate() {
+        *number += 1;
+        if let Some(inner) = &part.assembly {
+            homes.push(&part.ir);
+            list_empty(inner, homes, number, out);
+            homes.pop();
+            continue;
+        }
+        if !part.ir.geometry.bodies.is_empty() {
+            continue;
+        }
+        let cause = assembly
+            .definitions
+            .get(index)
+            .and_then(Option::as_deref)
+            .and_then(|key| homes.iter().rev().find_map(|ir| empty_cause(ir, key)))
+            .unwrap_or(EmptyCause::Unstated);
+        // A linked design has no definition here to name it; its placement has the name.
+        let placed = assembly
+            .placements
+            .iter()
+            .find(|placement| placement.part == index)
+            .and_then(|placement| placement.name.clone())
+            .filter(|name| cause == EmptyCause::UnresolvedLink && !name.trim().is_empty());
+        out.push(EmptyPart {
+            number: *number,
+            name: placed.unwrap_or_else(|| part.name.clone()),
+            cause,
+        });
+    }
+}
+
+/// Why `ir` holds no bodies for the part built from `key` (see [`Assembly::definitions`]), when
+/// it says: `key` is a definition's id, or for a linked design its occurrence's.
+fn empty_cause(ir: &cadmpeg_ir::CadIr, key: &str) -> Option<EmptyCause> {
+    use cadmpeg_ir::products::Storage;
+    use cadmpeg_ir::tessellation::Meshed;
+    let meshed = ir.model.tessellations.iter().any(|mesh| {
+        mesh.state.is_none()
+            && matches!(&mesh.of, Meshed::Definition { definition, .. } if definition.as_str() == key)
+    });
+    if meshed {
+        return Some(EmptyCause::MeshOnly);
+    }
+    let source = crate::assembly::products::source_occurrence_id(key);
+    let occurrence = ir
+        .model
+        .occurrences
+        .iter()
+        .find(|occurrence| occurrence.id.as_str() == source)?;
+    let linked = ir
+        .model
+        .product_definitions
+        .iter()
+        .find(|definition| definition.id == occurrence.prototype)
+        .is_none_or(|definition| matches!(definition.storage, Storage::External(_)));
+    linked.then_some(EmptyCause::UnresolvedLink)
+}
+
 /// The model of part `number` alone: its bodies and their history. With `children`, a
 /// sub-assembly is kept with the parts inside it; without, only what it holds itself.
 pub fn select(model: &Model, number: usize, children: bool) -> Result<Model, SelectError> {
