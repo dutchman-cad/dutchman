@@ -5525,6 +5525,9 @@ fn map_feature(
         Some("sheet_metal_edge_flange") => {
             sheet::edge_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
         }
+        Some("sheet_fold") => {
+            sheet::fold(feature, definition, ctx, preceding).map(Mapped::Feature)
+        }
         Some("sheet_metal_hem") => Err(sheet::hem_refusal(definition)),
         Some("sheet_metal_attached_plate") => {
             sheet::attached_plate(feature, definition, ctx, preceding).map(Mapped::Feature)

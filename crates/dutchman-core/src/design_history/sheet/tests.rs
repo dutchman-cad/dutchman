@@ -319,6 +319,93 @@ fn generated_flange_edge_targets_still_require_their_own_input_state() {
 }
 
 #[test]
+fn a_fold_along_a_line_names_what_the_source_leaves_out() {
+    // A reader that has the radius and only a native reference to the line.
+    let unread = sheet(
+        "bend",
+        json!({"line":{"at":{"kind":"input"},"picks":{"kind":"unread"},"native":"test:line"},
+            "radius":{"kind":"literal","value":2.0},"radius_side":"inside"}),
+    );
+    let why = run(unread).unwrap_err();
+    for what in [
+        "which sketch line or edge it folds along",
+        "its angle",
+        "where the bend lies against the line",
+        "which face of the sheet holds the line",
+        "which side of the line stays put",
+    ] {
+        assert!(why.contains(what), "{why}");
+    }
+    assert!(!why.contains("its radius"), "{why}");
+
+    let stated = sheet(
+        "bend",
+        json!({"line":selection(json!({"kind":"sketch_entity","value":"test:line"})),
+            "angle":{"kind":"literal","value":1.0},
+            "radius":{"kind":"literal","value":2.0},"radius_side":"inside",
+            "zone":"centered","line_face":"inner","fixed_side":"left"}),
+    );
+    assert_eq!(
+        run(stated).unwrap_err(),
+        "its fold line is not in a sketch of this design"
+    );
+}
+
+fn complete_fold() -> Value {
+    json!({"line":selection(json!({"kind":"sketch_entity","value":"test:design:sketch-entity#10"})),
+        "angle":{"kind":"literal","value":1.0},
+        "radius":{"kind":"literal","value":2.0},"radius_side":"inside",
+        "zone":"centered","line_face":"inner","fixed_side":"left"})
+}
+
+#[test]
+fn a_complete_fold_keeps_what_the_source_states_and_its_sketch() {
+    let (row, dependencies) = run(sheet("bend", complete_fold())).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"sheet_fold","value":{
+            "line":{"sketch":sketch_id(1),"entity":"test:design:sketch-entity#10"},
+            "angle":1.0,"radius":2.0,"radius_side":"inside",
+            "zone":"centered","line_face":"inner","fixed_side":"left"}})
+    );
+    assert_eq!(dependencies, vec![feature_id(1)]);
+}
+
+#[test]
+fn a_fold_the_row_cannot_hold_is_refused_by_name() {
+    for (key, value, reason) in [
+        (
+            "flat_length",
+            json!({"kind":"literal","value":4.0}),
+            "flat length",
+        ),
+        ("zone", json!("other"), "position against the line"),
+        ("line_face", json!("other"), "line face"),
+        ("fixed_side", json!("other"), "fixed side"),
+        ("radius_side", json!("other"), "radius side"),
+        (
+            "line",
+            selection(json!({"kind":"edge","value":"test:edge"})),
+            "a fold along an edge",
+        ),
+    ] {
+        let mut data = complete_fold();
+        data[key] = value;
+        let why = run(sheet("bend", data)).unwrap_err();
+        assert!(why.contains(reason), "{key}: {why}");
+    }
+    let mut data = complete_fold();
+    let pick = data["line"]["picks"]["value"][0].clone();
+    data["line"]["picks"]["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(pick);
+    assert!(run(sheet("bend", data))
+        .unwrap_err()
+        .contains("more than one line"));
+}
+
+#[test]
 fn attached_bends_preserve_the_explicit_plate_pair_and_own_input_edges() {
     let d = design();
     let mut plan = Plan::new(&d).unwrap();
