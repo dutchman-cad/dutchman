@@ -3014,6 +3014,9 @@ pub(crate) struct Opened {
     pub closed_without_volume: u64,
     /// The faces of all bodies; `None` when SolidCraft doesn't count them for every body.
     pub faces: Option<u64>,
+    /// The faces of the bodies that are open surfaces (neither closed nor with a volume);
+    /// `None` when SolidCraft doesn't count them for every such body.
+    pub open_faces: Option<u64>,
     /// The valid volumes together, in cubic millimeters.
     pub volume: f64,
     /// The sides of the box around all bodies, in millimeters; `None` when SolidCraft gives no
@@ -3061,6 +3064,7 @@ impl Opened {
     fn of(eval: &Eval) -> Self {
         let mut opened = Self {
             faces: Some(0),
+            open_faces: Some(0),
             omitted: eval.warnings.iter().any(|warning| {
                 ["not imported:", "left out:", "could not be meshed"]
                     .iter()
@@ -3084,6 +3088,11 @@ impl Opened {
                 opened.solids.push(Solid::of(body));
             } else if body.closed == Some(true) {
                 opened.closed_without_volume = opened.closed_without_volume.saturating_add(1);
+            } else {
+                opened.open_faces = opened
+                    .open_faces
+                    .zip(body.faces)
+                    .map(|(all, faces)| all.saturating_add(faces));
             }
             opened.faces = opened
                 .faces
@@ -6463,6 +6472,7 @@ mod cli_tests {
                 with_volume: 1,
                 closed_without_volume: 1,
                 faces: Some(15),
+                open_faces: Some(5),
                 volume: 1000.0,
                 size: None,
                 area: None,

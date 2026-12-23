@@ -3,18 +3,29 @@
 //! The result decides, not the losses on the way: a part is incomplete when it opens with
 //! fewer faces or bodies than the source holds, or when a source solid opens as an open
 //! surface or without a volume. Faces that SolidCraft merges are not missing, and neither are
-//! cavities too small to make or to see, which it leaves out.
+//! cavities too small to make or to see, which it leaves out. A solid shows that nothing else
+//! is gone by closing; a surface body can't, so the surface bodies may together open with no
+//! fewer faces than merging explains.
 
 use std::collections::{HashMap, HashSet};
 
 use cadmpeg_ir::declared_measures::{DeclaredQuantity, DeclaredTarget};
 use cadmpeg_ir::document::Topology;
-use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry};
+use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry};
 use cadmpeg_ir::ids::ShellId;
+use cadmpeg_ir::math::{Point3, Vector3};
 use cadmpeg_ir::topology::{BodyKind, Face};
 use dutchman_core::{MissingBody, MissingGeometry, MissingReason, Model, Report, Severity, Stage};
 
-use crate::{edge_gaps::solid_label, tolerances::NO_CAVITY_MM, verify::Opened, GEOMETRY};
+use crate::{
+    edge_gaps::solid_label,
+    tolerances::{FACE_DIRECTION, FACE_POSITION_MM, NO_CAVITY_MM},
+    verify::Opened,
+    GEOMETRY,
+};
+
+/// The loss code for a part with surface bodies whose faces could not be compared.
+const FACES_NOT_COMPARED: &str = "geometry/faces-not-compared";
 
 /// What the source holds of one part.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -22,6 +33,8 @@ pub(crate) struct Source {
     name: String,
     source_file: Option<String>,
     faces: u64,
+    /// The faces among them that belong to surface bodies.
+    sheet_faces: u64,
     unread_faces: u64,
     unread_edges: u64,
     solids: u64,
@@ -92,6 +105,7 @@ impl Source {
             })
             .count();
         let specks = specks(geometry);
+        let sheet_shells = sheet_shells(geometry, &specks);
         Self {
             name: model.name.clone(),
             source_file: model.source_file.clone(),
@@ -99,6 +113,11 @@ impl Source {
                 .faces
                 .iter()
                 .filter(|face| !specks.contains(&face.shell))
+                .count() as u64,
+            sheet_faces: geometry
+                .faces
+                .iter()
+                .filter(|face| sheet_shells.contains(&face.shell))
                 .count() as u64,
             unread_faces: geometry
                 .faces
@@ -130,6 +149,193 @@ impl Source {
             ..MissingGeometry::default()
         }
     }
+}
+
+/// The shells of the surface bodies, without the `specks`.
+fn sheet_shells<'a>(geometry: &'a Topology, specks: &HashSet<&ShellId>) -> HashSet<&'a ShellId> {
+    let sheets: HashSet<_> = geometry
+        .bodies
+        .iter()
+        .filter(|body| matches!(body.kind, BodyKind::Sheet | BodyKind::General))
+        .map(|body| &body.id)
+        .collect();
+    let regions: HashSet<_> = geometry
+        .regions
+        .iter()
+        .filter(|region| sheets.contains(&region.body))
+        .map(|region| &region.id)
+        .collect();
+    geometry
+        .shells
+        .iter()
+        .filter(|shell| regions.contains(&shell.region) && !specks.contains(&shell.id))
+        .map(|shell| &shell.id)
+        .collect()
+}
+
+/// How many faces of the surface bodies SolidCraft can merge away: those faces less the groups
+/// they form, where two faces join when they share an edge and lie on the same surface. Faces
+/// that are not written (unread, or a cavity too small to make) take no part. `None` when a
+/// face's surface or edges can't be followed.
+fn mergeable_faces(geometry: &Topology) -> Option<u64> {
+    let surfaces: HashMap<_, _> = geometry
+        .surfaces
+        .iter()
+        .map(|row| (&row.id, &row.geometry))
+        .collect();
+    let loops: HashMap<_, _> = geometry.loops.iter().map(|row| (&row.id, row)).collect();
+    let coedges: HashMap<_, _> = geometry.coedges.iter().map(|row| (&row.id, row)).collect();
+    let sheet_shells = sheet_shells(geometry, &specks(geometry));
+    // Each face's group, as the index of another face of it; a group's root names itself.
+    let mut groups: Vec<usize> = (0..geometry.faces.len()).collect();
+    // For each edge, the first face found there on each surface.
+    let mut at_edge: HashMap<_, Vec<_>> = HashMap::new();
+    let mut merged = 0u64;
+    for (index, face) in geometry.faces.iter().enumerate() {
+        if !sheet_shells.contains(&face.shell) {
+            continue;
+        }
+        let surface = *surfaces.get(&face.surface)?;
+        if matches!(
+            surface.solved(),
+            Some(SolvedSurfaceGeometry::Unknown { .. })
+        ) {
+            continue;
+        }
+        for id in face.loops.stated() {
+            for coedge in loops.get(id)?.coedges() {
+                let edge = &coedges.get(coedge)?.edge;
+                let there = at_edge.entry(edge).or_default();
+                let beside = there
+                    .iter()
+                    .find(|(_, id, other)| *id == &face.surface || same_surface(surface, other));
+                let Some(&(other, _, _)) = beside else {
+                    there.push((index, &face.surface, surface));
+                    continue;
+                };
+                let (one, another) = (root(&mut groups, index)?, root(&mut groups, other)?);
+                if one != another {
+                    *groups.get_mut(one)? = another;
+                    merged = merged.saturating_add(1);
+                }
+            }
+        }
+    }
+    Some(merged)
+}
+
+/// The root of the group of `index`, shortening the way there.
+fn root(groups: &mut [usize], mut index: usize) -> Option<usize> {
+    loop {
+        let parent = *groups.get(index)?;
+        let above = *groups.get(parent)?;
+        if above == parent {
+            return Some(parent);
+        }
+        *groups.get_mut(index)? = above;
+        index = above;
+    }
+}
+
+/// Whether two faces' surfaces are one surface: stated identically, or the same plane,
+/// cylinder, cone, sphere, or torus stated from another place or with a turned axis.
+fn same_surface(first: &SurfaceGeometry, second: &SurfaceGeometry) -> bool {
+    use SolvedSurfaceGeometry::{Cone, Cylinder, Plane, Sphere, Torus};
+    if first == second {
+        return true;
+    }
+    let (Some(first), Some(second)) = (first.solved(), second.solved()) else {
+        return false;
+    };
+    let near = |a: f64, b: f64| (a - b).abs() <= FACE_POSITION_MM;
+    match (first, second) {
+        (Plane(a), Plane(b)) => {
+            let normal = a.frame().axis().as_raw();
+            parallel(normal, b.frame().axis().as_raw())
+                && along(a.origin().get(), b.origin().get(), normal).abs() <= FACE_POSITION_MM
+        }
+        (Cylinder(a), Cylinder(b)) => {
+            let axis = a.frame().axis().as_raw();
+            parallel(axis, b.frame().axis().as_raw())
+                && near(a.radius().get(), b.radius().get())
+                && off_axis(a.origin().get(), b.origin().get(), axis) <= FACE_POSITION_MM
+        }
+        (Cone(a), Cone(b)) => {
+            let (axis, other) = (a.frame().axis().as_raw(), b.frame().axis().as_raw());
+            if !parallel(axis, other)
+                || off_axis(a.origin().get(), b.origin().get(), axis) > FACE_POSITION_MM
+            {
+                return false;
+            }
+            // How the radius grows along the first axis, by each statement.
+            let slope = a.half_angle().get().tan();
+            let turned = if axis.x * other.x + axis.y * other.y + axis.z * other.z < 0.0 {
+                -b.half_angle().get().tan()
+            } else {
+                b.half_angle().get().tan()
+            };
+            let height = along(a.origin().get(), b.origin().get(), axis);
+            let round = |ratio: f64| (ratio - 1.0).abs() <= FACE_DIRECTION;
+            (slope - turned).abs() <= FACE_DIRECTION
+                && near(a.radius().get() + height * slope, b.radius().get())
+                && (a.ratio().get() - b.ratio().get()).abs() <= FACE_DIRECTION
+                && (round(a.ratio().get())
+                    || parallel(
+                        a.frame().reference().as_raw(),
+                        b.frame().reference().as_raw(),
+                    ))
+        }
+        (Sphere(a), Sphere(b)) => {
+            let (from, to) = (a.center().get(), b.center().get());
+            near(from.x, to.x)
+                && near(from.y, to.y)
+                && near(from.z, to.z)
+                && near(a.radius().get().abs(), b.radius().get().abs())
+        }
+        (Torus(a), Torus(b)) => {
+            let (from, to) = (a.center().get(), b.center().get());
+            let major = a.major_radius().get();
+            let (tube, other) = (a.minor_radius().get(), b.minor_radius().get());
+            // The sign of a tube that crosses the axis picks which part of it is meant.
+            let tubes = if tube.abs() < major {
+                near(tube.abs(), other.abs())
+            } else {
+                near(tube, other)
+            };
+            near(from.x, to.x)
+                && near(from.y, to.y)
+                && near(from.z, to.z)
+                && near(major, b.major_radius().get())
+                && tubes
+                && parallel(a.frame().axis().as_raw(), b.frame().axis().as_raw())
+        }
+        _ => false,
+    }
+}
+
+/// Whether two unit directions lie on one line, in either sense.
+fn parallel(a: &Vector3, b: &Vector3) -> bool {
+    [
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    ]
+    .iter()
+    .all(|part| part.abs() <= FACE_DIRECTION)
+}
+
+/// How far `to` lies from `from` along the unit `direction`.
+fn along(from: Point3, to: Point3, direction: &Vector3) -> f64 {
+    (to.x - from.x) * direction.x + (to.y - from.y) * direction.y + (to.z - from.z) * direction.z
+}
+
+/// How far `to` lies from the line through `from` along the unit `axis`.
+fn off_axis(from: Point3, to: Point3, axis: &Vector3) -> f64 {
+    let height = along(from, to, axis);
+    let x = to.x - from.x - height * axis.x;
+    let y = to.y - from.y - height * axis.y;
+    let z = to.z - from.z - height * axis.z;
+    (x * x + y * y + z * z).sqrt()
 }
 
 /// The shells smaller than [`NO_CAVITY_MM`] in a body that has a larger one: cavities SolidCraft
@@ -307,13 +513,64 @@ pub(crate) fn written(model: &Model, open: usize, report: &mut Report) {
 
 /// Records the part as SolidCraft opens it: what is missing, or that nothing is.
 pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
-    let found = judge(&Source::of(model), opened);
+    let (found, not_compared) = check(model, opened);
+    if let Some(why) = not_compared {
+        report.push_coded_at(
+            Stage::SolidCraft,
+            Severity::Info,
+            GEOMETRY,
+            FACES_NOT_COMPARED,
+            format!(
+                "the faces of \"{}\" could not be compared with the source file, so a missing \
+                 surface face may go unnoticed: {why}",
+                model.name
+            ),
+        );
+    }
     report.record_missing_geometry(crate::preview::compare(model, opened, found));
 }
 
 /// Whether `opened` holds everything `model` does.
 pub(crate) fn whole(model: &Model, opened: &Opened) -> bool {
-    judge(&Source::of(model), opened).is_none()
+    check(model, opened).0.is_none()
+}
+
+/// What `opened` lacks of `model`, and why the faces of its surface bodies could not be
+/// compared, when they couldn't.
+fn check(model: &Model, opened: &Opened) -> (MissingGeometry, Option<&'static str>) {
+    let source = Source::of(model);
+    let (lost, not_compared) = match lost_sheet_faces(model, &source, opened) {
+        Ok(lost) => (lost, None),
+        Err(why) => (0, Some(why)),
+    };
+    (judge(&source, opened, lost), not_compared)
+}
+
+/// The faces of the surface bodies that are gone beyond what merging explains, or why that
+/// can't be told. The surface bodies are compared on their own, by the faces of the opened
+/// bodies that are open surfaces: a solid shows by closing that nothing of it is gone, however
+/// its faces were merged. With a body missing or a solid not whole, nothing is said here; that
+/// makes the part incomplete anyway, and an open solid would count among the surfaces.
+///
+/// It can't see a lost surface face while SolidCraft leaves as many mergeable surface faces
+/// unmerged.
+fn lost_sheet_faces(model: &Model, source: &Source, opened: &Opened) -> Result<u64, &'static str> {
+    let whole = opened.bodies >= source.bodies && opened.with_volume >= source.solids;
+    if source.sheet_faces == 0 || !whole {
+        return Ok(0);
+    }
+    let open = opened.open_faces.ok_or("SolidCraft didn't count them")?;
+    let gone = source.sheet_faces.saturating_sub(open);
+    if gone == 0 {
+        return Ok(0);
+    }
+    // More closed bodies than the source has solids: a surface body may be among them.
+    if opened.with_volume > source.solids || opened.closed_without_volume > 0 {
+        return Err("SolidCraft's closed bodies can't be told apart from them");
+    }
+    let merged = mergeable_faces(&model.ir.geometry)
+        .ok_or("the edges between them could not be followed")?;
+    Ok(gone.saturating_sub(merged))
 }
 
 /// A record of `model` with nothing missing.
@@ -375,7 +632,9 @@ pub(crate) fn parts_in_doubt(
         || parts.iter().any(|part| crate::preview::in_doubt(part))
 }
 
-fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
+/// `lost_sheet_faces` is what [`lost_sheet_faces`] found; a matching volume of the solids says
+/// nothing of them.
+fn judge(source: &Source, opened: &Opened, lost_sheet_faces: u64) -> MissingGeometry {
     let bodies_missing = source.bodies.saturating_sub(opened.bodies);
     let without_volume = source
         .solids
@@ -403,11 +662,16 @@ fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
             // a surface.
             || (volume_matches.is_none() && source.unread_faces == 0 && !opened.omitted)
             || (opened.faces.is_some() && short == 0));
-    if complete {
+    if complete && lost_sheet_faces == 0 {
         return source.record();
     }
     MissingGeometry {
-        faces_missing: short.max(source.unread_faces),
+        // With nothing else wrong, only the lost surface faces are missing.
+        faces_missing: if complete {
+            lost_sheet_faces
+        } else {
+            short.max(source.unread_faces)
+        },
         open_solids: without_volume.saturating_sub(no_volume),
         no_volume,
         bodies_missing,
@@ -474,6 +738,7 @@ fn named(refused: &[MissingBody], missing: u64) -> Vec<MissingBody> {
 
 #[cfg(test)]
 mod tests {
+    use cadmpeg_ir::geometry::analytic::{ConeSurface, CylinderSurface, PlaneSurface};
     use serde_json::{json, Value};
 
     use super::*;
@@ -494,6 +759,7 @@ mod tests {
             with_volume: 1,
             closed_without_volume: 0,
             faces: Some(faces),
+            open_faces: Some(0),
             volume: 1000.0,
             size: None,
             area: None,
@@ -505,7 +771,7 @@ mod tests {
     }
 
     fn message(source: &Source, opened: &Opened) -> Option<String> {
-        let found = judge(source, opened);
+        let found = judge(source, opened, 0);
         (!found.is_none()).then(|| found.message())
     }
 
@@ -921,5 +1187,226 @@ mod tests {
         report.record_missing_geometry(source().record());
         assert_eq!(report.missing_geometry_message(), None);
         assert_eq!(report.incomplete_message(), None);
+    }
+
+    /// The cube as one surface body, or left a solid.
+    fn cube_as(kind: BodyKind) -> Model {
+        let mut model = crate::testing::cube();
+        model.name = "Cover".to_owned();
+        model.preview = None;
+        model.ir.model.declared_measures.clear();
+        for body in &mut model.ir.geometry.bodies {
+            body.kind = kind;
+        }
+        model
+    }
+
+    /// Puts a neighbour of the first face on the same plane, stated from another origin with
+    /// the normal turned over.
+    fn flatten_a_neighbour(model: &mut Model) {
+        let geometry = &mut model.ir.geometry;
+        let first = geometry.faces.first().unwrap().clone();
+        let edges = |face: &Face| -> HashSet<_> {
+            geometry
+                .loops
+                .iter()
+                .filter(|ring| ring.face == face.id)
+                .flat_map(|ring| ring.coedges())
+                .filter_map(|id| geometry.coedges.iter().find(|row| &row.id == id))
+                .map(|coedge| coedge.edge.clone())
+                .collect()
+        };
+        let shared = edges(&first);
+        let beside = geometry
+            .faces
+            .iter()
+            .find(|face| face.id != first.id && !edges(face).is_disjoint(&shared))
+            .unwrap()
+            .surface
+            .clone();
+        let plane = geometry
+            .surfaces
+            .iter()
+            .find(|surface| surface.id == first.surface)
+            .and_then(|surface| match surface.geometry.solved() {
+                Some(SolvedSurfaceGeometry::Plane(plane)) => Some(*plane),
+                _ => None,
+            })
+            .unwrap();
+        let origin = plane.origin().get();
+        let normal = *plane.frame().axis().as_raw();
+        let reference = *plane.frame().reference().as_raw();
+        let turned = PlaneSurface::try_new(
+            Point3::new(
+                origin.x + 3.0 * reference.x,
+                origin.y + 3.0 * reference.y,
+                origin.z + 3.0 * reference.z,
+            ),
+            Vector3::new(-normal.x, -normal.y, -normal.z),
+            reference,
+        )
+        .unwrap();
+        for surface in &mut geometry.surfaces {
+            if surface.id == beside {
+                surface.geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(turned));
+            }
+        }
+    }
+
+    /// What the report says of `model` as `found`, and whether it says that faces could not
+    /// be compared.
+    fn reported(model: &Model, found: &Opened) -> (Option<String>, bool) {
+        let mut report = Report::default();
+        opened(model, found, &mut report);
+        let noted = report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(FACES_NOT_COMPARED));
+        (report.missing_geometry_message(), noted)
+    }
+
+    /// One open surface body with `faces` faces.
+    fn surface(faces: Option<u64>) -> Opened {
+        Opened {
+            with_volume: 0,
+            volume: 0.0,
+            faces,
+            open_faces: faces,
+            ..solid(0)
+        }
+    }
+
+    /// A solid cube and a second cube as a surface body.
+    fn mixed() -> Model {
+        let mut model = cube_as(BodyKind::Solid);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        for rows in wire["geometry"].as_object_mut().unwrap().values_mut() {
+            let Some(rows) = rows.as_array_mut() else {
+                continue;
+            };
+            let mut copy = rows.clone();
+            for row in &mut copy {
+                inner(row, 1.0, &|_: &str| false);
+            }
+            rows.append(&mut copy);
+        }
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        model.ir.geometry.bodies.last_mut().unwrap().kind = BodyKind::Sheet;
+        model
+    }
+
+    /// The solid cube with `solid_faces` faces and the surface body with `sheet_faces`.
+    fn both(solid_faces: u64, sheet_faces: u64) -> Opened {
+        Opened {
+            bodies: 2,
+            open_faces: Some(sheet_faces),
+            ..solid(solid_faces + sheet_faces)
+        }
+    }
+
+    #[test]
+    fn merged_neighbours_of_a_surface_are_not_missing() {
+        let mut sheet = cube_as(BodyKind::Sheet);
+        flatten_a_neighbour(&mut sheet);
+        assert_eq!(reported(&sheet, &surface(Some(5))), (None, false));
+        assert!(whole(&sheet, &surface(Some(5))));
+        // Only a part that today's verdict would pass states the lost faces alone.
+        let one = Some("1 of 6 faces is missing from \"Cover\".".to_owned());
+        assert_eq!(reported(&sheet, &surface(Some(4))), (one, false));
+    }
+
+    #[test]
+    fn a_surface_face_that_nothing_merges_is_missing() {
+        let one = Some("1 of 6 faces is missing from \"Cover\".".to_owned());
+        let sheet = cube_as(BodyKind::Sheet);
+        assert_eq!(reported(&sheet, &surface(Some(5))), (one, false));
+    }
+
+    #[test]
+    fn a_solid_that_closes_with_fewer_faces_is_complete() {
+        let cube = cube_as(BodyKind::Solid);
+        assert_eq!(reported(&cube, &solid(5)), (None, false));
+        let uncounted = Opened {
+            faces: None,
+            open_faces: None,
+            ..solid(5)
+        };
+        assert_eq!(reported(&cube, &uncounted), (None, false));
+    }
+
+    #[test]
+    fn a_solid_beside_a_whole_surface_may_open_with_fewer_faces() {
+        let model = mixed();
+        let source = Source::of(&model);
+        assert_eq!(
+            (
+                source.faces,
+                source.sheet_faces,
+                source.solids,
+                source.bodies
+            ),
+            (12, 6, 1, 2)
+        );
+        // Nothing here explains how the solid's faces were merged, and nothing has to.
+        assert_eq!(reported(&model, &both(4, 6)), (None, false));
+    }
+
+    #[test]
+    fn a_surface_face_lost_beside_a_solid_is_missing() {
+        let model = mixed();
+        let one = Some("1 of 12 faces is missing from \"Cover\".".to_owned());
+        assert_eq!(reported(&model, &both(4, 5)), (one.clone(), false));
+        // The solid having the source's volume says nothing of the surface.
+        let stated = Source {
+            volume: Some((1000.0, 0.0)),
+            ..Source::of(&model)
+        };
+        assert_eq!(Some(judge(&stated, &both(6, 5), 1).message()), one);
+    }
+
+    #[test]
+    fn surface_faces_that_cannot_be_compared_are_said_to_be() {
+        let mut sheet = cube_as(BodyKind::Sheet);
+        assert_eq!(reported(&sheet, &surface(None)), (None, true));
+        // A surface body that opens closed can't be told from a solid.
+        let closed = Opened {
+            open_faces: Some(0),
+            ..solid(5)
+        };
+        assert_eq!(reported(&sheet, &closed), (None, true));
+        sheet.ir.geometry.coedges.clear();
+        assert_eq!(reported(&sheet, &surface(Some(5))), (None, true));
+        assert_eq!(reported(&sheet, &surface(Some(6))), (None, false));
+    }
+
+    #[test]
+    fn a_surface_stated_another_way_is_the_same_surface() {
+        let solved = SurfaceGeometry::Solved;
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let down = Vector3::new(0.0, 0.0, -1.0);
+        let x = Vector3::new(1.0, 0.0, 0.0);
+        let at = |z| Point3::new(0.0, 0.0, z);
+        let cylinder = |origin, axis, radius| {
+            solved(SolvedSurfaceGeometry::Cylinder(
+                CylinderSurface::try_new(origin, axis, x, radius).unwrap(),
+            ))
+        };
+        let first = cylinder(at(0.0), z, 2.0);
+        assert!(same_surface(&first, &cylinder(at(5.0), down, 2.0)));
+        assert!(!same_surface(&first, &cylinder(at(0.0), z, 2.1)));
+        assert!(!same_surface(
+            &first,
+            &cylinder(Point3::new(0.1, 0.0, 0.0), z, 2.0)
+        ));
+        let angle = std::f64::consts::FRAC_PI_4;
+        let cone = |origin, axis, radius, angle| {
+            solved(SolvedSurfaceGeometry::Cone(
+                ConeSurface::try_new(origin, axis, x, radius, 1.0, angle).unwrap(),
+            ))
+        };
+        let first = cone(at(0.0), z, 2.0, angle);
+        assert!(same_surface(&first, &cone(at(1.0), z, 3.0, angle)));
+        assert!(same_surface(&first, &cone(at(1.0), down, 3.0, -angle)));
+        assert!(!same_surface(&first, &cone(at(1.0), down, 3.0, angle)));
     }
 }

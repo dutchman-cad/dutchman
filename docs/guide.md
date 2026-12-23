@@ -2261,6 +2261,11 @@ With SolidCraft installed, the opened design decides. Without it, we go by the f
 we couldn't read. Faces that SolidCraft merges are not missing. A flat-sided cavity less than
 0.001 mm across, which SolidCraft leaves out, isn't either.
 
+A solid shows that nothing else is gone by closing. A surface body can't, so we compare the
+faces of the surface bodies on their own, and count how many neighbouring faces lie on one
+surface and can be merged. When more faces than that are gone, the rest are reported as
+missing. When we can't compare them, a note says so.
+
 Many files also keep a preview of the part for the screen. With SolidCraft installed, we compare
 the result with it, since we can miss a whole body without noticing. When the preview is clearly
 larger, or has clearly more area, the result is partial too: "geometry is missing from "Cover":
