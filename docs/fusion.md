@@ -483,6 +483,11 @@ including countersunk entries. Fusion measures Extents To to the cylindrical sho
 the conical point extends beyond the selected face. Dutchman resolves that distance
 along the drilling direction and keeps the countersink at the entry. Unresolved,
 offset, tilted, or unproven terminating faces retain a specific history blocker.
+
+Where an extrusion's start or end faces are stored as a selection rule, Dutchman reads the
+result the design states for that rule and proves each face in the model before the extrusion,
+as it does for faces picked one by one. A rule with no stated result, or one that removes faces
+or extends past its picks, keeps the history blocker with that reason.
 A terminating face with arcs, circles, or inner loops in its outline is mapped when SolidCraft's
 replay before the hole contains exactly that face.
 Later features rebuild when the hole maps. A refused hole still stops body-building

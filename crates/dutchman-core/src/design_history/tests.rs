@@ -6759,3 +6759,53 @@ fn a_partly_read_primitive_without_a_sweep_angle_is_named() {
         );
     }
 }
+
+#[test]
+fn extrude_face_rules_read_their_stated_result_from_face_to_face() {
+    let extrudes = |selections: Option<[Value; 2]>| {
+        let mut second = extrude(2, Some(blind(5.0)), new_body());
+        if let Some([from, to]) = selections {
+            second["value"]["origin"] = json!({"kind":"faces","value":{"faces":from}});
+            second["value"]["span"] = json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"to_geometry","value":{"target":to}}});
+        }
+        with_final_cube(design_only(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Boss", second),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        ))
+    };
+    // Witness each selection with the surface of one face of the input state.
+    let geometry = serde_json::to_value(&extrudes(None).geometry).unwrap();
+    let face = |n: usize| {
+        let face = &geometry["faces"][n];
+        let surface = geometry["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|surface| surface["id"] == face["surface"])
+            .unwrap()["geometry"]["value"]
+            .clone();
+        let pick = json!({"target":{"kind":"native"},"witness":{"surface":surface}});
+        let selection = json!({"at":{"kind":"pinned","value":{"kind":"after",
+                "value":{"kind":"feature","value":feature_id(1)}}},
+            "picks":{"kind":"rule","value":{
+                "terms":[{"rule":{"kind":"native","value":"f3d:operand_group"},
+                    "seeds":[pick]}],
+                "excluded":[],"resolved":[pick]}}});
+        (face["id"].as_str().unwrap().to_owned(), selection)
+    };
+    let ((from_id, from), (to_id, to)) = (face(0), face(1));
+    let mut ir = extrudes(Some([from, to]));
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    let rows = rows(&ir);
+    assert_eq!(written.unprojected, 0, "{rows:?}");
+    let boss = operation(rows.last().unwrap()).to_string();
+    for id in [from_id, to_id] {
+        assert!(boss.contains(&format!("\"{id}\"")), "{boss}");
+    }
+}
