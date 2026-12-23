@@ -18327,7 +18327,10 @@ fn blends_refuse_input_geometry(change: fn(&mut Value), reason: &str, twins: boo
         if twins {
             bodies.push(("unit cube (2)", prism_edges(&SQUARE, 0.0, 10.0)));
         }
-        let cli = fake_cli(&bodies, 0);
+        // A curved input edge needs SolidCraft's faces for a 45-degree chamfer, so the replay
+        // answers a face request too: no faces, as the refusals here are decided on edges.
+        let faces = vec![Vec::new(); bodies.len()];
+        let cli = fake_cli_with_faces(&bodies, &faces, 0);
         let (document, report) = convert(&model, &replaying(&cli.path));
         assert_partial(&document, &report, 1);
         assert!(
