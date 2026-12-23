@@ -2240,12 +2240,8 @@ mod tests {
         let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
         let scope = wire["design"]["scopes"][0]["definition"].clone();
         let after = wire["geometry"].clone();
-        let tool: Value = serde_json::from_str(
-            &after
-                .to_string()
-                .replace("synthetic:cube:", "synthetic:tool:"),
-        )
-        .unwrap();
+        let tool: Value =
+            serde_json::from_str(&after.to_string().replace("f3d:brep:", "f3d:tool:")).unwrap();
         let mut before = after.clone();
         for (arena, rows) in tool.as_object().unwrap() {
             if let (Some(rows), Some(held)) = (rows.as_array(), before[arena].as_array_mut()) {
@@ -2261,7 +2257,7 @@ mod tests {
         let id = "test:design:feature#2";
         let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
         let input = states.input_topology(id).unwrap();
-        let (cube, tool) = ("synthetic:cube:body#0", "synthetic:tool:body#0");
+        let (cube, tool) = ("f3d:brep:entity#1", "f3d:tool:entity#1");
         let row = json!({"id": id, "name": "Join", "ordinal": 2, "outputs": []});
         let operand = |body: &str| json!({"kind": "historical", "value": {"state": input["id"], "bodies": [body]}});
         let join = |tool: &str, keep: bool| {
