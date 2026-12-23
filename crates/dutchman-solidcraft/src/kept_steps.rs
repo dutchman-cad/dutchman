@@ -184,7 +184,8 @@ impl SolidCraftWriter {
     }
 
     /// Whether the whole `history` rebuilds only some of the original's bodies, and each of them
-    /// rightly: then the rows it keeps and what to say of the bodies it lacks. `None` when a
+    /// rightly: then what to say of the bodies it lacks. That confirms no step, since one of
+    /// them may have made nothing where the original has a body. `None` when a
     /// body is no finished one, when a step may have taken a body away that the source didn't
     /// say it takes, and where the source stores body states or a step rests on an assumption:
     /// those have checks of their own.
@@ -193,7 +194,7 @@ impl SolidCraftWriter {
         model: &Model,
         history: &history::History,
         step: &str,
-    ) -> Option<(history::Confirmed, String)> {
+    ) -> Option<String> {
         if !history.stored_bodies.is_empty()
             || !history.stored_results.is_empty()
             || !history.stored_states.is_empty()
@@ -238,19 +239,13 @@ impl SolidCraftWriter {
             earlier = now;
         }
         let missing = original.len().saturating_sub(made.len());
-        let note = format!(
+        Some(format!(
             "the history makes {} of the original's {} bodies, each the same as one of them; \
              {} only with the imported final shape",
             made.len(),
             original.len(),
             count(missing, "other body comes", "other bodies come")
-        );
-        let kept = history
-            .features
-            .iter()
-            .filter_map(|feature| row_of(history, feature))
-            .collect();
-        Some((kept, note))
+        ))
     }
 }
 

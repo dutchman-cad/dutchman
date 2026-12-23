@@ -1867,6 +1867,9 @@ impl SolidCraftWriter {
         let mut stepped_back = false;
         // The rows kept because the bodies they leave match the original's finished ones.
         let mut finished: Option<history::Confirmed> = None;
+        // The replay makes only some of the original's bodies, so its final shape refutes no
+        // step and confirms none.
+        let mut fewer_bodies = false;
         // Where the replay still differs after a blend took its listed edges only, and nothing
         // names the step, the history stops at that blend.
         let mut before_listed: Option<Unlisted> = None;
@@ -1910,11 +1913,11 @@ impl SolidCraftWriter {
                         &reason,
                     );
                     history::shorten(mapping, source, reason);
-                } else if let Some((rows, note)) = some_bodies {
+                } else if let Some(note) = some_bodies {
                     if let Ok(history) = &mut mapping.result {
                         history.stop = Some(format!("{ALL_KEPT}{note}"));
                     }
-                    finished = Some(rows);
+                    fewer_bodies = true;
                 } else if Self::stop_after_confirmed(mapping, walked.as_ref(), &why) {
                     // The steps up to there were each compared with the source's own state.
                 } else {
@@ -2092,6 +2095,12 @@ impl SolidCraftWriter {
             }
             match outcome {
                 verify::Outcome::Matches => {
+                    // A whole history that took listed edges here differed with them too, or
+                    // the whole check would have kept it: stop at the blend SolidCraft refused.
+                    if history.stop.is_none() && before_listed.is_some() {
+                        self.stop_at_listed(mapping, &mut before_listed, report);
+                        continue;
+                    }
                     if walked.is_none() {
                         let walk = self.state_walk(model, history, step);
                         let stop = walk.stop.clone();
@@ -2127,7 +2136,7 @@ impl SolidCraftWriter {
                     // can still show that the prefix is in another place. Steps kept for their
                     // finished bodies have nothing left to compare, and what they lack is what
                     // was left out.
-                    let conflict = if differs.is_none() && finished.is_none() {
+                    let conflict = if differs.is_none() && finished.is_none() && !fewer_bodies {
                         let budget = self.timeout;
                         self.prefix_conflict(model, history, step, &counted, budget)
                     } else {
@@ -2281,6 +2290,7 @@ impl SolidCraftWriter {
                 }
                 verify::Outcome::Differs(why) => {
                     finished = None;
+                    fewer_bodies = false;
                     let why = self.listed_only_reason(model, mapping, &why);
                     if !self.retry_listed_only(model, mapping, &why, report, &mut before_listed)
                         && !self.stop_replay(mapping, &why, report)
