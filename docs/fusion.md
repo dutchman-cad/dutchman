@@ -892,7 +892,7 @@ transform, and each component as a product definition.
   component a Fusion insertion does not hold (the suppression Fusion uses to select a stored
   layout) is left out as before. So is a component cadmpeg states as suppressed in a Fusion
   design: a mirror stores a copy of a component removed before it, which the design doesn't
-  show. An Info note names it.
+  show. An Info `components not in the design` note names up to five of them.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
   A joint that is suppressed in the file is written suppressed. It moves no part, and no
