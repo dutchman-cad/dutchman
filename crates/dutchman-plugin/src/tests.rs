@@ -1088,7 +1088,7 @@ fn covers(manifest: &Value, english: &Value, translated_catalog: &Value) {
             _ => assert_eq!(source, translated, "{path}"),
         }
     }
-    bilingual(&english, &translated_catalog, "catalog");
+    bilingual(english, translated_catalog, "catalog");
 }
 
 #[test]
