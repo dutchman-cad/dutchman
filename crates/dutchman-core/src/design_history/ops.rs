@@ -2741,13 +2741,10 @@ pub(super) fn extrude(
         if let Some(fields) = draft.as_object_mut().filter(|_| from_profile) {
             fields.insert("neutral".to_owned(), json!("origin"));
         }
-        extrude_draft(
-            &draft,
-            operation.get("span"),
-            &mut row,
-            binder,
-            may_omit_holes,
-        )?;
+        let span = operation
+            .get("span")
+            .map(|span| extent::settle_zero_side(span, binder));
+        extrude_draft(&draft, span.as_deref(), &mut row, binder, may_omit_holes)?;
     } else if let Some(draft) = unsettled_draft(operation, binder)? {
         if draft.get("start").is_some()
             && row
