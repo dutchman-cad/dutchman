@@ -1668,7 +1668,8 @@ fn local_components_in_document(
     ordered.sort_by_key(|row| {
         row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
     });
-    let (joints, mut left_out) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
+    let (joints, facing_assumed, mut left_out) =
+        joints(&ordered, &frame_paths, &frame_worlds, &inserted);
 
     let own_part = if !loose.is_empty() {
         parts.push(tree.sliced(Slice::Loose, &loose, model.name.clone())?);
@@ -1877,8 +1878,13 @@ fn local_components_in_document(
         left_out = mates.notes;
     }
     assembly.remember_placements();
+    let (mut placing, moved) = solve_joints(&mut assembly, &posed, &world_posed, &unstored);
+    // Onshape's mates replaced the design's joints above, and state their own facing.
+    if !onshape {
+        placing.extend(assumed_facings(&facing_assumed, &moved));
+    }
     left_out.extend(
-        place_by_joints_with(&mut assembly, &posed, &world_posed, &unstored)
+        placing
             .into_iter()
             .map(|text| JointNote { text, family: None }),
     );
@@ -2133,6 +2139,48 @@ fn with_joint_aliases<'a>(
         }
     }
     (frame_paths, frame_worlds)
+}
+
+/// The notes for the joints in `assumed` that moved a part. A component's joint is written in
+/// every copy of the component, and is one joint of the source: it is named once, with the number
+/// of copies it moved a part in.
+fn assumed_facings(assumed: &[AssumedFacing], moved: &BTreeSet<usize>) -> Vec<String> {
+    let mut said: Vec<(&AssumedFacing, usize)> = Vec::new();
+    let mut sources = BTreeMap::new();
+    for joint in assumed.iter().filter(|joint| moved.contains(&joint.index)) {
+        if let Some(source) = &joint.source {
+            if let Some(at) = sources.get(source) {
+                if let Some((_, copies)) = said.get_mut(*at) {
+                    *copies += 1;
+                }
+                continue;
+            }
+            sources.insert(source, said.len());
+        }
+        said.push((joint, 1));
+    }
+    said.into_iter()
+        .map(|(joint, copies)| assumed_facing(joint.index, joint.name.as_deref(), copies))
+        .collect()
+}
+
+/// The note for a joint that moved a part although the source doesn't say which way its frames
+/// face. `name` is the joint's own, as the number may differ from the original program's.
+fn assumed_facing(index: usize, name: Option<&str>, copies: usize) -> String {
+    // A quote inside the name would end the quoted part early in an anonymous report.
+    let name = name.map_or(String::new(), |name| {
+        format!(" (\"{}\")", name.replace('"', "'"))
+    });
+    let copies = if copies > 1 {
+        format!(" ({copies} copies)")
+    } else {
+        String::new()
+    };
+    format!(
+        "joint {}: it is written, but which way its parts face couldn't be read{name}, so they \
+         are put face to face; check that neither is the wrong way round{copies}",
+        index + 1
+    )
 }
 
 /// Why a joint that names a component the design does not place is left out.
@@ -2666,12 +2714,15 @@ fn lift_identity_joint_side(
 /// names that holds one is held at the pose the file stores for it, rather than solved. When
 /// the file stores none (`unstored`, see [`unstored_poses`]), the joint places it, and the
 /// world-posed occurrences inside it stay where they are.
-fn place_by_joints_with(
+///
+/// Returns the notes, and the joints that moved a part to where they hold it.
+fn solve_joints(
     assembly: &mut Assembly,
     posed: &BTreeSet<Vec<usize>>,
     world_posed: &BTreeSet<Vec<usize>>,
     unstored: &BTreeSet<Vec<usize>>,
-) -> Vec<String> {
+) -> (Vec<String>, BTreeSet<usize>) {
+    let mut moved = BTreeSet::new();
     let mut with_world_pose = posed.clone();
     // The holders of a world pose the file stores no pose for: they pose the parts inside them,
     // but nothing fixes them, so a joint places them.
@@ -2980,6 +3031,9 @@ fn place_by_joints_with(
         if recover_b {
             stay.push(joint.a.clone());
         }
+        if !(a_fixed && b_fixed) {
+            moved.insert(index);
+        }
         match (a_fixed, b_fixed) {
             (true, true) => {
                 let b_frame = compose(&b, &joint.frame_b);
@@ -3076,7 +3130,17 @@ fn place_by_joints_with(
         }
     }
 
-    notes
+    (notes, moved)
+}
+
+/// [`solve_joints`] for its notes alone.
+fn place_by_joints_with(
+    assembly: &mut Assembly,
+    posed: &BTreeSet<Vec<usize>>,
+    world_posed: &BTreeSet<Vec<usize>>,
+    unstored: &BTreeSet<Vec<usize>>,
+) -> Vec<String> {
+    solve_joints(assembly, posed, world_posed, unstored).0
 }
 
 /// Puts back the exact part a joint names where moving its identity holder would not be right.
@@ -3650,7 +3714,20 @@ fn group_member(id: &str) -> Option<(&str, u64)> {
     Some((&id[..id.len() - member.len() - 1], number))
 }
 
-/// The joints that can be written between placed parts, and a note for each that cannot.
+/// A written joint that the source gives no facing for.
+struct AssumedFacing {
+    /// Its place among the written joints.
+    index: usize,
+    name: Option<String>,
+    /// The component and source joint it is one copy of, where the component is placed more
+    /// than once.
+    source: Option<(String, String)>,
+}
+
+type AssumedFacings = Vec<AssumedFacing>;
+
+/// The joints that can be written between placed parts, those the source gives no facing for,
+/// and a note for each that cannot be written.
 /// `paths` gives where each occurrence is placed; `worlds`, its placement in the world as
 /// cadmpeg stores it.
 fn joints(
@@ -3658,8 +3735,9 @@ fn joints(
     paths: &BTreeMap<&str, Located>,
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
-) -> (Vec<Joint>, Vec<JointNote>) {
+) -> (Vec<Joint>, AssumedFacings, Vec<JointNote>) {
     let mut joints: Vec<Joint> = Vec::new();
+    let mut facing_assumed = Vec::new();
     // Whether each joint is in a copy of a component placed more than once, other than the
     // first.
     let mut copied: Vec<bool> = Vec::new();
@@ -3760,6 +3838,15 @@ fn joints(
                 for kept in kept.into_iter().flatten().filter_map(Value::as_str) {
                     note(kept.to_owned());
                 }
+                if row.get("facing_assumed").and_then(Value::as_bool) == Some(true) {
+                    let name = row.get("name").and_then(Value::as_str);
+                    let name = name.map(str::trim).filter(|name| !name.is_empty());
+                    facing_assumed.push(AssumedFacing {
+                        index: joints.len(),
+                        name: name.map(str::to_owned),
+                        source: placed_joints::copy_source(row),
+                    });
+                }
                 joints.push(joint.clone());
                 copied.push(*copy);
             }
@@ -3770,7 +3857,7 @@ fn joints(
             },
         }
     }
-    (joints, notes)
+    (joints, facing_assumed, notes)
 }
 
 /// CADIR v11's FreeCAD reader states grounding on an occurrence's base design state,
@@ -6703,7 +6790,7 @@ mod tests {
             let (side, ..) = side_path(&connector["operand"], &paths, &worlds, &none).unwrap();
             assert_eq!(side.own, if written { vec![1, 0] } else { vec![1] });
             // The joint then moves the whole holder, so the report names it.
-            let (kept, notes) = super::joints(&[&framed[0]], &paths, &worlds, &none);
+            let (kept, _, notes) = super::joints(&[&framed[0]], &paths, &worlds, &none);
             assert_eq!(kept.len(), 1, "{notes:?}");
             assert_eq!(kept[0].a, if written { vec![1, 0] } else { vec![1] });
             let notes: Vec<_> = notes.iter().map(|note| note.text.as_str()).collect();
@@ -11957,6 +12044,94 @@ mod tests {
     }
 
     #[test]
+    fn an_assumed_facing_is_said_once_for_every_copy_of_a_joint() {
+        let joint = |index: usize, source: Option<&str>| super::AssumedFacing {
+            index,
+            name: Some("Hinge".to_owned()),
+            source: source.map(|id| ("component".to_owned(), id.to_owned())),
+        };
+        let assumed = vec![
+            joint(0, Some("copied")),
+            joint(1, Some("copied")),
+            joint(2, Some("copied")),
+            joint(3, None),
+            joint(4, None),
+        ];
+        // The first copy moved nothing, so the next one names the joint.
+        let notes = super::assumed_facings(&assumed, &[1, 2, 3, 4].into_iter().collect());
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(notes[0].starts_with("joint 2: it is written"), "{notes:?}");
+        assert!(notes[0].ends_with(" (2 copies)"), "{notes:?}");
+        assert!(notes[1].starts_with("joint 4: "), "{notes:?}");
+        assert!(!notes[2].contains("copies"), "{notes:?}");
+    }
+
+    #[test]
+    fn a_joint_that_places_a_part_with_no_facing_stated_is_noted() {
+        let row = |key: u32, kind: &str, shift: f64| {
+            joint(
+                key,
+                json!({"kind": kind}),
+                connector_at(2, &[], IDENTITY),
+                connector_at(1, &[], at([shift, 0.0, 0.0], 0.0)),
+            )
+        };
+        // The notes of a design with these joints, those in `unstated` without a facing.
+        let notes = |joints: Value, unstated: &[u32]| {
+            let mut second = placed(2, "block", inside(0), 0.0);
+            second["transform"] = json!(IDENTITY);
+            let rows = json!([
+                placed(0, "frame", root(), 100.0),
+                placed(1, "block", inside(0), 0.0),
+                second
+            ]);
+            let mut model = with_joints(nested(false, Some(rows)), joints);
+            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            for key in unstated {
+                let name = format!("f3d:model:joint#{key}");
+                let removed = wire["design"]["features"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .filter(|feature| feature["name"] == name.as_str())
+                    .filter_map(|feature| feature.pointer_mut("/definition/operation/value"))
+                    .filter_map(|joint| joint.as_object_mut()?.remove("alignment"))
+                    .count();
+                assert_eq!(removed, 1);
+            }
+            model.ir = serde_json::from_value(wire).unwrap();
+            local_components(&model).unwrap().unwrap().1
+        };
+        let said = |notes: &[String], number: u32, name: u32| {
+            notes.iter().any(|note| {
+                note.starts_with(&format!(
+                    "joint {number}: it is written, but which way its parts face"
+                )) && note.contains(&format!("(\"f3d:model:joint#{name}\")"))
+            })
+        };
+        let placed_by_it = notes(json!([row(1, "fixed", 10.0)]), &[1]);
+        assert_eq!(placed_by_it.len(), 1, "{placed_by_it:?}");
+        assert!(said(&placed_by_it, 1, 1), "{placed_by_it:?}");
+        // With a stated facing, and where the parts already meet, nothing is assumed.
+        assert!(notes(json!([row(1, "fixed", 10.0)]), &[]).is_empty());
+        assert!(notes(json!([row(1, "fixed", 0.0)]), &[1]).is_empty());
+        // The first joint moves the part to where the second holds it as well.
+        let both = || json!([row(1, "fixed", 10.0), row(2, "revolute", 10.0)]);
+        assert!(notes(both(), &[2]).is_empty());
+        assert!(said(&notes(both(), &[1]), 1, 1));
+        let mut off = both();
+        off[1]["suppressed"] = json!(true);
+        assert!(notes(off, &[2]).is_empty());
+        // The number counts the joints that are written; the name tells which it is.
+        let after = notes(
+            json!([row(1, "cylindrical", 10.0), row(2, "fixed", 10.0)]),
+            &[2],
+        );
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert!(said(&after, 1, 2), "{after:?}");
+    }
+
+    #[test]
     fn a_joint_left_out_is_noted_with_its_kind_for_the_writer() {
         let row = joint(
             1,
@@ -13863,7 +14038,7 @@ mod tests {
         // codec's drive-law representation. Missing connectors deliberately refuse joints.
         let row = json!({"drives": [{"id": "synthetic:drive#1"}, {},
             {"name": "Travel"}]});
-        let (kept, notes) = joints(
+        let (kept, _, notes) = joints(
             &[&row],
             &BTreeMap::new(),
             &BTreeMap::new(),

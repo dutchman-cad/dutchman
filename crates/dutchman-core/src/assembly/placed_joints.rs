@@ -76,6 +76,14 @@ fn left_out(row: &Value, reason: &str) -> Value {
         "suppressed": row.get("suppressed"), "frame_projection_error": reason})
 }
 
+/// The component and source joint that `row` is one copy of, where the component is placed more
+/// than once.
+pub(super) fn copy_source(row: &Value) -> Option<(String, String)> {
+    row.get(HOLDER)?;
+    let text = |key| row.get(key).and_then(Value::as_str).map(str::to_owned);
+    Some((text("owner")?, text("id")?))
+}
+
 /// Keeps what says which copy `row` is on the row `left` that leaves it out.
 pub(super) fn keep_marks(row: &Value, left: &mut Value) {
     if let Some(fields) = left.as_object_mut() {

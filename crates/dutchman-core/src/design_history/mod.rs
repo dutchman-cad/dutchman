@@ -1971,11 +1971,51 @@ impl<'a> Plan<'a> {
             Vec::new()
         };
         let (normalized, ignored) = ops::without_no_effect_options(operation);
-        let built = match refusal {
-            Some(reason) => Err(reason),
-            None if kind(operation) == Some("datum") => datum::project_in(feature, self)
-                .map(|projected| (projected, datum_dependencies.clone())),
-            None if self.references.contains_key(id) => self
+        // A piece of a sphere or torus is a revolve, so its section is a sketch of its own.
+        let piece = if refusal.is_none() && kind(operation) == Some("primitive") {
+            let label = format!("{} profile", header.name);
+            primitive::piece(
+                payload(&normalized),
+                &format!("{id}/profile"),
+                &label,
+                binder,
+            )
+            .map(|piece| piece.map(|piece| (label, piece)))
+        } else {
+            Ok(None)
+        };
+        let built = match (refusal, piece) {
+            (Some(reason), _) | (None, Err(reason)) => Err(reason),
+            (None, Ok(Some((label, piece)))) => {
+                let mut dependencies = vec![synthetic(id, "profile")];
+                if let Some(placement) = payload(operation).get("placement") {
+                    dependencies.extend(ops::datum_references(placement, &self.features));
+                }
+                out.sketch_feature(
+                    Header {
+                        id: synthetic(id, "profile"),
+                        name: label,
+                        suppressed: header.suppressed,
+                        rolled_back,
+                        native_ref: None,
+                        bound: piece.bound,
+                        owner: header.owner.clone(),
+                    },
+                    Ok((
+                        sketch_operation(&format!("{id}/profile")),
+                        piece.sketch,
+                        piece.entities,
+                        false,
+                    )),
+                    report,
+                );
+                Ok((piece.revolve, dependencies))
+            }
+            (None, Ok(None)) if kind(operation) == Some("datum") => {
+                datum::project_in(feature, self)
+                    .map(|projected| (projected, datum_dependencies.clone()))
+            }
+            (None, Ok(None)) if self.references.contains_key(id) => self
                 .references
                 .get(id)
                 .ok_or_else(|| "the linked design is missing".to_owned())
@@ -1985,7 +2025,7 @@ impl<'a> Plan<'a> {
                         .map(|_| (json!({"kind":"stored_geometry","value":{}}), Vec::new()))
                         .map_err(Clone::clone)
                 }),
-            None => match self.base_copies.get(id) {
+            (None, Ok(None)) => match self.base_copies.get(id) {
                 Some(copy) => copy
                     .as_ref()
                     .map(|(row, _)| (row.clone(), Vec::new()))

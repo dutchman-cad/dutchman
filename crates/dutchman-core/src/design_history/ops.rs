@@ -575,7 +575,7 @@ fn known_options(value: &Value, known: &[&str]) -> Result<(), String> {
 }
 
 /// The datum features `value` names, each once.
-fn datum_references(
+pub(super) fn datum_references(
     value: &Value,
     features: &std::collections::BTreeMap<String, &Value>,
 ) -> std::collections::BTreeSet<String> {
@@ -9193,7 +9193,7 @@ mod timeline_body_tests {
             .as_object_mut()
             .unwrap()
             .remove("body");
-        let mut open = plan(vec![formless, cut.clone()]);
+        let mut open = plan(vec![formless.clone(), cut.clone()]);
         open.final_body_count = Some(1);
         assert!(sole_body_without_state("hole", &open));
         open.saves_sheet = true;
@@ -9202,6 +9202,22 @@ mod timeline_body_tests {
         stated.final_body_count = Some(1);
         stated.saves_sheet = true;
         assert!(sole_body_without_state("hole", &stated));
+        // Beside a saved sheet, neither a later surface nor a later step that states no result
+        // form makes up the count of two saved solids.
+        let mut surface = block();
+        surface["definition"]["operation"]["value"]["output"]["body"] = json!({"kind":"sheet"});
+        for later in [surface, formless.clone()] {
+            let mut design = plan(vec![formless.clone(), cut.clone()]);
+            let at = design.positions.len();
+            design.positions.insert("later".to_owned(), at);
+            design.owners.insert("later".to_owned(), None);
+            design
+                .features
+                .insert("later".to_owned(), Box::leak(Box::new(later)));
+            design.final_body_count = Some(2);
+            design.saves_sheet = true;
+            assert!(!sole_body_without_state("hole", &design));
+        }
         let mut part = plan(vec![block()]);
         part.split_out = true;
         assert!(!sole_body_without_state("hole", &part));

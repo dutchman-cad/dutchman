@@ -1039,3 +1039,22 @@ fn a_rigid_group_member_that_cannot_be_found_or_told_apart_is_named() {
     let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
     assert_eq!(reasons(&result.rows), [several]);
 }
+
+#[test]
+fn a_joint_with_no_facing_stated_says_that_one_is_assumed() {
+    let row = |alignment: Option<&str>| {
+        let mut source = joint(json!({"kind":"rigid"}));
+        match alignment {
+            Some(kind) => source["alignment"] = json!({"kind":kind}),
+            None => {
+                source.as_object_mut().unwrap().remove("alignment");
+            }
+        }
+        let view = ReadView::from_test_document(document(vec![feature("joint", source)]));
+        read_for_export(&view, "assembly").rows[0].clone()
+    };
+    assert_eq!(row(None)["facing_assumed"], true);
+    for stated in ["aligned", "opposed", "nearest"] {
+        assert!(row(Some(stated)).get("facing_assumed").is_none());
+    }
+}

@@ -784,8 +784,8 @@ point end, or guide rail, chosen section coupling, and spine are not mapped yet;
 named in the report.
 
 Revolves keep one-sided partial solid sweeps about the oriented source axis when the selected
-profile curves can be bounded on one side of it: lines, circles, ellipses, and arcs whose
-whole carrier circle lies on that side. Reversing the source axis reverses the sweep.
+profile curves can be bounded on one side of it: lines, arcs, and circles and ellipses that lie
+on that side whole. Reversing the source axis reverses the sweep.
 They also keep symmetric angles, equal angles on two sides, and full turns, including unequal
 sides that add up to a full turn. An axis that is a line of the profile's sketch stays that
 line; an edge or datum axis becomes a fixed line in the sketch plane. Surface revolves keep
@@ -796,6 +796,14 @@ partial surface sweeps, unequal partial two-sided angles, ends at a face, vertex
 full-turn surface revolves, and faces built other than
 the way FreeCAD's default (bullseye) face maker builds them stop the history, and the report
 names which. [Open profiles](#holes-and-open-profiles) describes revolves of open profiles.
+
+A piece of a sphere or torus, which SolidCraft's own sphere and torus cannot make, becomes a
+sketch of its section and a revolve of that sketch about the piece's axis, by the angle the
+piece turns. The sketch takes the feature's name followed by "profile", and the revolve keeps
+the feature's join, cut, or intersect. A sphere's piece ends in flat faces across its axis, and
+a torus's in faces that run to the center of its tube. Angles that make no solid stop the
+history, and so does a torus piece that crosses its own axis. A sphere or torus whose source
+states angles that leave it whole stays a sphere or torus.
 
 Whole-sketch hole placements exclude construction entities; explicit entity selections
 can still use construction points or circle centers.
