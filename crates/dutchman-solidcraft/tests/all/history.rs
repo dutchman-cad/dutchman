@@ -49119,3 +49119,84 @@ fn a_face_that_is_not_on_the_imported_body_is_not_moved() {
         );
     }
 }
+
+/// [`WholeDesignNumbers`] that does not say what its evaluated bodies are called, so no replay
+/// can tell which feature made which body.
+struct NamelessBodies;
+
+impl dutchman_solidcraft::SolidCraftEvaluator for NamelessBodies {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        kind: &str,
+    ) -> Result<Value, String> {
+        let mut value = WholeDesignNumbers.evaluate(design, timeout, kind)?;
+        for body in value["bodies"].as_array_mut().unwrap() {
+            body.as_object_mut().unwrap().remove("name");
+        }
+        Ok(value)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        kind: &str,
+    ) -> Result<Vec<Value>, String> {
+        WholeDesignNumbers.run(design, commands, timeout, kind)
+    }
+}
+
+/// A part with a proven fillet whose source does not say which body its extrude makes.
+fn unnamed_filleted_part() -> Model {
+    let radius = json!({"kind": "constant", "radius": 1.0});
+    let blended = input_blend("fillet", radius, false);
+    let mut wire = unshared_value(&blended.ir).unwrap();
+    feature_row(&mut wire, "f3d:model:feature#2")["outputs"] = json!([]);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..blended
+    }
+}
+
+#[test]
+fn each_part_and_its_copies_fillet_their_own_unnamed_body() {
+    let _integration_test = crate::parallel_test();
+    let mut model = assembly_of_histories();
+    let parts = &mut model.assembly.as_mut().unwrap().parts;
+    for at in 0..2 {
+        parts[at].ir = unnamed_filleted_part().ir;
+    }
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamelessBodies));
+    let (document, report) = convert(&model, &writer);
+    let features = document["features"].as_array().unwrap();
+    let fillets: Vec<_> = features.iter().filter(|f| f["type"] == "fillet").collect();
+    // One definition each: the second part's two copies share its steps.
+    assert_eq!(fillets.len(), 2, "{:?}", report.losses());
+    for fillet in &fillets {
+        let made: Vec<_> = features
+            .iter()
+            .filter(|f| f["type"] == "extrude" && f["component"] == fillet["component"])
+            .map(|f| f["body_names"][0].clone())
+            .collect();
+        assert_eq!(made, [fillet["body"].clone()]);
+    }
+    assert_ne!(fillets[0]["body"], fillets[1]["body"]);
+}
+
+#[test]
+fn a_single_part_keeps_its_unnamed_body() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamelessBodies));
+    let (document, report) = convert(&unnamed_filleted_part(), &writer);
+    let features = document["features"].as_array().unwrap();
+    let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
+    assert!(extrude.get("body_names").is_none(), "{extrude}");
+    assert!(
+        features.iter().any(|f| f["type"] == "fillet"),
+        "{:?}",
+        report.losses()
+    );
+}

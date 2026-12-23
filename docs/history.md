@@ -183,6 +183,10 @@ expected to have a volume.
   is kept suppressed, so no part moves when SolidCraft opens the design. Inventor assemblies
   place their parts, without joints. Sketches in the assembly's own file are kept, hidden, for
   reference.
+- A step that works on a body its part does not name, such as a chamfer on a body the source
+  gives no name, would act on another part's body inside an assembly. Dutchman names the part's
+  body where it is certain which one is meant. Where it is not, that part's history stops before
+  the step and is kept hidden beside the original.
 - A step that mirrors components becomes SolidCraft's own mirrored occurrences (0.60 or newer),
   which follow their sources and the plane, when each copy shows the same part as its source and
   SolidCraft would put it where the file does: the part reversed along one of its axes, through

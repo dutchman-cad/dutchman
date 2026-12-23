@@ -10,8 +10,64 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use super::{keeps_bodies, History};
+use super::{keeps_bodies, History, Mapping};
 use crate::verify::Placed;
+
+/// Why a history stops before a step that works on a body its part does not name.
+pub(crate) const UNNAMED_BODY: &str = "this step works on a body that no step of its part names, \
+     so inside an assembly it could change another part's body";
+
+/// What a part's history needed before it could join an assembly.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OwnBodies {
+    /// Its steps and cleanup name only the part's own bodies.
+    Kept,
+    /// The bodies to take away again cannot be told apart, so none is taken away.
+    CleanupDropped,
+    /// The history stops before the first step that names a body no step states.
+    Cut,
+}
+
+/// Leaves in `mapping` nothing that names a body of the whole design: a step or cleanup that
+/// works on an automatic name would act on whichever part's body has that number. `one_body`
+/// says that the whole history was matched with a part of one body.
+pub(crate) fn keep_own_bodies(mapping: &mut Mapping, one_body: bool) -> OwnBodies {
+    let Ok(history) = &mut mapping.result else {
+        return OwnBodies::Kept;
+    };
+    if one_body {
+        history.state_only_body();
+    }
+    if let Some(row) = history.first_unstated_row() {
+        super::shorten(mapping, row, UNNAMED_BODY.to_owned());
+        if let Ok(history) = &mut mapping.result {
+            history.replayed_bodies = None;
+        }
+        return OwnBodies::Cut;
+    }
+    let own = history
+        .replayed_bodies
+        .as_ref()
+        .is_none_or(|names| history.owns_bodies(names));
+    if own {
+        OwnBodies::Kept
+    } else {
+        history.replayed_bodies = None;
+        OwnBodies::CleanupDropped
+    }
+}
+
+/// Whether `feature` only changes the body it is on: it makes none and takes none away.
+fn reshapes(feature: &Value) -> bool {
+    match feature.get("type").and_then(Value::as_str) {
+        Some("fillet" | "chamfer" | "shell" | "hole" | "draft" | "thread") => true,
+        Some("extrude" | "revolve") => matches!(
+            feature.get("operation").and_then(Value::as_str),
+            Some("cut" | "intersect")
+        ),
+        _ => false,
+    }
+}
 
 /// The bodies a design holds after a replay: their names, and what was measured of each.
 pub(crate) type NamedBodies = Vec<(String, Placed)>;
@@ -49,6 +105,72 @@ impl History {
             .filter(|name| !stated.contains(*name))
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Whether each of `names`, measured in a replay of the part alone, is a stated name or
+    /// SolidCraft's numbered suffix of one, as in "Body 1 (2)".
+    pub(crate) fn owns_bodies(&self, names: &[String]) -> bool {
+        let stated = self.stated_bodies();
+        names.iter().all(|name| {
+            stated.contains(name)
+                || name
+                    .strip_suffix(')')
+                    .and_then(|name| name.rsplit_once(" ("))
+                    .is_some_and(|(base, count)| {
+                        count.parse::<u32>().is_ok() && stated.contains(base)
+                    })
+        })
+    }
+
+    /// The source row of the first step that works on a body no step states a name for.
+    fn first_unstated_row(&self) -> Option<usize> {
+        let stated = self.stated_bodies();
+        let step = self.features.iter().find(|feature| {
+            super::order::references(feature).iter().any(|reference| {
+                matches!(reference, super::order::Reference::Body(name) if !stated.contains(*name))
+            })
+        })?;
+        // A step with no row of its own stops the whole history.
+        Some(
+            step.get("id")
+                .and_then(Value::as_u64)
+                .and_then(|id| self.sources.get(&id))
+                .copied()
+                .unwrap_or(0),
+        )
+    }
+
+    /// States the name of a part's only body without a replay. Where one step makes the body
+    /// and every other step only reshapes it, the one automatic name used can mean no other.
+    fn state_only_body(&mut self) -> bool {
+        let open = self.unstated_operands();
+        let (Some(old), 1) = (open.first(), open.len()) else {
+            return false;
+        };
+        if self.stop.is_some() || !self.stated_bodies().is_empty() {
+            return false;
+        }
+        let mut producer = None;
+        for (at, feature) in self.features.iter().enumerate() {
+            if keeps_bodies(feature) {
+                continue;
+            }
+            if producer.is_none() && unnamed_producer(feature) {
+                producer = Some(at);
+            } else if producer.is_none() || !reshapes(feature) {
+                return false;
+            }
+        }
+        let Some(fields) = producer
+            .and_then(|at| self.features.get_mut(at))
+            .and_then(Value::as_object_mut)
+        else {
+            return false;
+        };
+        let new = "Body 1";
+        fields.insert("body_names".to_owned(), json!([new]));
+        self.map_body_names(&|name| (name == old).then(|| new.to_owned()));
+        true
     }
 
     /// Whether the bodies to take away again before the imported rest include one with an
@@ -165,6 +287,8 @@ impl History {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+    use dutchman_core::{FeatureOutcome, FeatureStatus, Report};
+
     use super::*;
 
     fn placed(at: f64) -> Placed {
@@ -269,6 +393,105 @@ mod tests {
         let mut part = history(lost.clone());
         assert!(!part.state_automatic_names(numbered));
         assert_eq!(part.features, lost);
+    }
+
+    /// A mapping of `features`, each from the source row of its place in the list.
+    fn mapping(features: Vec<Value>) -> Mapping {
+        let rows = features
+            .iter()
+            .map(|feature| FeatureOutcome {
+                source_id: None,
+                selected_face_ids: Vec::new(),
+                fillet_order_evidence: None,
+                blend_diagnostics: Vec::new(),
+                output: Default::default(),
+                name: None,
+                kind: feature["type"].as_str().unwrap().to_owned(),
+                status: FeatureStatus::Mapped,
+                reason: None,
+                ordinal: None,
+                variant: None,
+                profile_unverified: false,
+                body_unchecked: false,
+                reapplied: false,
+                final_body: false,
+                inferred: None,
+                stated: None,
+            })
+            .collect();
+        let mut part = history(features);
+        part.sources = part
+            .features
+            .iter()
+            .enumerate()
+            .map(|(row, feature)| (feature["id"].as_u64().unwrap(), row))
+            .collect();
+        Mapping {
+            notes: Report::default(),
+            result: Ok(part),
+            features: rows,
+            references: History::default(),
+            keep_sketches: false,
+            withdrawn: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_step_that_names_an_unstated_body_stops_the_history() {
+        let steps = [
+            json!({"id": 3, "type": "chamfer", "body": "Body1"}),
+            json!({"id": 3, "type": "fillet", "body": "Body1"}),
+            json!({"id": 3, "type": "shell", "body": "Body1"}),
+            json!({"id": 3, "type": "combine", "target": "Block", "tools": ["Body1"]}),
+            json!({"id": 3, "type": "split", "target": "Body1"}),
+            json!({"id": 3, "type": "move", "bodies": ["Body1"]}),
+            json!({"id": 3, "type": "remove", "bodies": ["Body1"]}),
+            json!({"id": 3, "type": "pattern", "bodies": ["Body1"]}),
+        ];
+        for step in steps {
+            // Two unnamed bodies: which one "Body1" is takes a replay.
+            let mut part = mapping(vec![
+                json!({"id": 1, "type": "extrude", "operation": "new_body",
+                    "body_names": ["Block"]}),
+                json!({"id": 2, "type": "extrude", "operation": "new_body"}),
+                step.clone(),
+            ]);
+            assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::Cut, "{step}");
+            let history = part.result.unwrap();
+            assert_eq!(history.features.len(), 2, "{step}");
+            assert!(history.stop.is_some(), "{step}");
+            assert_eq!(part.features[2].status, FeatureStatus::Blocked, "{step}");
+            assert_eq!(part.features[2].reason.as_deref(), Some(UNNAMED_BODY));
+        }
+    }
+
+    #[test]
+    fn the_only_body_of_a_part_is_named_without_a_replay() {
+        let mut part = mapping(vec![
+            json!({"id": 1, "type": "extrude", "operation": "new_body"}),
+            json!({"id": 2, "type": "extrude", "operation": "cut"}),
+            json!({"id": 3, "type": "chamfer", "body": "Body1"}),
+        ]);
+        assert_eq!(keep_own_bodies(&mut part, true), OwnBodies::Kept);
+        let history = part.result.unwrap();
+        assert_eq!(history.features[0]["body_names"], json!(["Body 1"]));
+        assert_eq!(history.features[2]["body"], "Body 1");
+        assert!(history.stop.is_none());
+    }
+
+    #[test]
+    fn a_cleanup_that_cannot_be_told_apart_is_dropped() {
+        let features = vec![json!({"id": 1, "type": "extrude", "operation": "new_body",
+            "body_names": ["Block"]})];
+        let mut part = mapping(features.clone());
+        let cleanup = vec!["Block".to_owned(), "Block (2)".to_owned()];
+        part.result.as_mut().unwrap().replayed_bodies = Some(cleanup.clone());
+        assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::Kept);
+        assert_eq!(part.result.as_ref().unwrap().replayed_bodies, Some(cleanup));
+        let mut part = mapping(features);
+        part.result.as_mut().unwrap().replayed_bodies = Some(vec!["Body1".to_owned()]);
+        assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::CleanupDropped);
+        assert_eq!(part.result.unwrap().replayed_bodies, None);
     }
 
     #[test]
