@@ -4754,6 +4754,8 @@ fn typed_part(
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
+    // Before the parameters: a constraint names the parameter that drives it.
+    crate::freecad_variables::keep(&mut ir.design, &source.design);
     history_slice::parameters(&mut ir.design, &source.design)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design

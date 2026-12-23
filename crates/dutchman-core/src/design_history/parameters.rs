@@ -31,6 +31,8 @@ pub struct Parameter {
     pub retain_without_sketches: bool,
     /// A length or angle written as a number with no unit, where the source states no value.
     pub unit_missing: bool,
+    /// The source's comment on the parameter.
+    pub comment: Option<String>,
     pub entry: ParameterEntry,
 }
 
@@ -262,6 +264,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             value.is_none() && dimensioned(row) && states_only_numbers(definition, &expression);
         out.push(Parameter {
             unit_missing,
+            comment: text(row, "comment").map(str::to_owned),
             id: text(row, "id").ok_or("a parameter has no id")?.into(),
             owner: owner.map(|(_, id)| id.to_owned()),
             cell: cell.map(str::to_owned),

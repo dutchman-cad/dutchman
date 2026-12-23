@@ -51,6 +51,8 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
             }
             match property_name.as_str() {
                 Some("ExternalGeometry" | "CarbonCopy") => emit("freecad/sketch-reference", "associative sketch reference (external geometry or carbon copy)"),
+                // A variable set's expressions convert with it, or the writer names them.
+                Some("ExpressionEngine") if kind.as_str() == Some("App::VarSet") => {}
                 Some("ExpressionEngine") => emit("freecad/expression-binding", "source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert"),
                 Some("AssemblyType" | "SolverId" | "AttachedBy" | "Assembly3Version") => emit("freecad/assembly-workbench", "Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert"),
                 _ => {}
