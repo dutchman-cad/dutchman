@@ -4628,6 +4628,16 @@ fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers(
                 "source_settings":{"f3d:item_kind":{"kind":"text","value":{"kind":"literal","value":"CutPaste"}}}}}),
         ),
         (
+            "an inserted part whose stored matrix is also stated as a frame",
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
+                "placement":{"inputs":[],"after":[{"kind":"fixed","value":[
+                    [1.0,0.0,0.0,70.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}],
+                    "resolved":{"origin":{"x":70.0,"y":0.0,"z":0.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0},
+                        "y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}},
+                    "resolved_in":{}},
+                "constraints":[],"native_options":{},"source_settings":{}}}),
+        ),
+        (
             "an insert with members that join no occurrence",
             json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1","test:model:occ#2"],
                 "native_options":{"f3d:insert_members":{"kind":"list","value":[
@@ -4706,6 +4716,13 @@ fn placements_it_cannot_map_are_refused_by_name() {
         (
             json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
                 "placement":{"resolved_in":{},"inputs":[],"after":[{"kind":"flip","value":{"kind":"literal","value":true}}]}}}),
+            "not a stored matrix",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
+                "placement":{"resolved_in":{},"inputs":[],"after":[],
+                    "resolved":{"origin":{"x":70.0,"y":0.0,"z":0.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0},
+                        "y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}}}}}),
             "not a stored matrix",
         ),
         (
