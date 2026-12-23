@@ -1691,6 +1691,9 @@ fn local_components_in_document(
         None
     };
     // After the last slice: the design's own bodies are sliced just above.
+    if let Some(states) = slices.read_states() {
+        model.ir.keep_changed_bodies(&states.feature_bodies);
+    }
     note_refused_histories(
         slices.refused.lock().map(|r| r.clone()).unwrap_or_default(),
         &tree.component_names,
@@ -5942,8 +5945,11 @@ pub(crate) fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
 }
 
 /// Why no part holds each of `steps`: what their stored states show of the bodies they change.
-pub fn unclaimed_steps(ir: &cadmpeg_ir::CadIr, steps: &[String]) -> BTreeMap<String, &'static str> {
-    let index = stored_states::Index::new(ir).ok();
+pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String, &'static str> {
+    let changed_bodies = ir.changed_bodies().or_else(|| {
+        let index = stored_states::Index::new(ir).ok()?;
+        Some(std::sync::Arc::new(index.feature_bodies))
+    });
     let mut owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for part in &ir.model.product_definitions {
         for body in &part.bodies {
@@ -5956,9 +5962,9 @@ pub fn unclaimed_steps(ir: &cadmpeg_ir::CadIr, steps: &[String]) -> BTreeMap<Str
     steps
         .iter()
         .map(|step| {
-            let changed = index
+            let changed = changed_bodies
                 .as_ref()
-                .and_then(|index| index.feature_bodies.get(step))
+                .and_then(|changed| changed.get(step))
                 .filter(|bodies| !bodies.is_empty());
             let reason = match changed {
                 None => "no stored state shows which body it changes, so it is in no part",
@@ -7969,6 +7975,15 @@ mod tests {
     }
 
     #[test]
+    fn the_bodies_each_step_changes_are_kept_until_the_document_changes() {
+        let mut model = with_components(true);
+        local_assembly(&model).unwrap().unwrap();
+        assert!(model.ir.changed_bodies().is_some());
+        model.ir.model.appearances.clear();
+        assert!(model.ir.changed_bodies().is_none());
+    }
+
+    #[test]
     fn unclaimed_steps_say_what_their_stored_states_show() {
         use crate::design_history::tests as design;
         let step = design::feature_id(2);
@@ -8018,7 +8033,7 @@ mod tests {
                 }]);
             }
             let ir = crate::test_products::read(&wire);
-            unclaimed_steps(&ir, std::slice::from_ref(&step))[&step]
+            unclaimed_steps(&ir.into(), std::slice::from_ref(&step))[&step]
         };
         let (one, two) = ("synthetic:step:body#1", "synthetic:step:body#2");
         assert!(reason(&[], &[one]).contains("no stored state"));
@@ -10257,8 +10272,10 @@ mod tests {
             wire["model"]["product_definitions"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!({"id": format!("f3d:model:component#{name}"), "kind": "part",
-                    "label": name, "bom_properties": {}, "bodies": []}));
+                .push(
+                    json!({"id": format!("f3d:model:component#{name}"), "kind": "part",
+                    "label": name, "bom_properties": {}, "bodies": []}),
+                );
             wire["model"]["occurrences"].as_array_mut().unwrap().push(json!({
                 "id": format!("f3d:model:occurrence#{key}"),
                 "prototype": {"kind": "local", "definition": format!("f3d:model:component#{name}")},

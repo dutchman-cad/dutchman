@@ -230,6 +230,11 @@ impl<'a> Index<'a> {
             .map_err(Clone::clone)
     }
 
+    /// [`Self::states`], when a slice asked for them.
+    pub fn read_states(&self) -> Option<&super::stored_states::Index> {
+        self.states.get()?.as_ref().ok()
+    }
+
     /// The references of `ir`, the document this index was made from.
     pub fn lookup(&self, ir: &cadmpeg_ir::CadIr) -> Result<&super::foreign::Lookup, String> {
         self.lookup
