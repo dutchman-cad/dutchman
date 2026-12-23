@@ -2742,6 +2742,10 @@ comparable volume was reported for an open body". A history whose pattern must b
 isn't kept whole then.
 When SolidCraft doesn't finish it, verification is `unverified` with the reason "Not verified:
 SolidCraft didn't finish checking the written design in N min".
+A Degraded loss `geometry/solid-written-open`, with the subject `geometry`, says how many solid regions
+of a part were written as open sheets because their shells are incomplete or open. It names the part.
+The part can still open complete, for example when its steps are rebuilt. If it opens incomplete in
+SolidCraft, export STEP from the source application and convert that file instead.
 An Info loss `geometry/sheet-edges-split` names a refused STEP import whose edge uses beyond
 the first two receive identical edge records. The repaired blob is rechecked before any
 feature is omitted; source faces, curves, vertices, body names, and placements stay unchanged.
@@ -3098,6 +3102,18 @@ The Info code `design-history/option-ignored`, with the feature name as subject,
 records a typed option ignored because it has no effect on geometry: an
 extrude's false outside flag or zero draft, or an extrude's or revolution's
 zero profile fit. The report fields are unchanged.
+
+When a hole's target body isn't stated and the source stores no bodies for that point in the
+history, the hole takes the only body that the earlier steps leave. `losses[]` then holds an
+`Info` note with code `design-history/target-body-inferred` and the hole's name in `subject`.
+The schema is unchanged. The hole stops with a reason when the earlier steps leave several
+bodies, when one of them doesn't say whether it is active, or when another component builds a
+body. A step that states a surface result ends the proof. So does a saved sheet body after a
+possible split, unless every step that starts a body states a solid. A saved body that is not
+proven to be a solid or a sheet counts as a possible solid, and after a possible split it keeps
+the target unread. A later hole also keeps the target unread when a join, cut, or intersection
+could have split the body. Where only holes could have split it, Dutchman assumes that no later
+hole removes one of the pieces completely.
 
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
