@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::geometry::{self, field3, number, P3};
-use super::{bodies, coil, dress, loft, loops, picks, sheet, spatial, Source, Values};
+use super::{bodies, coil, dress, faces, loft, loops, picks, sheet, spatial, Source, Values};
 
 /// Every step of the timeline. A step the projection writes no row for is still listed.
 pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
@@ -163,6 +163,14 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         _ if matches!(kind(raw), Some("fillet" | "chamfer")) => blend(source, id, raw),
         // The design states a removal of bodies, but the projection has no row for it.
         _ if kind(raw) == Some("delete_bodies") => bodies::delete_bodies(source, id, raw),
+        _ if matches!(
+            kind(raw),
+            Some("move_faces" | "offset" | "delete_faces" | "replace_faces")
+        ) =>
+        {
+            faces::step(source, id, raw)
+        }
+        Some("split_face") => faces::split(source, id, value, raw),
         Some("combine") => bodies::combine(source, id, value, raw),
         Some("split_body") => bodies::split_body(source, id, value, raw),
         Some("move_body") => bodies::move_bodies(source, id, value, raw),

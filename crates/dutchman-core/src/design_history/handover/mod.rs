@@ -10,6 +10,7 @@
 mod bodies;
 mod coil;
 mod dress;
+mod faces;
 mod geometry;
 mod loft;
 mod loops;

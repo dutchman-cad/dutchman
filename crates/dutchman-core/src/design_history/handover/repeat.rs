@@ -63,7 +63,7 @@ fn label(layout: &str) -> &str {
 }
 
 /// A direction of length 1.
-fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+pub(super) fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     let [x, y, z] = v;
     let length = x.hypot(y).hypot(z);
     (length.is_finite() && length > 1e-12).then(|| [x / length, y / length, z / length])

@@ -71,6 +71,7 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | `pattern`, `mirror` | See [Pattern and mirror](#pattern-and-mirror). |
 | `sheet_base`, `sheet_edge_flange`, `sheet_attached_plate`, `sheet_bend` | See [Sheet metal](#sheet-metal). |
 | `combine`, `split_body`, `move_bodies`, `delete_bodies` | See [Steps on whole bodies](#steps-on-whole-bodies). |
+| `move_faces`, `offset_faces`, `delete_faces`, `replace_faces`, `split_faces` | See [Steps on faces](#steps-on-faces). |
 | `thin_extrude`, `thin_revolve`, `variable_fillet` | An `extrude`, `revolve`, or `fillet` with a wall or a changing radius. See [Walls and changing radii](#walls-and-changing-radii). |
 | `draft` | Faces tilted about a neutral plane. See below. |
 | `loft`, `sweep`, `coil`, `helical_sweep` | See [Loft, sweep, and coil](#loft-sweep-and-coil). |
@@ -125,6 +126,33 @@ none). The ids are the ones in `bodies_before`.
   motion that turns and also shifts is `unread`, and so is a scale.
 - **`delete_bodies`** has `bodies` and `removes`: `selected` (those bodies are removed), `all_unselected`
   (every other body is removed), or `not_stated`.
+
+### Steps on faces
+
+`faces` lists the picked faces, each with [how it is known](#picked-edges-and-faces). A step is `unread` when
+nothing is known about any of its faces. When only some are unknown, the step is handed over and those faces say
+`no`, so check every pick before you rebuild.
+
+- **`move_faces`** moves `faces` rigidly by `motions`, applied in the order of the list: `translate` by
+  `distance` along `direction` (length 1; a negative distance goes against it), or `rotate` right-handed about
+  `axis` by `angle`. Directions and axes are fixed in the model and don't move along with the faces.
+- **`offset_faces`** has `sets`, each with its `faces` and one `distance`. Every point of a face moves by that
+  distance along the face's outward normal. A negative distance goes into the body, so an offset of 1 makes a
+  shaft 1 mm larger in radius and a hole 1 mm smaller.
+- **`delete_faces`** removes `faces`. `gap.kind` says what becomes of the opening: `left_open` (the result is a
+  surface), `neighbors_extended` (the faces around it are extended until they meet), `new_face` (one new face
+  closes it, `tangent` to its neighbors, meeting them at an angle with `false`, or `null` when that isn't
+  stated), or `not_stated`.
+- **`replace_faces`** puts the faces of `replacement` in the place of `faces`.
+- **`split_faces`** divides `faces` where `tool` crosses them. The body keeps its shape and only gets more faces,
+  and all pieces stay. The tool is a `plane` (`step` is the step of that plane), `bodies`, `faces`, a whole
+  `sketch`, or some `curves` of one. With `tool_extended`, the cut runs on past the tool's own edges until it
+  divides the faces. How a sketch reaches a face it doesn't touch isn't stated.
+
+The source doesn't state how the neighbors of moved, offset, or replaced faces follow. Extending and trimming
+them until they meet is the usual way, and `shape.step` shows what came out. A move that also scales or is
+only given as a matrix, an offset that makes a new body, and a step with settings we don't read are `unread`.
+`source_options` lists the names of settings that the source keeps with the step but that don't change its result.
 
 ### Extrude and revolve
 
@@ -416,7 +444,7 @@ advances from there along `axis.direction`. A helix that widens or narrows is `u
 | `known` | Meaning | What you get |
 |---|---|---|
 | `stored` | We found it on the shape the file stores from just before this step. | Its geometry as it was there. |
-| `described` | The file stores no such shape, or the edge isn't on it, but the pick says something about itself. | The `edge` fields the pick has, and a `reason`. |
+| `described` | The file stores no such shape, or the edge isn't on it, but the pick says something about itself. | The `edge` fields the pick has, or for a face what it `lies_on`, and a `reason`. |
 | `no` | We don't know which one it is. | A `reason`. |
 
 **An edge** has its `curve` with the range it covers (`from` and `to`), the `start` point at `from`
@@ -427,6 +455,11 @@ all we know of it is the line it lies on, its curve is an `infinite_line`.
 **A face** has its `surface`, its `body`, and a `point` on it. `point_on` is `inside` when the point
 is inside the face, and `border` when it's on one of its edges. We find an inside point for flat
 faces only.
+
+A `described` face has no `surface`. It has the surface it `lies_on`, a `point` on it, or both. We don't know which
+side of that surface the body is on: a plane's `normal` can point either way there, and `material` is left out.
+
+For a `stored` face:
 
 - A plane's `normal` points out of the body.
 - A curved surface has `material`: `inside` for a shaft, `outside` for a hole.
@@ -583,7 +616,7 @@ These stay in the list as `unread`:
 - tapered holes
 - ellipses and other curves in a 3D sketch that the design layer doesn't read yet, and 3D sketches that
   are profiles, paths, or tools
-- splits of faces, and scales of bodies
+- scales of bodies, and the face steps named under [Steps on faces](#steps-on-faces)
 - the patterns named under [Pattern and mirror](#pattern-and-mirror)
 
 A thread on a hole says `not_described`. An assembly's joints say `not_described` too. [What a
