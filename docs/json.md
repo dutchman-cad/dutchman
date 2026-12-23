@@ -3533,8 +3533,8 @@ that the target stores expanded geometry without a reusable block definition.
 Unresolved placement or unsupported internal constraint placement retains the named
 sketch refusal.
 
-A projected extrude face termination may include `offset_kind: "distance"`: the signed
-offset follows the selected face's oriented normal (CADIR LimitOffset::Distance).
-Without this field, the existing offset follows span travel. Normal offsets currently
-require a resolved input plane parallel to the profile; curved and unresolved carriers
-retain a named refusal.
+A projected extrude face termination may include `offset_kind: "distance"`: the face is
+offset along its own normals (CADIR LimitOffset::Distance). Without this field, the face is
+moved rigidly along the travel. The offset is positive farther along that side's travel in
+both cases, whichever way the face looks. Curved and unresolved carriers retain a named
+refusal of a distance.
