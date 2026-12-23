@@ -49,7 +49,7 @@ fn operand_with(doc: &Value, own: &[String]) -> Result<Value, String> {
         consumer: 2,
     };
     let op = &design["features"][2]["definition"]["operation"]["value"];
-    normalize(op, &selections)
+    normalize(op, &selections, &Binder::new(design))
 }
 
 #[test]
@@ -105,6 +105,43 @@ fn a_loft_without_its_guide_list_is_refused() {
         .unwrap()
         .remove("guides");
     assert_eq!(operand(&doc).unwrap_err(), "loft guides are missing");
+}
+
+#[test]
+fn only_a_plain_loft_end_maps_and_another_is_refused_by_name() {
+    use cadmpeg_ir::design::{ops::swept::PointCondition, options::SectionCondition};
+    let doc = document();
+    let plain = operand(&doc).unwrap();
+    let loft = "/design/features/2/definition/operation/value";
+    let with = |place: &str, value: Value| {
+        let mut doc = doc.clone();
+        *doc.pointer_mut(loft).unwrap().pointer_mut(place).unwrap() = value;
+        operand(&doc)
+    };
+    let section = |condition: &Value| {
+        let _: SectionCondition = serde_json::from_value(condition.clone()).unwrap();
+        let mut section = doc.pointer(loft).unwrap()["sections"][0].clone();
+        section["condition"] = condition.clone();
+        with("/sections/0", section)
+    };
+    // Stating that an end is free is the same as not stating a condition.
+    assert_eq!(section(&json!({"kind":"free","value":{}})).unwrap(), plain);
+    for name in ["tangent", "curvature", "normal_to_profile"] {
+        let refused = section(&json!({"kind":name,"value":{}})).unwrap_err();
+        assert!(refused.contains(&name.replace('_', " ")), "{refused}");
+    }
+    let point = |condition: &Value| {
+        let _: PointCondition = serde_json::from_value(condition.clone()).unwrap();
+        let mut doc = doc.clone();
+        doc.pointer_mut(loft).unwrap()["start"] = json!({"condition":condition,
+            "point":{"resolved":{"x":0.,"y":0.,"z":9.},"resolved_in":{}}});
+        operand(&doc)
+    };
+    let sharp = point(&json!({"kind":"sharp"})).unwrap();
+    assert_eq!(sharp["sections"][0]["kind"], "point");
+    assert!(point(&json!({"kind":"tangent"}))
+        .unwrap_err()
+        .contains("tangent"));
 }
 
 #[test]
@@ -450,17 +487,17 @@ fn each_remaining_loft_control_is_refused_by_name() {
         (
             "/shape",
             json!({"style":{"kind":"normal"}}),
-            "its loft shape style control is not supported yet",
+            "its loft shape style control (normal) is not supported yet",
         ),
         (
             "/correspondence",
             json!({}),
-            "its loft vertex correspondence control is not supported yet",
+            "its loft vertex correspondence control (empty) is not supported yet",
         ),
         (
             "/sections/0/condition",
             json!({"kind":"default"}),
-            "its loft section condition control is not supported yet",
+            "its loft section condition control (default) is not supported yet",
         ),
     ] {
         let mut doc = document();
@@ -473,6 +510,81 @@ fn each_remaining_loft_control_is_refused_by_name() {
         let stated = operand(&doc).unwrap_err();
         assert!(stated.contains(reason), "{stated}");
     }
+}
+
+#[test]
+fn controls_that_ask_for_nothing_are_accepted() {
+    let off = json!({"kind":"literal","value":false});
+    let mut doc = document();
+    let op = &mut doc["design"]["features"][2]["definition"]["operation"]["value"];
+    op["sections"][0]["condition"] = json!({"kind":"free"});
+    op["sections"][0]["flip"] = off.clone();
+    op["sections"][0]["trim_support"] = off;
+    op["sections"][1]["condition"] = json!({"kind":"free","value":{"support":{"kind":"computed"}}});
+    let row = operand(&doc).unwrap();
+    assert_eq!(row["sections"], operand(&document()).unwrap()["sections"]);
+    assert!(absent(
+        &json!({"condition":{"kind":"sharp"}}),
+        "point",
+        &["condition"]
+    )
+    .is_ok());
+    assert!(absent(&json!({"tangency":{"kind":"free"}}), "guide", &["tangency"]).is_ok());
+}
+
+#[test]
+fn a_refused_loft_control_states_its_value_kind() {
+    let on = json!({"kind":"literal","value":true});
+    for (part, key, value, reason) in [
+        (
+            "section",
+            "condition",
+            json!({"kind":"native","value":"synthetic:condition:2"}),
+            "section condition control (native synthetic:condition:2)",
+        ),
+        (
+            "section",
+            "condition",
+            json!({"kind":"normal_to_profile","value":{}}),
+            "section condition control (normal to profile)",
+        ),
+        ("section", "flip", on, "section flip control (true)"),
+        (
+            "point",
+            "condition",
+            json!({"kind":"tangent"}),
+            "point condition control (tangent)",
+        ),
+        (
+            "guide",
+            "influence",
+            json!("next_guide"),
+            "guide influence control (next guide)",
+        ),
+        (
+            "vertex",
+            "correspondence",
+            json!({"mode":{"kind":"arc_length"},"connectors":[]}),
+            "vertex correspondence control (arc length)",
+        ),
+        (
+            "shape",
+            "smoothing",
+            json!({"angle":{"kind":"parameter","value":"p"}}),
+            "shape smoothing control (angle)",
+        ),
+    ] {
+        let mut held = serde_json::Map::new();
+        held.insert(key.to_owned(), value);
+        let stated = absent(&Value::Object(held), part, &[key]).unwrap_err();
+        assert!(stated.contains(reason), "{stated}");
+    }
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"synthetic:setting":{}});
+    assert!(operand(&doc)
+        .unwrap_err()
+        .contains("source setting control (synthetic:setting)"));
 }
 
 #[test]
@@ -535,4 +647,70 @@ fn controls_that_state_the_plain_loft_are_accepted() {
 fn a_loft_along_a_spine_is_refused() {
     let refusal = with("/spine", json!({"kind":"computed"})).unwrap_err();
     assert!(refusal.contains("spine control"), "{refusal}");
+}
+
+/// The thin wall the source states, in place of the solid body of `document`.
+fn thin(body: Value) -> Result<Value, String> {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"] = body;
+    let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(
+        doc["design"]["features"][2]["definition"]["operation"]["value"].clone(),
+    )
+    .unwrap();
+    operand(&doc)
+}
+
+fn length(value: f64) -> Value {
+    json!({"kind":"literal","value":value})
+}
+
+fn one_side(side: &str) -> Value {
+    json!({"kind":"one_side","value":{"value":length(2.0),"side":{"kind":side}}})
+}
+
+#[test]
+fn a_thin_loft_keeps_its_wall() {
+    for (corners, radius) in [
+        (json!({"kind":"round","value":length(1.5)}), 1.5),
+        (json!({"kind":"sharp"}), 0.0),
+    ] {
+        for side in ["left", "right"] {
+            let row = thin(
+                json!({"kind":"thin","thickness":one_side(side),"corner_round":corners.clone()}),
+            )
+            .unwrap();
+            assert_eq!(row["solid"], true);
+            assert_eq!(row["op"], "new_body");
+            assert_eq!(
+                row["wall"],
+                json!({"thickness":2.0,"side":side,"inside_radius":radius})
+            );
+        }
+    }
+    // Unstated corners stay unstated, and a solid loft has no wall.
+    let row = thin(json!({"kind":"thin","thickness":one_side("left")})).unwrap();
+    assert_eq!(row["wall"], json!({"thickness":2.0,"side":"left"}));
+    assert!(operand(&document()).unwrap().get("wall").is_none());
+}
+
+#[test]
+fn a_thin_loft_without_one_stated_side_is_refused() {
+    for (thickness, reason) in [
+        (
+            json!({"kind":"symmetric","value":length(2.0)}),
+            "on both sides of the sections",
+        ),
+        (one_side("inside"), "not the left or right"),
+        (
+            json!({"kind":"one_side","value":{"value":length(2.0)}}),
+            "side of the thin loft's wall is not stated",
+        ),
+        (
+            json!({"kind":"one_side","value":{"side":{"kind":"left"}}}),
+            "wall thickness is not stated",
+        ),
+    ] {
+        let error = thin(json!({"kind":"thin","thickness":thickness})).unwrap_err();
+        assert!(error.contains(reason), "{reason}: {error}");
+    }
 }

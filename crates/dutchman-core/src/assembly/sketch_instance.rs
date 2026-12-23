@@ -33,14 +33,14 @@ fn body_box(slices: &slicing::Index<'_>, bodies: &[&str]) -> Result<Option<BodyB
         let Some(entry) = slices.rows.get(&id) else {
             continue;
         };
-        let value = entry.row.value()?;
+        let value = entry.row;
         if entry.arena == "vertices" {
             if let Some(point) = value
                 .get("point")
                 .and_then(Value::as_str)
                 .and_then(|id| slices.rows.get(id))
             {
-                let point = point.row.value()?;
+                let point = point.row;
                 if let Some(position) = point.get("position").and_then(xyz) {
                     for ((lo, hi), p) in low.iter_mut().zip(&mut high).zip(position) {
                         *lo = lo.min(p);
@@ -53,7 +53,7 @@ fn body_box(slices: &slicing::Index<'_>, bodies: &[&str]) -> Result<Option<BodyB
         }
         queue.extend(slices.children.get(&id).into_iter().flatten().cloned());
         let mut refs = Vec::new();
-        strings(&value, &mut refs);
+        strings(value, &mut refs);
         queue.extend(
             refs.into_iter()
                 .filter(|id| {
@@ -182,7 +182,7 @@ fn points<'a>(
     let mut all = Vec::new();
     for (id, entry) in &slices.rows {
         if entry.arena == "sketch_entities" {
-            let row = entry.row.value().ok()?;
+            let row = entry.row;
             if row.get("sketch") == sketch.get("id") {
                 all.push(id.clone());
             }
@@ -200,7 +200,7 @@ fn points<'a>(
     let v = [ny * uz - nz * uy, nz * ux - nx * uz, nx * uy - ny * ux];
     let mut points = Vec::new();
     for id in selected {
-        let entity = slices.rows.get(&id)?.row.value().ok()?;
+        let entity = slices.rows.get(&id)?.row;
         let geometry = entity.get("geometry")?;
         let mut local = Vec::new();
         for key in ["start", "end", "center", "position"] {

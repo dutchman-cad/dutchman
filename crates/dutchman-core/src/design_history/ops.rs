@@ -2,7 +2,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::json::{kind, literal, payload, rows, text, vector, xyz};
+use super::json::{kind, literal, payload, text, vector, xyz};
 use super::parameters::Binder;
 use super::sketch::Sketches;
 use super::{extent, Plan};
@@ -100,7 +100,9 @@ fn project_operation(
     } else {
         operation
     };
-    let normalized = super::native_picks::normalize(operation, feature, &plan.input_topologies);
+    // Every reader of this feature's input rows takes them whole.
+    let inputs = plan.whole_inputs(feature);
+    let normalized = super::native_picks::normalize(operation, feature, &inputs);
     let operation = &normalized;
     if kind(operation) == Some("native")
         && text(payload(operation), "kind") == Some("dutchman:validation-refused")
@@ -159,7 +161,7 @@ fn project_operation(
             kind,
             payload(operation),
             feature,
-            &plan.input_topologies,
+            &inputs,
             plan.unevaluated.contains(feature),
             binder,
         ),
@@ -215,7 +217,7 @@ fn project_operation(
             family,
             payload(operation),
             feature,
-            &plan.input_topologies,
+            &inputs,
             plan.unevaluated.contains(feature),
             shell_producer(feature, plan).as_ref(),
             binder,
@@ -694,16 +696,15 @@ pub(super) fn carrier<'a>(
     sketches: &Sketches<'_>,
 ) -> Result<&'a str, String> {
     let carrier = plan.sketch_features.get(sketch).ok_or_else(|| {
+        // The sketch's id is the reader's own and says nothing to a person.
         if sketches.stated(sketch) {
-            format!(
-                "its profile sketch {sketch} is not part of the history (the design holds the \
-                 sketch, but no step of this history carries it)"
-            )
+            "its profile sketch is not part of the history (the design holds the sketch, but no \
+             step of this history carries it), which is not supported yet"
+                .to_owned()
         } else {
-            format!(
-                "its profile sketch {sketch} is not part of the history (the sketch was not read \
-                 from the source design)"
-            )
+            "its profile sketch is not part of the history (the sketch was not read from the \
+             source design)"
+                .to_owned()
         }
     })?;
     // An input selection can only see a preceding sketch, including a sketch
@@ -845,6 +846,26 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+/// `operation` for a reader whose row has no target list: a named list is left out only after
+/// it is proven to name every input body. A list of only some bodies is refused.
+pub(super) fn every_body_operation(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
+    let boolean = operation.pointer("/output/boolean").unwrap_or(&Value::Null);
+    match boolean.get("targets") {
+        Some(targets)
+            if kind(boolean) == Some("apply")
+                && targets.pointer("/picks/kind").and_then(Value::as_str) == Some("named") =>
+        {
+            all_input_bodies(targets, feature, plan)?;
+            Ok(super::boolean_scope::unscoped_operation(operation))
+        }
+        _ => Ok(operation.clone()),
+    }
+}
+
 /// Keep a strict subset tied to the feature's own input evaluation.
 fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<Value>, String> {
     let Some(targets) = output.pointer("/boolean/targets") else {
@@ -862,6 +883,16 @@ fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<V
         }
         _ => {}
     }
+    input_subset(targets, feature, plan)
+}
+
+/// The bodies `targets` names, as members of the feature's own input state, when they are only
+/// some of the bodies there. `None` when they are proven to be every body.
+pub(super) fn input_subset(
+    targets: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Option<Value>, String> {
     let Err(whole) = all_input_bodies(targets, feature, plan) else {
         return Ok(None);
     };
@@ -869,8 +900,15 @@ fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<V
     if let Some(fields) = selection.as_object_mut() {
         fields.remove("kind");
     }
-    // A list that is neither proven refuses with the reason the whole-input proof gave.
-    let bodies = super::body::input_bodies(&selection, feature, plan).map_err(|_| whole)?;
+    // A pick whose feature made several bodies is settled by the bodies the step changed.
+    let bodies = match super::body::changed_targets(targets, feature, plan) {
+        Some(proof) => match proof? {
+            Some(bodies) => bodies,
+            None => return Ok(None),
+        },
+        // A list that is neither proven refuses with the reason the whole-input proof gave.
+        None => super::body::input_body_list(&selection, feature, plan).map_err(|_| whole)?,
+    };
     let mut states = plan
         .input_topologies
         .iter()
@@ -1305,15 +1343,16 @@ pub(super) fn several_components_may_build(plan: &Plan) -> bool {
 /// piece that a cut or join left. Where only holes could have split the body, this assumes
 /// that no later hole removes one of the pieces completely.
 pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
+    !has_input_state(feature, plan) && sole_body_in_timeline(feature, plan)
+}
+
+/// Whether the timeline proves one body before a feature. The caller has to know that no
+/// complete stored state decides instead.
+pub(super) fn sole_body_in_timeline(feature: &str, plan: &Plan) -> bool {
     let Some(position) = plan.positions.get(feature) else {
         return false;
     };
-    if several_components_may_build(plan)
-        || plan
-            .input_topologies
-            .iter()
-            .any(|state| text(state, "input_of") == Some(feature))
-    {
+    if several_components_may_build(plan) {
         return false;
     }
     let Some(before) = stated_bodies(plan, Some(*position)) else {
@@ -1477,11 +1516,11 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
     let Some(boolean) = output.get("boolean") else {
         return required_op(output);
     };
-    if kind(boolean) == Some("apply")
-        && boolean
-            .pointer("/targets/picks/kind")
-            .and_then(Value::as_str)
-            == Some("named")
+    if boolean
+        .pointer("/targets/picks/kind")
+        .and_then(Value::as_str)
+        == Some("named")
+        && kind(boolean) == Some("apply")
     {
         boolean_subset(output, feature, plan)?;
         let mut unscoped = output.clone();
@@ -1835,7 +1874,20 @@ pub(super) fn native_sketch_profile(
             .and_then(|id| sketches.resolve(id))
             .ok_or("reading this profile sketch reference is not supported yet")?;
         carrier(sketch, feature, plan, sketches)?;
-        let region = sketches.native_region(sketch, pick.get("witness"))?;
+        let region = match sketches.native_region(sketch, pick.get("witness")) {
+            Ok(region) => region,
+            // The solid the feature made still shows which outline of the sketch it took.
+            Err(reason) => match plan.made_flats.get(feature) {
+                Some(flats) if picks.len() == 1 && pick.get("witness").is_none() => {
+                    sketches.outlined_region(sketch, flats).map_err(|why| {
+                        format!(
+                            "{reason}; the feature's stored result does not name one either: {why}"
+                        )
+                    })?
+                }
+                _ => return Err(reason),
+            },
+        };
         let row =
             json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}});
         // Several source names can lie in one region; state it once.
@@ -2163,6 +2215,41 @@ fn extrude_draft(
     Ok(())
 }
 
+/// Fusion's draft angles, kept as options where the reader has not settled which way they lean:
+/// on a cut, and on an extrude that starts away from its sketch plane.
+const UNSETTLED_DRAFTS: [&str; 2] = ["f3d:TaperAngle", "f3d:Side2TaperAngle"];
+
+/// The draft those options describe, read as on an extrude from its sketch plane: a positive
+/// angle grows the section along the travel. It is only a reading, so the row it goes into must
+/// ask the writer to prove it on the stored result.
+fn unsettled_draft(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>, String> {
+    let Some(options) = operation.get("native_options").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let [first, second] = UNSETTLED_DRAFTS.map(|key| match options.get(key) {
+        None => Ok(0.0),
+        Some(option) if kind(option) == Some("angle") => binder.number(payload(option)),
+        Some(_) => Err("its draft angle is not resolved".to_owned()),
+    });
+    let (first, second) = (first?, second?);
+    if first == 0.0 && second == 0.0 {
+        return Ok(None);
+    }
+    if operation.get("draft").is_some() {
+        return Err("it states its draft twice, which is not supported yet".into());
+    }
+    // CADIR's positive draft narrows.
+    let angle = |angle: f64| json!({"kind": "literal", "value": 0.0 - angle});
+    let mut draft = json!({"end": angle(first), "neutral": "origin",
+        "holes": {"kind": "with_region"}});
+    if second != 0.0 {
+        if let Some(fields) = draft.as_object_mut() {
+            fields.insert("start".to_owned(), angle(second));
+        }
+    }
+    Ok(Some(draft))
+}
+
 /// Name the unsupported wire variant and schema fields, without operand values.
 pub(super) fn extrusion_direction_refusal(direction: &Value) -> String {
     let fields = |value: &Value| {
@@ -2202,7 +2289,7 @@ fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
 /// profile's normal toward the viewer.
 const OPEN_PROFILE_SIDE: &str = "solidedge:open-profile-side";
 
-/// Never discard a stated material side while mapping an extrusion as closed loops.
+/// Never discard a stated material side while mapping a sweep as closed loops.
 fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     let Some(side) = operation
         .get("native_options")
@@ -2269,7 +2356,7 @@ pub(super) fn extrude(
         operation.get("profile"),
         operation.get("output").unwrap_or(&Value::Null),
     )?;
-    let operation = &with_sole_region(operation, sketches)?;
+    let operation = &with_sole_region(operation, sketches, plan.stored_regions.get(feature))?;
     let output = operation.get("output").unwrap_or(&Value::Null);
     // A profile the source did not read is an unresolved profile, as for a revolve: the
     // mapper names it, and may stand in the stored result when the source proves the sketch
@@ -2488,9 +2575,10 @@ pub(super) fn extrude(
         } else {
             span
         };
-        let (extent, against) = extent::extrude_selected(span, binder, |selection| {
+        let (mut extent, against) = extent::extrude_selected(span, binder, |selection| {
             extent::faces(Some(selection), feature, plan)
         })?;
+        extent::mark_unsettled_offsets(operation, &mut extent, binder)?;
         row.insert("extent".to_owned(), extent);
         if against {
             let Some(state) = reversed else {
@@ -2538,6 +2626,21 @@ pub(super) fn extrude(
             binder,
             may_omit_holes,
         )?;
+    } else if let Some(draft) = unsettled_draft(operation, binder)? {
+        if draft.get("start").is_some()
+            && row
+                .get("extent")
+                .and_then(|extent| extent.get("kind"))
+                .and_then(Value::as_str)
+                != Some("two_sided")
+        {
+            return Err(
+                "it states a draft for a second side it does not have, which is not supported yet"
+                    .into(),
+            );
+        }
+        extrude_draft(&draft, operation.get("span"), &mut row, binder, false)?;
+        row.insert("draft_proof".to_owned(), json!("stored_result"));
     }
     match reversed {
         Some(true) => {
@@ -2599,6 +2702,7 @@ pub(super) fn revolve(
         }
     }
     let operation = &operation;
+    let open_side = open_profile_side(operation)?.map(str::to_owned);
     refuse_stated(
         operation,
         REVOLVE_KEYS,
@@ -2608,7 +2712,7 @@ pub(super) fn revolve(
         operation.get("profile"),
         operation.get("output").unwrap_or(&Value::Null),
     )?;
-    let operation = &with_sole_region(operation, sketches)?;
+    let operation = &with_sole_region(operation, sketches, None)?;
     let (selected, mut dependencies) = match operation.get("profile") {
         Some(profile)
             if profile.pointer("/picks/kind").and_then(Value::as_str) != Some("unread") =>
@@ -2717,6 +2821,9 @@ pub(super) fn revolve(
         construction.insert("kind".into(), json!(missing));
     }
     let mut row = Map::new();
+    if let Some(side) = open_side {
+        row.insert("open_side".to_owned(), json!(side));
+    }
     row.insert(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
@@ -2901,61 +3008,45 @@ fn axis_curves<'a>(
     Ok((sketch.as_str(), carrier, curves))
 }
 
-/// Restates a profile that picks a part of a sketch without saying which region, where the
-/// sketch holds only one: the whole sketch is then the only thing the pick can mean.
-fn with_sole_region(operation: &Value, sketches: &Sketches<'_>) -> Result<Value, String> {
+/// Restates a profile that picks a part of a sketch without saying which region: as the whole
+/// sketch where it holds only one, since the pick can mean nothing else, or as the regions
+/// `stored` proves from the bodies around the step.
+fn with_sole_region(
+    operation: &Value,
+    sketches: &Sketches<'_>,
+    stored: Option<&Result<Vec<Value>, String>>,
+) -> Result<Value, String> {
     let mut restated = operation.clone();
-    let Some(selection) = operation.get("profile") else {
-        return Ok(restated);
-    };
     // A single bare named part already reaches the mapper as the source's own selection.
-    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || selection.get("native").is_some()
-        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
-        || native_profile(selection).is_some()
-    {
+    let Some(selection) = operation
+        .get("profile")
+        .filter(|selection| native_profile(selection).is_none())
+    else {
         return Ok(restated);
-    }
-    let mut named = std::collections::BTreeSet::new();
-    for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
-        let within = pick
-            .pointer("/target/value/within")
-            .filter(|_| pick.pointer("/target/kind").and_then(Value::as_str) == Some("native"))
-            .filter(|within| kind(within) == Some("sketch"))
-            .and_then(|within| payload(within).as_str());
-        let plain = pick.as_object().is_some_and(|fields| {
-            fields
-                .keys()
-                .all(|key| matches!(key.as_str(), "target" | "native" | "witness"))
-        });
-        match within {
-            Some(sketch) if plain => named.insert(sketch),
-            _ => return Ok(restated),
-        };
-    }
-    let mut named = named.into_iter();
-    let sketch = match (named.next(), named.next()) {
-        (Some(sketch), None) => sketch,
-        (Some(_), Some(_)) => {
-            return Err("its profile picks name parts of several sketches".to_owned())
-        }
-        (None, _) => return Ok(restated),
     };
-    if !sketches.has_one_region(sketch) {
+    let Some((sketch, parts)) = super::stored_profile::unnamed_parts(selection)? else {
+        return Ok(restated);
+    };
+    let picks = if sketches.has_one_region(sketch) {
+        json!([{"target":{"kind":"sketch","value":sketch}}])
+    } else if super::stored_profile::settled(sketch, &parts, sketches) {
         // The point a pick states can settle which of several regions it means.
-        let id = sketches.resolve(sketch).unwrap_or(sketch);
-        if rows(selection.get("picks").unwrap_or(&Value::Null), "value")
-            .all(|pick| sketches.native_region(id, pick.get("witness")).is_ok())
-        {
-            return Ok(restated);
-        }
-        return Err(
-            "it picks a part of a sketch without saying which region, and the sketch does not hold exactly one closed region"
-                .to_owned(),
-        );
-    }
-    if let Some(picks) = restated.pointer_mut("/profile/picks/value") {
-        *picks = json!([{"target":{"kind":"sketch","value":sketch}}]);
+        return Ok(restated);
+    } else {
+        let regions = stored.ok_or(
+            "it picks a part of a sketch without saying which region, and the sketch does not hold exactly one closed region",
+        )?;
+        regions
+            .as_ref()
+            .map_err(Clone::clone)?
+            .iter()
+            .map(|region| {
+                json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}})
+            })
+            .collect()
+    };
+    if let Some(stated) = restated.pointer_mut("/profile/picks/value") {
+        *stated = picks;
     }
     Ok(restated)
 }
@@ -3400,8 +3491,9 @@ fn direction_matters(dimension: &Value, binder: &Binder<'_>) -> Result<bool, Str
 }
 
 /// Edge groups that state their own chamfer side become separate chamfers, so none may share
-/// an edge or a corner with a group on the other side: one chamfer's corner is not the shape two
-/// in a row cut there.
+/// an edge with a group on the other side, and a corner only where both edges are straight
+/// between flat faces. There every cut is flat and two in a row leave the same corner as one
+/// chamfer. At a curved edge they need not.
 fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result<(), String> {
     const TOUCHING: &str = "chamfer sets with different directions that share an edge or a corner are not supported yet";
     const UNTOLD: &str = "its chamfer sets have different directions, and whether they share an edge or a corner cannot be told, which is not supported yet";
@@ -3409,17 +3501,19 @@ fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result
     const CORNER: f64 = 1e-6;
     /// Most edges compared with each other.
     const EDGES: usize = 1024;
-    let mut seen: Vec<(bool, &Value, &Value, [[f64; 3]; 2])> = Vec::new();
+    let mut seen: Vec<(bool, &Value, &Value, [[f64; 3]; 2], bool)> = Vec::new();
     for row in rows {
         let Some(side) = row.get("flip_direction").and_then(Value::as_bool) else {
             continue;
         };
         let picked = row.get("edges").ok_or(UNTOLD)?;
         let state = picked.pointer("/value/state").ok_or(UNTOLD)?;
-        let samples = topologies
+        let topology = topologies
             .iter()
             .find(|topology| topology.get("id") == Some(state))
-            .and_then(|topology| topology.get("edge_geometry"))
+            .ok_or(UNTOLD)?;
+        let samples = topology
+            .get("edge_geometry")
             .and_then(Value::as_array)
             .ok_or(UNTOLD)?;
         let edges = picked
@@ -3433,7 +3527,8 @@ fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result
                 .ok_or(UNTOLD)?;
             let end = |key: &str| sample.get(key).and_then(vector).ok_or(UNTOLD);
             let ends = [end("start")?, end("end")?];
-            for &(other, other_state, other_edge, other_ends) in &seen {
+            let flat = between_flat_faces(sample, topology);
+            for &(other, other_state, other_edge, other_ends, other_flat) in &seen {
                 if other == side {
                     continue;
                 }
@@ -3445,17 +3540,32 @@ fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result
                         .iter()
                         .any(|b| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= CORNER))
                 });
-                if other_edge == edge || corner {
+                if other_edge == edge || (corner && !(flat && other_flat)) {
                     return Err(TOUCHING.to_owned());
                 }
             }
             if seen.len() >= EDGES {
                 return Err(UNTOLD.to_owned());
             }
-            seen.push((side, state, edge, ends));
+            seen.push((side, state, edge, ends, flat));
         }
     }
     Ok(())
+}
+
+/// Whether a stored edge is a straight line between two different faces that are both planes.
+fn between_flat_faces(sample: &Value, topology: &Value) -> bool {
+    let plane = |face: &Value| {
+        let mut rows = super::json::rows(topology, "face_geometry")
+            .filter(|row| row.get("face") == Some(face));
+        let surface = rows.next().and_then(|row| row.get("surface"));
+        rows.next().is_none() && surface.and_then(kind) == Some("plane")
+    };
+    text(sample, "curve_kind") == Some("line")
+        && matches!(
+            sample.get("faces").and_then(Value::as_array).map(Vec::as_slice),
+            Some([a, b]) if a != b && plane(a) && plane(b)
+        )
 }
 
 fn section_weight(set: &Value, binder: &Binder<'_>) -> Result<Option<f64>, String> {
@@ -5646,6 +5756,18 @@ mod face_extent_tests {
     }
 
     #[test]
+    fn an_open_revolve_cut_keeps_its_material_side() {
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let binder = Binder::new(&d);
+        let row = revolve(&json!({"profile":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+            "native_options":{OPEN_PROFILE_SIDE:{"kind":"text","value":{"kind":"literal","value":"left"}}},
+            "output":{"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"cut"}}}}), "f", &plan, &sketches, &binder).unwrap().0;
+        assert_eq!(row["value"]["open_side"], "left");
+    }
+
+    #[test]
     fn face_origins_and_limits_preserve_historical_operands() {
         let (sketch, entities) = square_sketch(1, 1);
         let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
@@ -5900,6 +6022,92 @@ mod boolean_target_tests {
     use super::*;
 
     #[test]
+    fn revolve_loft_and_sweep_readers_read_named_targets_against_the_input_bodies() {
+        use super::super::tests::{feature_id, sketch_id, square_sketch, whole_sketch};
+        let mut section = whole_sketch(1);
+        section["kind"] = json!("profile");
+        let mut second = whole_sketch(2);
+        second["kind"] = json!("profile");
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"cut"},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"feature_result","value":feature_id(1)},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[1]}},
+                "resolved":[{"kind":"body","value":"test:geometry:body#1"}]}]}}}});
+        let operations = [
+            (
+                "revolve",
+                "/value/op",
+                json!({"profile":whole_sketch(1),"output":output,
+                    "axis":{"inputs":[],"after":[],"resolved_in":{},"resolved":{
+                        "origin":{"x":0.0,"y":0.0,"z":0.0},"direction":{"x":0.0,"y":1.0,"z":0.0}}}}),
+            ),
+            (
+                "loft",
+                "/value/op",
+                json!({"sections":[{"form":section},{"form":second}],"cross":[],"guides":[],
+                    "shape":{},"output":output,"native_options":{},"source_settings":{}}),
+            ),
+            (
+                "sweep",
+                "/value/shape/op",
+                json!({"section":section,"path":whole_sketch(2),"controls":{},"guides":[],
+                    "limits":{},"output":output,"native_options":{},"source_settings":{}}),
+            ),
+        ];
+        let (first, mut entities) = square_sketch(1, 1);
+        let (other, more) = square_sketch(2, 2);
+        entities.extend(more);
+        for (family, op, operation) in &operations {
+            let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                    {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)},
+                    {"kind":"feature","value":feature_id(3)}]}}],
+                "features":[
+                    {"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                    {"id":feature_id(2),"definition":{"operation":{"kind":"sketch","value":sketch_id(2)}}},
+                    {"id":feature_id(3),"definition":{"operation":{"kind":family,"value":operation}}}],
+                "sketches":[first,other],"sketch_entities":entities});
+            for (bodies, complete) in [
+                (json!(["test:geometry:body#1"]), true),
+                (
+                    json!(["test:geometry:body#1", "test:geometry:body#2"]),
+                    false,
+                ),
+            ] {
+                let mut plan = Plan::new(&design).unwrap();
+                plan.input_topologies =
+                    vec![json!({"id":"input","input_of":feature_id(3),"bodies":bodies})];
+                let sketches = Sketches::new(&design);
+                let none = Value::Null;
+                let binder = Binder::new(&none);
+                let feature = feature_id(3);
+                let result = match *family {
+                    "revolve" => revolve(operation, &feature, &plan, &sketches, &binder),
+                    "loft" => {
+                        super::super::loft::project(operation, &feature, &plan, &sketches, &binder)
+                    }
+                    _ => {
+                        super::super::sweep::project(operation, &feature, &plan, &sketches, &binder)
+                    }
+                };
+                // A loft row has no target list, so it takes every input body or none.
+                if !complete && *family == "loft" {
+                    let reason = result.unwrap_err();
+                    assert!(reason.contains("only some"), "{family}: {reason}");
+                } else {
+                    let (row, _) = result.unwrap_or_else(|reason| panic!("{family}: {reason}"));
+                    assert_eq!(row.pointer(op), Some(&json!("cut")), "{family}: {row}");
+                    assert_eq!(
+                        row.pointer("/value/targets").is_none(),
+                        complete,
+                        "{family}: {row}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn all_targets_apply_to_one_or_two_input_bodies() {
         let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
@@ -6033,6 +6241,30 @@ mod boolean_target_tests {
         assert!(extrude_op(&output, "consumer", &plan)
             .unwrap_err()
             .contains("ambiguous"));
+    }
+
+    #[test]
+    fn a_revolve_takes_the_changed_body_and_a_coil_refuses_it() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.positions = [("maker".to_owned(), 0), ("consumer".to_owned(), 1)].into();
+        plan.target_producers
+            .insert("maker".into(), vec!["a".into(), "b".into()]);
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":"consumer","bodies":["a","b"]})];
+        plan.step_changes
+            .insert("consumer".into(), Ok(vec!["b".into()]));
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"maker"}}]}}}});
+        assert_eq!(named_boolean_op(&output, "consumer", &plan).unwrap(), "cut");
+        assert_eq!(
+            boolean_subset(&output, "consumer", &plan).unwrap().unwrap(),
+            json!({"kind":"historical","value":{"state":"input","bodies":["b"]}})
+        );
+        let error = coil_op(&output, "consumer", &plan).unwrap_err();
+        assert!(error.contains("only some input bodies"), "{error}");
     }
 
     #[test]
@@ -6740,6 +6972,43 @@ mod chamfer_direction_tests {
     }
 
     #[test]
+    fn straight_edges_between_flat_faces_may_meet_at_a_corner() {
+        let mut cube = topology();
+        for (index, side) in ["south", "north", "west"].into_iter().enumerate() {
+            let edge = &mut cube["edge_geometry"][index];
+            edge["curve_kind"] = json!("line");
+            edge["faces"] = json!(["top", side]);
+        }
+        let planes = ["top", "south", "north", "west"]
+            .map(|face| json!({"face":face,"surface":{"kind":"plane"}}));
+        cube["face_geometry"] = json!(planes);
+        let pair = |other: &str, cube: Value| {
+            let design = Value::Null;
+            let sets = [
+                set("front", distances(1.0, 3.0), false),
+                set(other, distances(1.0, 2.0), true),
+            ];
+            blend(
+                "chamfer",
+                &json!({"sets":sets}),
+                "f",
+                &[cube],
+                false,
+                &Binder::new(&design),
+            )
+        };
+        let (row, _) = pair("left", cube.clone()).unwrap();
+        assert_eq!(sides(&row["value"]), [Some(false), Some(true)]);
+        // One edge cut both ways stays refused, and so does a corner at a curved face.
+        let mut curved = cube.clone();
+        curved["face_geometry"][3]["surface"]["kind"] = json!("cylinder");
+        for (other, state) in [("front", cube), ("left", curved)] {
+            let error = pair(other, state).unwrap_err();
+            assert!(error.contains("share an edge or a corner"), "{error}");
+        }
+    }
+
+    #[test]
     fn sets_of_one_direction_state_it_once() {
         for flip in [false, true] {
             let value = project(vec![
@@ -7140,6 +7409,17 @@ mod native_sketch_profile_tests {
         assert!(run(&design(), &pick).is_err());
     }
     #[test]
+    fn an_open_sketch_refuses_and_names_the_missing_boundary() {
+        let mut d = design();
+        d["sketch_entities"].as_array_mut().unwrap().pop();
+        let reason = run(&d, &selection(None)).unwrap_err();
+        assert!(
+            reason.contains("does not name its boundary curves"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn native_point_must_be_strictly_inside_and_in_the_sketch_plane() {
         for point in [[20.0, 5.0, 0.0], [0.0, 5.0, 0.0], [5.0, 5.0, 1.0]] {
             assert!(run(&design(), &selection(Some(point))).is_err());
@@ -7189,6 +7469,78 @@ mod native_sketch_profile_tests {
         d["sketch_entities"] = json!([circle("circle-a", 0.0), circle("circle-b", 1.0)]);
         assert!(run(&d, &selection(Some([0.5, 0.0, 0.0]))).is_err());
     }
+    fn spline_sketch(poles: &[[f64; 2]]) -> Value {
+        let mut knots = vec![0.0, 0.0];
+        knots.extend((0..poles.len() - 1).map(|k| k as f64));
+        knots.extend([(poles.len() - 2) as f64; 2]);
+        let points: Vec<Value> = poles.iter().map(|[u, v]| json!({"u":u,"v":v})).collect();
+        let mut d = design();
+        d["sketches"][0]["loops"] = json!([]);
+        d["sketch_entities"] = json!([
+            {"id":"spline","sketch":sketch_id(1),"construction":false,"definition":{"kind":"free",
+                "value":{"kind":"nurbs","value":{"degree":2,"knots":knots,"periodic":true,
+                    "poles":{"kind":"polynomial","points":points}}}}},
+            {"id":"through","sketch":sketch_id(1),"construction":false,"definition":{"kind":"free",
+                "value":{"kind":"point","value":{"u":0.0,"v":0.0}}}}]);
+        d
+    }
+    // Its seam lies in the middle of one side, as a smooth closed spline states it.
+    const CONVEX: [[f64; 2]; 6] = [
+        [0.0, 0.0],
+        [4.0, 0.0],
+        [4.0, 4.0],
+        [-4.0, 4.0],
+        [-4.0, 0.0],
+        [0.0, 0.0],
+    ];
+
+    #[test]
+    fn a_native_pick_of_one_convex_closed_spline_takes_its_only_region() {
+        let (row, dependencies) = run(&spline_sketch(&CONVEX), &selection(None)).unwrap();
+        assert_eq!(dependencies, vec![feature_id(1)]);
+        assert_eq!(
+            row,
+            json!({"kind":"sketch_profiles","value":{"sketch":sketch_id(1),"profiles":[0]}})
+        );
+    }
+
+    #[test]
+    fn a_native_spline_that_is_open_is_refused() {
+        let open = &CONVEX[..5];
+        assert!(run(&spline_sketch(open), &selection(None))
+            .unwrap_err()
+            .contains("ends are not proven to meet"));
+    }
+
+    #[test]
+    fn a_native_spline_that_may_cross_itself_is_refused() {
+        let bow_tie = [[0.0, 0.0], [4.0, 4.0], [4.0, 0.0], [0.0, 4.0], [0.0, 0.0]];
+        // Every turn of a star goes one way, but it goes round twice.
+        let star = [
+            [0.0, 3.0],
+            [2.0, -3.0],
+            [-3.0, 1.0],
+            [3.0, 1.0],
+            [-2.0, -3.0],
+            [0.0, 3.0],
+        ];
+        let folded = [[0.0, 0.0], [4.0, 0.0], [0.0, 0.0]];
+        for poles in [&bow_tie[..], &star[..], &folded[..]] {
+            assert!(run(&spline_sketch(poles), &selection(None))
+                .unwrap_err()
+                .contains("not proven free of self-crossings"));
+        }
+    }
+
+    #[test]
+    fn a_native_spline_with_a_witness_point_is_refused() {
+        assert!(
+            run(&spline_sketch(&CONVEX), &selection(Some([1.0, 1.0, 0.0])))
+                .unwrap_err()
+                .contains("which side of the spline")
+        );
+    }
+
     #[test]
     fn native_region_rejects_self_crossings_nested_circles_and_unstated_curves() {
         let mut d = design();
@@ -7557,6 +7909,32 @@ mod only_body_tests {
         let two = output("cut", unidentified(2));
         assert_eq!(only_body(&two, "consumer", &part()), None);
         assert!(extrude_op(&two, "consumer", &part()).is_err());
+    }
+
+    #[test]
+    fn several_named_targets_without_an_input_state_are_refused() {
+        let body = |id: &str| {
+            json!({"target":{"kind":"native","value":{}},
+                "resolved":[{"kind":"body","value":id}]})
+        };
+        let made = |id: &str| json!({"target":{"kind":"feature_result","value":id}});
+        for picks in [
+            vec![body("final"), body("other")],
+            vec![made("seed"), made("between")],
+            vec![body("final"), made("seed"), body("other")],
+        ] {
+            for op in ["join", "cut", "intersect"] {
+                let output = output(op, json!({"kind":"named","value":picks.clone()}));
+                // Each of the two asks the other, which has to end in every kind of design.
+                let mut plan = part();
+                for (split_out, final_solids) in [(false, 1), (false, 2), (true, 1)] {
+                    plan.split_out = split_out;
+                    plan.final_solids = final_solids;
+                    assert_eq!(only_body(&output, "consumer", &plan), None);
+                    assert!(extrude_op(&output, "consumer", &plan).is_err());
+                }
+            }
+        }
     }
 
     #[test]

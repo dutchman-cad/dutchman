@@ -11,40 +11,7 @@ impl Sketches<'_> {
         sketch: &str,
         witness: Option<&Value>,
     ) -> Result<Value, String> {
-        let entities = self.entities.get(sketch).ok_or(REFUSAL)?;
-        if entities.len() > 256 {
-            return Err(
-                "native sketch profiles of more than 256 sketch entities are not supported yet"
-                    .into(),
-            );
-        }
-        let mut curves = BTreeMap::new();
-        for entity in entities {
-            if entity.get("construction").and_then(Value::as_bool) == Some(true) {
-                continue;
-            }
-            if entity
-                .pointer("/definition/value/kind")
-                .and_then(Value::as_str)
-                == Some("text")
-            {
-                return Err("native sketch profiles containing text are not supported yet".into());
-            }
-            let row = entity_row(entity, sketch)
-                .map_err(|reason| format!("native sketch profiles with unread curves or text are not supported yet: {reason}"))?
-                .ok_or("native sketch profiles with unread curves are not supported yet")?;
-            let geometry = row.get("geometry").ok_or(REFUSAL)?;
-            if kind(geometry) == Some("point") {
-                continue;
-            }
-            let id = text(entity, "id").ok_or(REFUSAL)?;
-            if curves.insert(id.to_owned(), geometry.clone()).is_some() {
-                return Err(REFUSAL.into());
-            }
-        }
-        if curves.is_empty() {
-            return Err(REFUSAL.into());
-        }
+        let curves = self.native_curves(sketch)?;
         let point = match witness.filter(|w| !w.is_null()) {
             Some(w) => self.native_point(sketch, w)?,
             None => None,
@@ -79,7 +46,7 @@ impl Sketches<'_> {
                 .map(|id| json!({"entity":id}))
                 .collect::<Vec<_>>());
             let ring = fragments::whole_ring(&boundary, &curves, false)
-                .map_err(|reason| format!("native sketch profiles with open curves or multiple regions are not supported yet: {reason}"))?;
+                .map_err(|reason| format!("its profile is a pick inside a sketch that does not name its boundary curves, and the sketch does not prove one region (open curves or multiple regions are not supported yet): {reason}"))?;
             let mut vertices = Vec::new();
             for edge in ring.as_array().ok_or(REFUSAL)? {
                 let geometry = curves
@@ -133,6 +100,17 @@ impl Sketches<'_> {
                     .insert("interval".into(), json!([0.0, 1.0]));
             }
             candidates.push(ring);
+        } else if let (1, Some((id, geometry))) = (curves.len(), curves.first_key_value()) {
+            if kind(geometry) != Some("nurbs") {
+                return Err(REFUSAL.into());
+            }
+            simple_closed_spline(geometry)?;
+            // The control polygon bounds the curve, but does not say which side of it a
+            // point lies on.
+            if point.is_some() {
+                return Err("its native sketch profile is one spline and its pick states a point; which side of the spline that point lies on is not proven".into());
+            }
+            candidates.push(json!([{"entity":id,"reversed":false}]));
         } else {
             return Err(REFUSAL.into());
         }
@@ -142,8 +120,110 @@ impl Sketches<'_> {
         Ok(json!({"outer":outer,"holes":[]}))
     }
 
+    /// Every ordinary curve of a sketch, by id. A sketch with one that is not read has none.
+    fn native_curves(&self, sketch: &str) -> Result<BTreeMap<String, Value>, String> {
+        let entities = self.entities.get(sketch).ok_or(REFUSAL)?;
+        if entities.len() > 256 {
+            return Err(
+                "native sketch profiles of more than 256 sketch entities are not supported yet"
+                    .into(),
+            );
+        }
+        let mut curves = BTreeMap::new();
+        for entity in entities {
+            if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if entity
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                == Some("text")
+            {
+                return Err("native sketch profiles containing text are not supported yet".into());
+            }
+            let row = entity_row(entity, sketch)
+                .map_err(|reason| format!("native sketch profiles with unread curves or text are not supported yet: {reason}"))?
+                .ok_or("native sketch profiles with unread curves are not supported yet")?;
+            let geometry = row.get("geometry").ok_or(REFUSAL)?;
+            if kind(geometry) == Some("point") {
+                continue;
+            }
+            let id = text(entity, "id").ok_or(REFUSAL)?;
+            if curves.insert(id.to_owned(), geometry.clone()).is_some() {
+                return Err(REFUSAL.into());
+            }
+        }
+        if curves.is_empty() {
+            return Err(REFUSAL.into());
+        }
+        Ok(curves)
+    }
+
+    /// The region of `sketch` whose outline one of the flat faces in `flats` keeps: the
+    /// section a solid was made from is still its end face. The face has to lie in the sketch's
+    /// plane and its whole edge has to follow whole curves of the sketch.
+    pub(in super::super) fn outlined_region(
+        &self,
+        sketch: &str,
+        flats: &[super::super::states::FlatFace],
+    ) -> Result<Value, String> {
+        let curves = self.native_curves(sketch)?;
+        let [o, u, v, n] = self.frame_axes(sketch)?;
+        let dot = |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        let local = |[x, y, z]: [f64; 3]| {
+            let [ox, oy, oz] = o;
+            let d = [x - ox, y - oy, z - oz];
+            [dot(d, u), dot(d, v), dot(d, n)]
+        };
+        let mut ends = flats
+            .iter()
+            .map(|face| {
+                face.iter()
+                    .map(|edge| edge.iter().copied().map(local).collect::<Vec<_>>())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|face| {
+                face.iter()
+                    .flatten()
+                    .all(|[_, _, height]| height.abs() <= END_PLANE)
+            });
+        let end = ends
+            .next()
+            .ok_or("the solid it made has no end face in the sketch's plane")?;
+        if ends.next().is_some() {
+            return Err("the solid it made has several end faces in the sketch's plane".into());
+        }
+        let outer = fragments::follow(&closed_outline(end)?, &curves)?;
+        Ok(json!({"outer":outer,"holes":[]}))
+    }
+
+    /// A sketch's origin, its two axes and its normal, all of them finite and square.
+    fn frame_axes(&self, sketch: &str) -> Result<[[f64; 3]; 4], String> {
+        let placed = self.placement(self.sketches.get(sketch).ok_or(REFUSAL)?);
+        let frame = placed.get("frame").ok_or(REFUSAL)?;
+        let read = |key: &str| frame.get(key).and_then(vector).ok_or(REFUSAL);
+        let (o, u, n) = (read("origin")?, read("u_axis")?, read("normal")?);
+        let dot = |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        if o.into_iter()
+            .chain(u)
+            .chain(n)
+            .any(|x| !x.is_finite() || x.abs() > 1e12)
+            || [u, n].into_iter().any(|a| (dot(a, a) - 1.0).abs() > EPS)
+            || dot(u, n).abs() > EPS
+        {
+            return Err(REFUSAL.into());
+        }
+        let ([ux, uy, uz], [nx, ny, nz]) = (u, n);
+        let v = [ny * uz - nz * uy, nz * ux - nx * uz, nx * uy - ny * ux];
+        Ok([o, u, v, n])
+    }
+
     /// The point a witness states in the sketch's plane, or none when it states only that plane.
-    fn native_point(&self, sketch: &str, witness: &Value) -> Result<Option<Point>, String> {
+    pub(in super::super) fn native_point(
+        &self,
+        sketch: &str,
+        witness: &Value,
+    ) -> Result<Option<Point>, String> {
         let stated = witness
             .as_object()
             .ok_or(REFUSAL)?
@@ -155,11 +235,7 @@ impl Sketches<'_> {
             [one] => *one,
             _ => return Err(REFUSAL.into()),
         };
-        let placed = self.placement(self.sketches.get(sketch).ok_or(REFUSAL)?);
-        let frame = placed.get("frame").ok_or(REFUSAL)?;
-        let o = frame.get("origin").and_then(vector).ok_or(REFUSAL)?;
-        let u = frame.get("u_axis").and_then(vector).ok_or(REFUSAL)?;
-        let n = frame.get("normal").and_then(vector).ok_or(REFUSAL)?;
+        let [o, u, v, n] = self.frame_axes(sketch)?;
         let on_plane = field.as_str() == "surface";
         let (p, m) = match field.as_str() {
             "point" => (vector(value).ok_or(REFUSAL)?, n),
@@ -172,13 +248,9 @@ impl Sketches<'_> {
         };
         let dot = |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
         if p.into_iter()
-            .chain(o)
-            .chain(u)
-            .chain(n)
             .chain(m)
             .any(|x| !x.is_finite() || x.abs() > 1e12)
-            || [u, n, m].into_iter().any(|a| (dot(a, a) - 1.0).abs() > EPS)
-            || dot(u, n).abs() > EPS
+            || (dot(m, m) - 1.0).abs() > EPS
         {
             return Err(REFUSAL.into());
         }
@@ -195,11 +267,134 @@ impl Sketches<'_> {
         if on_plane {
             return Ok(None);
         }
-        let [ux, uy, uz] = u;
-        let v = [ny * uz - nz * uy, nz * ux - nx * uz, nx * uy - ny * ux];
         Ok(Some([dot(d, u), dot(d, v)]))
     }
 }
+/// Proves that a spline bounds exactly one region: it starts and ends at one point, and its
+/// control polygon is convex and turns once. With positive weights and unbroken knots a line
+/// then meets the curve no more often than the polygon, so the curve can't cross itself. A
+/// spline that fails this can still be simple; it is refused all the same.
+fn simple_closed_spline(geometry: &Value) -> Result<(), String> {
+    const UNPROVEN: &str = "its native sketch profile is one spline that is not proven free of self-crossings; resolved boundary curves are needed";
+    // Turns this small, in radians, are a straight continuation.
+    const STRAIGHT: f64 = 1e-9;
+    let curve = geometry.get("curve").ok_or(REFUSAL)?;
+    let degree = curve
+        .get("degree")
+        .and_then(Value::as_u64)
+        .and_then(|d| usize::try_from(d).ok())
+        .filter(|d| (1..=9).contains(d))
+        .ok_or(REFUSAL)?;
+    let rows = curve
+        .pointer("/poles/points")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() > degree && rows.len() <= 500)
+        .ok_or(REFUSAL)?;
+    let rational = curve.pointer("/poles/kind").and_then(Value::as_str) == Some("rational");
+    let poles = rows
+        .iter()
+        .map(|row| {
+            if !rational {
+                return uv(row);
+            }
+            if scalar(row, "weight")? <= 0.0 {
+                return Err(REFUSAL.into());
+            }
+            uv(row.get("point").ok_or(REFUSAL)?)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let knots = curve
+        .get("knots")
+        .and_then(Value::as_array)
+        .and_then(|knots| knots.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
+        .filter(|knots| knots.len() == poles.len() + degree + 1)
+        .ok_or(REFUSAL)?;
+    // Full end knots put the curve's ends on the first and last poles, and no inner knot
+    // repeats often enough to break the curve apart.
+    let knot = |i: usize| knots.get(i).copied().ok_or(REFUSAL);
+    let count = poles.len();
+    if knots.iter().any(|k| !k.is_finite())
+        || knots.windows(2).any(|w| w.first() > w.get(1))
+        || knot(0)? != knot(degree)?
+        || knot(count)? != knot(count + degree)?
+    {
+        return Err(UNPROVEN.into());
+    }
+    for i in 1..count {
+        if knot(i)? >= knot(i + degree)? {
+            return Err(UNPROVEN.into());
+        }
+    }
+    if poles.first() != poles.last() {
+        return Err("its native sketch profile is one spline whose ends are not proven to meet; a closed boundary is needed".into());
+    }
+    let edges: Vec<Point> = poles
+        .iter()
+        .zip(poles.iter().skip(1))
+        .filter(|(a, b)| distance(**a, **b) > EPS)
+        .map(|([ax, ay], [bx, by])| [bx - ax, by - ay])
+        .collect();
+    let mut orientation: Option<bool> = None;
+    let mut total = 0.0;
+    for ([ax, ay], [bx, by]) in edges.iter().zip(edges.iter().cycle().skip(1)) {
+        let turn = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+        total += turn;
+        if turn.abs() <= STRAIGHT {
+            continue;
+        }
+        // A reversal folds the polygon onto itself; turns both ways make it concave.
+        if std::f64::consts::PI - turn.abs() <= STRAIGHT
+            || orientation.is_some_and(|sign| sign != (turn > 0.0))
+        {
+            return Err(UNPROVEN.into());
+        }
+        orientation = Some(turn > 0.0);
+    }
+    if orientation.is_none() || (total.abs() - std::f64::consts::TAU).abs() > 1e-6 {
+        return Err(UNPROVEN.into());
+    }
+    Ok(())
+}
+
+/// How far (mm) a stored end face may lie from the plane of the sketch it was made from.
+const END_PLANE: f64 = 1e-6;
+/// How far (mm) the ends of two edges of one face may lie apart where they meet.
+const END_JOIN: f64 = 1e-3;
+
+/// The edges of one face joined into one closed outline, its first point repeated at the end.
+/// Refuses a face whose edges are several loops, or meet in more than one way.
+fn closed_outline(mut edges: Vec<Vec<[f64; 3]>>) -> Result<Vec<[f64; 3]>, String> {
+    const SEVERAL: &str = "the end face of the solid it made is not one closed outline";
+    let meet = |a: Option<&[f64; 3]>, b: Option<&[f64; 3]>| {
+        a.zip(b).is_some_and(|(a, b)| {
+            a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f64>() <= END_JOIN * END_JOIN
+        })
+    };
+    let mut outline = edges.pop().ok_or(SEVERAL)?;
+    while !edges.is_empty() {
+        let next: Vec<(usize, bool)> = edges
+            .iter()
+            .enumerate()
+            .flat_map(|(at, edge)| [(at, false, edge.first()), (at, true, edge.last())])
+            .filter(|(_, _, end)| meet(*end, outline.last()))
+            .map(|(at, reversed, _)| (at, reversed))
+            .collect();
+        let [(at, reversed)] = next.as_slice() else {
+            return Err(SEVERAL.into());
+        };
+        let mut edge = edges.swap_remove(*at);
+        if *reversed {
+            edge.reverse();
+        }
+        outline.extend(edge);
+    }
+    if !meet(outline.first(), outline.last()) {
+        return Err(SEVERAL.into());
+    }
+    outline.extend(outline.first().copied());
+    Ok(outline)
+}
+
 fn uv(value: &Value) -> Result<Point, String> {
     let u = scalar(value, "u")?;
     let v = scalar(value, "v")?;

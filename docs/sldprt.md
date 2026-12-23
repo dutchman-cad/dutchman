@@ -338,7 +338,8 @@ original geometry and reports that refusal. The sketch binding does not override
 checks.
 
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
-new-body extrude without a decoded body name, provided only sketches intervene.
+new-body extrude or sheet-metal base flange without a decoded body name, provided only
+sketches intervene.
 Multiple unnamed producers, intervening body operations, and stored result bodies
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
@@ -395,6 +396,11 @@ An additional root containing body-producing or unknown operations prevents
 projection with a reason naming that root. Root names alone never establish that
 a tree is safe to project alongside the model timeline.
 
+An extrude up to a vertex becomes a fixed distance when the file stores the vertex's position,
+in either direction and on one side or both. Moving the vertex later does not move that end,
+and the report says so. The vertex must be ahead of the sketch plane; otherwise the feature is
+refused with its reason.
+
 Outside cuts use a padded enclosing rectangle with the profile loops as holes.
 Known selected region loops can also define the island. Complete recorded input
 bounds take precedence over a generous envelope of stored geometry, mapped sketches
@@ -430,6 +436,15 @@ endpoints in selection order and no branches. Other multi-curve paths retain the
 original geometry with a reason until their traversal can be proven. Explicit
 3D extrusion boundaries still require a source-stated plane, closed traversal,
 and the existing source-body checks.
+
+A 3D sketch keeps its solved lines and points when some of its relations can't be
+carried, such as an along-Z relation or a distance from a point to a line. Only those
+relations are left out, and sweeps, lofts, and extrudes still follow the sketch's curves.
+The report counts the relations left out of each sketch by kind when the target is
+SolidCraft 0.44 or newer, and gives their total for older targets. The sketch keeps its
+solved size, so a dimension that was left out doesn't drive it. A 3D sketch with a curve
+or point that can't be read, or with a relation to a point that is missing, is still
+handled as before.
 
 ### Features that make no solid geometry
 

@@ -214,7 +214,10 @@ pub fn with_design(
             .collect(),
     );
     let ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    Model { ir, ..model }
+    Model {
+        ir: ir.into(),
+        ..model
+    }
 }
 
 /// Complete a deliberately partial design fixture with empty arenas from the pinned IR.

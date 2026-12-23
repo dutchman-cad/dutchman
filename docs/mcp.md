@@ -367,10 +367,13 @@ as well as the visible final shape.
 Face extrusions on imported bases require a matching source result after the input
 face is proved. Earlier extrusions are checked against the stored result after that
 feature, with the same body measurements and surface tolerance as the final check.
-Without a stored result, Dutchman keeps the final imported shape and reports
-`the source states no result after this feature`. Unavailable checks and measured
-mismatches also keep the final imported shape. Surface checks cover up to eight bodies;
-larger states remain refused.
+Without a stored result, a run of face extrusions on one imported base is judged by the
+last one's result, when that is the last feature that builds; otherwise Dutchman keeps the
+final imported shape and reports `the source states no result after this feature`. Where
+the source records the face at the opposite end of an identical profile, the extrusion
+starts from the end that the next feature's face or the final shape confirms. Unavailable
+checks and measured mismatches also keep the final imported shape. Surface checks cover up
+to eight bodies; larger states remain refused.
 
 Assembly visibility reports count source-hidden placements separately from retained
 editable history. An Info `visibility` note, `N editable-history component placements
@@ -968,6 +971,10 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history.features[].category` | Refusal category. |
 | `history.features[].upstream` | Project responsible for the refusal. |
 | `history.features[].reason_raw` | Original refusal explanation. |
+| `history.features[].stated` | What the source states about a blocked feature with an operand that was not read. |
+| `history.features[].stated.kind` | Operation, such as fillet or extrude. |
+| `history.features[].stated.values` | Stated values by their place in the operation, in millimeters and radians; `unread` marks an operand that was not read. |
+| `history.features[].stated.truncated` | Whether some values were left out. |
 | `part_positions` | Assembly placement outcome; present when part positions were read. |
 | `part_positions.mode` | Placement mode used: `smart`, `last-shown`, or `first-placed`. |
 | `part_positions.total` | Occurrences considered, each counted once. |
@@ -1758,7 +1765,8 @@ polls. `assembly_step_note` in the fetch report explains an optional export/save
 the bundle still converts. The STEP is an attachment, not a conversion input.
 
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
-new-body extrude without a decoded body name, provided only sketches intervene.
+new-body extrude or sheet-metal base flange without a decoded body name, provided only
+sketches intervene.
 Multiple unnamed producers, intervening body operations, and stored result bodies
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from

@@ -443,6 +443,15 @@ pub(crate) fn holds(points: &[Value], curves: &[Value], constraints: &[Value]) -
     out
 }
 
+/// How many unknowns a sketch's constraints leave free, for tests of written sketches.
+#[cfg(test)]
+pub(super) fn freedom(points: &[Value], curves: &[Value], constraints: &[Value]) -> Option<usize> {
+    let sketch = Sketch::read(points, curves)?;
+    let active: Vec<&Value> = constraints.iter().collect();
+    let mut rows = jacobian(&sketch, &active)?;
+    Some(free_columns(&mut rows, sketch.start.len()).len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

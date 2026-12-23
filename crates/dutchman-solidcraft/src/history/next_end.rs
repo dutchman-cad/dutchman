@@ -18,6 +18,18 @@ const NEWER: &str = "a cut to the next face without a stored first face requires
 const STOPPED: &str = "its end at the next face is not supported yet here: only the finished body can show that nothing lies behind the first face, and the history stops at a later step";
 const KEPT: &str = "The cut ends at the next face in the source and now runs through everything, which gives the same shape here. The link to the next face is not kept: material added behind the cut later is cut too";
 
+const GROUP_JOIN: &str = "a join of several sketches to the next face is not supported yet: the first face each sketch meets is not known";
+
+/// The most cuts one step over several sketches may have here: each costs one replay.
+pub(crate) const MAX_GROUP: usize = 32;
+
+/// The share of the body's volume below which two volumes are the same number.
+const SAME_VOLUME: f64 = 1e-9;
+
+/// The share of the smallest cut that the cuts of a step may seem to overlap: SolidCraft
+/// measures curved walls from meshes.
+const OVERLAP: f64 = 0.01;
+
 const SIDES: [&str; 3] = ["side", "first", "second"];
 
 fn ends_next(definition: &Value) -> bool {
@@ -60,14 +72,94 @@ pub(super) fn as_through_all(
         return Err(NEWER.to_owned());
     }
     let mut all = definition.clone();
+    run_through(&mut all);
+    Ok(Some(all))
+}
+
+/// Writes the next-face ends of `definition` as through all.
+fn run_through(definition: &mut Value) {
     for side in SIDES {
-        if let Some(termination) = all.pointer_mut(&format!("/extent/{side}/termination")) {
+        if let Some(termination) = definition.pointer_mut(&format!("/extent/{side}/termination")) {
             if termination.get("kind").and_then(Value::as_str) == Some("through_next") {
                 *termination = json!({"kind": "through_all"});
             }
         }
     }
-    Ok(Some(all))
+}
+
+/// Writes the cuts of one step over several sketches as through all, and says whether they end
+/// at the next face. A stored input is not used: it gives the first faces before the step, and
+/// the step as a whole needs a proof of its own.
+pub(super) fn group_as_through_all(recipes: &mut [Value], ctx: &Context) -> Result<bool, String> {
+    let mut found = false;
+    for definition in recipes
+        .iter_mut()
+        .filter_map(|recipe| recipe.get_mut("value"))
+        .filter(|definition| ends_next(definition))
+    {
+        if definition.get("op").and_then(Value::as_str) != Some("cut") {
+            return Err(GROUP_JOIN.to_owned());
+        }
+        run_through(definition);
+        found = true;
+    }
+    if found && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err(NEWER.to_owned());
+    }
+    Ok(found)
+}
+
+/// Records the cuts written from `before` on as one step, when they end at the next face.
+pub(super) fn note_group(history: &mut History, before: usize) {
+    let cuts: Vec<u64> = history
+        .features
+        .iter()
+        .skip(before)
+        .filter(|row| row.get("operation").and_then(Value::as_str) == Some("cut"))
+        .filter_map(|row| row.get("id").and_then(Value::as_u64))
+        .collect();
+    if let Some(last) = cuts.last().copied() {
+        if history.next_ends.contains_key(&last) {
+            history.next_groups.insert(last, cuts);
+        }
+    }
+}
+
+/// Why the cuts of one step do not each end at a face of their own; `None` when they do.
+/// `whole` is the volume before the step, `alone` the name of each cut with the volume it
+/// leaves as the only one, and `after` the volume all of them leave.
+///
+/// When no two cuts remove the same material, no cut can open a wall that another one needs,
+/// so their order changes nothing.
+pub(crate) fn group_differs(
+    whole: f64,
+    alone: &[(String, f64)],
+    after: f64,
+) -> Result<Option<String>, String> {
+    let noise = (whole.abs() * SAME_VOLUME).max(crate::tolerances::NO_VOLUME_MM3);
+    let mut sum = 0.0;
+    let mut smallest = f64::INFINITY;
+    for (cut, left) in alone {
+        let removed = whole - left;
+        if !removed.is_finite() {
+            return Err(format!("\"{cut}\" leaves no measured volume"));
+        }
+        if removed <= noise {
+            return Ok(Some(format!(
+                "\"{cut}\" meets no material, so it has no next face to end at"
+            )));
+        }
+        sum += removed;
+        smallest = smallest.min(removed);
+    }
+    let shared = sum - (whole - after);
+    let allowed = noise.max(smallest * OVERLAP);
+    if !shared.is_finite() || shared < -allowed {
+        return Err("the volumes its cuts remove do not add up".to_owned());
+    }
+    Ok((shared > allowed).then(|| {
+        "two of its cuts remove the same material, so one cut can open the wall where another one ends, and the result depends on their order".to_owned()
+    }))
 }
 
 /// Why a cut whose result differs from the source stops. `others` says that more steps follow,
@@ -86,6 +178,16 @@ pub(super) fn differs(why: &str, others: bool) -> String {
 
 fn unmeasured(why: &str) -> String {
     format!("its end at the next face is not supported yet here: the result of a cut through everything could not be compared with the source: {why}")
+}
+
+/// Why the cuts of one step over several sketches stop, whatever the later comparison says.
+fn group_refusal(fit: Result<Fit, String>) -> Option<String> {
+    match fit {
+        Ok(Fit::Differs(why)) => Some(format!(
+            "its ends at the next face over several sketches are not supported yet here: {why}"
+        )),
+        other => refusal(&other, false),
+    }
 }
 
 fn refusal(fit: &Result<Fit, String>, others: bool) -> Option<String> {
@@ -110,7 +212,8 @@ fn stored_volumes(history: &History, id: u64) -> bool {
 /// Keeps each cut of [`History::next_ends`] that the bodies stored after it prove, or else the
 /// finished body, and stops the history at the first one that nothing proves. It runs after
 /// the other proofs, so the comparison with the finished body has every later step resolved.
-/// All cuts share that one comparison.
+/// All cuts share that one comparison. The cuts of one step over several sketches are one entry:
+/// they are compared once, after the last, and first each must meet a wall of its own.
 pub(super) fn prove(
     mapping: &mut Mapping,
     result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<Fit, String>,
@@ -143,10 +246,18 @@ pub(super) fn prove(
     let mut finished: Option<Result<Fit, String>> = None;
     let mut stop = None;
     for (id, subject, others) in cuts {
-        let why = if stored_volumes(history, id) {
-            refusal(&result(history, id, false, ResultCheck::NextCut), false)
-        } else if history.stop.is_some() {
+        let stored = stored_volumes(history, id);
+        let why = if !stored && history.stop.is_some() {
             Some(STOPPED.to_owned())
+        } else if let Some(why) = history
+            .next_groups
+            .contains_key(&id)
+            .then(|| result(history, id, false, ResultCheck::NextGroup))
+            .and_then(group_refusal)
+        {
+            Some(why)
+        } else if stored {
+            refusal(&result(history, id, false, ResultCheck::NextCut), false)
         } else {
             let fit = finished.get_or_insert_with(|| match last {
                 Some(last) => result(history, last, true, ResultCheck::NextCut),

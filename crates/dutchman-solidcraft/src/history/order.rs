@@ -443,6 +443,7 @@ mod tests {
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: None,
         }
     }
 

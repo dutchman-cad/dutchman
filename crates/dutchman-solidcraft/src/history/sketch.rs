@@ -1902,9 +1902,32 @@ pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline
 /// maximum pole distance to its chord bounds the entire span's chord error.
 /// Subdivision preserves the curve and makes this bound tighter.
 pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
+    let (points, _, error) = spline_chords(curve, SPLINE_CHORD)?;
+    Some((points, error + 2.0 * COINCIDENT))
+}
+
+/// How far the chords of [`spline_boundary`] may lie from the spline.
+pub(super) const SPLINE_CHORD: f64 = 1e-4;
+
+/// The part of a spline one trimmed boundary use covers, as chords within `tolerance` of it,
+/// and poles whose convex hull contains it.
+pub(super) fn spline_part(
+    curve: Option<&Value>,
+    from: f64,
+    to: f64,
+    tolerance: f64,
+) -> Option<(Vec<P2>, Vec<P2>)> {
+    let part = dutchman_core::spline::restricted(curve?, from, to)?;
+    let (points, hull, _) = spline_chords(Some(&part), tolerance)?;
+    Some((points, hull))
+}
+
+/// Chords, the poles of the pieces they span, and the largest distance of a pole from its chord.
+fn spline_chords(curve: Option<&Value>, tolerance: f64) -> Option<(Vec<P2>, Vec<P2>, f64)> {
     let converted = spline_parts(curve, true).ok()?;
     let mut pending: Vec<_> = converted.pieces.into_iter().rev().map(|p| (p, 0)).collect();
     let mut out = Vec::new();
+    let mut hull = Vec::new();
     let mut error = 0.0_f64;
     while let Some((poles, depth)) = pending.pop() {
         let a = *poles.first()?;
@@ -1926,11 +1949,12 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
         if !bound.is_finite() {
             return None;
         }
-        if bound <= 1e-4 {
+        if bound <= tolerance {
             if out.is_empty() {
                 out.push(a);
             }
             out.push(b);
+            hull.extend(poles);
             error = error.max(bound);
             if out.len() > 2048 {
                 return None;
@@ -1959,7 +1983,7 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
             pending.push((left, depth + 1));
         }
     }
-    Some((out, error + 2.0 * COINCIDENT))
+    Some((out, hull, error))
 }
 
 use dutchman_core::spline::{clamp_periodic as clamp_spline_domain, insert_spline_knot};

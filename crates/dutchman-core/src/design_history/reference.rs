@@ -188,7 +188,11 @@ mod tests {
             .unwrap();
         let id = feature.id.to_string();
         let value = serde_json::to_value(feature).unwrap();
-        (model.ir, id, value["definition"]["operation"].clone())
+        (
+            model.ir.into_inner(),
+            id,
+            value["definition"]["operation"].clone(),
+        )
     }
 
     #[test]

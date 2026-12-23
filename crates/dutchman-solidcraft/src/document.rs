@@ -224,7 +224,8 @@ pub(crate) fn keep_sketches(doc: &mut Value, references: &History, model: &Model
 pub(crate) enum Live {
     /// The replayed history, as the design is written.
     History,
-    /// As `History`, for a history that already is the original geometry, which is left out.
+    /// As `History`, without the original geometry: for a history that already is that
+    /// geometry, and for replaying steps that build no body.
     Whole,
     /// The editable history, then a Remove of the bodies it made, then the original as one
     /// Import named for the feature it starts at, all in the part's own component.
@@ -681,7 +682,7 @@ mod tests {
             .unwrap(),
         );
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic".into(),
             source_file: None,
@@ -689,6 +690,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -837,6 +839,9 @@ mod history_tests {
             reapplied: 0,
             total: 2,
             blends: Vec::new(),
+            next_ends: Default::default(),
+            next_groups: Default::default(),
+            hole_sides: Default::default(),
             hidden: Vec::new(),
             shown: Vec::new(),
             hides_absorbed: false,

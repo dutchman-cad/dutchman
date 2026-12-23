@@ -45,13 +45,14 @@ fn pad_with(extent: Value) -> Model {
 
 fn model(wire: &Value) -> Model {
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         fidelity: None,
         name: "Synthetic".to_owned(),
         source_file: None,
         source_step: None,
         configuration_geometry: Default::default(),
         preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: None,

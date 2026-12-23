@@ -480,7 +480,7 @@ mod tests {
         let mut ir = cadmpeg_ir::CadIr::empty();
         ir.model.tessellations = tessellations;
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Scan".to_owned(),
             source_file: Some("scan.f3d".to_owned()),
@@ -488,6 +488,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }

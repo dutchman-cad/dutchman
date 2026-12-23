@@ -30,7 +30,7 @@ fn model(ir: CadIr) -> Model {
     // The source record of a Fusion design, as the reader writes it.
     let (mut model, _) = fixture("generated_unit_cube.f3d");
     let source = model.ir.source.clone();
-    model.ir = ir;
+    *model.ir = ir;
     model.ir.source = source;
     model.name = "Synthetic".to_owned();
     model

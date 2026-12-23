@@ -321,6 +321,19 @@ pub struct Report {
     missing_link_designs: Vec<(String, u64)>,
     missing_link_design_count: usize,
     up_axis: Option<crate::UpAxisReport>,
+    /// What the decoder said about the role of the file's bodies, for a file that another one
+    /// copies a body from. It is about that one file, so no other report takes it over.
+    pub(crate) body_roles: BodyRoles,
+}
+
+/// Which bodies of a file its decoder marked as construction geometry. CADIR has no field for
+/// it, and whether a body is shown is a different fact: a hidden body can be the design.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BodyRoles {
+    /// The bodies marked, by CADIR id.
+    pub(crate) construction: std::collections::BTreeSet<String>,
+    /// How many marks name no one body.
+    pub(crate) unmatched: usize,
 }
 
 /// How much of an assembly was placed: every placement its file and its placed sub-assemblies'
@@ -781,6 +794,9 @@ pub struct FeatureOutcome {
     /// It mapped with a selection the source does not record, which Dutchman inferred: never
     /// an exact reading of the source.
     pub inferred: Option<Inferred>,
+    /// The kind and values the source states for a blocked feature, when one of its picks was
+    /// not read. A step is never built from them.
+    pub stated: Option<crate::design_history::StatedFeature>,
 }
 
 /// Where a partial history hands over to the imported rest of the design: the converted

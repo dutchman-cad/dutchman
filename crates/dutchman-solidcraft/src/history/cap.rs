@@ -736,13 +736,14 @@ mod exact_tests {
     fn inferred_profile_unchanged_body_caps_use_cached_geometry_and_refuse_unknown_effects() {
         let source = dutchman_core::Model {
             preview: None,
-            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
             fidelity: None,
             name: "Source".to_owned(),
             source_file: None,
             source_step: None,
             assembly: None,
             configuration_geometry: Default::default(),
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         };

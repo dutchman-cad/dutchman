@@ -1125,6 +1125,60 @@ pub(crate) fn xyz(v: [f64; 3]) -> Value {
     json!({"x": v[0], "y": v[1], "z": v[2]})
 }
 
+/// The text entity `n` of sketch `sketch`, with no letters stored.
+pub(crate) fn sketch_text(n: u32, sketch: u32) -> Value {
+    json!({"id": format!("test:design:sketch-entity#text{n}"), "sketch": sketch_id(sketch),
+        "definition": {"kind": "defined", "value": {"form": {"kind": "text", "value": {
+            "text": {"content": "AB", "height": lit(json!(5.0))}}}}},
+        "roles": [], "native_options": {}, "source_settings": {}})
+}
+
+#[test]
+fn a_moved_datum_states_its_place_and_not_how_it_was_made() {
+    // A quarter turn around z, then 10 along x.
+    let by = [
+        [0.0, -1.0, 0.0, 10.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let mut made = construction(json!({"origin": xyz([2.0, 3.0, 4.0]),
+        "normal": xyz([1.0, 0.0, 0.0]), "x_axis": xyz([0.0, 1.0, 0.0])}));
+    made["inputs"] = json!([{"role": {"subject": "whole", "relation": {"kind": "coincident"}},
+        "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [
+                {"target": {"kind": "datum", "value": {"feature": feature_id(9)}}}]}}}}]);
+    let moved = super::datum::moved(&datum(1, "Plane", "plane", made), &by).unwrap();
+    let element = &moved["definition"]["operation"]["value"]["element"];
+    assert_eq!(element["kind"], "plane");
+    assert_eq!(element["value"]["inputs"], json!([]));
+    assert_eq!(
+        element["value"]["resolved"],
+        json!({"origin": xyz([7.0, 2.0, 4.0]), "normal": xyz([0.0, 1.0, 0.0]),
+            "x_axis": xyz([-1.0, 0.0, 0.0])})
+    );
+    assert_eq!(moved["id"], feature_id(1));
+    let _: cadmpeg_ir::design::feature::Feature = serde_json::from_value(moved).unwrap();
+
+    let axis = datum(
+        2,
+        "Axis",
+        "axis",
+        construction(json!({"origin": xyz([2.0, 3.0, 4.0]), "direction": xyz([1.0, 0.0, 0.0])})),
+    );
+    let moved = super::datum::moved(&axis, &by).unwrap();
+    assert_eq!(
+        moved["definition"]["operation"]["value"]["element"]["value"]["resolved"],
+        json!({"origin": xyz([7.0, 2.0, 4.0]), "direction": xyz([0.0, 1.0, 0.0])})
+    );
+    // A plane whose position the design does not state can't be placed.
+    let mut open = datum(3, "Plane", "plane", construction(json!({})));
+    open["definition"]["operation"]["value"]["element"]["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    assert!(super::datum::moved(&open, &by).is_err());
+}
+
 pub(crate) fn datum(n: u32, name: &str, element: &str, construction: Value) -> Value {
     let value = if element == "points" {
         json!([construction])
@@ -1140,7 +1194,7 @@ pub(crate) fn datum(n: u32, name: &str, element: &str, construction: Value) -> V
 }
 
 /// A length parameter of the part, `value` mm, or one that states no resolved value.
-fn length_parameter(n: u32, name: &str, value: Option<f64>) -> Value {
+pub(crate) fn length_parameter(n: u32, name: &str, value: Option<f64>) -> Value {
     let mut row = json!({"id": format!("test:design:parameter#{n}"), "scope": SCOPE, "name": name,
         "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
         "unit": [{"symbol": "mm", "power": 1}], "definition": {"kind": "driven"},
@@ -2353,6 +2407,50 @@ fn defined_entity(n: u32, form: Value, solved: Option<Value>) -> Value {
     json!({"id": format!("test:design:sketch-entity#{n}"), "sketch": sketch_id(2),
         "definition": definition, "roles": [], "construction": true,
         "native_options": {}, "source_settings": {}})
+}
+
+#[test]
+fn a_sketch_without_its_text_is_kept_only_when_no_step_can_use_the_letters() {
+    let read = |picks: Option<Value>| {
+        let (sketch, mut entities) = square_sketch(1, 1);
+        entities.push(sketch_text(9, 1));
+        let mut features = vec![feature(
+            1,
+            "Label",
+            json!({"kind": "sketch", "value": sketch_id(1)}),
+        )];
+        if let Some(target) = picks {
+            let mut cut = extrude(1, Some(blind(5.0)), new_body());
+            cut["value"]["profile"]["picks"]["value"] = json!([{"target": target}]);
+            features.push(feature(2, "Extrude", cut));
+        }
+        let mut ir = design_only(features, vec![(sketch, entities)], None);
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        (operation(&rows(&ir)[0]).clone(), ir, report)
+    };
+    // Nothing uses the sketch: its four lines stay, and the report names the missing text.
+    let (label, ir, report) = read(None);
+    assert_eq!(label["kind"], "sketch");
+    let wire = crate::ir_wire::to_value(&ir).unwrap();
+    assert_eq!(
+        wire["model"]["sketch_entities"].as_array().unwrap().len(),
+        4
+    );
+    assert!(codes(&report).contains(&super::CODE_TEXT_LEFT_OUT.to_owned()));
+    assert!(!codes(&report).contains(&super::CODE_NO_GEOMETRY.to_owned()));
+
+    // A step that takes the whole sketch, or the text itself, can take the letters too.
+    for target in [
+        json!({"kind": "sketch", "value": sketch_id(1)}),
+        json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#text9"}),
+    ] {
+        let (label, _, report) = read(Some(target));
+        assert_eq!(label["kind"], "native", "{label}");
+        let reason = label["value"]["projection_reason"].as_str().unwrap();
+        assert!(reason.contains("defined by a text"), "{reason}");
+        assert!(!codes(&report).contains(&super::CODE_TEXT_LEFT_OUT.to_owned()));
+    }
 }
 
 #[test]
@@ -3620,6 +3718,66 @@ fn non_origin_taper_neutral_planes_remain_refused() {
         .contains("neutral plane"));
 }
 
+/// The operation projected for an extrude over `span` that keeps `options` in the source's terms.
+fn row_with_options(span: Value, options: Value) -> Value {
+    let mut op = extrude(1, Some(span), new_body());
+    op["value"]["native_options"] = options;
+    let ir = design_only(
+        vec![
+            feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Drafted", op),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let rows = rows(&ir);
+    let row = rows.iter().find(|row| row["id"] == feature_id(2)).unwrap();
+    operation(row).clone()
+}
+
+#[test]
+fn a_draft_kept_in_the_source_terms_is_carried_for_the_writer_to_prove() {
+    let angle = |value: f64| json!({"kind":"angle","value":lit(json!(value))});
+    for value in [-0.1, 0.1] {
+        let row = row_with_options(blind(3.0), json!({"f3d:TaperAngle":angle(value)}));
+        assert_eq!(row["kind"], "extrude", "{row}");
+        // The writer's positive draft grows, as the source's does.
+        assert_eq!(row["value"]["extent"]["side"]["draft"], value);
+        assert_eq!(row["value"]["draft_proof"], "stored_result");
+    }
+    let both = json!({"kind":"between","start":{"kind":"amount","value":lit(json!(2.0))},
+        "end":{"kind":"amount","value":lit(json!(3.0))}});
+    let row = row_with_options(
+        both,
+        json!({"f3d:TaperAngle":angle(0.1),"f3d:Side2TaperAngle":angle(-0.2)}),
+    );
+    assert_eq!(row["value"]["extent"]["first"]["draft"], 0.1, "{row}");
+    assert_eq!(row["value"]["extent"]["second"]["draft"], -0.2);
+    assert_eq!(row["value"]["draft_proof"], "stored_result");
+    // No angle is no draft, and leaves nothing to prove.
+    let row = row_with_options(blind(3.0), json!({"f3d:TaperAngle":angle(0.0)}));
+    assert_eq!(row["kind"], "extrude", "{row}");
+    assert!(row["value"]["extent"]["side"].get("draft").is_none());
+    assert!(row["value"].get("draft_proof").is_none());
+}
+
+#[test]
+fn a_draft_in_the_source_terms_that_fits_no_side_is_refused() {
+    let angle = json!({"kind":"angle","value":lit(json!(0.1))});
+    for (options, reason) in [
+        (json!({"f3d:Side2TaperAngle":angle}), "second side"),
+        (
+            json!({"f3d:TaperAngle":{"kind":"integer","value":lit(json!(1))}}),
+            "draft angle is not resolved",
+        ),
+    ] {
+        let row = row_with_options(blind(3.0), options);
+        assert_eq!(row["kind"], "native", "{row}");
+        let stated = row["value"]["projection_reason"].as_str().unwrap();
+        assert!(stated.contains(reason), "{stated}");
+    }
+}
+
 /// The extrude row projected for a taper of 0.1 on a feature with the given id.
 fn tapered_row(id: &str, draft: Value) -> Value {
     let mut op = extrude(1, Some(blind(3.0)), new_body());
@@ -4209,7 +4367,8 @@ fn split_box_native_options_do_not_prove_the_kept_side() {
     project(&mut ir, &mut report).unwrap();
     assert_eq!(operation(&rows(&ir)[1])["kind"], "split_body");
 
-    // The source's own settings have no design effect, so stating some does not stop the split.
+    // A source setting nobody reads does not stop the split here: the row names it, and the
+    // writer keeps the split only when the rebuilt pieces match the recorded ones.
     let mut settled = split.clone();
     settled["value"]["source_settings"] =
         json!({"test:setting":{"kind":"bool","value":{"kind":"literal","value":true}}});
@@ -4291,9 +4450,19 @@ fn a_body_split_with_unread_options_names_them_for_the_writer() {
         (Some("split_body"), 0)
     );
     assert_eq!(unread["value"]["unread_options"], json!(["test:side"]));
-    // Unread source settings stay refused, beside unread options too.
-    let (refused, unprojected) = project_split(option.clone(), option, body);
-    assert_eq!((refused["kind"].as_str(), unprojected), (Some("native"), 1));
+    // A source setting nobody reads is named the same way, alone and beside an option.
+    let setting = json!({"test:setting":{"kind":"bool","value":{"kind":"literal","value":true}}});
+    let (unread, unprojected) = project_split(json!({}), setting.clone(), body.clone());
+    assert_eq!(
+        (unread["kind"].as_str(), unprojected),
+        (Some("split_body"), 0)
+    );
+    assert_eq!(unread["value"]["unread_options"], json!(["test:setting"]));
+    let (unread, _) = project_split(option, setting, body);
+    assert_eq!(
+        unread["value"]["unread_options"],
+        json!(["test:side", "test:setting"])
+    );
 }
 
 fn helix_after_a_block(options: Value) -> CadIr {

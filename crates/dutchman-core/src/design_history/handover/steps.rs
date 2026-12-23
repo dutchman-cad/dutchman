@@ -313,17 +313,50 @@ fn profile(source: &Source<'_>, id: &str, row: &Value) -> Result<Value, String> 
     }
 }
 
-/// One end of an extrusion. `stated` is the design's own limit for this end.
+/// The plane an extrusion ends at, moved by the offset the end states along its `travel`.
+fn end_plane(stop: &Value, travel: Option<P3>) -> Result<Value, String> {
+    let plane = stop.get("plane");
+    let mut frame = plane
+        .and_then(geometry::frame)
+        .ok_or("the plane it ends at is not resolved")?;
+    let offset = number(stop, "offset").unwrap_or(0.0);
+    if offset != 0.0 {
+        let origin = plane.and_then(|plane| field3(plane, "origin"));
+        let normal = plane.and_then(|plane| field3(plane, "normal"));
+        let (Some(origin), Some(normal), Some(travel)) = (origin, normal, travel) else {
+            return Err("the way its end offset runs is not known".to_owned());
+        };
+        if geometry::dot(normal, travel).abs() < 1.0 - 1e-9 {
+            return Err(
+                "it ends at an offset from a plane that is not parallel to its sketch".to_owned(),
+            );
+        }
+        if let Some(fields) = frame.as_object_mut() {
+            fields.insert(
+                "origin".into(),
+                json!(geometry::along(origin, travel, offset)),
+            );
+        }
+    }
+    Ok(frame)
+}
+
+/// One end of an extrusion. `stated` is the design's own limit for this end, and `travel` the
+/// unit direction this end is reached in.
 fn end(
     source: &Source<'_>,
     id: &str,
     side: &Value,
     stated: Option<&Value>,
     taper: Option<&Value>,
+    travel: Option<P3>,
 ) -> Result<Value, String> {
     let stop = side
         .get("termination")
         .ok_or("where it ends is not stated")?;
+    if stop.get("offset_side").is_some() {
+        return Err("the side its end offset runs to is not stated".to_owned());
+    }
     let amount = stated
         .filter(|limit| kind(limit) == Some("amount"))
         .map(payload);
@@ -335,8 +368,7 @@ fn end(
         Some("through_all") => json!({"kind": "through_all"}),
         Some("through_next") => json!({"kind": "next"}),
         Some("to_plane") => {
-            let plane = stop.get("plane").and_then(geometry::frame);
-            json!({"kind": "plane", "plane": plane.ok_or("the plane it ends at is not resolved")?})
+            json!({"kind": "plane", "plane": end_plane(stop, travel)?})
         }
         Some("to_vertex") => {
             let at = stop
@@ -409,13 +441,27 @@ fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
             let key = if backward { "start" } else { "end" };
             out.insert(
                 "first".into(),
-                end(source, id, side("side")?, span.get(key), taper(key))?,
+                end(
+                    source,
+                    id,
+                    side("side")?,
+                    span.get(key),
+                    taper(key),
+                    direction,
+                )?,
             );
         }
         Some("two_sided") => {
             out.insert(
                 "first".into(),
-                end(source, id, side("first")?, span.get("end"), taper("end"))?,
+                end(
+                    source,
+                    id,
+                    side("first")?,
+                    span.get("end"),
+                    taper("end"),
+                    direction,
+                )?,
             );
             out.insert(
                 "second".into(),
@@ -425,6 +471,7 @@ fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
                     side("second")?,
                     span.get("start"),
                     taper("start"),
+                    direction.map(|direction| geometry::along([0.0; 3], direction, -1.0)),
                 )?,
             );
         }
@@ -438,7 +485,7 @@ fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
             let amount = span
                 .get("amount")
                 .map(|amount| json!({"kind": "amount", "value": amount}));
-            let one = end(source, id, &half, amount.as_ref(), taper("end"))?;
+            let one = end(source, id, &half, amount.as_ref(), taper("end"), direction)?;
             out.insert("first".into(), one.clone());
             out.insert("second".into(), one);
             out.insert("symmetric".into(), json!(true));
@@ -1245,5 +1292,41 @@ fn acted_on(value: &Value, on: &mut Vec<Value>) {
             None => fields.values().for_each(|item| acted_on(item, on)),
         },
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stop(normal: [f64; 3], offset: Option<f64>) -> Value {
+        let [x, y, z] = normal;
+        let mut stop = json!({"kind":"to_plane","plane":{"origin":{"x":1.0,"y":2.0,"z":10.0},
+            "normal":{"x":x,"y":y,"z":z},"u_axis":{"x":1.0,"y":0.0,"z":0.0}}});
+        if let Some(offset) = offset {
+            stop["offset"] = json!(offset);
+        }
+        stop
+    }
+
+    #[test]
+    fn a_plane_end_moves_by_its_offset_along_the_travel() {
+        let (up, down) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+        for looks in [up, down] {
+            for (travel, offset, z) in [(up, 2.0, 12.0), (up, -2.0, 8.0), (down, 2.0, 8.0)] {
+                let plane = end_plane(&stop(looks, Some(offset)), Some(travel)).unwrap();
+                assert_eq!(plane["origin"], json!([1.0, 2.0, z]));
+            }
+        }
+        let still = end_plane(&stop(up, None), None).unwrap();
+        assert_eq!(still["origin"], json!([1.0, 2.0, 10.0]));
+    }
+
+    #[test]
+    fn a_plane_end_offset_without_a_known_way_is_refused() {
+        let up = [0.0, 0.0, 1.0];
+        assert!(end_plane(&stop(up, Some(2.0)), None).is_err());
+        let slanted = stop([0.0, 0.6, 0.8], Some(2.0));
+        assert!(end_plane(&slanted, Some(up)).is_err());
     }
 }

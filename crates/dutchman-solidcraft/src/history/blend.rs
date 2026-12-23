@@ -1222,6 +1222,8 @@ fn first_planes(
         .row("feature_input_topologies", state_id)
         .filter(|state| state.get("input_of") == feature.get("id"))
         .ok_or_else(|| refuse("its input topology is missing"))?;
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let named = reference
         .pointer("/value/faces")
         .and_then(Value::as_array)
@@ -1394,6 +1396,7 @@ fn recover_sample(
         {
             continue;
         }
+        let earlier = ctx.whole(earlier);
         let geometry = earlier.get("edge_geometry")?.as_array()?;
         let members = earlier.get("edges")?.as_array()?;
         if geometry.len() > 10_000 || members.len() > 10_000 {
@@ -1428,11 +1431,11 @@ fn recover_sample(
                         .is_some_and(|g| g.len() == 2 && f.iter().all(|id| g.contains(id)))
                 });
             if identity {
-                exact.push(sample);
+                exact.push(sample.clone());
             } else if ends || faces {
                 // Count candidates before testing completeness: an unsupported second
                 // carrier is still an ambiguity, never permission to choose the first.
-                candidates.push(sample);
+                candidates.push(sample.clone());
             }
         }
     }
@@ -1443,7 +1446,7 @@ fn recover_sample(
     if partial.is_some_and(|partial| !sample_agrees(partial, sample)) {
         return None;
     }
-    let mut sample = (**sample).clone();
+    let mut sample = sample.clone();
     sample.as_object_mut()?.insert("edge".into(), edge.clone());
     Some(sample)
 }
@@ -1469,7 +1472,7 @@ pub(super) fn historical(
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
-    stored_inputs(feature, selection, state, ctx)
+    stored_inputs(feature, selection, &ctx.whole(state), ctx)
 }
 
 fn stored_inputs(
@@ -5500,6 +5503,39 @@ mod tests {
                 {"face": "top", "reversed": false,
                     "surface": {"kind": "plane", "origin": p([0.0, 0.0, 10.0]), "normal": p([0.0, 0.0, 1.0])}},
                 {"face": "front", "reversed": true, "surface": front}]}]})
+    }
+
+    #[test]
+    fn a_chamfer_reference_face_reads_shared_rows_as_whole_rows() {
+        let front = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 0.0, "y": 1.0, "z": 0.0}});
+        let whole = two_faced_model(front);
+        let mut shared = whole.clone();
+        let mut entries = Vec::new();
+        for key in ["edge_geometry", "face_geometry"] {
+            let list = &mut shared["feature_input_topologies"][0][key];
+            let held: Vec<usize> = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    entries.push(entry.clone());
+                    entries.len() - 1
+                })
+                .collect();
+            *list = json!({ "parts": held });
+        }
+        shared[dutchman_core::state_parts::ARENA] = Value::Array(entries);
+        let feature = json!({"id": "f"});
+        let selection = picks(&["a"]);
+        let reference = json!({"kind": "historical", "value": {"state": "st", "faces": ["front"]}});
+        let planes = |model: &Value| {
+            let ctx = Context::testing(model);
+            let (inputs, _) = super::historical(&feature, &selection, &ctx).unwrap();
+            super::first_planes(&feature, &json!({}), &reference, &selection, &inputs, &ctx)
+                .unwrap()
+        };
+        assert_eq!(planes(&shared), planes(&whole));
     }
 
     #[test]

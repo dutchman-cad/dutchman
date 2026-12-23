@@ -560,6 +560,11 @@ fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
         assert_eq!(check(absent, vec![]).unwrap().0["kind"], "hole");
     }
     let before = state(json!([body]));
+    // "All bodies" needs no proof: a hole without a list goes through every body.
+    assert_eq!(
+        check(json!({"kind":"all"}), vec![]).unwrap().0["kind"],
+        "hole"
+    );
     let (projected, _) = check(targets(&[body]), vec![before.clone()]).unwrap();
     assert_eq!(projected["kind"], "hole");
     assert_eq!(projected["value"]["shape"]["diameter"], 4.0);
@@ -569,9 +574,26 @@ fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
     assert!(check(targets(&[body]), vec![before.clone(), before])
         .unwrap_err()
         .contains("ambiguous"));
-    assert!(check(targets(&[body]), vec![state(json!([body, other]))])
-        .unwrap_err()
-        .contains("some input bodies"));
+    // Only some of the bodies there: the hole names the ones it drills.
+    let (some, _) = check(targets(&[body]), vec![state(json!([body, other]))]).unwrap();
+    assert_eq!(
+        some["value"]["targets"],
+        json!({"kind":"bodies","value":[body]})
+    );
+    assert!(projected["value"].get("targets").is_none());
+    // One source record that lists several of them.
+    let third = "test:geometry:body#third";
+    let mut listed = targets(&[body]);
+    listed["picks"]["value"] = json!([{"target":{"kind":"native","value":{}},
+        "native":{"codec":"test","value":{"kind":"integer","value":7}},
+        "resolved":[{"kind":"body","value":third},{"kind":"body","value":body}]}]);
+    let (several, _) = check(listed.clone(), vec![state(json!([body, other, third]))]).unwrap();
+    assert_eq!(
+        several["value"]["targets"],
+        json!({"kind":"bodies","value":[body, third]})
+    );
+    // A listed body that the input does not hold.
+    assert!(check(listed, vec![state(json!([body, other]))]).is_err());
     // Two picks of one body are one target.
     let (repeated, _) = check(targets(&[body, body]), vec![state(json!([body]))]).unwrap();
     assert_eq!(repeated, projected);
@@ -887,6 +909,40 @@ fn a_point_pick_with_resolved_and_witness_projects_from_its_target() {
 }
 
 #[test]
+fn a_hole_that_starts_on_its_own_sketch_plane_keeps_its_points() {
+    let point =
+        json!({"target": {"kind": "sketch_entity", "value": "test:design:sketch-entity#21"}});
+    let start = |sketch: String, entity: &str| {
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "sketch_frame", "value": {"sketch": sketch, "entity": entity}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [42]}}}]}})
+    };
+    let drilled = |start: Option<Value>| {
+        let point = point.clone();
+        hole(bore(4.0), |hole| {
+            entity_points(point)(hole);
+            if let Some(start) = start {
+                hole["start"] = start;
+            }
+        })
+    };
+    let plain = hole_row(drilled(None));
+    assert_eq!(plain["kind"], "hole");
+    assert_eq!(
+        hole_row(drilled(Some(start(sketch_id(2), "xy_plane")))),
+        plain
+    );
+    // Another sketch's plane, and another part of this sketch's frame.
+    for other in [
+        start(sketch_id(1), "xy_plane"),
+        start(sketch_id(2), "xz_plane"),
+    ] {
+        let why = refusal(drilled(Some(other)));
+        assert!(why.contains("not the plane its points lie in"), "{why}");
+    }
+}
+
+#[test]
 fn a_point_pick_with_another_field_names_it() {
     let pick = json!({
         "target": {"kind": "sketch_entity", "value": "test:design:sketch-entity#22"},
@@ -1077,6 +1133,10 @@ fn an_unread_target_stays_unread_with_two_bodies() {
     });
     assert_eq!(row["kind"], "native");
     assert!(!inferred(&report));
+    assert!(report.losses().iter().any(|loss| loss.subject == "Hole"
+        && loss
+            .detail
+            .contains("don't prove that exactly one body exists")));
 }
 
 #[test]
@@ -1109,4 +1169,374 @@ fn an_unread_target_stops_when_another_component_builds_a_body() {
         .losses()
         .iter()
         .any(|loss| loss.subject == "Hole" && loss.detail.contains("a body of another component")));
+}
+
+fn hole_side(value: Value) -> Value {
+    hole(bore(4.0), |hole| {
+        hole["native_options"] = json!({"solidedge:hole-side": value});
+    })
+}
+
+#[test]
+fn a_hole_to_both_sides_is_marked_and_keeps_the_stated_direction() {
+    for extent in ["through_all", "next"] {
+        let mut operation = hole_side(json!({"kind": "text", "value": lit(json!("both"))}));
+        operation["value"]["extent"] = json!({"kind": extent});
+        let row = hole_row(operation);
+        assert_eq!(row["value"]["both_sides"], true, "{extent}");
+        assert_eq!(row["value"]["direction"], xyz([0.0, 0.0, -1.0]));
+    }
+    // Another key says nothing about the side.
+    let other = hole_row(hole(bore(4.0), |hole| {
+        hole["native_options"] =
+            json!({"test:hole-side": {"kind": "text", "value": lit(json!("both"))}});
+    }));
+    assert!(other["value"].get("both_sides").is_none());
+}
+
+#[test]
+fn a_hole_side_that_is_not_known_is_refused() {
+    let why = refusal(hole_side(
+        json!({"kind": "text", "value": lit(json!("left"))}),
+    ));
+    assert!(why.contains("side its hole drills to"), "{why}");
+    for value in [
+        json!({"kind": "text", "value": lit(json!("Both"))}),
+        json!({"kind": "integer", "value": lit(json!(3))}),
+        json!({"kind": "text", "value": {"kind": "parameter", "value": "both"}}),
+        json!("both"),
+    ] {
+        let operation = json!({"native_options": {"solidedge:hole-side": value}});
+        assert!(super::both_sides(&operation).is_err(), "{operation}");
+    }
+}
+
+#[test]
+fn a_hole_to_both_sides_needs_a_direction_and_no_fixed_depth() {
+    let both = || hole_side(json!({"kind": "text", "value": lit(json!("both"))}));
+    let mut fixed = both();
+    fixed["value"]["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))});
+    let why = refusal(fixed);
+    assert!(why.contains("how the depth divides"), "{why}");
+    let mut undirected = both();
+    undirected["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("direction");
+    let why = refusal(undirected);
+    assert!(why.contains("side of its entry form"), "{why}");
+}
+
+/// How a stored state beside the hole of [`beside_states`] differs from the block alone.
+#[derive(Clone, Copy, Default)]
+struct Stored {
+    /// The states leave the final cube out.
+    omits: bool,
+    /// A second body, drilled or not.
+    second: Option<bool>,
+    /// The radius of the wall the hole leaves in the first body.
+    wall: Option<f64>,
+    /// The state before the hole holds a saved free edge.
+    free_edge: bool,
+    /// No state is stored after the hole.
+    no_output: bool,
+    /// Another component builds the second body.
+    other_component: bool,
+}
+
+/// The projected 4 mm hole at (5, 5), whose target the source leaves unread, beside stored
+/// states, and the report.
+fn beside_states(stored: Stored) -> (Value, Report) {
+    use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+
+    let active = |mut row: Value| {
+        row["suppressed"] = lit(json!(false));
+        row
+    };
+    let mut features = vec![active(feature(
+        1,
+        "Block",
+        extrude(1, Some(blind(10.0)), new_body()),
+    ))];
+    if stored.other_component {
+        let mut other = active(feature(
+            3,
+            "Other",
+            extrude(1, Some(blind(10.0)), new_body()),
+        ));
+        other["component"] = json!("test:design:product-definition#3");
+        features.insert(0, other);
+    }
+    features.push(active(feature(
+        2,
+        "Hole",
+        hole(bore(4.0), |hole| {
+            hole["positions"] = json!({"kind": "placed", "value": [{"inputs": [], "after": [],
+                "resolved_in": {}, "resolved": xyz([5.0, 5.0, 10.0])}]});
+            hole["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
+                "picks": {"kind": "unread"}});
+        }),
+    )));
+    let ir = design_only(features, vec![square_sketch(1, 1), hole_sketch()], None);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let geometry = serde_json::to_string(&ir.geometry).unwrap();
+    let body = |name: &str| -> Value {
+        serde_json::from_str(&geometry.replace("synthetic:cube:", &format!("synthetic:{name}:")))
+            .unwrap()
+    };
+    let push = |records: &mut Value, arena: &str, row: Value| {
+        records[arena].as_array_mut().unwrap().push(row);
+    };
+    let drill = |records: &mut Value, name: &str, radius: f64| {
+        let mut face = body(name)["faces"][0].clone();
+        face["id"] = json!(format!("synthetic:{name}:face#bore"));
+        face["surface"] = json!(format!("synthetic:{name}:surface#bore"));
+        push(records, "faces", face);
+        push(
+            records,
+            "surfaces",
+            json!({"id": format!("synthetic:{name}:surface#bore"),
+                "geometry": {"kind": "solved", "value": {"kind": "cylinder",
+                    "origin": xyz([5.0, 5.0, 3.0]), "axis": xyz([0.0, 0.0, 1.0]),
+                    "ref_direction": xyz([1.0, 0.0, 0.0]), "radius": radius}}}),
+        );
+    };
+    let mut before = body("first");
+    if stored.second.is_some() {
+        for (arena, rows) in body("second").as_object().unwrap() {
+            for row in rows.as_array().unwrap() {
+                push(&mut before, arena, row.clone());
+            }
+        }
+    }
+    if stored.free_edge {
+        push(
+            &mut before,
+            "bodies",
+            json!({"id": "synthetic:edge:body#0", "kind": "wire"}),
+        );
+    }
+    let mut after = before.clone();
+    if let Some(radius) = stored.wall {
+        drill(&mut after, "first", radius);
+    }
+    if stored.second == Some(true) {
+        drill(&mut after, "second", 2.0);
+    }
+    let state = |n: u32, records: &Value| {
+        json!({"id": format!("test:design:evaluation#{n}"),
+            "scope": "test:design:product-definition#1", "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": feature_id(n)}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+    };
+    let mut evaluations = vec![state(1, &before)];
+    if !stored.no_output {
+        evaluations.push(state(2, &after));
+    }
+    wire["design"]["evaluations"] = Value::Array(evaluations);
+    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    if stored.omits {
+        let loss = LossNote::new(
+            NamespacedLossKind::new_owned(
+                "f3d".to_owned(),
+                "history.state-body-omitted".to_owned(),
+                LossTaxonomy::GeometryNotTransferred,
+            )
+            .unwrap(),
+            "scope test:design:product-definition#1: the states after its timeline items omit the bodies synthetic:cube:body#0 of the head of BREP.x: feature test:design:feature#9 stores state 4 of BREP.x, and the items after it leave that history at state 3.".to_owned(),
+        );
+        super::super::omitted::record(&mut ir, &[loss]);
+    }
+    let mut report = Report::default();
+    let (rows, _) = super::super::project(&ir, &mut report).unwrap();
+    let row = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Hole")
+        .unwrap()["definition"]["value"]
+        .clone();
+    (row, report)
+}
+
+/// Why the hole beside `stored` keeps no row.
+fn stopped_by(stored: Stored) -> String {
+    let (row, report) = beside_states(stored);
+    assert_eq!(row["kind"], "native", "{row}");
+    report
+        .losses()
+        .iter()
+        .find(|loss| loss.subject == "Hole" && loss.detail.contains("its target body"))
+        .unwrap()
+        .detail
+        .clone()
+}
+
+const FIRST: &str = "synthetic:first:body#0";
+
+#[test]
+fn a_saved_free_edge_does_not_hide_the_one_body_before_a_hole() {
+    let (row, _) = beside_states(Stored {
+        free_edge: true,
+        wall: Some(2.0),
+        ..Stored::default()
+    });
+    assert_eq!(row["kind"], "hole");
+    assert_eq!(row["value"]["infer_target_body"], true);
+}
+
+#[test]
+fn a_state_that_omits_bodies_settles_the_body_that_has_the_holes_wall() {
+    let omits = Stored {
+        omits: true,
+        ..Stored::default()
+    };
+    for second in [None, Some(false)] {
+        let (row, report) = beside_states(Stored {
+            second,
+            wall: Some(2.0),
+            ..omits
+        });
+        assert_eq!(row["kind"], "hole", "{:?}", report.losses());
+        assert_eq!(
+            row["value"]["targets"],
+            json!({"kind": "bodies", "value": [FIRST]})
+        );
+        assert!(row["value"].get("infer_target_body").is_none());
+        assert!(inferred(&report));
+    }
+    let both = stopped_by(Stored {
+        second: Some(true),
+        wall: Some(2.0),
+        ..omits
+    });
+    assert!(both.contains("several bodies changed"), "{both}");
+    let other_size = stopped_by(Stored {
+        wall: Some(3.0),
+        ..omits
+    });
+    assert!(
+        other_size.contains("not cylinders and cones"),
+        "{other_size}"
+    );
+    let unchanged = stopped_by(omits);
+    assert!(unchanged.contains("no stored body changed"), "{unchanged}");
+}
+
+#[test]
+fn a_state_that_omits_bodies_leaves_the_timeline_to_prove_the_one_body() {
+    let incomplete = Stored {
+        omits: true,
+        no_output: true,
+        ..Stored::default()
+    };
+    let (row, report) = beside_states(incomplete);
+    assert_eq!(row["kind"], "hole", "{:?}", report.losses());
+    assert_eq!(row["value"]["infer_target_body"], true);
+    assert!(inferred(&report));
+    // A second stored body speaks against the timeline, and another component's body could be
+    // the target.
+    let two = stopped_by(Stored {
+        second: Some(false),
+        ..incomplete
+    });
+    assert!(two.contains("leaves bodies out"), "{two}");
+    let other = stopped_by(Stored {
+        other_component: true,
+        ..incomplete
+    });
+    assert!(other.contains("another component"), "{other}");
+}
+
+#[test]
+fn a_body_of_another_component_beside_the_hole_keeps_its_shape() {
+    // The complete states hold both bodies, and only the first one changes.
+    let (row, _) = beside_states(Stored {
+        second: Some(false),
+        wall: Some(2.0),
+        other_component: true,
+        ..Stored::default()
+    });
+    assert_eq!(row["kind"], "hole");
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind": "bodies", "value": [FIRST]})
+    );
+}
+
+#[test]
+fn the_walls_of_a_hole_are_coaxial_and_of_its_size() {
+    use super::super::states::HoleChange;
+
+    let row = json!({
+        "placements": [directed(DOWN)],
+        "shape": {"diameter": 4.0, "construction": {"value": {"kind":
+            {"kind": "countersink", "diameter": 8.0, "angle": 1.5}}}},
+        "bottom": {"kind": "angled", "included_angle": 2.0}});
+    let design = json!({});
+    let sketches = super::Sketches::new(&design);
+    let round = |x: f64, radius: f64| {
+        json!({"kind": "cylinder", "origin": xyz([x, 5.0, 2.0]), "axis": xyz(UP),
+            "radius": radius})
+    };
+    let cone = |half_angle: f64| {
+        json!({"kind": "cone", "origin": xyz([5.0, 5.0, 2.0]), "axis": xyz(DOWN), "radius": 1.0,
+            "ratio": 1.0, "half_angle": half_angle})
+    };
+    let plane =
+        |normal: [f64; 3]| json!({"kind": "plane", "origin": xyz(UP), "normal": xyz(normal)});
+    let check = |new_faces: Vec<Value>, omitted_faces: Vec<Value>| {
+        super::drilled::prove(
+            row.as_object().unwrap(),
+            &HoleChange {
+                body: FIRST.to_owned(),
+                new_faces,
+                omitted_faces,
+            },
+            &sketches,
+        )
+    };
+    let whole = vec![round(5.0, 2.0), cone(0.75), cone(-1.0), plane(UP)];
+    assert_eq!(check(whole.clone(), vec![]), Ok(()));
+    for wrong in [
+        round(5.0, 3.0),
+        round(6.0, 2.0),
+        cone(0.5),
+        plane([1.0, 0.0, 0.0]),
+        Value::Null,
+    ] {
+        let mut faces = whole.clone();
+        faces.push(wrong);
+        assert!(check(faces, vec![]).is_err());
+    }
+    // The bore itself has to be there.
+    assert!(check(vec![cone(0.75)], vec![]).is_err());
+    assert!(check(vec![], vec![]).is_err());
+    // A body that the states leave out may lie beside the hole, but not have its wall.
+    assert_eq!(
+        check(whole.clone(), vec![round(9.0, 2.0), plane(UP)]),
+        Ok(())
+    );
+    assert!(check(whole, vec![round(5.0, 2.0)])
+        .unwrap_err()
+        .contains("leave out"));
+}
+
+#[test]
+fn a_picked_sketch_point_gives_the_axis_of_a_hole() {
+    let (sketch, entities) = hole_sketch();
+    let design = json!({"sketches": [sketch], "sketch_entities": entities});
+    let sketches = super::Sketches::new(&design);
+    assert_eq!(
+        sketches.point_in_model("test:design:sketch-entity#21"),
+        Some([5.0, 5.0, 10.0])
+    );
+    assert_eq!(
+        sketches.point_in_model("test:design:sketch-entity#22"),
+        Some([2.0, 2.0, 10.0])
+    );
+    assert_eq!(sketches.point_in_model("test:design:sketch-entity#9"), None);
 }

@@ -12,7 +12,27 @@ use crate::history::{
 use dutchman_core::{Model, Report, Severity};
 use serde_json::{json, Value};
 
-pub(in crate::history) const REFUSAL: &str = "split native_options is not supported yet";
+pub(in crate::history) const REFUSAL: &str = "split options are not read yet";
+
+/// The refusal with the names of the options and settings that are not read.
+pub(in crate::history) fn refusal(definition: &Value) -> String {
+    let names = names(definition.get("unread_options"));
+    if names.is_empty() {
+        REFUSAL.to_owned()
+    } else {
+        format!("{REFUSAL}: {names}")
+    }
+}
+
+fn names(options: Option<&Value>) -> String {
+    options
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// Bodies in a recorded state, at most.
 const MAX_BODIES: usize = 256;
@@ -92,12 +112,13 @@ pub(super) fn recorded(feature: &Value, ctx: &Context, final_state: bool) -> Opt
     recorded.geometry = geometry;
     Some(Model {
         preview: None,
-        ir: recorded,
+        ir: recorded.into(),
         fidelity: None,
         name: source.name.clone(),
         source_file: source.source_file.clone(),
         assembly: None,
         source_step: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         configuration_geometry: Default::default(),
@@ -115,10 +136,11 @@ pub(super) fn map(
     recorded: Option<&Model>,
     check: &mut Check<'_>,
 ) -> Result<Mapped, String> {
-    let refusal = || REFUSAL.to_owned();
+    let refusal = || refusal(operation(feature));
     if !crate::VersionGate::MeasuredSplit.supported(ctx.target_version) {
         return Err(format!(
-            "{REFUSAL} for SolidCraft older than 0.60 (target {})",
+            "{} for SolidCraft older than 0.60 (target {})",
+            refusal(),
             ctx.target_version.minor()
         ));
     }
@@ -151,13 +173,7 @@ pub(super) fn map(
     *ctx = trial.ctx;
     history.features = trial.preceding;
     report.append(trial.notes);
-    let names = options
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let names = names(Some(&options));
     report.push_coded(
         Severity::Info,
         describe(feature),
@@ -244,12 +260,13 @@ mod tests {
     fn cube() -> Model {
         Model {
             preview: None,
-            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
             fidelity: None,
             name: "cube".to_owned(),
             source_file: None,
             assembly: None,
             source_step: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             configuration_geometry: Default::default(),
@@ -305,7 +322,7 @@ mod tests {
                 recorded,
                 &mut answers,
             );
-            assert!(matches!(result, Err(why) if why == REFUSAL));
+            assert!(matches!(result, Err(why) if why.starts_with(REFUSAL)));
             assert!(answers.0.is_empty());
             assert_eq!(ctx.next_id, next);
             assert_eq!(ctx.named_bodies, names);
@@ -398,6 +415,6 @@ mod tests {
         let mut ctx = context(&model);
         let feature = split();
         let result = crate::history::modify::split(&feature, operation(&feature), &mut ctx);
-        assert_eq!(result, Err(REFUSAL.to_owned()));
+        assert_eq!(result, Err(format!("{REFUSAL}: test:side")));
     }
 }

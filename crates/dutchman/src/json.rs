@@ -242,19 +242,27 @@ fn kept_features_note(report: &Value) -> String {
         });
     // Only the check itself knows that it compared them. In an assembly it says so for one part,
     // which proves nothing about the others.
-    let compared = report
-        .pointer("/verification/reason")
-        .and_then(Value::as_str)
-        .is_some_and(|reason| reason.contains("the bodies they make match the ones"))
-        && report
-            .pointer("/history/parts")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty);
+    let one_part = report
+        .pointer("/history/parts")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    let says = |text: &str| {
+        one_part
+            && report
+                .pointer("/verification/reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains(text))
+    };
+    let compared = says("the bodies they make match the ones");
+    let finished = says("the bodies they make match the original's finished bodies");
     let found = match report.pointer("/history/unchecked").and_then(Value::as_u64) {
         // A report from an older version, which did not record it.
         None => "This report does not say whether they match the original.".to_owned(),
         Some(0) if compared => {
             "The bodies they build match the ones the original stores at that point.".to_owned()
+        }
+        Some(0) if finished => {
+            "The bodies they build match the original's finished bodies.".to_owned()
         }
         // Features re-applied to the final body, or a base feature: nothing was compared.
         Some(0) if builds => "They were not compared with the original.".to_owned(),
@@ -1303,6 +1311,15 @@ fn inferred_fields(inferred: &dutchman_core::Inferred) -> Value {
     })
 }
 
+/// The kind and values the source states for a feature with a pick that was not read.
+fn stated_fields(stated: &dutchman_core::design_history::StatedFeature) -> Value {
+    let mut fields = json!({"kind": stated.kind, "values": stated.values});
+    if let (true, Some(fields)) = (stated.truncated, fields.as_object_mut()) {
+        fields.insert("truncated".to_owned(), json!(true));
+    }
+    fields
+}
+
 fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
     let (status, reason) = check_fields(&outcome.check);
     let features: Vec<Value> = outcome
@@ -1359,6 +1376,9 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
             }
             if let (Some(inferred), Some(fields)) = (&feature.inferred, row.as_object_mut()) {
                 fields.insert("inferred".to_owned(), inferred_fields(inferred));
+            }
+            if let (Some(stated), Some(fields)) = (&feature.stated, row.as_object_mut()) {
+                fields.insert("stated".to_owned(), stated_fields(stated));
             }
             if let (Some(refusal), Some(fields)) = (&refusal, row.as_object_mut()) {
                 fields.insert("source".into(), json!("solidcraft"));
@@ -1483,7 +1503,7 @@ pub fn contents(
             if let Some(count) = counts.get_mut(verdict) {
                 *count = count.saturating_add(1);
             }
-            features.push(json!({
+            let mut row = json!({
                 "part": part.part,
                 "ordinal": feature.outcome.ordinal,
                 "kind": feature.outcome.kind,
@@ -1492,7 +1512,11 @@ pub fn contents(
                 "suppressed": feature.outcome.ordinal.is_some_and(|o| suppressed.contains(&o)),
                 "verdict": verdict,
                 "reason": reason,
-            }));
+            });
+            if let (Some(stated), Some(fields)) = (&feature.outcome.stated, row.as_object_mut()) {
+                fields.insert("stated".to_owned(), stated_fields(stated));
+            }
+            features.push(row);
         }
         parameters.extend(listed_parameters.into_iter().map(|parameter| {
             let value = match parameter.value {
@@ -2185,6 +2209,12 @@ mod tests {
         });
         let mut blocked = feature("fillet", FeatureStatus::Blocked);
         blocked.reason = Some("feature \"Fillet3\" failed: not supported yet: the blend is larger than the neighbouring faces (site 387)".into());
+        blocked.stated = Some(dutchman_core::design_history::StatedFeature {
+            kind: "fillet".into(),
+            reason: None,
+            values: BTreeMap::from([("sets.0.section.size.radius".into(), json!(2.0))]),
+            truncated: true,
+        });
         report.set_outcome(Outcome {
             mode: Mode::PartialHistory,
             check: Check::Partial("Synthetic stop".into()),
@@ -2244,6 +2274,7 @@ mod tests {
                 path.as_str(),
                 "joints"
                     | "completeness.unplaced"
+                    | "history.features[].stated.values"
                     | "verification_checks"
                     | "verification_tolerances"
                     | "estimate"
@@ -2639,6 +2670,7 @@ mod tests {
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             }],
         });
         let fields = Value::Object(fields);
@@ -2997,6 +3029,7 @@ mod tests {
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: None,
         }
     }
 
@@ -3023,6 +3056,45 @@ mod tests {
         assert!(fields
             .pointer("/history/features/1/selected_face_ids")
             .is_none());
+    }
+
+    #[test]
+    fn a_feature_with_an_unread_pick_reports_the_kind_and_values_it_states() {
+        let whole = feature("extrude", FeatureStatus::Mapped);
+        let mut stopped = feature("native", FeatureStatus::Blocked);
+        stopped.reason = Some("its edges are not resolved".to_owned());
+        stopped.stated = Some(dutchman_core::design_history::StatedFeature {
+            kind: "fillet".to_owned(),
+            reason: stopped.reason.clone(),
+            values: BTreeMap::from([
+                ("sets.0.edges".to_owned(), json!("unread")),
+                ("sets.0.section.size.radius".to_owned(), json!(2.0)),
+            ]),
+            truncated: false,
+        });
+        let mut cut = stopped.clone();
+        if let Some(stated) = &mut cut.stated {
+            stated.truncated = true;
+        }
+        let fields = Value::Object(outcome_fields(&Outcome {
+            mode: Mode::PartialHistory,
+            check: Check::Partial("stopped".to_owned()),
+            features: vec![whole, stopped, cut],
+        }));
+        let rows = &fields["history"]["features"];
+        // A feature read whole has the same fields as before.
+        assert!(rows[0].get("stated").is_none());
+        assert_eq!(rows[1]["kind"], "native");
+        assert_eq!(rows[1]["reason"], "its edges are not resolved");
+        let values = json!({"sets.0.edges": "unread", "sets.0.section.size.radius": 2.0});
+        assert_eq!(
+            rows[1]["stated"],
+            json!({"kind": "fillet", "values": values})
+        );
+        assert_eq!(
+            rows[2]["stated"],
+            json!({"kind": "fillet", "values": values, "truncated": true})
+        );
     }
 
     #[test]
@@ -3286,13 +3358,14 @@ mod compact_loss_tests {
             "value": {"kind": "number", "value": 7.0}
         }]);
         let model = Model {
-            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
             fidelity: None,
             name: "Block".into(),
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             assembly: None,
@@ -3319,6 +3392,7 @@ mod compact_loss_tests {
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    stated: None,
                     fillet_order_evidence: None,
                     blend_diagnostics: Vec::new(),
                 },
@@ -3395,7 +3469,7 @@ mod compact_loss_tests {
                     "native_options": {}, "source_settings": {}
                 }))
                 .collect::<Vec<_>>());
-            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
             model
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3640,6 +3714,7 @@ mod output_link_tests {
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    stated: None,
                 }],
             };
             let mut source = Report::default();
@@ -3873,6 +3948,12 @@ mod plain_note_tests {
         assert!(unverified_history(&compared, true)
             .unwrap()
             .contains("match the ones the original stores"));
+        let mut finished = compared.clone();
+        finished["verification"]["reason"] =
+            json!("the bodies they make match the original's finished bodies");
+        assert!(unverified_history(&finished, true)
+            .unwrap()
+            .contains("match the original's finished bodies"));
         compared["history"]["parts"] = json!([{"name": "Bracket"}, {"name": "Rail"}]);
         assert!(!unverified_history(&compared, true)
             .unwrap()

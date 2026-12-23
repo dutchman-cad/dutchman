@@ -94,7 +94,7 @@ fn design(split_out: bool) -> Model {
     design["sketches"] = json!(sketches);
     design["sketch_entities"] = json!(entities);
     let source = model.ir.source.clone();
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model.ir.source = source;
     model.ir.fragment = split_out;
     model

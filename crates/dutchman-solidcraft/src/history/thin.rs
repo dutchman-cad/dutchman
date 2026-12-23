@@ -227,8 +227,8 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
             return Err(refusal(&format!("options.{field}")));
         }
     }
-    // `native_options` holds decoder-side details; no key of it feeds the
-    // thin output below, so its content never blocks the mapping.
+    // `native_options` holds decoder-side details; no key of it feeds the thin output below.
+    // Only an end offset without its side blocks the mapping, where the span is read.
     if design
         .get("source_settings")
         .and_then(Value::as_object)
@@ -347,6 +347,12 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
                     blind(&magnitude)
                 }
                 Some("through_all") => json!({"termination":{"kind":"through_all"}}),
+                // The reader keeps an end offset whose side it cannot tell as an option.
+                Some("to_geometry")
+                    if design.pointer("/native_options/f3d:Side1Offset").is_some() =>
+                {
+                    return Err(refusal("span end offset without its side"))
+                }
                 Some("to_geometry") => json!({"termination":to_geometry_termination(end)?}),
                 _ => return Err(refusal("span end kind")),
             };
@@ -677,6 +683,18 @@ mod tests {
         // The start amount keeps its parameter.
         assert_eq!(typed.start_expression.as_deref(), Some("-Offset"));
         assert_eq!(typed.distance_expression, None);
+    }
+
+    #[test]
+    fn an_end_offset_without_its_side_is_refused() {
+        let mut op = operation();
+        op["native_options"]["f3d:Side1Offset"] =
+            json!({"kind":"length","value":{"kind":"literal","value":1.5}});
+        let why = typed(&op).unwrap_err();
+        assert!(why.contains("offset without its side"), "{why}");
+        // The option belongs to an end at an object only.
+        op["span"]["end"] = json!({"kind":"through_all"});
+        assert!(typed(&op).is_ok());
     }
 
     #[test]

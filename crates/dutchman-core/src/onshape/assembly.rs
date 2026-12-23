@@ -68,7 +68,7 @@ pub(super) fn read(
         studios.add(element, eid, studio)?;
     }
     let template = Model {
-        ir: ir.clone(),
+        ir: ir.clone().into(),
         fidelity: None,
         name: path
             .file_stem()
@@ -82,6 +82,7 @@ pub(super) fn read(
         merge_bodies: false,
         openscad: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
     };
     let mut adapter = Adapter {
         ir: &ir,

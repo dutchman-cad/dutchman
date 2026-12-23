@@ -243,6 +243,11 @@ pub(super) fn end_pick(
         .ok_or_else(|| "its curved terminating face has no resolved interior trim point".to_owned())
 }
 
+/// A point inside the trim of the stored face `id`.
+pub(super) fn interior_point(ctx: &Context, id: &str) -> Option<V3> {
+    appearance_point(ctx, ctx.row("faces", id)?)
+}
+
 /// Whether `selection` names exactly one face whose surface the source states and is not a
 /// plane. Only such an end may be replaced by the feature's stored result when refused.
 pub(super) fn curved(ctx: &Context, feature: &Value, selection: Option<&Value>) -> bool {
@@ -318,11 +323,9 @@ fn historical_carrier<'a>(
     if members.iter().filter(|member| *member == id).count() != 1 {
         return None;
     }
-    let rows = state
-        .get("face_geometry")?
-        .as_array()
+    let rows = dutchman_core::state_parts::list(ctx.model, state, "face_geometry")
         .filter(|rows| rows.len() <= 10_000)?;
-    let mut rows = rows.iter().filter(|row| row.get("face") == Some(id));
+    let mut rows = rows.into_iter().filter(|row| row.get("face") == Some(id));
     let row = rows.next()?;
     if rows.next().is_some() {
         return None;
