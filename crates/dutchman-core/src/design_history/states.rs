@@ -306,13 +306,17 @@ impl<'a> OutputIndex<'a> {
             .iter()
             .filter(|feature| {
                 !producers.contains(feature.id.as_str())
-                    && matches!(
+                    && (matches!(
                         feature.definition.operation,
                         FeatureOperation::Sketch(_)
                             | FeatureOperation::SpatialSketch(_)
                             | FeatureOperation::Spreadsheet(_)
                             | FeatureOperation::Datum(_)
-                    )
+                    ) || matches!(
+                        feature.definition.operation,
+                        FeatureOperation::Native { .. } | FeatureOperation::Mesh(_)
+                    ) && serde_json::to_value(&feature.definition.operation)
+                        .is_ok_and(|operation| crate::only_meshes(&operation)))
             })
             .map(|feature| feature.id.as_str())
             .collect();

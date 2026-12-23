@@ -266,6 +266,39 @@ pub fn is_native_occurrence_item(kind: &str) -> bool {
     design_history::states::measures::OCCURRENCE_ITEMS.contains(&kind)
 }
 
+/// The native kinds of a Fusion step that makes or changes mesh bodies only.
+const MESH_ITEMS: [&str; 6] = [
+    "f3d:Mesh",
+    "f3d:MeshReduce",
+    "f3d:MeshRepair",
+    "f3d:MeshRemesh",
+    "f3d:MeshSmooth",
+    "f3d:MeshReverseNormals",
+];
+
+/// Whether an operation, as the document states it, makes or changes mesh bodies only: it leaves
+/// every solid as it was. A conversion makes a solid of a mesh, and is no such step.
+pub(crate) fn only_meshes(operation: &serde_json::Value) -> bool {
+    let text = |path: &str| operation.pointer(path).and_then(serde_json::Value::as_str);
+    match text("/kind") {
+        Some("native") => text("/value/kind").is_some_and(|kind| MESH_ITEMS.contains(&kind)),
+        Some("mesh") => matches!(
+            text("/value/kind/kind"),
+            Some(
+                "reduce"
+                    | "repair"
+                    | "remesh"
+                    | "smooth"
+                    | "reverse_normals"
+                    | "combine"
+                    | "plane_cut"
+                    | "remove"
+            )
+        ),
+        _ => false,
+    }
+}
+
 /// The largest input file Dutchman will open, in bytes. Native CAD files beyond this are
 /// rejected up front rather than read into memory.
 pub const MAX_INPUT_BYTES: u64 = 1 << 30;

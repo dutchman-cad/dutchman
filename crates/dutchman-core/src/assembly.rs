@@ -6027,6 +6027,7 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
         .map(|feature| feature.id.as_str())
         .collect();
     let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
+    let meshes = consumed::idle_meshes(ir);
     let names: BTreeMap<&str, &str> = ir
         .design
         .features
@@ -6065,6 +6066,16 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
                 .as_ref()
                 .and_then(|index| index.feature_bodies.get(step))
                 .filter(|bodies| !bodies.is_empty());
+            if changed.is_none() && meshes.contains(step) {
+                let reason = "it makes a mesh and changes no solid".to_owned();
+                return (
+                    step.clone(),
+                    UnclaimedStep {
+                        needed: false,
+                        reason,
+                    },
+                );
+            }
             let reason = match (needed.get(step), changed) {
                 (Some((user, stated)), _) => {
                     let user = names
@@ -8359,6 +8370,28 @@ mod tests {
         let [step] = unclaimed(&apart, &[2]).try_into().unwrap();
         assert!(step.needed);
         assert!(step.reason.contains("\"Last\" uses it"), "{step:?}");
+    }
+
+    #[test]
+    fn a_mesh_step_is_not_needed_unless_a_later_step_can_take_the_mesh() {
+        use crate::design_history::tests as design;
+        for (later, needed) in [(None, false), (Some("f3d:Convert Mesh"), true)] {
+            let block = design::feature(
+                1,
+                "Block",
+                design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+            );
+            let mut steps = vec![
+                block,
+                design::feature(2, "Mesh", design::native("f3d:Mesh")),
+            ];
+            steps.extend(later.map(|kind| design::feature(3, "Later", design::native(kind))));
+            let ir: crate::ModelIr =
+                design::design_only(steps, vec![design::square_sketch(1, 1)], None).into();
+            let id = design::feature_id(2);
+            let found = unclaimed_steps(&ir, std::slice::from_ref(&id));
+            assert_eq!(found[&id].needed, needed, "{:?}", found[&id]);
+        }
     }
 
     #[test]

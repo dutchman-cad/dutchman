@@ -381,6 +381,11 @@ targets or tools only the source reads, the faces a joining loft added, the edge
 chamfer replaced, or that a step changed only bodies that are gone later. A body that both sides
 state in a shape of its own still counts.
 
+A step that only makes or changes a mesh body (an inserted mesh, or a mesh reduced, repaired,
+remeshed, smoothed, or turned inside out) changes no solid. It is not needed unless a later step
+can make a solid of the mesh or use it: a mesh conversion, a step that is not read, or one with a
+pick that is not read and could name a mesh body. Such a step stays reported.
+
 Sketch entity distances carry line lengths, point pairs, point-to-line distances, and
 spacing between parallel lines (a parallel relation plus a point-to-line dimension).
 Point-on-curve coincidences carry across alongside point coincidences. Resolved construction

@@ -536,6 +536,7 @@ fn project_planned<'a>(
             return None;
         }
     };
+    plan.idle_meshes = crate::assembly::consumed::idle_meshes(ir);
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
@@ -906,6 +907,8 @@ struct Plan<'a> {
     /// does not state the solid it starts from.
     base_copies: BTreeMap<String, Result<(Value, String), String>>,
     references: BTreeMap<String, Result<String, String>>,
+    /// The steps of meshes only that no later step can use.
+    idle_meshes: BTreeSet<String>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     /// Unread joins whose stored input state holds a body, cannot be read or is ambiguous.
@@ -1367,6 +1370,7 @@ impl<'a> Plan<'a> {
             constructions: BTreeSet::new(),
             body_targets: body_targets::BodyTargets::default(),
             references: BTreeMap::new(),
+            idle_meshes: BTreeSet::new(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
             positions,
@@ -1796,6 +1800,11 @@ impl<'a> Plan<'a> {
                 json!({"kind": "assembly_joint", "value": {"joint": id}}),
             );
             out.features.push(row);
+            return;
+        }
+        // A step of meshes only, of which no later step can make a solid, builds nothing to
+        // report, like a captured position.
+        if self.idle_meshes.contains(id) {
             return;
         }
         // Fusion's component marker owns no body geometry. Keep the same assembly

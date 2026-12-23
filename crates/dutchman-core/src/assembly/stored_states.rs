@@ -250,6 +250,9 @@ impl Index {
                         .pointer("/definition/operation/value/kind")
                         .and_then(Value::as_str)
                         .is_some_and(crate::is_native_occurrence_item)
+                        && !row
+                            .pointer("/definition/operation")
+                            .is_some_and(crate::only_meshes)
                 })
             })
             .map(|f| f.id.as_str())
