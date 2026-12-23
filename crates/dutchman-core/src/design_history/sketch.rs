@@ -17,6 +17,9 @@ mod loci;
 #[path = "sketch_blocks.rs"]
 mod blocks;
 
+#[path = "sketch_text.rs"]
+mod sketch_text;
+
 use super::json::{kind, payload, rows, text, vector, xyz};
 use super::references::{self, Target};
 use fragments::Loops;
@@ -110,6 +113,8 @@ pub(super) struct Sketches<'a> {
     /// The sketches with text that a step uses as a whole or for a region. The letters can be
     /// part of what such a step takes, so its sketch can't do without them.
     text_used: BTreeSet<String>,
+    /// The rows of the texts that are a sketch's profile, by sketch and entity.
+    texts: BTreeMap<&'a str, BTreeMap<String, Value>>,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -146,6 +151,11 @@ impl<'a> Sketches<'a> {
             }
         }
         let text_used = text_used(design, &entities, &sketch_ids);
+        let texts = entities
+            .iter()
+            .filter(|(sketch, _)| text_used.contains(**sketch))
+            .filter_map(|(sketch, list)| Some((*sketch, sketch_text::written(list, sketch)?)))
+            .collect();
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for feature in rows(design, "features") {
             let operation = feature
@@ -198,6 +208,7 @@ impl<'a> Sketches<'a> {
             entity_ids: Ids::new(entity_by_id.keys().copied()),
             entity_by_id,
             text_used,
+            texts,
             sketch_ids,
         }
     }
@@ -426,6 +437,10 @@ impl<'a> Sketches<'a> {
             if let Some(region) = pick.pointer_mut("/target/value/region") {
                 self.clean_region(sketch, region)?;
             } else if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch") {
+                // The letters are the whole profile, counters as holes; no curve bounds it here.
+                if self.texts.contains_key(sketch) {
+                    continue;
+                }
                 let boundary = self.solid_boundary(sketch);
                 // Only exact native helper forms may be omitted from a whole-sketch
                 // pick. An explicit entity pick must retain its stated operand.
@@ -1033,6 +1048,8 @@ impl<'a> Sketches<'a> {
                     return Err("an instanced sketch member has no block instance; expansion is not supported yet".into());
                 }
                 continue;
+            } else if let Some(row) = self.text_row(entity, sketch) {
+                rows.push(row.clone());
             } else if self.leaves_out(entity, sketch) {
                 continue;
             } else if let Some(row) = entity_row(entity, sketch)? {
@@ -1067,6 +1084,11 @@ impl<'a> Sketches<'a> {
             object.insert("name".to_owned(), json!(name));
         }
         Ok((row, rows, unstated))
+    }
+
+    /// The row of a text that is part of its sketch's profile.
+    fn text_row(&self, entity: &Value, sketch: &str) -> Option<&Value> {
+        self.texts.get(sketch)?.get(text(entity, "id")?)
     }
 
     /// Whether `entity` is a text the sketch is built without: no letters are stored, and no
@@ -1256,6 +1278,7 @@ pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Ve
         .into_iter()
         .flatten()
         .filter(|entity| unsolved(entity) && !blocks::is_instance(entity))
+        .filter(|entity| sketches.text_row(entity, sketch).is_none())
         .filter_map(|entity| {
             let definition = entity.get("definition")?;
             Some(format!(
