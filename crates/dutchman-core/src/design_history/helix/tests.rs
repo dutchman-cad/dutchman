@@ -252,9 +252,9 @@ fn law(kind: &str, first: (&str, f64), second: (&str, f64)) -> Value {
         second.0: {"kind": "literal", "value": second.1}}})
 }
 
-/// A sketch holding a circle at `centre` (radial, axial) in a plane through the axis, the helix
+/// A sketch holding a circle at `center` (radial, axial) in a plane through the axis, the helix
 /// curve, and the sweep of the circle along it.
-fn history(helix: &Value, centre: [f64; 2]) -> (Vec<Value>, Vec<String>) {
+fn history(helix: &Value, center: [f64; 2]) -> (Vec<Value>, Vec<String>) {
     use crate::design_history::tests::{
         design_only, feature, feature_id, sketch_id, typed_region_carrier, whole_sketch,
     };
@@ -269,7 +269,7 @@ fn history(helix: &Value, centre: [f64; 2]) -> (Vec<Value>, Vec<String>) {
         &sketch_id(1),
         "test:design:sketch-entity#10",
         "circle",
-        json!({"center": {"u": centre[0], "v": centre[1]}, "radius": 1.0}),
+        json!({"center": {"u": center[0], "v": center[1]}, "radius": 1.0}),
     );
     let ir = design_only(
         vec![
@@ -343,7 +343,7 @@ fn a_helix_curve_is_left_out_and_the_sweep_along_it_keeps_place_and_hand() {
 fn a_start_away_from_the_profile_is_refused() {
     let stated = law("pitch_turns", ("pitch", 7.0), ("turns", 3.0));
     let off_plane: [f64; 3] = [BASE[0], BASE[1] + 3.2, BASE[2] - 2.4];
-    for (start, centre) in [
+    for (start, center) in [
         // The point lies off the profile's plane.
         (off_plane, [RADIUS, 0.0]),
         // The profile is at a later turn, at the end, and across the axis.
@@ -352,7 +352,7 @@ fn a_start_away_from_the_profile_is_refused() {
         (along(RADIUS, 0.0), [-RADIUS, 0.0]),
     ] {
         let helix = helix_definition(&stated, "right", start);
-        let (rows, _) = history(&helix, centre);
+        let (rows, _) = history(&helix, center);
         let sweep = operation_of(&rows[1]);
         assert_eq!(sweep["kind"], "native", "{sweep}");
         let reason = sweep["value"]["projection_reason"].as_str().unwrap();
@@ -376,13 +376,13 @@ fn a_stated_start_angle_places_the_start_for_both_hands() {
     let stated = law("pitch_height", ("pitch", 7.0), ("height", 21.0));
     for (hand, left) in [("right", false), ("left", true)] {
         // The profile lies on the x axis at zero angle, and across the axis half a turn on.
-        for (start, centre) in [
+        for (start, center) in [
             (start_by("radius", RADIUS, Some(0.0)), RADIUS),
             (start_by("diameter", 2.0 * RADIUS, Some(PI)), -RADIUS),
         ] {
             let mut helix = helix_definition(&stated, hand, along(RADIUS, 0.0));
             helix["start"] = start;
-            let (rows, _) = history(&helix, [centre, 0.0]);
+            let (rows, _) = history(&helix, [center, 0.0]);
             let sweep = operation_of(&rows[1]);
             assert_eq!(sweep["kind"], "helical_sweep", "{sweep}");
             assert_eq!(sweep["value"]["construction"]["left_handed"], left);
@@ -407,7 +407,7 @@ fn a_quarter_turn_start_follows_the_right_hand_rule() {
     helix["start"] = start_by("radius", RADIUS, Some(std::f64::consts::FRAC_PI_2));
     let design = json!({});
     let point = start_point(&helix, &Binder::new(&design)).unwrap();
-    // AXIS x RADIAL = (0, 0.8, -0.6), six millimetres from BASE.
+    // AXIS x RADIAL = (0, 0.8, -0.6), 6 mm from BASE.
     for (got, want) in point.into_iter().zip([10.0, -0.2, -1.6]) {
         assert!((got - want).abs() < 1e-12, "{point:?}");
     }

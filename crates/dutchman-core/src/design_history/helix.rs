@@ -338,7 +338,7 @@ fn proven_start(
     if dot(sub(point, origin), normal).abs() > START_TOLERANCE {
         return Err(unproven.into());
     }
-    // The profile's centre: the mean of the points of its own curves.
+    // The profile's center: the mean of the points of its own curves.
     let names_entities = entities
         .iter()
         .filter_map(|entity| text(entity, "id"))
@@ -372,7 +372,7 @@ fn proven_start(
         normal[0] * u[1] - normal[1] * u[0],
     ];
     let (a, b) = (sum[0] / count, sum[1] / count);
-    let centre = [
+    let center = [
         origin[0] + a * u[0] + b * v[0],
         origin[1] + a * u[1] + b * v[1],
         origin[2] + a * u[2] + b * v[2],
@@ -391,8 +391,8 @@ fn proven_start(
             rel[2] - along * axis[2],
         ]
     };
-    if dot(sub(centre, point), axis).abs() >= pitch.min(height) / 2.0
-        || dot(radial(centre), radial(point)) <= 0.0
+    if dot(sub(center, point), axis).abs() >= pitch.min(height) / 2.0
+        || dot(radial(center), radial(point)) <= 0.0
     {
         return Err(unproven.into());
     }
