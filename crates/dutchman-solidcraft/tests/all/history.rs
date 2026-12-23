@@ -33518,3 +33518,117 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         history_line(&report)
     );
 }
+
+/// A 10 x 10 x 2 mm sheet as a typed wall on sketch 1.
+fn design_sheet_plate() -> Value {
+    json!({"kind": "sheet_metal", "value": {
+        "kind": {"kind": "wall", "value": {
+            "profile": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                {"target": {"kind": "sketch", "value": "se:design:sketch#1"}}]}},
+            "thickness": {"kind": "literal", "value": 2.0}, "side": "along"}},
+        "native_options": {}, "source_settings": {}}})
+}
+
+/// The plate with an Inventor sheet-metal Cut, which cadmpeg states as an extrude that keeps
+/// the Cut's own two controls as options. `depth` is `None` for a through-all cut.
+fn inventor_sheet_cut(depth: Option<f64>, later: bool) -> Model {
+    let cut = |sketch: u32, end: Value| {
+        design_extrude(
+            sketch,
+            design_span(json!({"kind": "at_origin"}), end),
+            json!({"kind": "apply", "op": {"kind": "cut"}}),
+        )
+    };
+    let mut sheet_cut = cut(
+        2,
+        depth.map_or_else(|| json!({"kind": "through_all"}), design_amount),
+    );
+    sheet_cut["value"]["native_options"] = json!({
+        "inventor:cut_across_bends": {"kind": "bool", "value": {"kind": "literal", "value": false}},
+        "inventor:cut_normal_to_flat": {"kind": "bool", "value": {"kind": "literal", "value": false}}});
+    let mut features = vec![
+        design_feature(1, "Plate", design_sheet_plate()),
+        design_feature(2, "Cut", sheet_cut),
+    ];
+    let mut sketches = vec![(1, 1), (2, 2)];
+    if later {
+        features.push(design_feature(3, "Later cut", cut(3, design_amount(1.0))));
+        sketches.push((3, 3));
+    }
+    let mut model = design_cube(features, &sketches, None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // Two separate 2 x 2 mm squares, wholly inside the plate.
+    for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+        let offset = match entity["sketch"].as_str().unwrap() {
+            "se:design:sketch#2" => 1.0,
+            "se:design:sketch#3" => 6.0,
+            _ => continue,
+        };
+        for end in ["start", "end"] {
+            for axis in ["u", "v"] {
+                let coordinate = &mut entity["definition"]["value"]["value"][end][axis];
+                *coordinate = json!(offset + coordinate.as_f64().unwrap() / 5.0);
+            }
+        }
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+/// The through-all cases fail when a sheet base does not count as the one earlier body.
+#[test]
+fn inventor_sheet_cuts_stay_editable_and_allow_later_features() {
+    let _integration_test = crate::parallel_test();
+    for depth in [None, Some(0.75)] {
+        for later in [false, true] {
+            let model = inventor_sheet_cut(depth, later);
+            let (document, report) = projected(model.clone());
+            let cuts: Vec<_> = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["operation"] == "cut" && f["suppressed"] != true)
+                .collect();
+            assert_eq!(cuts.len(), if later { 2 } else { 1 }, "{report:?}");
+            if depth.is_none() {
+                assert_eq!(cuts[0]["extent"]["through_all"], true);
+            } else {
+                assert_eq!(cuts[0]["extent"]["distance"], "0.75 mm");
+            }
+            if let Some(cli) = solidcraft() {
+                let actual: f64 = volumes(&cli, &written(&model).0).iter().sum();
+                let expected = 200.0 - 4.0 * depth.unwrap_or(2.0) - if later { 4.0 } else { 0.0 };
+                assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
+            }
+        }
+    }
+}
+
+/// Fails without the named refusal: the seam then stops on its option keys.
+#[test]
+fn an_inventor_corner_seam_after_a_plate_is_named_in_the_report() {
+    let _integration_test = crate::parallel_test();
+    let seam = json!({"kind": "sheet_metal", "value": {
+        "kind": {"kind": "native", "value": "inventor:SheetMetalCornerSeam"},
+        "native_options": {"inventor:gap": {"kind": "length",
+            "value": {"kind": "literal", "value": 0.5}}},
+        "source_settings": {}}});
+    let model = design_cube(
+        vec![
+            design_feature(1, "Plate", design_sheet_plate()),
+            design_feature(2, "Renamed seam", seam),
+        ],
+        &[(1, 1)],
+        None,
+    );
+    let (document, report) = projected(model);
+    assert!(
+        history_line(&report).contains("Inventor corner seams aren't supported yet"),
+        "{report:?}"
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "sheet_base"));
+}

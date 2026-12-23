@@ -753,6 +753,7 @@ fn map_split(
 
 /// With just one body producer and no intervening operation, Through All cuts that
 /// body's geometry regardless of whether the source supplied a persistent body name.
+/// A sheet-metal base flange always makes a new body, so it states no operation.
 fn sole_unnamed_seed(preceding: &[Value]) -> bool {
     let mut producers = preceding
         .iter()
@@ -761,8 +762,11 @@ fn sole_unnamed_seed(preceding: &[Value]) -> bool {
         return false;
     };
     producers.next().is_none()
-        && seed.get("type").and_then(Value::as_str) == Some("extrude")
-        && seed.get("operation").and_then(Value::as_str) == Some("new_body")
+        && match seed.get("type").and_then(Value::as_str) {
+            Some("extrude") => seed.get("operation").and_then(Value::as_str) == Some("new_body"),
+            Some("sheet_base") => true,
+            _ => false,
+        }
 }
 
 fn coincident_face_start(definition: &Value) -> bool {
@@ -1382,7 +1386,15 @@ mod tests {
     fn unnamed_seed_requires_one_unmodified_body_producer() {
         let seed = json!({"type":"extrude", "operation":"new_body"});
         let sketch = json!({"type":"sketch"});
-        assert!(sole_unnamed_seed(&[sketch.clone(), seed.clone(), sketch]));
+        assert!(sole_unnamed_seed(&[
+            sketch.clone(),
+            seed.clone(),
+            sketch.clone()
+        ]));
+        let sheet = json!({"type":"sheet_base"});
+        assert!(sole_unnamed_seed(&[sketch.clone(), sheet.clone(), sketch]));
+        assert!(!sole_unnamed_seed(&[sheet.clone(), seed.clone()]));
+        assert!(!sole_unnamed_seed(&[sheet, json!({"type":"sheet_flange"})]));
         assert!(!sole_unnamed_seed(&[]));
         assert!(!sole_unnamed_seed(&[seed.clone(), seed.clone()]));
         assert!(!sole_unnamed_seed(&[seed, json!({"type":"remove"})]));

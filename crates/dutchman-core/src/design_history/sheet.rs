@@ -13,6 +13,14 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    // The reader keeps an Inventor corner seam in its native form, with its gap, overlap, and
+    // relief as options. Name the seam before the option checks list those keys.
+    if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("native")
+        && sheet.pointer("/kind/value").and_then(Value::as_str)
+            == Some("inventor:SheetMetalCornerSeam")
+    {
+        return Err("Inventor corner seams aren't supported yet".into());
+    }
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !checked_construction(sheet) {
         return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());

@@ -506,6 +506,32 @@ fn seam_and_remnant_options_are_not_silently_dropped() {
     }
 }
 
+// Without the named refusal, a seam stops on its option keys, its source settings, or "native".
+#[test]
+fn an_inventor_corner_seam_is_refused_by_name_whatever_it_states() {
+    let gap = json!({"inventor:gap":{"kind":"length","value":{"kind":"literal","value":0.5}}});
+    for (options, settings) in [
+        (json!({}), json!({})),
+        (gap.clone(), json!({})),
+        (json!({}), gap.clone()),
+    ] {
+        let mut seam = json!({"kind":{"kind":"native","value":"inventor:SheetMetalCornerSeam"}});
+        seam["native_options"] = options;
+        seam["source_settings"] = settings;
+        assert_eq!(
+            run(seam).unwrap_err(),
+            "Inventor corner seams aren't supported yet"
+        );
+    }
+    // Another native sheet-metal kind keeps its own reason.
+    let other = run(
+        json!({"kind":{"kind":"native","value":"inventor:Synthetic"},
+        "native_options":{},"source_settings":{}}),
+    )
+    .unwrap_err();
+    assert!(!other.contains("corner seam"), "{other}");
+}
+
 #[test]
 fn source_settings_require_checked_constructions_and_preserve_typed_refusals() {
     let mut value = sheet(
