@@ -5322,7 +5322,7 @@ mod tests {
             |_, _, _, _| Ok(super::super::infer::Fit::Unknown),
             |_, _, _| None,
         );
-        let history = mapping.result.unwrap();
+        let history = mapping.result?;
         // A refused blend takes its features, and everything after them, out of the history.
         if history.features.is_empty() {
             return Err(history.stop.unwrap_or_default());
