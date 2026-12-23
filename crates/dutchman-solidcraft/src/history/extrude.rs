@@ -3754,10 +3754,12 @@ fn legacy_outside_region(
     if points.is_empty() {
         return Err(refused.to_owned());
     }
-    points.extend(
+    let outline =
         super::profile::sweep_enclosure(Some(&json!({"kind":"sketch","value":sketch_id})), ctx)
-            .ok_or(refused)?,
-    );
+            .ok_or(refused)?;
+    if profiles.get("open_side").is_none() {
+        points.extend(outline);
+    }
     enclose_outside(sketch_id, profiles, ctx, points, 0.01)
 }
 
@@ -3921,6 +3923,8 @@ fn enclosed_sketch_side(
         low_v = low_v.min(v);
         high_v = high_v.max(v);
     }
+    // An arc of an open profile runs on along its circle until it is clear of this box.
+    let material = [[low_u, low_v], [high_u, high_v]];
     // A profile can reach past the measured bodies; a boundary across it would close
     // another region.
     for [u, v] in entities.iter().flat_map(curve_extent) {
@@ -3951,7 +3955,8 @@ fn enclosed_sketch_side(
         [high_u + pad, high_v + pad],
         [low_u - pad, high_v + pad],
     ];
-    enclosed_in(id, frame, entities, corners, margin, source, open_side)
+    let open = open_side.map(|side| (side, material));
+    enclosed_in(id, frame, entities, corners, margin, source, open)
 }
 
 /// The region sketch of `entities` inside the rectangle `corners`, listed counterclockwise.
@@ -3962,18 +3967,22 @@ fn enclosed_in(
     corners: [[f64; 2]; 4],
     margin: f64,
     source: Option<&Value>,
-    open_side: Option<&Value>,
+    open: Option<(&Value, [[f64; 2]; 2])>,
 ) -> Result<Value, String> {
     let refused =
         "an outside cut has no finite bounds inside SolidCraft size limits; not supported yet";
     let (origin, x, y) = frame;
+    let open_side = open.map(|(side, _)| side);
     let profile_entities = entities.clone();
     let [low, _, high, _] = corners;
     let mut meeting = None;
     let mut extensions = Vec::new();
-    if let Some(side) = open_side {
-        let closed = super::open_region::enclose(&entities, corners, side.as_str())?;
+    let mut gap = Vec::new();
+    let mut round = false;
+    if let Some((side, material)) = open {
+        let closed = super::open_region::enclose(&entities, corners, material, side.as_str())?;
         (entities, meeting, extensions) = (closed.rows, closed.meeting, closed.extensions);
+        (gap, round) = (closed.gap, closed.round);
     } else {
         for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
             let [u, v] = *a;
@@ -4026,10 +4035,17 @@ fn enclosed_in(
             }),
         );
     }
-    if let Some(side) = open_side {
+    if let Some((side, material)) = open {
         if let Some(bounds) = copy.get_mut(OUTSIDE_BOUNDS).and_then(Value::as_object_mut) {
             bounds.insert("open_side".to_owned(), side.clone());
             bounds.insert("extensions".to_owned(), json!(extensions));
+            bounds.insert("material".to_owned(), json!(material));
+            if !gap.is_empty() {
+                bounds.insert("gap".to_owned(), json!(gap));
+            }
+            if round {
+                bounds.insert("round".to_owned(), json!(true));
+            }
             if let Some(meeting) = meeting {
                 bounds.insert("meeting".to_owned(), json!(meeting));
             }
@@ -4085,7 +4101,10 @@ fn outside_region(
                 let profile = json!({"kind":"sketch","value":sketch_id});
                 let outline = super::profile::sweep_enclosure(Some(&profile), ctx)
                     .ok_or("an outside cut profile is not resolved; not supported yet")?;
-                points.extend(outline);
+                // An open profile's arc counts here as its whole circle, which is not material.
+                if profiles.get("open_side").is_none() {
+                    points.extend(outline);
+                }
                 return enclose_outside(sketch_id, profiles, ctx, points, 0.01)
                     .map(|id| (id, false));
             }
@@ -4112,6 +4131,9 @@ fn outside_region(
         }
     }
     for id in ctx.sketches.keys() {
+        if id.as_str() == sketch_id && profiles.get("open_side").is_some() {
+            continue;
+        }
         if let Some(part) =
             super::profile::sweep_enclosure(Some(&json!({"kind":"sketch","value":id})), ctx)
         {
@@ -4120,6 +4142,12 @@ fn outside_region(
         if points.len() > 100_000 {
             return Err("an outside cut has no bounded enclosure; not supported yet".to_owned());
         }
+    }
+    if points.is_empty() {
+        points.extend(
+            super::profile::sweep_enclosure(Some(&json!({"kind":"sketch","value":sketch_id})), ctx)
+                .unwrap_or_default(),
+        );
     }
     if points.is_empty() {
         return Err("an outside cut has no bounds; not supported yet".to_owned());
@@ -4269,15 +4297,11 @@ pub(crate) fn stop_at_first_exit(
         &profile,
     )
     .ok_or(refused)?;
-    let copy = enclosed_in(
-        sketch,
-        frame,
-        entities,
-        corners,
-        margin,
-        None,
-        bounds.get("open_side"),
-    )?;
+    let material: [[f64; 2]; 2] =
+        serde_json::from_value(bounds.get("material").cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())?;
+    let open = bounds.get("open_side").map(|side| (side, material));
+    let copy = enclosed_in(sketch, frame, entities, corners, margin, None, open)?;
     replace_region(history, at, sketch, copy)
 }
 
@@ -4588,9 +4612,10 @@ mod open_cut_tests {
         )
         .unwrap();
         let selection = &region[OUTSIDE_PROFILES];
-        let meeting: [f64; 2] =
-            serde_json::from_value(region[OUTSIDE_BOUNDS]["meeting"].clone()).unwrap();
-        assert!((meeting[0] - 1.0).abs() < 1e-9 && (meeting[1] + 1.0).abs() < 1e-9);
+        // The rest of the circle, a quarter turn from (0, -1) to (1, 0), has to leave the body.
+        let gap: Vec<[f64; 2]> =
+            serde_json::from_value(region[OUTSIDE_BOUNDS]["gap"].clone()).unwrap();
+        assert!(gap.iter().all(|[u, v]| *u > -1e-9 && *v < 1e-9), "{gap:?}");
         assert_eq!(selection["type"], "whole_boundaries");
         assert_eq!(selection["profiles"].as_array().unwrap().len(), 1);
         assert_eq!(

@@ -371,8 +371,140 @@ pub(super) struct Enclosure {
     pub(super) rows: Vec<Value>,
     /// Where the two extensions meet, when that point closes the region.
     pub(super) meeting: Option<P>,
-    /// Each extension, from the profile's end to where it closes.
+    /// Each straight extension, from where it leaves the profile to where it closes.
     pub(super) extensions: Vec<[P; 2]>,
+    /// For a profile of one arc, points of the rest of its circle: its ends and the points
+    /// farthest along each sketch axis. One of them has to lie outside the body.
+    pub(super) gap: Vec<P>,
+    /// Whether an extension follows the circle of an arc.
+    pub(super) round: bool,
+}
+
+/// How far past the material an arc runs on along its circle before it turns straight.
+const CLEAR: f64 = 0.5;
+pub(super) const NEVER_LEAVES: &str =
+    "the circle of an open profile's end arc, continued, never leaves the part; not supported yet";
+
+fn on_circle(c: P, r: f64, angle: f64) -> P {
+    add(c, mul([angle.cos(), angle.sin()], r))
+}
+
+/// The angle an arc's end at `from` runs on, turning `turn` (1 or -1), until its circle is
+/// clear of the `material` box. `None` when it does not get there within `gap`.
+fn run_out((c, r): (P, f64), from: f64, turn: f64, gap: f64, material: [P; 2]) -> Option<f64> {
+    let [low, high] = material;
+    let [left, bottom] = sub(low, [CLEAR, CLEAR]);
+    let [right, top] = add(high, [CLEAR, CLEAR]);
+    let [x, y] = on_circle(c, r, from);
+    if x <= left || x >= right || y <= bottom || y >= top {
+        return Some(0.0);
+    }
+    let [u, v] = c;
+    let across = [left, right]
+        .map(|side| (side - u) / r)
+        .into_iter()
+        .filter(|cos| cos.abs() <= 1.0)
+        .flat_map(|cos| [cos.acos(), -cos.acos()]);
+    let up = [bottom, top]
+        .map(|side| (side - v) / r)
+        .into_iter()
+        .filter(|sin| sin.abs() <= 1.0)
+        .flat_map(|sin| [sin.asin(), std::f64::consts::PI - sin.asin()]);
+    across
+        .chain(up)
+        .map(|angle| (turn * (angle - from)).rem_euclid(std::f64::consts::TAU))
+        .filter(|run| *run < gap - 1e-9)
+        .min_by(f64::total_cmp)
+}
+
+/// The sketch axis direction that leads from `p` away from the `material` box.
+fn away([x, y]: P, [low, high]: [P; 2]) -> P {
+    let ([left, bottom], [right, top]) = (low, high);
+    [
+        (x - right, [1.0, 0.0]),
+        (left - x, [-1.0, 0.0]),
+        (y - top, [0.0, 1.0]),
+        (bottom - y, [0.0, -1.0]),
+    ]
+    .into_iter()
+    .max_by(|a, b| a.0.total_cmp(&b.0))
+    .map_or([1.0, 0.0], |(_, direction)| direction)
+}
+
+/// The ends of the arc from `start` to `end` and its points farthest along each axis.
+fn outermost(c: P, r: f64, start: f64, end: f64) -> Vec<P> {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let turn = (end - start).signum();
+    let mut points = vec![on_circle(c, r, start), on_circle(c, r, end)];
+    points.extend(
+        [0.0, 1.0, 2.0, 3.0]
+            .map(|k| k * quarter)
+            .into_iter()
+            .filter(|angle| {
+                (turn * (angle - start)).rem_euclid(std::f64::consts::TAU) < (end - start).abs()
+            })
+            .map(|angle| on_circle(c, r, angle)),
+    );
+    points
+}
+
+/// The arc `curve` turned into the one from `start` to `end`, walked as `curve` is. Its row
+/// keeps the stored direction.
+fn extended_arc(curve: &Curve, c: P, r: f64, start: f64, end: f64) -> Curve {
+    let stored = curve
+        .row
+        .pointer("/geometry/start_angle")
+        .and_then(Value::as_f64);
+    let along = curve.arc.is_some_and(|(_, _, s, _)| stored == Some(s));
+    let (first, second) = if along { (start, end) } else { (end, start) };
+    let mut row = curve.row.clone();
+    if let Some(geometry) = row.get_mut("geometry").and_then(Value::as_object_mut) {
+        geometry.insert("start_angle".into(), json!(first));
+        geometry.insert("end_angle".into(), json!(second));
+    }
+    // The ends are no longer the source's points.
+    if let Some(fields) = row.as_object_mut() {
+        fields.remove("endpoint_refs");
+    }
+    Curve {
+        row,
+        a: on_circle(c, r, start),
+        b: on_circle(c, r, end),
+        arc: Some((c, r, start, end)),
+        spline: None,
+    }
+}
+
+/// The whole circle of the arc `curve`, or everything in the rectangle outside it.
+fn whole_circle(curve: &Curve, c: P, r: f64, corners: &[P; 4], inside: bool) -> Vec<Value> {
+    let [u, v] = c;
+    let mut row = curve.row.clone();
+    if let Some(fields) = row.as_object_mut() {
+        fields.remove("endpoint_refs");
+        fields.insert(
+            "geometry".into(),
+            json!({"kind":"circle","center":{"u":u,"v":v},"radius":r}),
+        );
+    }
+    let mut rows = vec![row];
+    if !inside {
+        outside_boundary(&mut rows, corners);
+    }
+    rows
+}
+
+/// Adds the rectangle around a region, which then takes everything outside it.
+fn outside_boundary(rows: &mut Vec<Value>, corners: &[P; 4]) {
+    for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
+        let mut edge = line(*a, *b, rows.len());
+        if let Some(fields) = edge.row.as_object_mut() {
+            fields.insert(
+                "id".into(),
+                json!(format!("outside-boundary-{}", rows.len())),
+            );
+        }
+        rows.push(edge.row);
+    }
 }
 
 fn extensions(chain: &Chain) -> Vec<[P; 2]> {
@@ -577,10 +709,13 @@ fn profile_curves(entities: &[Value]) -> Result<Vec<Curve>, String> {
     Ok(curves)
 }
 
-/// Closes one open chain of a cut with tangent extensions and a helper rectangle.
+/// Closes one open chain of a cut with its extensions and a helper rectangle. A line or a
+/// spline runs on straight. An arc runs on along its circle until it is clear of the
+/// `material` box, and straight from there.
 pub(super) fn enclose(
     entities: &[Value],
     corners: [P; 4],
+    material: [P; 2],
     side: Option<&str>,
 ) -> Result<Enclosure, String> {
     let left = match side {
@@ -608,16 +743,99 @@ pub(super) fn enclose(
     let (from, to) = (first.a, last.b);
     let extended = [from, to].map(|p| boundary(p, &corners).is_err());
     let [before, after] = extended;
-    let a = if before {
-        extend(from, mul(first.tangent(false), -1.0), &corners)?
-    } else {
-        from
+    // Each arc end that needs an extension: how far it runs on, and whether it gets clear.
+    let run = |curve: &Curve, at_end: bool| {
+        curve.arc.map(|(c, r, s, e)| {
+            let turn = (e - s).signum();
+            let (angle, turn) = if at_end { (e, turn) } else { (s, -turn) };
+            let gap = std::f64::consts::TAU - (e - s).abs();
+            run_out((c, r), angle, turn, gap, material)
+        })
     };
-    let b = if after {
-        extend(to, last.tangent(true), &corners)?
-    } else {
-        to
+    let head = before.then(|| run(first, false)).flatten();
+    let tail = after.then(|| run(last, true)).flatten();
+    let mut gap = Vec::new();
+    let round = [head, tail]
+        .iter()
+        .any(|run| run.flatten().is_some_and(|angle| angle > 0.0));
+    if let (1, Some((c, r, s, e))) = (path.len(), first.arc) {
+        let turn = (e - s).signum();
+        let rest = std::f64::consts::TAU - (e - s).abs();
+        if before || after {
+            gap = outermost(c, r, e, e + turn * rest);
+        }
+        // Both ends are one circle. When they meet before either is clear of the material,
+        // the whole circle is the outline, and the body has to show that it leaves it.
+        let meet = match (head, tail) {
+            (Some(Some(head)), Some(Some(tail))) => head + tail >= rest - 1e-9,
+            (Some(None), _) | (_, Some(None)) => true,
+            _ => false,
+        };
+        if meet {
+            return Ok(Enclosure {
+                rows: whole_circle(first, c, r, &corners, left == (turn > 0.0)),
+                meeting: None,
+                extensions: Vec::new(),
+                gap,
+                round: true,
+            });
+        }
+    } else if head == Some(None) || tail == Some(None) {
+        return Err(NEVER_LEAVES.into());
+    }
+    // Where each straight extension starts, and its direction.
+    let mut tips = [None, None];
+    for (at_end, needed, run) in [(false, before, head), (true, after, tail)] {
+        if !needed {
+            continue;
+        }
+        let curve = if at_end {
+            path.last_mut()
+        } else {
+            path.first_mut()
+        }
+        .ok_or("an open profile has no curves")?;
+        let tip = match (curve.arc, run.flatten()) {
+            (Some((c, r, s, e)), Some(angle)) => {
+                if angle > 0.0 {
+                    let turn = (e - s).signum();
+                    *curve = if at_end {
+                        extended_arc(curve, c, r, s, e + turn * angle)
+                    } else {
+                        extended_arc(curve, c, r, s - turn * angle, e)
+                    };
+                }
+                let p = if at_end { curve.b } else { curve.a };
+                (p, away(p, material), true)
+            }
+            _ if at_end => (curve.b, curve.tangent(true), false),
+            _ => (curve.a, mul(curve.tangent(false), -1.0), false),
+        };
+        if let Some(slot) = tips.get_mut(usize::from(at_end)) {
+            *slot = Some(tip);
+        }
+    }
+    let [head, tail] = tips;
+    let arc_end = head.is_some_and(|(_, _, arc)| arc) || tail.is_some_and(|(_, _, arc)| arc);
+    // The point on the rectangle where one side of the chain ends, and the line that gets there.
+    let reach = |tip: Option<(P, P, bool)>, p: P| -> Result<(P, Option<P>), String> {
+        match tip {
+            Some((tip, direction, _)) if boundary(tip, &corners).is_err() => {
+                Ok((extend(tip, direction, &corners)?, Some(tip)))
+            }
+            Some((tip, ..)) => Ok((tip, None)),
+            None => Ok((p, None)),
+        }
     };
+    let (a, head) = reach(head, from)?;
+    let (b, tail) = reach(tail, to)?;
+    let extended = [head.is_some(), tail.is_some()];
+    if let Some(tip) = head {
+        path.insert(0, line(a, tip, entities.len()));
+    }
+    if let Some(tip) = tail {
+        path.push(line(tip, b, entities.len() + 1));
+    }
     let start = boundary(a, &corners)?.rem_euclid(4.0);
     let end = boundary(b, &corners)?.rem_euclid(4.0);
     if before {
@@ -635,7 +853,7 @@ pub(super) fn enclose(
     // The two ends can close at their meeting point. Other crossings go through the ordinary
     // intersection refusal below.
     let mut crossing_loop = None;
-    if chain.extended == [true; 2] {
+    if chain.extended == [true; 2] && !arc_end {
         let begin = chain.curves.first().ok_or("an open chain is empty")?;
         let end = chain.curves.last().ok_or("an open chain is empty")?;
         let hits = intersections(begin, end);
@@ -729,21 +947,14 @@ pub(super) fn enclose(
         }
         let mut rows: Vec<Value> = chain.curves.iter().map(|c| c.row.clone()).collect();
         if left != (area > 0.0) {
-            for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
-                let mut edge = line(*a, *b, rows.len());
-                if let Some(fields) = edge.row.as_object_mut() {
-                    fields.insert(
-                        "id".into(),
-                        json!(format!("outside-boundary-{}", rows.len())),
-                    );
-                }
-                rows.push(edge.row);
-            }
+            outside_boundary(&mut rows, &corners);
         }
         return Ok(Enclosure {
             rows,
             meeting: crossing_loop,
             extensions: extensions(&chain),
+            gap,
+            round,
         });
     }
     // The rectangle runs from the end of the chain to its start for its left side.
@@ -811,6 +1022,8 @@ pub(super) fn enclose(
         rows: result,
         meeting: None,
         extensions: extensions(&chain),
+        gap,
+        round,
     })
 }
 
