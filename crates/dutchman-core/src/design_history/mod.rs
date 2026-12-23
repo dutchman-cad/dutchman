@@ -1066,7 +1066,7 @@ impl<'a> Plan<'a> {
             .collect()
     }
 
-    /// The features the targets of an extrude or a revolve name.
+    /// The features the targets of an extrude, a revolve or a loft name.
     fn named_targets(&self, id: &str) -> impl Iterator<Item = &str> {
         self.features
             .get(id)
@@ -1075,7 +1075,7 @@ impl<'a> Plan<'a> {
                     feature
                         .pointer("/definition/operation/kind")
                         .and_then(Value::as_str),
-                    Some("extrude" | "revolve")
+                    Some("extrude" | "revolve" | "loft")
                 )
             })
             .and_then(|feature| {
@@ -1087,7 +1087,7 @@ impl<'a> Plan<'a> {
             .filter_map(body::named_feature)
     }
 
-    /// Whether the target of the extrude or revolve `id` names a feature that made several bodies.
+    /// Whether the target of the extrude, revolve or loft `id` names a feature that made several bodies.
     fn targets_one_of_several(&self, id: &str) -> bool {
         self.named_targets(id).any(|producer| {
             self.target_producers
@@ -2142,9 +2142,12 @@ impl<'a> Plan<'a> {
                 );
             }
         }
-        let only_body = (built.is_ok() && matches!(kind(operation), Some("extrude" | "revolve")))
-            .then(|| ops::only_body(operation.pointer("/value/output")?, id, self))
-            .flatten();
+        let only_body = (built.is_ok()
+            && matches!(kind(operation), Some("extrude" | "revolve" | "loft")))
+        .then(|| ops::only_body(operation.pointer("/value/output")?, id, self))
+        .flatten()
+        // A loft that starts the first body is proven by its own reading.
+        .filter(|only| kind(operation) != Some("loft") || matches!(only, ops::OnlyBody::Target));
         if let Some(only) = only_body {
             let what = match only {
                 ops::OnlyBody::Target => "the file doesn't settle which body it changes; Dutchman takes the only body there is at this point, and keeps the step only if the finished shape matches the original",
