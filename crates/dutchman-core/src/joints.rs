@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 use crate::ir_read::{Fallback, ReadView, ScopeRead, Source};
 
+pub(crate) mod freecad;
+
 const MAX_ROWS: usize = 100_000;
 const MAX_PATH: usize = 64;
 /// Prefix of a connector refusal that leaves this one joint out, with the reason that follows,

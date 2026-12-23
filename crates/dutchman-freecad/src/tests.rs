@@ -795,7 +795,10 @@ fn raw_joint_model(definition: Value) -> Model {
             angle: 0.0,
             limits: None,
         }),
-        "slider" => Some(dutchman_core::Motion::Slider { distance: 0.0 }),
+        "slider" => Some(dutchman_core::Motion::Slider {
+            distance: 0.0,
+            limits: None,
+        }),
         _ => None,
     };
     let assembly = model.assembly.as_mut().unwrap();
@@ -862,7 +865,13 @@ fn converted_joint_families_flip_limits_ground_and_suppression_are_kept() {
     use dutchman_core::{placement::IDENTITY, Motion};
     for (motion, kind) in [
         (Motion::Rigid, "Fixed"),
-        (Motion::Slider { distance: 3.0 }, "Slider"),
+        (
+            Motion::Slider {
+                distance: 3.0,
+                limits: None,
+            },
+            "Slider",
+        ),
         (
             Motion::Revolute {
                 angle: 0.3,
@@ -900,6 +909,69 @@ fn converted_joint_families_flip_limits_ground_and_suppression_are_kept() {
     }
     let (script, _) = written(&joint_model(), FreeCadWriter::new().import_only(true));
     assert_eq!(assembly_data(&script), json!({"joints": [], "held": []}));
+}
+
+#[test]
+fn joints_of_a_freecad_document_are_written_from_the_converted_joints() {
+    use dutchman_core::{Coupling, Motion, Relation};
+    let made = |motion: Motion| {
+        let mut model = joint_model();
+        model.assembly.as_mut().unwrap().joints[0].motion = motion;
+        let (script, report) = written(&model, FreeCadWriter::new());
+        let said: Vec<String> = report
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.clone())
+            .collect();
+        (assembly_data(&script), said)
+    };
+    for (relation, kind) in [
+        (Relation::Ball, "Ball"),
+        (Relation::Planar, "Distance"),
+        (Relation::Parallel, "Parallel"),
+        (Relation::Perpendicular, "Perpendicular"),
+        (Relation::Angle(0.5), "Angle"),
+    ] {
+        let (data, _) = made(Motion::Relation(relation));
+        assert_eq!(data["joints"][0]["kind"], kind);
+        if kind == "Angle" {
+            assert_eq!(data["joints"][0]["angle"], 0.5_f64.to_degrees());
+        }
+    }
+    let (data, _) = made(Motion::Cylindrical {
+        angle: 0.0,
+        distance: 2.0,
+        angle_limits: Some((-0.5, 1.0)),
+        distance_limits: Some((-10.0, 25.0)),
+    });
+    let row = &data["joints"][0];
+    assert_eq!(row["kind"], "Cylindrical");
+    assert_eq!(row["linear"], json!({"minimum": -10.0, "maximum": 25.0}));
+    assert_eq!(row["angular"]["minimum"], (-0.5_f64).to_degrees());
+    // What the macro can't write is named.
+    for (motion, reason) in [
+        (
+            Motion::Slider {
+                distance: 0.0,
+                limits: Some((-10.0, 25.0)),
+            },
+            "a slider's limits are not written yet",
+        ),
+        (
+            Motion::Relation(Relation::PointOnPlane),
+            "held on a plane or a line is not supported yet",
+        ),
+        (
+            Motion::Coupled(Coupling::Rack { radius: 8.0 }),
+            "racks, and screws are not supported yet",
+        ),
+    ] {
+        let (_, said) = made(motion);
+        assert!(
+            said.iter().any(|text| text.contains(reason)),
+            "{reason}: {said:?}"
+        );
+    }
 }
 
 #[test]

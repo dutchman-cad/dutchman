@@ -244,20 +244,52 @@ pub(super) fn resolve(
                 family: None,
             });
         }
+        // cadmpeg names each joint it states after the object that stores it. A joint it can't
+        // state has only its native record; a grounded part has no joint of its own.
+        let grounded: BTreeSet<&str> = model
+            .ir
+            .design
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.occurrences.iter())
+            .filter(|(_, state)| state.grounded == Some(true))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        // The objects whose grounding was read.
+        let held: BTreeSet<&str> = model
+            .ir
+            .model
+            .occurrences
+            .iter()
+            .filter(|occurrence| grounded.contains(occurrence.id.as_str()))
+            .filter_map(|occurrence| occurrence.native_ref.as_ref())
+            .map(cadmpeg_ir::ids::Identity::as_str)
+            .collect();
         let properties = document
             .pointer("/native/fcstd/properties")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
         let labels = native_joint_labels(joints, properties);
         for (joint, label) in joints.iter().zip(labels) {
-            let id = joint.get("id").and_then(Value::as_str);
-            if !design_joints
+            let object = joint.get("object").and_then(Value::as_str);
+            if is_ground(joint) {
+                let part = joint
+                    .pointer("/references/0/object")
+                    .and_then(Value::as_str);
+                if part.is_none_or(|part| !held.contains(part)) {
+                    assembly.joint_notes.push(JointNote {
+                        text: format!("{label}: the part it grounds can't be read yet, so it is not held; it stays where the file places it"),
+                        family: Some("grounded".to_owned()),
+                    });
+                }
+            } else if !design_joints
                 .iter()
-                .any(|row| row.get("native_ref").and_then(Value::as_str) == id)
+                .any(|row| row.get("native_ref").and_then(Value::as_str) == object)
             {
+                let kind = joint.get("kind").and_then(Value::as_str).unwrap_or("");
                 assembly.joint_notes.push(JointNote {
-                    text: format!("FreeCAD Assembly {label} not carried: its neutral operands and frames are not supported yet; stored part placements are retained"),
-                    family: joint.get("kind").and_then(Value::as_str).map(str::to_owned),
+                    text: format!("FreeCAD {kind} {label} is left out: the parts it joins can't be read yet; they stay where the file places them"),
+                    family: None,
                 });
             }
         }
@@ -268,22 +300,7 @@ pub(super) fn resolve(
 /// How notes name each native joint: by the `Label` its object stores, else as `joint`, as these
 /// notes give an unnamed one no number.
 fn native_joint_labels(joints: &[Value], properties: &[Value]) -> Vec<String> {
-    let mut stored: BTreeMap<&str, &Value> = BTreeMap::new();
-    for property in properties {
-        if property.get("name").and_then(Value::as_str) != Some("Label") {
-            continue;
-        }
-        let value = property
-            .get("values")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|value| value.get("tag").and_then(Value::as_str) == Some("String"))
-            .and_then(|value| value.pointer("/attributes/value"));
-        if let (Some(owner), Some(value)) = (property.get("owner").and_then(Value::as_str), value) {
-            stored.insert(owner, value);
-        }
-    }
+    let stored = crate::joints::freecad::object_labels(properties);
     let rows: Vec<Value> = joints
         .iter()
         .map(|joint| {
@@ -301,6 +318,98 @@ fn native_joint_labels(joints: &[Value], properties: &[Value]) -> Vec<String> {
             }
         })
         .collect()
+}
+
+fn is_ground(joint: &Value) -> bool {
+    joint.get("kind").and_then(Value::as_str) == Some("grounded")
+}
+
+/// Hold each part a sub-assembly grounds to that sub-assembly, which can still move: a joint to
+/// the design would hold the sub-assembly too. SolidCraft holds a component that is only marked
+/// grounded where it is in the design, so this is a fixed joint.
+pub(super) fn hold_in_sub_assemblies(
+    document: &Value,
+    occurrences: &[&Value],
+    joints: &mut [Value],
+) {
+    let assemblies: BTreeSet<&str> = document
+        .pointer("/native/fcstd/objects")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|object| {
+            object.get("type_name").and_then(Value::as_str) == Some("Assembly::AssemblyObject")
+        })
+        .filter_map(|object| object.get("id").and_then(Value::as_str))
+        .collect();
+    if assemblies.is_empty() {
+        return;
+    }
+    let definitions: BTreeSet<&str> = document
+        .pointer("/model/product_definitions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("native_ref")
+                .and_then(Value::as_str)
+                .is_some_and(|id| assemblies.contains(id))
+        })
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .collect();
+    let by_id: BTreeMap<&str, &Value> = occurrences
+        .iter()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, *row)))
+        .collect();
+    let holder = |id: &str| {
+        by_id
+            .get(id)?
+            .pointer("/parent/occurrence")
+            .and_then(Value::as_str)
+    };
+    let is_assembly = |id: &str| {
+        by_id
+            .get(id)
+            .and_then(|row| row.pointer("/prototype/definition"))
+            .and_then(Value::as_str)
+            .is_some_and(|definition| definitions.contains(definition))
+    };
+    for joint in joints {
+        if joint.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded") {
+            continue;
+        }
+        let Some(part) = joint
+            .pointer("/operands/value/connector/operand/container/occurrence")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        // The assemblies around the part, innermost first. The outermost is the design's own.
+        let mut around = Vec::new();
+        let mut up = holder(part);
+        for _ in 0..MAX_DEPTH {
+            let Some(outer) = up else { break };
+            if is_assembly(outer) {
+                around.push(outer);
+            }
+            up = holder(outer);
+        }
+        let [inner, _, ..] = around.as_slice() else {
+            continue;
+        };
+        let side = |occurrence: &str| {
+            serde_json::json!({"frame": IDENTITY, "operand": {
+                "container": {"kind": "occurrence", "occurrence": occurrence},
+                "subelements": []}})
+        };
+        let held = serde_json::json!({
+            "id": joint.get("id"), "name": joint.get("name"), "suppressed": false,
+            "as_placed": true,
+            "operands": {"kind": "pair", "value": {"kind": {"kind": "fixed"},
+                "frame_sense": "aligned", "connectors": [side(inner), side(part)]}}
+        });
+        *joint = held;
+    }
 }
 
 /// Read a file that places nothing but loose PartDesign Bodies as a part.

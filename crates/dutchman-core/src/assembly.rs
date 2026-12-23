@@ -9,15 +9,20 @@
 mod export;
 mod freecad;
 mod history_slice;
+mod motion_links;
 mod poses;
 mod position_bounds;
 mod position_skeleton;
 mod position_smart;
 pub(crate) mod products;
+mod relations;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
 mod stored_states;
+
+pub use motion_links::{motion_links, MotionLink};
+pub use relations::{Coupling, Relation};
 
 pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;
@@ -364,8 +369,24 @@ pub enum Motion {
         angle: f64,
         limits: Option<(f64, f64)>,
     },
-    /// Sliding along the first frame's z axis, now `distance` mm from where the frames meet.
-    Slider { distance: f64 },
+    /// Sliding along the first frame's z axis, now `distance` mm from where the frames meet,
+    /// within `limits` (mm), when it has them.
+    Slider {
+        distance: f64,
+        limits: Option<(f64, f64)>,
+    },
+    /// Turning about the first frame's z axis and sliding along it, each as above.
+    Cylindrical {
+        angle: f64,
+        distance: f64,
+        angle_limits: Option<(f64, f64)>,
+        distance_limits: Option<(f64, f64)>,
+    },
+    /// Every way that keeps a relation between the frames; now at zero in each.
+    Relation(Relation),
+    /// It holds no part: it ties what the two sides do in other joints together. Its frames
+    /// are the connectors, and do not meet. [`motion_links`] says what it links.
+    Coupled(Coupling),
 }
 
 impl Motion {
@@ -374,11 +395,20 @@ impl Motion {
         match *self {
             Motion::Rigid => IDENTITY,
             Motion::Revolute { angle, .. } => turn(angle),
-            Motion::Slider { distance } => {
+            Motion::Slider { distance, .. } => {
                 let mut out = IDENTITY;
                 out[2][3] = distance;
                 out
             }
+            Motion::Cylindrical {
+                angle, distance, ..
+            } => {
+                let mut out = turn(angle);
+                out[2][3] = distance;
+                out
+            }
+            Motion::Relation(relation) => relation.transform(),
+            Motion::Coupled(_) => IDENTITY,
         }
     }
 }
@@ -1576,6 +1606,7 @@ fn local_components_in_document(
     }
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
+    freecad::hold_in_sub_assemblies(&document, &occurrences, &mut source_joints);
     let member_joints = per_instance_member_joints(&source_joints, &occurrences);
     let normalized = joint_container_frames(
         &member_joints,
@@ -1631,6 +1662,14 @@ fn local_components_in_document(
     // where they are, not solved again.
     let mut posed_ids = source_posed(&document);
     posed_ids.extend(displayed);
+    // FreeCAD stores the solved position of every part.
+    posed_ids.extend(
+        occurrences
+            .iter()
+            .filter_map(|row| row.get("id").and_then(Value::as_str))
+            .filter(|id| id.starts_with("fcstd:"))
+            .map(str::to_owned),
+    );
     let posed: BTreeSet<Vec<usize>> = tree
         .paths
         .iter()
@@ -1809,7 +1848,8 @@ fn joint_container_frames(
                     .and_then(|path| path.last())
                     .and_then(Value::as_str);
                 let Some(key) = key else { continue };
-                let design_path = paths.contains_key(key);
+                let design_path = paths.contains_key(key)
+                    || (key.starts_with("fcstd:") && paths.keys().any(|id| places_again(id, key)));
                 if !design_path
                     && !aliases
                         .iter()
@@ -1824,6 +1864,10 @@ fn joint_container_frames(
                     continue;
                 };
                 let bound = paths.get(key).is_some_and(|path| path.own == located.own)
+                    || (key.starts_with("fcstd:")
+                        && paths
+                            .iter()
+                            .any(|(id, path)| path.own == located.own && places_again(id, key)))
                     || aliases.iter().any(|(alias, actual)| {
                         alias.rsplit('#').next() == Some(key)
                             && paths
@@ -2580,7 +2624,7 @@ fn place_by_joints_with(
         .iter()
         .enumerate()
         .filter_map(|(index, joint)| {
-            if joint.suppressed {
+            if joint.suppressed || matches!(joint.motion, Motion::Coupled(_)) {
                 return None;
             }
             let (a, b) = (world_at(assembly, &joint.a)?, world_at(assembly, &joint.b)?);
@@ -2955,14 +2999,23 @@ fn hold_in(fixed: &mut BTreeMap<Vec<usize>, Vec<usize>>, path: Vec<usize>, scope
 /// files do not say which, so placements that hold a joint either way keep it. Its value is measured
 /// from the placements (a revolute's within a half turn either way), and B's frame
 /// is taken from where A's meets it, so what else lies between the frames (a revolute's shift
-/// along its axis, a slider's turn about it) is kept as built. A revolute's limits are left
-/// out, with the reason, when the measured angle lies outside them.
+/// along its axis, a slider's turn about it) is kept as built. An angle with limits is the one
+/// within them, when whole turns take it there; limits its position lies outside are left
+/// out, with the reason.
 fn as_built(
     a: &Placement3x4,
     b: &Placement3x4,
     joint: &Joint,
 ) -> Option<(Motion, Placement3x4, Option<String>)> {
     let wa = compose(a, &joint.frame_a);
+    match joint.motion {
+        Motion::Relation(_) => {
+            return same(&compose(&wa, &joint.meeting()), &compose(b, &joint.frame_b))
+                .then(|| (joint.motion.clone(), joint.frame_b, None));
+        }
+        Motion::Coupled(_) => return Some((joint.motion.clone(), joint.frame_b, None)),
+        _ => {}
+    }
     // B's frame in A's, taken back through the half turn: on the axis, a turn about z and a
     // shift along it, with z itself kept or reversed.
     let between = compose(
@@ -2982,21 +3035,74 @@ fn as_built(
             Motion::Rigid
         }
         Motion::Revolute { limits, .. } => {
-            let angle = r10.atan2(r00);
-            let limits = match limits {
-                Some((min, max)) if angle < min - 1e-9 || angle > max + 1e-9 => {
+            let mut angle = r10.atan2(r00);
+            let limits = match limits.map(|limits| (limits, within_turns(angle, limits))) {
+                Some((limits, Some(turned))) => {
+                    angle = turned;
+                    Some(limits)
+                }
+                Some((_, None)) => {
                     note = Some("its limits are left out: its angle lies outside them".to_owned());
+                    None
+                }
+                None => None,
+            };
+            Motion::Revolute { angle, limits }
+        }
+        Motion::Slider { limits, .. } => {
+            let limits = match limits {
+                Some((min, max)) if z < min - 1e-3 || z > max + 1e-3 => {
+                    note =
+                        Some("its limits are left out: its position lies outside them".to_owned());
                     None
                 }
                 limits => limits,
             };
-            Motion::Revolute { angle, limits }
+            Motion::Slider {
+                distance: z,
+                limits,
+            }
         }
-        Motion::Slider { .. } => Motion::Slider { distance: z },
+        Motion::Cylindrical {
+            angle_limits,
+            distance_limits,
+            ..
+        } => {
+            let mut angle = r10.atan2(r00);
+            let turned = angle_limits.and_then(|limits| within_turns(angle, limits));
+            angle = turned.unwrap_or(angle);
+            let kept = (
+                turned.and(angle_limits),
+                distance_limits.filter(|(min, max)| z >= min - 1e-3 && z <= max + 1e-3),
+            );
+            if kept != (angle_limits, distance_limits) {
+                note = Some("its limits are left out: its position lies outside them".to_owned());
+            }
+            Motion::Cylindrical {
+                angle,
+                distance: z,
+                angle_limits: kept.0,
+                distance_limits: kept.1,
+            }
+        }
+        // Answered above.
+        Motion::Relation(_) | Motion::Coupled(_) => return None,
     };
     let meeting = compose(&motion.transform(), &facing(joint.flip));
     let frame_b = compose(&inverse(b), &compose(&wa, &meeting));
     Some((motion, frame_b, note))
+}
+
+/// `angle`, or the angle whole turns from it that lies within the limits, when one does: a
+/// hinge's limits can reach past half a turn from where its frames meet.
+fn within_turns(angle: f64, (min, max): (f64, f64)) -> Option<f64> {
+    let inside = |angle: f64| angle >= min - 1e-9 && angle <= max + 1e-9;
+    if inside(angle) {
+        return Some(angle);
+    }
+    let turn = std::f64::consts::TAU;
+    let turned = angle + ((min - 1e-9 - angle) / turn).ceil() * turn;
+    inside(turned).then_some(turned)
 }
 
 /// Whether two placements agree, to a micrometre and a nanoradian.
@@ -3226,7 +3332,9 @@ fn joints(
             .map(|(index, _)| *index)
     };
     for ((row, result), label) in rows.iter().zip(&resolved).zip(&labels) {
-        let family = family(row);
+        // A writer that builds some kinds of joint itself reads none of the as-placed ones, so
+        // their notes are always its to report.
+        let family = family(row).filter(|_| !relations::is_as_placed(row));
         let mut note = |text: String| {
             notes.push(JointNote {
                 text: format!("{label}: {text}"),
@@ -3496,6 +3604,27 @@ fn joint(
         Ok((located, compose(&container, &frame), side))
     };
     let ((mut a, a_frame, mut a_at), (mut b, b_frame, mut b_at)) = (side(0)?, side(1)?);
+    // The connector is on an element inside a part, and the joint moves the part.
+    if relations::is_as_placed(row) {
+        for (index, located, at) in [(0, &mut a, &mut a_at), (1, &mut b, &mut b_at)] {
+            let Some((operand, steps)) = relations::moved_operand(row, index) else {
+                continue;
+            };
+            let first = operand
+                .pointer("/container/occurrence")
+                .and_then(Value::as_str)
+                .and_then(|id| paths.get(id));
+            let (part, _, world) = side_path(&operand, paths, worlds, inserted)?;
+            // Stopping short would move the sub-assembly that holds the part.
+            if first.is_some_and(|first| part.own.len() + 1 < first.own.len() + steps) {
+                return Err(
+                    "the part it moves inside the sub-assembly can't be found, so it is left out"
+                        .to_owned(),
+                );
+            }
+            (*located, *at) = (part, world);
+        }
+    }
     // A joint inside one copy of a component placed more than once is that component's own,
     // written through its first copy. A joint from inside a copy to something outside it
     // cannot hold that part alone, as every copy holds it: it holds the whole copy, which
@@ -3547,6 +3676,27 @@ fn joint(
     let (a, b) = (a.path, b.path);
     if a == b {
         return Err("it joins a component to itself".to_owned());
+    }
+    if relations::is_as_placed(row) {
+        let placed = relations::place(row, [&a_at, &b_at], [&a_frame, &b_frame])?;
+        let note = match (lifted, placed.note) {
+            (true, Some(note)) => Some(format!("{WHOLE_COPY}; {note}")),
+            (true, None) => Some(WHOLE_COPY.to_owned()),
+            (false, note) => note,
+        };
+        let joint = Joint {
+            conflicting: false,
+            as_built_group: false,
+            a,
+            b,
+            frame_a: placed.frame_a,
+            frame_b: placed.frame_b,
+            suppressed: row.get("suppressed").and_then(Value::as_bool) == Some(true),
+            motion: placed.motion,
+            flip: placed.flip,
+            label: None,
+        };
+        return Ok((joint, note, copy));
     }
     let number = |key: &str| kind.get(key).and_then(Value::as_f64).unwrap_or(0.0);
     let mut note = None;
@@ -3613,6 +3763,7 @@ fn joint(
                 } else {
                     number("distance")
                 },
+                limits: None,
             },
             offset(0.0),
         ),
@@ -3666,6 +3817,13 @@ fn listed(value: Option<&Value>) -> &[Value] {
         .map_or(&[][..], Vec::as_slice)
 }
 
+/// Whether `id` is another placement of the FreeCAD occurrence `key`, which the source states
+/// once: a part placed twice through links holds its contents twice, and a joint's path names
+/// what is below the link by the source's id either way.
+fn places_again(id: &str, key: &str) -> bool {
+    key.starts_with("fcstd:") && products::original_id(id).as_deref() == Some(key)
+}
+
 /// The placement path of one side of a joint (the design itself for its root, else the
 /// deepest occurrence the operand names), with the world placements, as stored, of the
 /// operand's container and of that occurrence.
@@ -3709,7 +3867,8 @@ fn side_path(
                         .map(|(id, _)| *id)
                 });
                 let mut found = paths.iter().filter(|(nested, located)| {
-                    nested.rsplit(['#', ':']).next() == Some(key) && within(located)
+                    (nested.rsplit(['#', ':']).next() == Some(key) || places_again(nested, key))
+                        && within(located)
                 });
                 let exact = paths
                     .get_key_value(key)
@@ -10297,6 +10456,18 @@ mod tests {
             }
         ));
         assert!(notes.is_empty(), "{notes:?}");
+        // Limits past half a turn hold the angle a whole turn away.
+        let (_, joint, notes) = on_its_axis(json!({"kind": "revolute", "angle": 0.5,
+            "angular_limits": {"kind": "range", "minimum": 6.0, "maximum": 6.2}}));
+        let Motion::Revolute { angle, limits } = joint.motion else {
+            panic!("{:?}", joint.motion);
+        };
+        assert!(
+            (angle - (std::f64::consts::TAU - 0.2)).abs() < 1e-9,
+            "{angle}"
+        );
+        assert_eq!(limits, Some((6.0, 6.2)));
+        assert!(notes.is_empty(), "{notes:?}");
         // Limits the angle lies outside are left out, with the reason.
         let (_, joint, notes) = on_its_axis(json!({"kind": "revolute", "angle": 0.0,
             "angular_limits": {"kind": "range", "minimum": -0.2, "maximum": 0.2}}));
@@ -10351,7 +10522,7 @@ mod tests {
     fn a_slider_whose_parts_lie_on_its_axis_holds_them_as_built() {
         let (world, joint, notes) = on_its_axis(json!({"kind": "slider", "distance": 2.0}));
         assert!(near(&world, &at([100.0, 0.0, 10.0], 0.3)), "{world:?}");
-        let Motion::Slider { distance } = joint.motion else {
+        let Motion::Slider { distance, .. } = joint.motion else {
             panic!("{:?}", joint.motion);
         };
         assert!((distance - 10.0).abs() < 1e-9, "{distance}");
