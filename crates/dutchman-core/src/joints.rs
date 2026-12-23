@@ -839,7 +839,9 @@ fn connector_impl(
     if !export && value.get("after").is_some_and(nonempty) {
         return Err("joint connector evaluation dependencies are not supported yet".to_owned());
     }
-    let resolved = field(value, "resolved")?;
+    let resolved = value
+        .get("resolved")
+        .ok_or("where it connects its parts can't be read yet")?;
     let mut matrix = [[0.0; 4]; 3];
     for (column, name) in ["x_axis", "y_axis", "z_axis", "origin"].iter().enumerate() {
         let vector = field(resolved, name)?;

@@ -881,6 +881,17 @@ fn duplicate_frame_tolerances_do_not_apply_the_frame_twice() {
 }
 
 #[test]
+fn a_connector_without_its_frame_is_left_out_with_a_readable_reason() {
+    let mut connector = frame("a");
+    connector.as_object_mut().unwrap().remove("resolved");
+    let result = connector_impl(&connector, "assembly", &BTreeMap::new(), true);
+    assert_eq!(
+        result.unwrap_err(),
+        "where it connects its parts can't be read yet"
+    );
+}
+
+#[test]
 fn a_limit_with_a_rest_position_keeps_its_range() {
     let mut source = joint(json!({"kind":"revolute","value":{"axis":"z"}}));
     source["kind"]["value"]["limits"] = json!([{"kind":"rotation","axis":"z",
