@@ -104,6 +104,9 @@ pub(crate) struct History {
     pub(crate) default_bodies: BTreeMap<String, String>,
     /// Why the editable timeline stops before the source ends.
     pub(crate) stop: Option<String>,
+    /// The source has more than one modeling timeline, and the steps of the others are not
+    /// rebuilt. The history may stop for another reason before it reaches them.
+    pub(crate) other_timelines: bool,
     /// The names SolidCraft gives the bodies the retained features make, once a replay of
     /// them has shown it; `None` when no replay did. A partial history takes them away again
     /// before the imported final shape, which needs every name.
@@ -2558,9 +2561,7 @@ fn map_checked_until(
     // prefix beside that import would lose the namespace separating its bodies.
     if target_version < crate::SolidCraftVersion::V0_69_0
         && result.as_ref().is_ok_and(|history| {
-            history.stop.as_deref().is_some_and(|reason| {
-                reason.contains("multiple modeling timelines") || reason.contains("cross-root")
-            })
+            history.stop.is_some() && history.other_timelines
         })
     {
         result = Err("partial history with independent roots needs SolidCraft 0.69 or newer to preserve imported body names; the original geometry is retained".to_owned());
@@ -3990,6 +3991,14 @@ fn map_into(
         }));
     }
     history.stop = blocked.or_else(|| cut.then(|| CUT_STOP.to_owned()));
+    history.other_timelines = ctx.arena("features").iter().any(|row| {
+        operation(row)
+            .get("projection_reason")
+            .and_then(Value::as_str)
+            .is_some_and(|why| {
+                why.contains("multiple modeling timelines") || why.contains("cross-root")
+            })
+    });
     history.params = params;
     params::unsigned_dimensions(&mut history, &ctx);
     let mut appearance_report = Report::default();

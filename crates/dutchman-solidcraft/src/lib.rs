@@ -804,9 +804,8 @@ impl SolidCraftWriter {
         if matches!(live, Live::Partial | Live::PartialHidden | Live::Unverified) {
             // Linked-root originals need explicit names even without appearance overrides.
             let namespace_original = live == Live::Partial
-                && history.stop.as_deref().is_some_and(|reason| {
-                    reason.contains("cross-root") || reason.contains("multiple modeling timelines")
-                })
+                && history.stop.is_some()
+                && history.other_timelines
                 && model
                     .ir
                     .design
