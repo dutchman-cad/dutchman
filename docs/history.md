@@ -1856,8 +1856,12 @@ geometry proof as an extrude profile when exactly one closed region is possible.
 stays a sketch section even when a body face shares its plane, unless the source itself
 states the selected face. Multiple possible regions,
 open or unread curves, text, and regions with holes remain unsupported for these picks;
-the refusal explains the missing proof. Loft holes and Boolean targets keep their existing
-restrictions.
+the refusal explains the missing proof. Loft holes keep their existing restrictions.
+
+A loft that joins, cuts, or intersects only some of the bodies keeps them as its target bodies on
+SolidCraft 0.69 or newer, when the stored states prove which bodies they are. A surface loft that
+names target bodies is not supported yet. Sections and guide rails can also be curves of one 3D
+sketch; [fusion.md](fusion.md) says which ones.
 
 Where the sketch alone leaves several regions, two things can still settle which one is meant. The
 pick can state the lines and circles around its region: Dutchman takes the one closed region whose

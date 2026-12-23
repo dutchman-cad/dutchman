@@ -893,7 +893,11 @@ pub(super) fn every_body_operation(
 }
 
 /// Keep a strict subset tied to the feature's own input evaluation.
-fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<Value>, String> {
+pub(super) fn boolean_subset(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Option<Value>, String> {
     let Some(targets) = output.pointer("/boolean/targets") else {
         return Ok(None);
     };
@@ -6581,19 +6585,13 @@ mod boolean_target_tests {
                         super::super::sweep::project(operation, &feature, &plan, &sketches, &binder)
                     }
                 };
-                // A loft row has no target list, so it takes every input body or none.
-                if !complete && *family == "loft" {
-                    let reason = result.unwrap_err();
-                    assert!(reason.contains("only some"), "{family}: {reason}");
-                } else {
-                    let (row, _) = result.unwrap_or_else(|reason| panic!("{family}: {reason}"));
-                    assert_eq!(row.pointer(op), Some(&json!("cut")), "{family}: {row}");
-                    assert_eq!(
-                        row.pointer("/value/targets").is_none(),
-                        complete,
-                        "{family}: {row}"
-                    );
-                }
+                let (row, _) = result.unwrap_or_else(|reason| panic!("{family}: {reason}"));
+                assert_eq!(row.pointer(op), Some(&json!("cut")), "{family}: {row}");
+                assert_eq!(
+                    row.pointer("/value/targets").is_none(),
+                    complete,
+                    "{family}: {row}"
+                );
             }
         }
     }

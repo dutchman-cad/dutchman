@@ -392,7 +392,7 @@ fn chain(entries: Option<&Value>, ctx: &Context) -> Result<(u64, Vec<Value>), St
 
 /// The order in which curves with these end points form one open chain without a branch, from
 /// the free end of the curve picked first; `None` when they form no such chain.
-fn order(ends: &[[[f64; 3]; 2]]) -> Option<Vec<usize>> {
+pub(super) fn order(ends: &[[[f64; 3]; 2]]) -> Option<Vec<usize>> {
     let meet = |a: &[f64; 3], b: &[f64; 3]| {
         a.iter()
             .zip(b)

@@ -9427,6 +9427,36 @@ mod tests {
     }
 
     #[test]
+    fn a_loft_changes_only_the_bodies_it_names() {
+        let source = json!({"sketches": [{"id": "a"}, {"id": "b"}],
+            "sketch_entities": [circle_in("a"), circle_in("b")],
+            "feature_input_topologies": [
+                {"id": "in", "input_of": "f", "bodies": ["one", "two"]}]});
+        let feature = json!({"id": "f", "name": "Body"});
+        let profile = |id: &str| json!({"value": {"kind": "sketch", "value": id}});
+        let mapped = |bodies: Value, target| {
+            let mut ctx = with_sketches(&source, &[("a", 1), ("b", 2)]);
+            ctx.target_version = target;
+            ctx.builds = true;
+            ctx.named_bodies = vec![
+                ("one".to_owned(), "Left".to_owned()),
+                ("two".to_owned(), "Right".to_owned()),
+            ];
+            let definition = json!({"op": "cut", "sections": [profile("a"), profile("b")],
+                "targets": {"kind": "historical", "value": {"state": "in", "bodies": bodies}}});
+            loft::map(&feature, &definition, &mut ctx, &mut Vec::new())
+        };
+        let newest = crate::SolidCraftVersion::V0_69_0;
+        let row = mapped(json!(["two"]), newest).unwrap();
+        assert_eq!(row["operation"], "cut");
+        assert_eq!(row["targets"], json!(["Right"]));
+        assert!(mapped(json!(["three"]), newest).is_err());
+        assert!(mapped(json!(["two"]), crate::SolidCraftVersion::V0_60_0)
+            .unwrap_err()
+            .contains("0.69"));
+    }
+
+    #[test]
     fn a_shell_finds_a_face_of_the_extrude_mapped_before_it() {
         let design = json!({"features": [{"id": "shell", "definition": {"operation":
                 {"kind": "shell", "value": {"thickness": {"kind": "one_side", "value":

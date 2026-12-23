@@ -1601,16 +1601,15 @@ ambiguous references remain unsupported. Native region text on named sketch pick
 is retained for the profile mapper. Sketch points do not partition trimmed regions.
 
 Design-history extrusions, revolves, lofts, and sweeps with explicit Boolean body targets
-can use the complete input body set when a unique stored input topology proves that set. An
-extrusion or a loft that names only some input bodies is not supported yet. Symmetric amounts
-still require a stated total or
+can use the complete input body set when a unique stored input topology proves that set.
+Symmetric amounts still require a stated total or
 per-side measure; an unstated measure is not guessed.
 
-A sweep, a helical sweep, a coil, or a solid primitive (box, cylinder, cone, sphere, or torus)
+A sweep, a loft, a helical sweep, a coil, or a solid primitive (box, cylinder, cone, sphere, or torus)
 can join, cut, or intersect only the bodies it names. Each named body must be in the
 feature's own stored input state and must have a name from an earlier feature. A list of
 every input body is written as before, without a list. A list of some bodies needs
-SolidCraft 0.69 or newer: sweeps and coils keep it as their target bodies, and primitives
+SolidCraft 0.69 or newer: sweeps, lofts, and coils keep it as their target bodies, and primitives
 keep it as the feature's participants. A body that is unknown, already used up, or ambiguous
 stops the history with a reason; the step never changes other bodies instead.
 
@@ -1769,6 +1768,15 @@ Lofts through explicitly selected sketch regions can retain inner loops on Solid
 0.69 and newer when every section has one material region and the same hole count.
 Inner loops correspond in boundary order. Different hole counts stop the history with
 a named reason; ambiguous selections of several whole-sketch loops remain unsupported.
+
+A loft section or guide rail can be curves picked in one 3D sketch, on SolidCraft 0.69 and
+newer. The curves of a section must form one closed loop in one plane. SolidCraft lofts planar
+profiles, so Dutchman keeps the 3D sketch and writes an exact planar copy of the loop for the
+section; a later edit of the 3D sketch does not move that copy. The curves of a rail must meet
+end to end as one open chain, and the loft follows them in the 3D sketch itself. The history
+is shown only when the rebuilt shape matches the original. An open section, curves that
+branch, cross past their corners, or form several loops, a section that is not planar, and a
+curve that is not resolved stop the history with a named reason.
 
 An extrude starting on a historical planar input face with a nonzero offset uses a
 start offset measured along the profile normal: the signed distance to the input

@@ -2429,6 +2429,95 @@ fn a_loft_along_a_guide_rail_keeps_its_rail() {
     );
 }
 
+/// The cube lofted up to a square and along a rail that are both drawn in one 3D sketch. The
+/// square's lines run in no common direction; without `closed` one of them is not picked.
+fn spatial_loft(top: f64, closed: bool) -> Model {
+    let mut wire = loft_wire_with_history(top, |_| {});
+    let (a, b) = (5.0 - top / 2.0, 5.0 + top / 2.0);
+    let line = |key, from, to| {
+        spatial_entity(
+            key,
+            json!({"kind": "line", "start": xyz(from), "end": xyz(to)}),
+        )
+    };
+    let m = &mut wire["model"];
+    m["spatial_sketches"] = json!([{"id": SPATIAL, "name": "Wireframe", "profiles": []}]);
+    m["spatial_sketch_entities"] = json!([
+        line(1, [a, a, 10.0], [b, a, 10.0]),
+        line(2, [a, b, 10.0], [b, b, 10.0]),
+        line(3, [b, a, 10.0], [b, b, 10.0]),
+        line(4, [a, b, 10.0], [a, a, 10.0]),
+        line(5, [0.0, 0.0, 0.0], [a, a, 10.0]),
+    ]);
+    let features = m["features"].as_array_mut().unwrap();
+    features.insert(
+        2,
+        json!({"id": "f3d:model:feature#4", "ordinal": 2, "name": "Wireframe", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "spatial_sketch", "value": {"sketch": SPATIAL}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}),
+    );
+    let loft = features
+        .iter_mut()
+        .find(|f| f["id"] == "f3d:model:feature#2")
+        .unwrap();
+    loft["ordinal"] = json!(3);
+    let definition = &mut loft["definition"]["value"]["value"];
+    let picked: Vec<String> = (1..=if closed { 4 } else { 3 }).map(spatial_id).collect();
+    let curves = |ids: Vec<String>| json!({"kind": "spatial_sketch_curves", "value": {"sketch": SPATIAL, "curves": ids}});
+    definition["sections"][1] = json!({"kind": "profile", "value": curves(picked)});
+    definition["guidance"] = json!({"kind": "guides", "value": [curves(vec![spatial_id(5)])]});
+    cube_model(&wire)
+}
+
+#[test]
+fn a_loft_takes_its_section_and_rail_from_a_3d_sketch() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.69.0".parse().unwrap()));
+    let (document, report) = convert(&spatial_loft(10.0, true), &writer);
+    let features = document["features"].as_array().unwrap();
+    let id = |name: &str| features.iter().find(|f| f["name"] == name).unwrap()["id"].clone();
+    let loft = features
+        .iter()
+        .find(|f| f["type"] == "loft")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert_eq!(
+        loft["sections"][1]["sketch"],
+        id("3D sketch loft section"),
+        "{loft}"
+    );
+    assert_eq!(loft["rails"][0]["sketch"], id("Wireframe"), "{loft}");
+    // Without a check the original stays the visible shape.
+    assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
+
+    let (_, report) = convert(&spatial_loft(10.0, false), &writer);
+    assert!(
+        history_line(&report).contains("its loft section in a 3D sketch is not closed"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_lofts_from_a_3d_sketch() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
+    for (top, matches) in [(10.0, true), (4.0, false)] {
+        let (_, report) = convert(
+            &spatial_loft(top, true),
+            &SolidCraftWriter::new()
+                .target_version(Some("0.69.0".parse().unwrap()))
+                .verification(Verification::With(cli.clone())),
+        );
+        assert_eq!(
+            matches!(report.outcome().unwrap().check, Check::Verified),
+            matches,
+            "{report:?}"
+        );
+    }
+}
+
 #[test]
 fn solidcraft_lofts_along_the_rail() {
     let _integration_test = crate::parallel_test();
