@@ -437,6 +437,15 @@ original geometry with a reason until their traversal can be proven. Explicit
 3D extrusion boundaries still require a source-stated plane, closed traversal,
 and the existing source-body checks.
 
+A 3D sketch keeps its solved lines and points when some of its relations can't be
+carried, such as an along-Z relation or a distance from a point to a line. Only those
+relations are left out, and sweeps, lofts, and extrudes still follow the sketch's curves.
+The report counts the relations left out of each sketch by kind when the target is
+SolidCraft 0.44 or newer, and gives their total for older targets. The sketch keeps its
+solved size, so a dimension that was left out doesn't drive it. A 3D sketch with a curve
+or point that can't be read, or with a relation to a point that is missing, is still
+handled as before.
+
 ### Features that make no solid geometry
 
 A native feature can be left out of editable history when complete stored states
