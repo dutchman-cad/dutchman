@@ -331,7 +331,11 @@ become history features, each marked with the source property `projected_from=de
 The reader adds loss codes, all at stage `map` and subject `design history` or the
 feature's name: `design-history/projected` (Info) says the history was read from the design
 layer; `design-history/feature-not-projected` (Degraded) names a feature, or an operand of
-one, that is not projected yet, and the history stops there; `design-history/not-projected`
+one, that is not projected yet, and the history stops there. An operand's refusal names the
+kind of step and, when it is safe to share, the setting: `this draft states steps
+(perpendicular), which is not projected yet`. Only `true`, `false` and the design layer's own keywords are
+shown; a name, ID, number or list is left out and only the operand is named.
+`design-history/not-projected`
 (Degraded) says the whole history is not projected yet (several scopes, a configuration, or
 a root that is not one timeline), so conversion keeps the final geometry.
 `design-history/parts-unbound` (Degraded) says how many final bodies have no

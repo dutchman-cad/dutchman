@@ -27,6 +27,54 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    project_operation(operation, feature, plan, sketches, binder)
+        .map_err(|reason| name_step(kind(operation), reason))
+}
+
+/// Says which kind of step states an operand that is not projected yet. Only the kinds listed
+/// here are named, in our own words: never the feature's name or a source's own kind.
+fn name_step(step: Option<&str>, reason: String) -> String {
+    let step = match step {
+        Some("sweep") => "sweep",
+        Some("loft") => "loft",
+        Some("helical_sweep") => "helical sweep",
+        Some("extrude") => "extrude",
+        Some("revolve") => "revolve",
+        Some("fillet") => "fillet",
+        Some("chamfer") => "chamfer",
+        Some("hole") => "hole",
+        Some("thread") => "thread",
+        Some("pattern") => "pattern",
+        Some("shell") => "shell",
+        Some("draft") => "draft",
+        Some("offset") => "offset",
+        Some("sheet_metal") => "sheet metal step",
+        Some("stored") => "stored body",
+        Some("primitive") => "primitive",
+        Some("move_faces") => "face move",
+        Some("delete_faces") => "face deletion",
+        Some("replace_faces") => "face replacement",
+        Some("transform_bodies") => "body move",
+        Some("split") => "split",
+        Some("combine") => "combine",
+        _ => return reason,
+    };
+    match reason.strip_prefix("it states ") {
+        Some(detail) if detail.ends_with(NOT_PROJECTED) => format!("this {step} states {detail}"),
+        _ => reason,
+    }
+}
+
+/// How the refusal of a stated operand ends.
+const NOT_PROJECTED: &str = ", which is not projected yet";
+
+fn project_operation(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> Projection {
     if kind(operation) == Some("native")
         && text(payload(operation), "kind") == Some("dutchman:validation-refused")
     {
@@ -777,15 +825,55 @@ pub(super) fn refuse_stated(
     };
     for (key, what) in named {
         if fields.get(*key).is_some_and(stated) {
-            return Err(format!("it states {what}, which is not projected yet"));
+            return Err(format!("it states {what}{NOT_PROJECTED}"));
         }
     }
     for (key, value) in fields {
         if !known.contains(&key.as_str()) && stated(value) {
-            return Err(format!("it states {key}, which is not projected yet"));
+            let setting = refusal_value(key, value)
+                .map(|setting| format!(" ({setting})"))
+                .unwrap_or_default();
+            return Err(format!("it states {key}{setting}{NOT_PROJECTED}"));
         }
     }
     Ok(())
+}
+
+/// The setting to show beside a refused operand. People share these reports, so only a boolean,
+/// the tag of a `{kind, value}` operand and the keyword of an operand that holds one are shown.
+/// Any other string may be a name, an id or the source's text (a standard size's `kind` is), and
+/// a payload, array or number may be the design's.
+fn refusal_value<'a>(key: &str, value: &'a Value) -> Option<&'a str> {
+    // A dimension wraps its value, and only says whether that value is a literal.
+    let value = super::json::literal(value).unwrap_or(value);
+    let keyword = match value {
+        Value::Bool(true) => return Some("true"),
+        Value::Bool(false) => return Some("false"),
+        Value::String(keyword)
+            if matches!(
+                key,
+                "mode" | "method" | "side" | "direction" | "shape" | "law" | "corner" | "steps"
+            ) =>
+        {
+            keyword.as_str()
+        }
+        // A record with fields of its own may use `kind` for a source's text.
+        Value::Object(fields)
+            if fields
+                .keys()
+                .all(|field| matches!(field.as_str(), "kind" | "value")) =>
+        {
+            kind(value)?
+        }
+        _ => return None,
+    };
+    // The design layer writes its keywords in snake case.
+    (keyword.len() <= 40
+        && keyword.starts_with(|first: char| first.is_ascii_lowercase())
+        && keyword
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'))
+    .then_some(keyword)
 }
 
 /// The operand keys of an extrusion that the projection reads or ignores by design.
@@ -3651,5 +3739,121 @@ mod base_mesh_tests {
             .unwrap_err()
             .contains("no resolved input edge or witness"));
         assert!(blend_edges(&selection, "blend", &[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod stated_refusal_tests {
+    use super::*;
+
+    fn refusal(key: &str, value: Value) -> String {
+        refuse_stated(&json!({ key: value }), &[], &[]).unwrap_err()
+    }
+
+    #[test]
+    fn a_refused_operand_shows_its_keyword_tag_or_boolean() {
+        let longest = "a".repeat(40);
+        for (value, shown) in [
+            (json!("mutual"), "mutual"),
+            (json!("mode_1"), "mode_1"),
+            (
+                json!({"kind":"by_tools","value":"synthetic payload"}),
+                "by_tools",
+            ),
+            (json!({"kind":"mutual"}), "mutual"),
+            (json!(true), "true"),
+            (json!(false), "false"),
+            (json!({"kind":"literal","value":true}), "true"),
+            (json!(longest), longest.as_str()),
+        ] {
+            assert_eq!(
+                refusal("mode", value),
+                format!("it states mode ({shown}), which is not projected yet")
+            );
+        }
+    }
+
+    #[test]
+    fn a_draft_names_how_its_steps_are_made() {
+        let reason = refusal("steps", json!("perpendicular"));
+        assert_eq!(
+            name_step(Some("draft"), reason),
+            "this draft states steps (perpendicular), which is not projected yet"
+        );
+    }
+
+    #[test]
+    fn a_refused_operand_keeps_every_other_value_out() {
+        for value in [
+            json!("a".repeat(41)),
+            json!({"kind":"a".repeat(41)}),
+            json!("Bracket"),
+            json!("bracket left"),
+            json!("synthetic:id#1"),
+            json!("m\u{fc}tual"),
+            json!("42"),
+            json!(42),
+            json!(1.5),
+            json!({"kind":"literal","value":1.5}),
+            json!({"kind":"literal","value":"Bracket"}),
+            json!(["mutual"]),
+            json!({"value":"mutual"}),
+            json!({"kind":"Bracket"}),
+            json!({"kind":"bracket","name":"synthetic"}),
+            json!({"kind":{"value":"mutual"}}),
+        ] {
+            assert_eq!(
+                refusal("mode", value.clone()),
+                "it states mode, which is not projected yet",
+                "{value}"
+            );
+        }
+        // A one-word name or id looks like a keyword; the operand says which it is.
+        for key in ["name", "body", "target", "label", "kind"] {
+            assert_eq!(
+                refusal(key, json!("bracket")),
+                format!("it states {key}, which is not projected yet")
+            );
+        }
+    }
+
+    #[test]
+    fn the_dispatch_names_the_step_kind() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let sketches = Sketches::new(&design);
+        for (step, named) in [("move_faces", "face move"), ("stored", "stored body")] {
+            let reason = project(
+                &json!({"kind":step,"value":{"mode":{"kind":"mutual"}}}),
+                "synthetic-feature",
+                &plan,
+                &sketches,
+                &Binder::new(&design),
+            )
+            .unwrap_err();
+            assert_eq!(
+                reason,
+                format!("this {named} states mode (mutual), which is not projected yet")
+            );
+        }
+    }
+
+    #[test]
+    fn only_known_steps_and_stated_operand_refusals_are_reworded() {
+        let stated = refusal("mode", json!("mutual"));
+        assert_eq!(
+            name_step(Some("combine"), stated.clone()),
+            "this combine states mode (mutual), which is not projected yet"
+        );
+        for step in [None, Some("Bracket"), Some("place")] {
+            assert_eq!(name_step(step, stated.clone()), stated);
+        }
+        for reason in [
+            "it states no extent",
+            "its profile has a native selection, which is not projected yet",
+        ] {
+            assert_eq!(name_step(Some("extrude"), reason.to_owned()), reason);
+        }
     }
 }
