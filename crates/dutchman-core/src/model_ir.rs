@@ -120,11 +120,24 @@ pub(crate) type ChangedBodies = BTreeMap<String, BTreeSet<String>>;
 pub struct ModelIr {
     document: CadIr,
     kept: Mutex<Kept>,
+    unstated_faces: u64,
 }
 
 impl ModelIr {
     fn kept(&self) -> MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The faces the source holds that the reader left out of the document. The document has
+    /// no trace of them, so what it holds looks whole.
+    #[must_use]
+    pub fn unstated_faces(&self) -> u64 {
+        self.unstated_faces
+    }
+
+    /// Notes how many faces of the source the document lacks.
+    pub fn set_unstated_faces(&mut self, faces: u64) {
+        self.unstated_faces = faces;
     }
 
     /// The document alone.
@@ -294,6 +307,7 @@ impl From<CadIr> for ModelIr {
         Self {
             document,
             kept: Mutex::default(),
+            unstated_faces: 0,
         }
     }
 }
@@ -319,6 +333,7 @@ impl Clone for ModelIr {
         Self {
             document: self.document.clone(),
             kept: Mutex::new(self.kept().clone()),
+            unstated_faces: self.unstated_faces,
         }
     }
 }

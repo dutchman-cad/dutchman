@@ -1545,7 +1545,8 @@ fn decode_native(
     report_left_out_configurations(&ir, report);
     // The history the mappers read comes from the design layer; say what it holds. Its rows
     // stay with the document for them.
-    let ir = crate::ModelIr::from(ir);
+    let mut ir = crate::ModelIr::from(ir);
+    ir.set_unstated_faces(unstated_faces(&decode_report.losses));
     ir.keep_history().tell(report);
 
     let source_step = (format == Format::Step)
@@ -1577,6 +1578,35 @@ fn decode_native(
     }
     checked?;
     Ok(model)
+}
+
+/// The faces the reader names as unread and leaves out of the document. The rest of their
+/// component is stated on its own, so only these notes say that the shape is not whole.
+/// A note that names none still means one face at least.
+fn unstated_faces(losses: &[cadmpeg_ir::report::loss::LossNote]) -> u64 {
+    const COMPONENT_UNRESOLVED: &str = "creo/geometry.brep-compact-frame-component-unresolved";
+    let mut named = std::collections::BTreeSet::new();
+    let mut unnamed = 0;
+    for note in losses {
+        if note.code.to_string() != COMPONENT_UNRESOLVED {
+            continue;
+        }
+        let faces: Vec<u32> = note
+            .message
+            .split_once('[')
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(list, _)| {
+                list.split(',')
+                    .filter_map(|face| face.trim().parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if faces.is_empty() {
+            unnamed += 1;
+        }
+        named.extend(faces);
+    }
+    named.len() as u64 + unnamed
 }
 
 /// The root Part Studio's exact export, already retained by the codec as a typed
@@ -5325,6 +5355,37 @@ mod tests {
             &mut Report::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn faces_a_reader_leaves_out_are_counted_from_its_notes() {
+        const UNRESOLVED: &str = "geometry.brep-compact-frame-component-unresolved";
+        let note = |code: &str, message: &str| {
+            let mut note = mesh_only_untransferred("creo", code);
+            note.message = message.to_owned();
+            note
+        };
+        let named = note(
+            UNRESOLVED,
+            "source component has unresolved faces [130, 132, 134, 136]; its admitted face set is incomplete",
+        );
+        assert_eq!(unstated_faces(&[]), 0);
+        assert_eq!(
+            unstated_faces(&[note("geometry.brep-incomplete", "faces [1, 2] stay native")]),
+            0
+        );
+        assert_eq!(unstated_faces(std::slice::from_ref(&named)), 4);
+        // Another component adds its faces; one that both name counts once.
+        let other = note(
+            UNRESOLVED,
+            "source component has unresolved faces [136, 140]; more",
+        );
+        assert_eq!(unstated_faces(&[named, other]), 5);
+        // Words without a list still say that a face is gone.
+        assert_eq!(
+            unstated_faces(&[note(UNRESOLVED, "some faces are unread")]),
+            1
+        );
     }
 
     fn mesh_only_untransferred(namespace: &str, code: &str) -> cadmpeg_ir::report::loss::LossNote {
