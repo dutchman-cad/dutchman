@@ -4441,9 +4441,14 @@ mod tests {
 
     #[test]
     fn a_curved_input_face_the_source_names_otherwise_is_refused_by_that_name() {
+        let mut rows = quarter_wall_rows();
+        for (k, row) in rows.iter_mut().enumerate() {
+            row["edge"] = json!(format!("edge{k}"));
+            row["faces"] = json!(["face"]);
+        }
         let read = |kind: &str| {
             let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "cut",
-                "faces": ["face"], "edge_geometry": quarter_wall_rows(),
+                "faces": ["face"], "edge_geometry": &rows,
                 "face_geometry": [{"face": "face", "surface": {"kind": kind}}]}]});
             input_face(
                 &json!({"id": "cut"}),
