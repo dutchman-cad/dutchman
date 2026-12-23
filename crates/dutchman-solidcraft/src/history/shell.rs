@@ -10,20 +10,33 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let selection = definition
         .get("removed_faces")
         .ok_or("its removed faces are not given")?;
+    let mut carried = false;
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") => face_profile::interior_points(feature,
             selection.get("value").unwrap_or(&Value::Null), ctx)?,
         Some("carrier_face") => {
-            // The body is the one the faces are found on; a stated one could not be checked.
-            if definition.get("bodies").is_some_and(|v| !v.is_null()) {
-                return Err("a shell that names its bodies and states its faces only by their planes is not supported yet".to_owned());
-            }
-            face_profile::carried::queue(selection, ctx, face_profile::carried::Fill::Faces { body: true })?;
+            queue_carried(definition, selection, ctx)?;
+            carried = true;
             Vec::new()
         }
         found @ Some("native" | "unresolved") => return Err(super::unsupported_selection("face", found)),
         Some("historical_partial") => return Err("some shell input faces are not resolved yet".to_owned()),
-        Some("produced") => super::produced::points(selection.get("value").unwrap_or(&Value::Null), ctx)?,
+        Some("produced") => {
+            let value = selection.get("value").unwrap_or(&Value::Null);
+            match super::produced::points(value, ctx) {
+                Ok(points) => points,
+                // Where no point can be picked, the face may still be found by its plane on
+                // the rebuilt body.
+                Err(why) => {
+                    let Some(carrier) = value.get("carrier") else {
+                        return Err(why);
+                    };
+                    queue_carried(definition, carrier, ctx).map_err(|_| why)?;
+                    carried = true;
+                    Vec::new()
+                }
+            }
+        }
         _ => return Err("shell requires faces from its own input topology; final-body faces are not supported yet".to_owned()),
     };
     let thickness = number(definition.get("thickness"))
@@ -47,7 +60,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     {
         return Err("this shell corner continuation is not supported yet".to_owned());
     }
-    let body = if selection.get("kind").and_then(Value::as_str) == Some("carrier_face") {
+    let body = if carried {
         // The rebuilt body its faces are found on, written once they are.
         None
     } else if let Some(selection) = definition.get("bodies").filter(|v| !v.is_null()) {
@@ -84,4 +97,47 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         super::live::offer(fields, "thickness", name);
     }
     Ok(out)
+}
+
+/// Queues the faces of a `carrier_face` selection for a shell.
+fn queue_carried(definition: &Value, selection: &Value, ctx: &mut Context) -> Result<(), String> {
+    // The body is the one the faces are found on; a stated one could not be checked.
+    if definition.get("bodies").is_some_and(|v| !v.is_null()) {
+        return Err("a shell that names its bodies and states its faces only by their planes is not supported yet".to_owned());
+    }
+    face_profile::carried::queue(
+        selection,
+        ctx,
+        face_profile::carried::Fill::Faces { body: true },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_face_no_point_can_be_picked_on_is_found_by_its_plane() {
+        let shell = |carrier: bool| {
+            let mut ctx = Context::testing(&Value::Null);
+            ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+            // Its extrude was not rebuilt here, so no point can be picked.
+            let mut definition = json!({"removed_faces": {"kind": "produced",
+                "value": {"feature": "block", "surfaces": []}},
+                "thickness": 1.0, "outward": false});
+            if carrier {
+                definition["removed_faces"]["value"]["carrier"] = json!({"kind": "carrier_face",
+                    "value": {"faces": [{"plane": {
+                        "origin": [0.0, 0.0, 4.0], "normal": [0.0, 0.0, 1.0]}}]}});
+            }
+            let mapped = map(&json!({}), &definition, &mut ctx);
+            (mapped, ctx.blends.len())
+        };
+        let (mapped, queued) = shell(true);
+        assert_eq!(mapped.unwrap()["faces"], json!([]));
+        assert_eq!(queued, 1);
+        let (mapped, queued) = shell(false);
+        assert!(mapped.unwrap_err().contains("was not rebuilt"));
+        assert_eq!(queued, 0);
+    }
 }

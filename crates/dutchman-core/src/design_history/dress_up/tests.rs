@@ -836,6 +836,25 @@ fn without_stored_states_a_plane_decides_and_a_curved_face_takes_its_extrude() {
     assert!(read(&cylinder, None)
         .unwrap_err()
         .contains("only a curved surface"));
+
+    // A Creo face takes its extrude first, and keeps its plane beside it.
+    let design = json!({});
+    let (row, dependencies) = project(
+        "shell",
+        &plane,
+        "creo:model:feature#2",
+        &[],
+        true,
+        Some(&block),
+        &Binder::new(&design),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["removed_faces"]["kind"], "produced");
+    assert_eq!(
+        row["value"]["removed_faces"]["value"]["carrier"]["kind"],
+        "carrier_face"
+    );
+    assert_eq!(dependencies, ["block"]);
 }
 
 /// An open box input: two parallel faces 10 mm apart and one cylinder, each with the plane
