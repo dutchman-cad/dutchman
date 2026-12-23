@@ -7,7 +7,7 @@
     },
     "up_axis": {
       "title": "Aufwärtsachse",
-      "description": "Automatisch richtet ein Modell nur auf, wenn die Quelle Y als Aufwärtsachse angibt. Bei Z oder ohne Angabe bleiben die Achsen der Datei erhalten. Wie in der Datei dreht nie. Aufrichten ändert Y immer in Z.",
+      "description": "Automatisch richtet ein Modell nur auf, wenn die Quelle Y als Aufwärtsachse angibt. Bei Z oder ohne Angabe bleiben die Achsen der Datei erhalten. Ein Fusion- oder SolidWorks-Modell, das liegend importiert wurde, kann jetzt aufrecht erscheinen: mit Wie in der Datei bleibt es liegen. Aufrichten ändert Y immer in Z.",
       "oneOf": [
         {
           "const": "auto",

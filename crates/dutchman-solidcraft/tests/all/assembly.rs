@@ -4006,3 +4006,35 @@ fn an_assemblys_own_sketches_turn_with_its_parts() {
     );
     assert!(after["id"].as_u64() < upright["next_id"].as_u64());
 }
+
+#[test]
+fn a_mirrored_insert_turns_once_with_the_assembly() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::{compose, MIRROR_X};
+    let mut model = nested();
+    let assembly = model.assembly.as_mut().unwrap();
+    assembly.placements[1].transform = MIRROR_X;
+    let inner = assembly.parts[0].assembly.as_mut().unwrap();
+    inner.placements[1].transform = compose(&inner.placements[1].transform, &MIRROR_X);
+    let lying = document_stating(&model, SourceUpAxis::Z);
+    let upright = document_stating(&model, SourceUpAxis::Y);
+    // The mirrored copies are made the same way, in their own coordinates.
+    assert_eq!(upright["components"], lying["components"]);
+    assert_eq!(upright["features"], lying["features"]);
+    let before = lying["occurrences"].as_array().unwrap();
+    let after = upright["occurrences"].as_array().unwrap();
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(after) {
+        assert_eq!(a["component"], b["component"]);
+        if a["parent"] != 0 {
+            assert_eq!(a["transform"], b["transform"]);
+            continue;
+        }
+        let new: [[f64; 4]; 4] = serde_json::from_value(b["transform"].clone()).unwrap();
+        for (column, w) in [(0, 0.0), (1, 0.0), (2, 0.0), (3, 1.0)] {
+            let old = &a["transform"][column];
+            let turned = applied(&UPRIGHT, &json!([old[0], old[1], old[2]]), w);
+            assert_near(&new[column][..3], &turned);
+        }
+    }
+}

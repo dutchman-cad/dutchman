@@ -535,7 +535,8 @@ in place.
   "cadmpeg": {"version": "0.3.1+f1338aa"},
   "options": {"to": "solidcraft", "preset": "standard", "history": true, "sketches": true,
               "joints": true, "part_positions": "smart", "stand_up": false,
-              "stand_up_asked": null, "solidcraft_version": "0.44.1", "part": null, "project": null, "search": []},
+              "stand_up_asked": null, "up_axis": "z", "solidcraft_version": "0.44.1",
+              "part": null, "project": null, "search": []},
   "converted_at": "2026-11-22T09:15:07Z"
 }
 ```
@@ -543,6 +544,9 @@ in place.
 - `options.stand_up` is whether the design was stood up, and `options.stand_up_asked` is what
   was asked for: `true` (`--stand-up`), `false` (`--keep-axes`), or `null` (automatic). An
   [update](keep-up-to-date.md#which-way-is-up) keeps the orientation the design has.
+  `options.up_axis` is what the source stated: `"y"`, `"z"`, or `"unknown"`.
+- Before `convert` or `convert-all` writes over a design that Dutchman made, and that may turn
+  upright, it says so on stderr and names `--keep-axes`. It does not ask.
 - `source.path` is relative to the output's folder (with `/` separators) when the two share
   a folder above the root, otherwise absolute. `sha256` and `size` describe the source as it was
   when the conversion began, so a file saved during the conversion shows as changed afterwards.

@@ -1568,8 +1568,10 @@ you converted earlier stays as it is. To stand it up, convert it again: use
 `dutchman convert SOURCE OUTPUT --stand-up --replace`, or **Convert again** in the
 desktop app. An update of a linked design keeps its orientation (see
 [Which way is up](keep-up-to-date.md#which-way-is-up)). A new conversion over an
-earlier output follows today's rule, and the report says when that stands up a design
-that was lying down.
+earlier output follows today's rule. Before it writes, Dutchman says which designs will or
+may stand up: the command line prints a line, and the desktop app asks you to confirm. To
+keep a design lying, use `--keep-axes`, or in the desktop app set **Up axis** to **Keep the
+file's axes**.
 
 Parallel directed hole placements on one entry plane can supply complete locations
 without a source sketch. For SolidCraft 0.44.1 or newer, Dutchman writes an editable

@@ -580,36 +580,40 @@ fn reconvert(
     job.replace = false;
     let report =
         crate::telemetry::conversion(&job.input, crate::telemetry::EntryPoint::Sync, || {
-            let convert = |options: &ConvertOptions| match (&context.program, options.part) {
-                (None, _) => crate::convert_options_with_progress(
-                    &job.input,
-                    &job.output,
-                    options,
-                    false,
-                    &job.search,
-                    on_progress,
-                ),
-                (Some(program), Some(part)) => {
-                    convert_part(program, &job, options, part, on_progress)
-                }
-                (Some(program), None) => batch::convert_isolated_job_with_progress(
-                    program,
-                    &job,
-                    options,
-                    &context.limits,
-                    stop,
-                    on_progress,
-                ),
-            };
-            let report = convert(&options);
+            let convert =
+                |options: &ConvertOptions, job: &batch::Job| match (&context.program, options.part)
+                {
+                    (None, _) => crate::convert_options_with_progress(
+                        &job.input,
+                        &job.output,
+                        options,
+                        job.replace,
+                        &job.search,
+                        on_progress,
+                    ),
+                    (Some(program), Some(part)) => {
+                        convert_part(program, job, options, part, on_progress)
+                    }
+                    (Some(program), None) => batch::convert_isolated_job_with_progress(
+                        program,
+                        job,
+                        options,
+                        &context.limits,
+                        stop,
+                        on_progress,
+                    ),
+                };
+            let report = convert(&options, &job);
             if !link::board_was_stood_up(&options, &design.record, &report) {
                 return report;
             }
             // An older version stood this board up: convert it that way again.
             options.stand_up = true;
             kept = true;
-            let _ = std::fs::remove_file(&staged);
-            convert(&options)
+            // The first attempt is in this run's own staging folder: write over it.
+            let mut again = job.clone();
+            again.replace = true;
+            convert(&options, &again)
         });
     if report.get("ok").and_then(Value::as_bool) != Some(true) {
         let message = report

@@ -578,25 +578,27 @@ fn run_loop(
             children.threads.retain(|thread| !thread.is_finished());
             let progress = Arc::clone(progress);
             children.threads.push(std::thread::spawn(move || {
-                let convert = |options: &ConvertOptions| {
+                let convert = |options: &ConvertOptions, job: &batch::Job| {
                     batch::convert_isolated_job_with_progress(
                         &program,
-                        &job,
+                        job,
                         options,
                         &limits,
                         Some(&stop),
                         &|event| progress.report(&job.input, event),
                     )
                 };
-                let mut report = convert(&options);
+                let mut report = convert(&options, &job);
                 if published.is_some_and(|record| {
                     crate::link::board_was_stood_up(&options, &record, &report)
                 }) {
                     // An older version stood this board up: convert it that way again.
                     options.stand_up = true;
                     pending.kept_orientation = true;
-                    let _ = std::fs::remove_file(&job.output);
-                    report = convert(&options);
+                    // The first attempt is in this run's own staging folder: write over it.
+                    let mut again = job.clone();
+                    again.replace = true;
+                    report = convert(&options, &again);
                 }
                 progress.finish();
                 let _ = sender.send(Finished {

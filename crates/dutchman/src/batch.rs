@@ -279,6 +279,25 @@ pub fn collisions(inputs: &[PathBuf], out_dir: &Path, options: &ConvertOptions) 
         .collect()
 }
 
+/// The designs a run of `inputs` would write over and may turn upright, with what to say of
+/// each before it starts. `choices` are the answers about existing outputs, if asked.
+pub fn stand_up_warnings(
+    inputs: &[PathBuf],
+    out_dir: &Path,
+    options: &ConvertOptions,
+    choices: &[Collision],
+) -> Vec<(PathBuf, crate::link::StandUpWarning)> {
+    let Plan { mut jobs, .. } = plan(inputs, out_dir);
+    prepare_choices(&mut jobs, options, choices);
+    jobs.into_iter()
+        .filter(|job| job.replace)
+        .filter_map(|job| {
+            crate::link::stand_up_warning(&job.input, &job.output, options)
+                .map(|warning| (job.output, warning))
+        })
+        .collect()
+}
+
 /// Prepare desktop jobs with the per-file choices made before conversion.
 pub fn prepare_choices(jobs: &mut [Job], options: &ConvertOptions, choices: &[Collision]) {
     prepare_options(jobs, options);

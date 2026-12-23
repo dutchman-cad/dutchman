@@ -850,6 +850,11 @@ texts! {
     ReplaceWindowKeepBoth => "replace_window.keep_both",
     ReplaceWindowStart => "replace_window.start",
     ReplaceWindowCancel => "replace_window.cancel",
+    // The window before a conversion that may turn a design converted earlier upright.
+    StandUpWindowHeading => "stand_up_window.heading",
+    StandUpWindowWill => "stand_up_window.will",
+    StandUpWindowMay => "stand_up_window.may",
+    StandUpWindowKeep => "stand_up_window.keep",
     /// The Electronics module's line in Settings when no module is found.
     ModuleUpdateNotFound => "module_update.not_found",
     ModuleUpdateIncluded => "module_update.included" [version],

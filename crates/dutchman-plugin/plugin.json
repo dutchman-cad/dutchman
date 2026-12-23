@@ -64,7 +64,7 @@
                 }
               ],
               "default": "auto",
-              "description": "Automatic stands a design up only when its source states that it is Y-up, and keeps the file's axes when it is Z-up or says nothing. As in the file never rotates. Stand up always changes Y-up to Z-up."
+              "description": "Automatic stands a design up only when its source states that it is Y-up, and keeps the file's axes when it is Z-up or says nothing. So a Fusion or SolidWorks design that you imported lying down may now come in upright: choose As in the file to keep it lying. Stand up always changes Y-up to Z-up."
             },
             "include_hidden_bodies": {
               "type": "boolean",

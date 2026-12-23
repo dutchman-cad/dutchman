@@ -177,7 +177,9 @@ The options are:
 - **Up axis**: **Automatic** (the default) stands a design up only when its source states that
   it is Y-up, as Fusion designs and SolidWorks files do, and keeps the file's axes when it is
   Z-up or says nothing. **As in the file** keeps the file's coordinates. **Stand up (Y-up to
-  Z-up)** turns a Y-up design to Z-up.
+  Z-up)** turns a Y-up design to Z-up. A new import does not change an earlier one, but with
+  **Automatic** a design that you imported lying down may now come in upright. Choose **As in
+  the file** to keep it lying.
 - **Include hidden bodies** (off): also bring in hidden or consumed bodies.
 - **Folder with the parts** (empty, optional; shown only for files that can have parts:
   `.iam`, `.sldasm`, `.f3d` and `.f3z`): for an assembly whose parts are not beside it, pick

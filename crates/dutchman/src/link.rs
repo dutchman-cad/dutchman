@@ -242,6 +242,11 @@ fn options_json(options: &ConvertOptions, report: &Value, folder: &Path) -> Resu
         // was asked for.
         "stand_up": applied_orientation(options, report),
         "stand_up_asked": options.stand_up_choice(),
+        // What the source stated, so that a later conversion knows whether it can turn.
+        "up_axis": report
+            .pointer("/up_axis/found")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown"),
         "solidcraft_version": target,
         "part": options.part.map(|part| json!({
             "number": part.number,
@@ -254,6 +259,110 @@ fn options_json(options: &ConvertOptions, report: &Value, folder: &Path) -> Resu
     }))
 }
 
+/// What can be said, before a conversion writes over a design, about it turning upright.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandUpWarning {
+    /// The source is known to be Y-up, so the new design stands up.
+    pub certain: bool,
+    /// The design being replaced is known to lie on the file's axes.
+    pub lying: bool,
+}
+
+impl StandUpWarning {
+    /// The line that says it about the design `name`.
+    pub fn sentence(self, name: &str) -> String {
+        const KEEP: &str = "convert with --keep-axes";
+        match (self.certain, self.lying) {
+            (true, true) => format!(
+                "{name} lies on the file's axes and will stand up, because its source is \
+                 Y-up. To keep it lying, {KEEP}"
+            ),
+            (true, false) => format!(
+                "{name} will stand up, because its source is Y-up. An earlier conversion may \
+                 have left it lying; to keep it that way, {KEEP}"
+            ),
+            (false, true) => format!(
+                "{name} lies on the file's axes and will stand up if its source says it is \
+                 Y-up. To keep it lying, {KEEP}"
+            ),
+            (false, false) => format!(
+                "{name} may stand up: it is not recorded which way it stands, and a Y-up \
+                 source is now stood up. To keep the file's axes, {KEEP}"
+            ),
+        }
+    }
+}
+
+/// Whether converting `input` over the Dutchman design at `output` may turn it upright, to be
+/// said before anything is written. `None` when it cannot, or when that design already stands.
+/// The source is not read: `certain` is `false` where only reading it can tell.
+pub fn stand_up_warning(
+    input: &Path,
+    output: &Path,
+    options: &ConvertOptions,
+) -> Option<StandUpWarning> {
+    use dutchman_core::Format;
+    if options.stand_up_choice().is_some()
+        || options.to != OutputFormat::Solidcraft
+        || !output.is_file()
+    {
+        return None;
+    }
+    let format = Format::from_path(input)?;
+    let by_convention = match format {
+        Format::SolidWorksPart | Format::SolidWorksAssembly => true,
+        Format::FusionArchive | Format::FusionMultiDocument => false,
+        _ => return None,
+    };
+    let manifest_or_convention =
+        || dutchman_core::earlier_auto_stands_up(input, options.project.as_deref());
+    let record = previous_record(&path_for(output));
+    let (earlier, found) = match &record {
+        Some(record) => {
+            let recorded = record.get("options")?;
+            if recorded
+                .get("to")
+                .and_then(Value::as_str)
+                .is_some_and(|to| to != "solidcraft")
+            {
+                return None;
+            }
+            let stood_up = recorded.get("stand_up").and_then(Value::as_bool);
+            let found = recorded.get("up_axis").and_then(Value::as_str);
+            // Kept lying automatically because the source then stated no Y, and nothing
+            // readable without decoding says it does now.
+            let automatic = recorded.get("stand_up_asked") == Some(&Value::Null);
+            if stood_up == Some(false)
+                && automatic
+                && matches!(found, Some("z" | "unknown"))
+                && manifest_or_convention() != Some(true)
+            {
+                return None;
+            }
+            (stood_up.or_else(manifest_or_convention), found)
+        }
+        // Without a record, only a design Dutchman made has an earlier orientation.
+        None => {
+            crate::mark::read(output)?;
+            (None, None)
+        }
+    };
+    if earlier == Some(true) {
+        return None;
+    }
+    Some(StandUpWarning {
+        certain: by_convention || found == Some("y") || manifest_or_convention() == Some(true),
+        lying: earlier == Some(false),
+    })
+}
+
+/// The link record at `path`, when there is one that reads.
+fn previous_record(path: &Path) -> Option<Value> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
 /// Says so in `report` when an automatic conversion stood up a design whose record, at `path`,
 /// has it lying down.
 fn note_newly_stood_up(input: &Path, path: &Path, options: &ConvertOptions, report: &mut Value) {
@@ -263,10 +372,7 @@ fn note_newly_stood_up(input: &Path, path: &Path, options: &ConvertOptions, repo
     {
         return;
     }
-    let Some(previous) = std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    else {
+    let Some(previous) = previous_record(path) else {
         return;
     };
     if previous.pointer("/options/to").and_then(Value::as_str) != Some("solidcraft") {
@@ -752,6 +858,74 @@ mod tests {
         .unwrap();
         note_newly_stood_up(&input, &path, &ConvertOptions::default(), &mut report);
         assert_eq!(report, converted);
+    }
+
+    #[test]
+    fn a_design_about_to_turn_is_warned_of_before_the_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("a.sc");
+        let link = path_for(&output);
+        let fusion = dir.path().join("a.f3d");
+        let solidworks = dir.path().join("a.sldprt");
+        let automatic = ConvertOptions::default();
+        let warning = |input: &Path| stand_up_warning(input, &output, &automatic);
+        // Nothing is there, and then something Dutchman did not make.
+        assert_eq!(warning(&fusion), None);
+        std::fs::write(&output, b"not a design").unwrap();
+        assert_eq!(warning(&fusion), None);
+        let record = |options: &Value| {
+            std::fs::write(&link, json!({"options": options}).to_string()).unwrap();
+        };
+        let expect = |certain, lying| Some(StandUpWarning { certain, lying });
+        // Kept lying by choice, and by an update of an older record.
+        record(&json!({"to": "solidcraft", "stand_up": false}));
+        assert_eq!(warning(&fusion), expect(false, true));
+        assert_eq!(warning(&solidworks), expect(true, true));
+        record(&json!({"stand_up": false, "stand_up_asked": null, "up_axis": "y"}));
+        assert_eq!(warning(&fusion), expect(true, true));
+        // An older record that does not say: Fusion lay, SolidWorks stood by convention.
+        record(&json!({"to": "solidcraft", "stand_up": null}));
+        assert_eq!(warning(&fusion), expect(false, true));
+        assert_eq!(warning(&solidworks), None);
+        for quiet in [
+            json!({"stand_up": true}),
+            json!({"to": "step", "stand_up": null}),
+            json!({"stand_up": false, "stand_up_asked": null, "up_axis": "z"}),
+        ] {
+            record(&quiet);
+            assert_eq!(warning(&fusion), None, "{quiet}");
+        }
+        // A format that states no up axis, a choice made, and another kind of output.
+        record(&json!({"stand_up": false}));
+        assert_eq!(warning(&dir.path().join("a.step")), None);
+        for options in [
+            ConvertOptions {
+                no_stand_up: true,
+                ..ConvertOptions::default()
+            },
+            ConvertOptions {
+                stand_up: true,
+                ..ConvertOptions::default()
+            },
+            ConvertOptions {
+                to: OutputFormat::Freecad,
+                ..ConvertOptions::default()
+            },
+        ] {
+            assert_eq!(stand_up_warning(&fusion, &output, &options), None);
+        }
+    }
+
+    #[test]
+    fn every_warning_names_the_way_to_keep_the_design_lying() {
+        for certain in [false, true] {
+            for lying in [false, true] {
+                let line = StandUpWarning { certain, lying }.sentence("a.sc");
+                assert!(line.starts_with("a.sc "), "{line}");
+                assert!(line.contains("--keep-axes"), "{line}");
+                assert_eq!(line.contains("will stand up"), certain || lying, "{line}");
+            }
+        }
     }
 
     #[test]

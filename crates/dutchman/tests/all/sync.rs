@@ -931,6 +931,36 @@ fn an_update_keeps_the_orientation_the_design_has() {
 }
 
 #[test]
+fn replacing_a_lying_design_says_first_that_it_will_stand_up() {
+    let _integration_test = crate::parallel_test();
+    let (_dir, input, output) = converted();
+    let again = |extra: &[&str]| {
+        let mut args = vec!["convert", input.to_str().unwrap(), output.to_str().unwrap()];
+        args.extend(["--replace", "--no-verify"].iter().chain(extra));
+        let result = dutchman(&args);
+        assert!(result.status.success(), "{}", text(&result));
+        String::from_utf8(result.stderr).unwrap()
+    };
+    // The source states no axis: nothing can turn.
+    assert!(!again(&[]).contains("stand up"));
+    std::fs::write(
+        input.with_file_name("manifest.json"),
+        serde_json::to_vec(&serde_json::json!({"entries": [{
+            "id": "urn:x:part", "name": "Part", "version": 1, "up_axis": "y",
+            "files": [{"path": "part.f3d"}], "references": [],
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!again(&["--keep-axes"]).contains("will stand up"));
+    let said = again(&[]);
+    assert!(said.contains("will stand up"), "{said}");
+    assert!(said.contains("--keep-axes"), "{said}");
+    // Now it stands: there is nothing left to say.
+    assert!(!again(&[]).contains("will stand up"));
+}
+
+#[test]
 fn link_record_moved_source_explains_how_to_recover() {
     let _integration_test = crate::parallel_test();
     let (dir, input, output) = converted();

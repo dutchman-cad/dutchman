@@ -1354,6 +1354,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     );
                 }
                 activity_next_to(log.as_deref(), &out_dir);
+                warn_stand_up(std::slice::from_ref(&input), &out_dir, &options);
                 let report = match batch::convert_all(
                     std::slice::from_ref(&input),
                     &out_dir,
@@ -1496,6 +1497,11 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             if options.part.is_none() {
                 memory_cli(&input, &options, json, quiet);
             }
+            if options.replace || replaces {
+                if let Some(warning) = dutchman::link::stand_up_warning(&input, &output, &options) {
+                    eprintln!("dutchman: {}", warning.sentence(&file_name(&output)));
+                }
+            }
             convert(
                 &input,
                 &output,
@@ -1576,6 +1582,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 }
             };
             activity_next_to(log.as_deref(), &out_dir);
+            warn_stand_up(&inputs, &out_dir, &options);
             let progress = dutchman::progress::StderrProgress::new(quiet, json, verbose);
             let report = match batch::convert_all_with_progress(
                 &inputs,
@@ -2035,6 +2042,27 @@ fn anon_notice(
             eprintln!("dutchman: cannot write the anonymous report: {err}");
             Err(ExitCode::FAILURE)
         }
+    }
+}
+
+/// The last part of `path`, for a message.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// Says on stderr, before a folder run writes anything, which designs it may turn upright.
+fn warn_stand_up(inputs: &[PathBuf], out_dir: &Path, options: &ConvertOptions) {
+    const NAMED: usize = 10;
+    let warnings = batch::stand_up_warnings(inputs, out_dir, options, &[]);
+    for (output, warning) in warnings.iter().take(NAMED) {
+        eprintln!("dutchman: {}", warning.sentence(&file_name(output)));
+    }
+    let more = warnings.len().saturating_sub(NAMED);
+    if more > 0 {
+        eprintln!("dutchman: {more} more existing designs may stand up; --keep-axes keeps them");
     }
 }
 

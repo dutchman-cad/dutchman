@@ -1655,6 +1655,22 @@
     "source": "Cancel",
     "text": "Abbrechen"
   },
+  "stand_up_window.heading": {
+    "source": "Designs may turn upright",
+    "text": "Modelle können aufgerichtet werden"
+  },
+  "stand_up_window.will": {
+    "source": "These designs will stand up, because their source is Y-up:",
+    "text": "Diese Modelle werden aufgerichtet, weil ihre Quelle Y als Aufwärtsachse hat:"
+  },
+  "stand_up_window.may": {
+    "source": "These designs may stand up, if their source is Y-up:",
+    "text": "Diese Modelle werden vielleicht aufgerichtet, falls ihre Quelle Y als Aufwärtsachse hat:"
+  },
+  "stand_up_window.keep": {
+    "source": "To keep them lying, choose Cancel, then set Up axis to Keep the file's axes.",
+    "text": "Um sie liegen zu lassen, Abbrechen wählen und Hochachse auf Dateiachsen beibehalten stellen."
+  },
   "module_update.not_found": {
     "source": "Electronics module: not found",
     "text": "Elektronikmodul: nicht gefunden"

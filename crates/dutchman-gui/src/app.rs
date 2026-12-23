@@ -323,6 +323,10 @@ pub struct App {
     replace_choice: Option<Vec<dutchman::batch::Collision>>,
     /// The language of that window's own text; each file's reason stays English for now.
     replace_locale: crate::i18n::Locale,
+    /// A run held back while the window says which designs it may turn upright.
+    stand_up_confirm: Option<(PendingRun, StandUpWarnings)>,
+    /// That window was answered for the run about to start.
+    stand_up_agreed: bool,
     /// Keep an explicit UI preview independent of the installed CLI.
     solidcraft_preview: bool,
     /// Where the `solidcraft-cli` in use lives and where the search looked.
@@ -374,6 +378,31 @@ struct EstimateKey {
 struct PendingRun {
     options: ConvertOptions,
     kind: RunKind,
+}
+
+/// The designs a run would write over and may turn upright.
+type StandUpWarnings = Vec<(PathBuf, dutchman::link::StandUpWarning)>;
+
+/// The designs made earlier that `pending` would write over and may turn upright.
+fn stand_up_warnings(
+    pending: &PendingRun,
+    choices: Option<&[dutchman::batch::Collision]>,
+) -> StandUpWarnings {
+    match &pending.kind {
+        RunKind::Batch { inputs, out_dir } => dutchman::batch::stand_up_warnings(
+            inputs,
+            out_dir,
+            &pending.options,
+            choices.unwrap_or_default(),
+        ),
+        RunKind::Retry { job, .. } => job
+            .replace
+            .then(|| dutchman::link::stand_up_warning(&job.input, &job.output, &pending.options))
+            .flatten()
+            .map(|warning| (job.output.clone(), warning))
+            .into_iter()
+            .collect(),
+    }
 }
 
 /// The size and modified time of the file at `path`.
@@ -907,6 +936,8 @@ impl App {
             collision_retries: Vec::new(),
             replace_choice: None,
             replace_locale: crate::i18n::Locale::default(),
+            stand_up_confirm: None,
+            stand_up_agreed: false,
             solidcraft_preview: false,
             search_note,
             header_bottom: 72.0,
@@ -2223,6 +2254,13 @@ impl App {
         let Some(mut pending) = self.pending.take() else {
             return;
         };
+        if !std::mem::take(&mut self.stand_up_agreed) {
+            let warnings = stand_up_warnings(&pending, self.replace_choice.as_deref());
+            if !warnings.is_empty() {
+                self.stand_up_confirm = Some((pending, warnings));
+                return;
+            }
+        }
         self.refresh_blocked_checker();
         self.batch_report_saved = None;
         self.notice = None;
@@ -3201,6 +3239,7 @@ impl App {
         self.updater.report_ids = self.consent.ids.clone();
         self.solidcraft_window(ctx);
         self.replace_window(ctx);
+        self.stand_up_window(ctx);
         if let Some(link) = self
             .onshape
             .window(ctx, self.header_bottom, !self.running())
@@ -3746,6 +3785,82 @@ impl App {
         }
     }
 
+    /// Says, before a conversion writes anything, which designs made earlier it may turn
+    /// upright, and starts it only when that is agreed.
+    fn stand_up_window(&mut self, ctx: &egui::Context) {
+        const NAMED: usize = 12;
+        let Some((_, warnings)) = &self.stand_up_confirm else {
+            return;
+        };
+        let locale = crate::i18n::current_locale();
+        let t = |text| crate::i18n::text(locale, text);
+        let mut answer = None;
+        egui::Modal::new(egui::Id::new("designs-may-stand-up")).show(ctx, |ui| {
+            ui.set_width(560.0_f32.min(ctx.content_rect().width() - 48.0));
+            ui.heading(t(crate::i18n::Text::StandUpWindowHeading));
+            egui::ScrollArea::vertical()
+                .max_height(256.0)
+                .show(ui, |ui| {
+                    for (certain, heading) in [
+                        (true, crate::i18n::Text::StandUpWindowWill),
+                        (false, crate::i18n::Text::StandUpWindowMay),
+                    ] {
+                        let named: Vec<_> = warnings
+                            .iter()
+                            .filter(|(_, warning)| warning.certain == certain)
+                            .collect();
+                        if named.is_empty() {
+                            continue;
+                        }
+                        ui.label(t(heading));
+                        for (output, _) in named.iter().take(NAMED) {
+                            let name = output.file_name().unwrap_or(output.as_os_str());
+                            ui.label(name.to_string_lossy().into_owned());
+                        }
+                        if named.len() > NAMED {
+                            ui.label(format!("+{}", named.len() - NAMED));
+                        }
+                        ui.add_space(8.0);
+                    }
+                });
+            ui.label(t(crate::i18n::Text::StandUpWindowKeep));
+            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(t(crate::i18n::Text::ReplaceWindowContinue))
+                            .fill(ui.visuals().selection.bg_fill),
+                    )
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if ui
+                    .button(t(crate::i18n::Text::ReplaceWindowCancel))
+                    .clicked()
+                {
+                    answer = Some(false);
+                }
+            });
+        });
+        if let Some(start) = answer {
+            self.answer_stand_up(start, ctx);
+        }
+    }
+
+    fn answer_stand_up(&mut self, start: bool, ctx: &egui::Context) {
+        let Some((pending, _)) = self.stand_up_confirm.take() else {
+            return;
+        };
+        if start {
+            self.stand_up_agreed = true;
+            self.pending = Some(pending);
+            self.start_checked(ctx);
+        } else {
+            self.replace_choice = None;
+        }
+    }
+
     fn collision_output(&self, original: &Path, index: usize) -> PathBuf {
         let key = dutchman_core::safe_output::portable_path_key;
         dutchman_core::safe_output::next_free(original, &|path| {
@@ -3765,7 +3880,10 @@ impl App {
     }
 
     fn start_collision_retry(&mut self, ctx: &egui::Context) {
-        if self.run.is_some() || self.updater.blocks_conversions() {
+        if self.run.is_some()
+            || self.stand_up_confirm.is_some()
+            || self.updater.blocks_conversions()
+        {
             return;
         }
         if let Some((job, index)) = self.collision_retries.pop() {
@@ -8355,6 +8473,45 @@ mod tests {
             );
             assert_eq!(std::fs::read(&output).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn converting_over_a_lying_design_asks_before_anything_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        std::fs::write(&output, b"earlier design").unwrap();
+        std::fs::write(
+            dir.path().join("synthetic.link.json"),
+            r#"{"options": {"to": "solidcraft", "stand_up": false}}"#,
+        )
+        .unwrap();
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let app = h.state_mut();
+        app.pending = Some(PendingRun {
+            options: ConvertOptions::default(),
+            kind: RunKind::Retry {
+                job: Box::new(Job {
+                    input: dir.path().join("synthetic.f3d"),
+                    output: output.clone(),
+                    replace: true,
+                    requested: None,
+                    planned_output: None,
+                    fallback: None,
+                    checked_output: None,
+                    project_files: None,
+                    search: Default::default(),
+                }),
+                index: 0,
+            },
+        });
+        app.start_checked(&egui::Context::default());
+        assert!(app.run.is_none() && app.pending.is_none());
+        let (_, warnings) = app.stand_up_confirm.as_ref().unwrap();
+        assert_eq!(warnings[0].0, output);
+        assert!(warnings[0].1.lying);
+        app.answer_stand_up(false, &egui::Context::default());
+        assert!(app.stand_up_confirm.is_none() && app.run.is_none());
+        assert_eq!(std::fs::read(&output).unwrap(), b"earlier design");
     }
 
     #[test]

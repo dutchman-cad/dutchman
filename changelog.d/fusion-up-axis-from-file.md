@@ -10,8 +10,13 @@
 - A new conversion follows today's rule, also over an earlier output: `dutchman convert
   SOURCE OUTPUT --replace`, **Convert again** in the desktop app, a new import with the
   plug-in, or `watch` on a source whose published design you removed. It can stand up a design
-  that was lying down. `convert` and the desktop app say so when the link record shows that,
-  and `--keep-axes` keeps the design lying.
+  that was lying down.
+- You are told before such a design is written over. `convert` and `convert-all` print a line
+  for each design that will, or may, stand up. The desktop app asks you to confirm. In the
+  plug-in, the help under **Up axis** says it. To keep a design lying, use `--keep-axes`,
+  **Keep the file's axes** in the desktop app, or **As in the file** in the plug-in.
+- An assembly stands up as a whole: its parts keep their places relative to each other,
+  whatever up axis the designs inserted in it have.
 - Joints to the design itself, and an assembly's own sketches, now turn with the parts.
 - A circuit board no longer stands up because one of its part models is a SolidWorks file. An
   update keeps a board that was stood up this way standing, and a new conversion of it says
