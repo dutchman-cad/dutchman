@@ -85,6 +85,13 @@ keeps `onshape/history.not-supported` and the final STEP geometry. Fetch the bun
 again to capture the missing placement. Legacy explicit feature planes and built-in
 plane behavior remain supported.
 
+`features.json` states each sketch as it was at its last manual edit. When a variable or
+an earlier feature changes afterwards, Onshape solves the sketch again and states the
+result only in `sketches.json`. When Dutchman's own Onshape reader reads the history, it
+takes points, lines, circles, and arcs from that solved sketch, and the report names every
+entity whose solved geometry is missing with `onshape/sketch.solution-unread`. A bundle
+without solved sketch entities keeps the geometry of the feature list.
+
 ## Editable history
 
 Design-layer history follows the timeline even when final parts cannot be matched to
@@ -137,6 +144,8 @@ before construction, including when several midpoints share a sketch.
 | Body Boolean after a Derived insert | Join, cut or intersect with one target, disjoint tools, and an explicit keep-tools choice | Every deterministic body identity must exist at the Boolean's own rollback index and resolve uniquely to an earlier captured feature result. |
 | Custom FeatureScript | Named `onshape/history.not-supported` loss explaining the missing per-feature body geometry | Bundle v1 cannot prove a frozen step; history stops here, with the final STEP shape visible and the editable prefix retained where possible. |
 | Other features | Named `onshape/history.not-supported` loss | The shared partial-history path keeps the final STEP shape visible and retains the editable prefix where possible. |
+
+A construction line with no length (both ends at one point, as in a sketch chamfer's helper lines) or a construction arc with no sweep is left out with a loss that names it, and a constraint on one of its ends moves to the point where it sits; a profile line with no length is still refused.
 
 Custom features from a Feature Studio are identified by their non-empty `namespace`,
 even when their feature type has the same name as a built-in feature. An active custom
@@ -329,6 +338,7 @@ their stages and subjects:
 |---|---|
 | `onshape/history.not-supported` | Read the feature's reason. Unsupported features, selections, or missing placement evidence can stop history; inspect the final shape and retained prefix. |
 | `onshape/sketch.constraint-not-supported` | A relation was dropped; solved sketch curves remain. Review the named constraint before editing. |
+| `onshape/sketch.solution-unread` | The solved sketch does not state the named entities in a usable form, so they keep their size and position from the last manual edit. Compare them with the sketch in Onshape. |
 | `onshape/history.part-not-matched` | Some part names and colors could not be paired with source features. Older bundles may need fetching again. |
 | `onshape/history.variable-evaluated` | The named value was written as its evaluated number; it no longer follows edits to the source variable. |
 | `onshape/extrude.thin-not-supported` | Thin-wall controls or body scope could not be proved. Keep the final STEP geometry and read the specific reason. |
