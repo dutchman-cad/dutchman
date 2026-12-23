@@ -26,7 +26,7 @@ pub(crate) fn map(
         .map(|selection| {
             if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
                 return Err(
-                    "scoped hole targets are not supported yet by this SolidCraft version"
+                    "a hole that cuts only some of the bodies needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable"
                         .to_owned(),
                 );
             }

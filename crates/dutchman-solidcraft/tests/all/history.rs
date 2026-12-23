@@ -42848,7 +42848,8 @@ fn a_hole_with_unread_targets_drills_the_body_its_stored_states_change() {
             } else {
                 assert!(hole.is_none(), "{report:?}");
                 assert!(
-                    history_line(&report).contains("scoped hole targets"),
+                    history_line(&report)
+                        .contains("only some of the bodies needs SolidCraft 0.69 or newer"),
                     "{report:?}"
                 );
             }
