@@ -833,6 +833,7 @@ mod history_tests {
             total: 2,
             blends: Vec::new(),
             next_ends: Default::default(),
+            next_groups: Default::default(),
             hole_sides: Default::default(),
             hidden: Vec::new(),
             shown: Vec::new(),
