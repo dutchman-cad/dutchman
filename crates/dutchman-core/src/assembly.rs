@@ -1455,15 +1455,13 @@ fn local_components_in_document(
         })
         .collect();
     leave_out_solidworks_suppressed(&mut occurrences, report);
-    // An Onshape assembly's parts each come from their own Part Studio (see [`onshape`]):
-    // its bodies and appearances here aren't what is written, and its mates are read from the
-    // design.
-    let onshape = model
-        .ir
-        .model
-        .product_definitions
-        .iter()
-        .any(|definition| definition.id.as_str().starts_with("onshape:"));
+    // An Onshape assembly's parts each come from their own Part Studio (see [`onshape`]): its
+    // bodies and appearances here aren't what is written, and its mates are read from the
+    // design. A studio read by itself is no assembly, also when it holds only sketches.
+    let onshape = model.ir.model.product_definitions.iter().any(|definition| {
+        definition.id.as_str().starts_with("onshape:")
+            && definition.kind == Some(cadmpeg_ir::products::ProductDefinitionKind::Assembly)
+    });
     if occurrences.is_empty() && !onshape {
         if let Some(first) = unstated.first() {
             return Err(first.reason.clone());
@@ -13189,6 +13187,30 @@ mod tests {
         )
         .unwrap();
         assert!(local_assembly(&part).unwrap().is_none());
+    }
+
+    #[cfg(feature = "onshape")]
+    #[test]
+    fn a_lone_onshape_part_studio_without_bodies_is_not_an_assembly() {
+        let mut part = crate::read(
+            Format::InventorPart,
+            &fixture("synthetic_cube.ipt"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let mut definition: cadmpeg_ir::products::ProductDefinition =
+            serde_json::from_value(json!({
+                "id": "onshape:model:product-definition#part-studio", "bom_properties": {},
+                "storage": {"kind": "file", "document": {"document_id": "design"}},
+                "bodies": [], "occurrences": [], "instance_bodies": []
+            }))
+            .unwrap();
+        *part.ir = cadmpeg_ir::CadIr::empty();
+        part.ir.model.product_definitions = vec![definition.clone()];
+        assert!(local_assembly(&part).unwrap().is_none());
+        definition.kind = Some(cadmpeg_ir::products::ProductDefinitionKind::Assembly);
+        part.ir.model.product_definitions = vec![definition];
+        assert!(local_assembly(&part).unwrap().is_some());
     }
 
     #[test]
