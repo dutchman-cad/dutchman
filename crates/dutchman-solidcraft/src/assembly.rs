@@ -1024,12 +1024,11 @@ fn prepare_history(
         }
     }
     // A part that stays its import rebuilds no step.
-    if mapping
-        .result
-        .as_ref()
-        .map_or(true, history::base::only_stored)
-        || crate::only_stored_geometry(&mapping.features)
-    {
+    let imported = match &mapping.result {
+        Ok(history) => history::base::only_stored(history),
+        Err(_) => true,
+    };
+    if imported || crate::only_stored_geometry(&mapping.features) {
         crate::step_check::drop_unrebuilt(&mut mapping.features);
     }
     Ok(PreparedHistory {
