@@ -305,6 +305,12 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     project_design(ir, &design, report)
 }
 
+/// Whether `subject`, as a source diagnostic states it, is the identity of the step `id`:
+/// the whole id, or the source's own key at its end.
+pub(crate) fn names_step(id: &str, subject: &str) -> bool {
+    id == subject || id.rsplit_once('#').is_some_and(|(_, key)| key == subject)
+}
+
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
     if without_design_history(ir) {
@@ -334,10 +340,16 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     // A source diagnostic can refuse a particular feature without discarding the
     // recipe before it. Unscoped diagnostics establish no feature boundary.
     for loss in report.losses() {
-        if !matches!(
-            loss.code.as_deref(),
-            Some("onshape/history.evaluation-boundary-partial" | "onshape/history.not-supported")
-        ) {
+        let omitted = loss.code.as_deref() == Some("onshape/record.malformed")
+            && loss.detail.contains("omitted the feature");
+        if !omitted
+            && !matches!(
+                loss.code.as_deref(),
+                Some(
+                    "onshape/history.evaluation-boundary-partial" | "onshape/history.not-supported"
+                )
+            )
+        {
             continue;
         }
         let Some((_, subject)) = loss.detail.rsplit_once("; subject: ") else {
@@ -350,13 +362,22 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             .features
             .iter()
             .filter(|(id, feature)| {
-                id.as_str() == subject || text(feature, "native_ref") == Some(subject)
+                names_step(id, subject) || text(feature, "native_ref") == Some(subject)
             })
             .map(|(id, _)| id.clone())
             .collect();
         if !identities.is_empty() {
             for id in identities {
                 plan.order.refusals.insert(id, loss.detail.clone());
+            }
+            continue;
+        }
+        // The reader left out a step that has no id, so no step here is known to come before it.
+        if omitted {
+            if let Some(first) = plan.order.members.first() {
+                plan.order
+                    .refusals
+                    .insert(first.clone(), loss.detail.clone());
             }
             continue;
         }

@@ -577,15 +577,20 @@ pub(super) fn input_bodies(
             if let (Some(created), Some(current)) =
                 (plan.positions.get(&producer), plan.positions.get(feature))
             {
-                if plan.input_topologies.iter().any(|earlier| {
-                    text(earlier, "input_of")
-                        .and_then(|id| plan.positions.get(id))
-                        .is_some_and(|position| position > created && position < current)
-                        && earlier
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .is_some_and(|held| !held.iter().any(|id| id.as_str() == Some(body)))
-                }) {
+                // Other programs' states can leave out bodies a step doesn't touch.
+                if feature.starts_with("onshape:")
+                    && plan.input_topologies.iter().any(|earlier| {
+                        text(earlier, "input_of")
+                            .and_then(|id| plan.positions.get(id))
+                            .is_some_and(|position| position > created && position < current)
+                            && earlier
+                                .get("bodies")
+                                .and_then(Value::as_array)
+                                .is_some_and(|held| {
+                                    !held.iter().any(|id| id.as_str() == Some(body))
+                                })
+                    })
+                {
                     return Err("its explicit producer contradicts stored topology: the body disappeared before this input".into());
                 }
             }
@@ -1052,11 +1057,29 @@ fn combine_selection(
     if let Ok(bodies) = selection(Some(value)) {
         return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
     }
-    // Resolve native operands at the input checkpoint, then bind each identity
-    // to its own earlier result. A checkpoint can contain several producers.
-    let bodies = input_bodies(value, feature, plan).or_else(|_| {
-        named_with_resolved_native(Some(value), "body", true, None)
-    }).map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
+    // The bodies as the operation's own input state holds them, when it states them all.
+    let at_input = input_bodies(value, feature, plan).ok().and_then(|bodies| {
+        let state = plan
+            .input_topologies
+            .iter()
+            .find(|state| text(state, "input_of") == Some(feature))?;
+        let selection =
+            json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
+        Some((bodies, selection))
+    });
+    let (bodies, historical) = match at_input {
+        // An Onshape state can hold bodies of several producers, so each body binds to its
+        // own earlier result where one is stored.
+        Some((bodies, selection)) if feature.starts_with("onshape:") => {
+            (Ok(bodies), Some(selection))
+        }
+        Some((_, selection)) => return Ok((selection, Vec::new())),
+        None => (
+            named_with_resolved_native(Some(value), "body", true, None),
+            None,
+        ),
+    };
+    let bodies = bodies.map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();
@@ -1084,7 +1107,9 @@ fn combine_selection(
             }
         }
         if producers.len() != 1 {
-            return Err(refusal.into());
+            return historical
+                .map(|selection| (selection, Vec::new()))
+                .ok_or_else(|| refusal.into());
         }
         let producer = producers.into_iter().next().ok_or(refusal)?;
         references.push(json!({"feature":producer,"local_id":body}));
