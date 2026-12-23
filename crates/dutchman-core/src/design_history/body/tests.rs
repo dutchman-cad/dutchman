@@ -42,6 +42,146 @@ fn translation_preserves_coordinates() {
     assert_eq!(delta, [0.0, 7.0, 0.0]);
     assert!(rotation.is_none());
 }
+/// A stored placement as cadmpeg states a Fusion Move: one fixed step and the same matrix as
+/// the result of the steps.
+fn fixed(matrix: &Value) -> Value {
+    json!({"steps":[{"kind":"fixed","value":matrix}],"resolved":matrix})
+}
+
+#[test]
+fn a_fixed_translation_keeps_its_stored_coordinates() {
+    let matrix = json!([
+        [1.0, 0.0, 0.0, 12.300000000000001],
+        [0.0, 1.0, 0.0, -4.7],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    let (delta, rotation) = motion(&fixed(&matrix)).unwrap();
+    assert_eq!(delta, [12.300000000000001, -4.7, 0.0]);
+    assert!(rotation.is_none());
+}
+
+#[test]
+fn a_fixed_turn_becomes_an_axis_an_angle_and_the_translation_after_it() {
+    let (sin, cos) = 0.3_f64.sin_cos();
+    let turns = [
+        // A quarter turn, half turns about an axis and between two axes, and a small one.
+        (
+            json!([[0, -1, 0, 5], [1, 0, 0, 6], [0, 0, 1, 7]]),
+            std::f64::consts::FRAC_PI_2,
+        ),
+        (
+            json!([[1, 0, 0, 5], [0, -1, 0, 6], [0, 0, -1, 7]]),
+            std::f64::consts::PI,
+        ),
+        (
+            json!([[0, 1, 0, 5], [1, 0, 0, 6], [0, 0, -1, 7]]),
+            std::f64::consts::PI,
+        ),
+        (
+            json!([[cos, 0, sin, 5], [0, 1, 0, 6], [-sin, 0, cos, 7]]),
+            0.3,
+        ),
+        (
+            json!([[-cos, 0, sin, 5], [0, 1, 0, 6], [-sin, 0, -cos, 7]]),
+            std::f64::consts::PI - 0.3,
+        ),
+    ];
+    for (matrix, angle) in turns {
+        let (delta, rotation) = motion(&fixed(&matrix)).unwrap();
+        assert_eq!(delta, [5.0, 6.0, 7.0], "{matrix}");
+        let rotation = rotation.unwrap();
+        assert_eq!(rotation["origin"], xyz([0.0; 3]));
+        assert!((rotation["angle"].as_f64().unwrap() - angle).abs() < 1e-9);
+        // Axis and angle together say the same turn as the matrix, sign included.
+        let written = turned(
+            [0.0; 3],
+            vector(&rotation["direction"]).unwrap(),
+            rotation["angle"].as_f64().unwrap(),
+            delta,
+        )
+        .unwrap();
+        assert!(same_placement(&written, &placement(&matrix).unwrap()));
+    }
+}
+
+#[test]
+fn a_fixed_transform_that_is_no_rigid_motion_is_refused_by_name() {
+    for (matrix, reason) in [
+        (
+            json!([[2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 2, 0]]),
+            "scales or shears",
+        ),
+        (
+            json!([[1, 0.5, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+            "scales or shears",
+        ),
+        (
+            json!([[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+            "mirrors",
+        ),
+        (json!([[1, 0, 0, 0], [0, 1, 0, 0]]), "3 by 4 matrix"),
+        (json!([[1, 0, 0], [0, 1, 0], [0, 0, 1]]), "3 by 4 matrix"),
+        (
+            json!([[1, 0, 0, null], [0, 1, 0, 0], [0, 0, 1, 0]]),
+            "3 by 4 matrix",
+        ),
+    ] {
+        let why = motion(&fixed(&matrix)).unwrap_err();
+        assert!(why.contains(reason), "{matrix}: {why}");
+    }
+}
+
+#[test]
+fn a_stored_transform_result_only_confirms_the_steps() {
+    let matrix = json!([[1, 0, 0, 3], [0, 1, 0, 0], [0, 0, 1, 0]]);
+    let mut value = fixed(&matrix);
+    value["resolved"][0][3] = json!(4);
+    assert!(motion(&value).unwrap_err().contains("disagree"));
+    // Steps of other kinds are checked the same way.
+    let mut value = json!({"steps":[{"kind":"rotate","value":{
+        "axis":{"resolved":{"origin":xyz([1.0,0.0,0.0]),"direction":xyz([0.0,0.0,1.0])}},
+        "angle":{"kind":"literal","value":std::f64::consts::FRAC_PI_2}}}],
+        "resolved":[[0,-1,0,1],[1,0,0,-1],[0,0,1,0]]});
+    assert!(motion(&value).unwrap().1.is_some());
+    value["resolved"][1][3] = json!(1);
+    assert!(motion(&value).unwrap_err().contains("disagree"));
+}
+
+#[test]
+fn a_body_split_by_sketch_curves_names_its_tool() {
+    let line = |id: &str| {
+        json!({"target":{"kind":"sketch_entity","value":id},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[4]}}})
+    };
+    let why = normalize(
+        &json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+        "mode":{"kind":"by_tools",
+            "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+                "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+            "tools":{"kind":"geometry","extend":{"kind":"off"},
+                "tools":{"at":{"kind":"input"},"picks":{"kind":"named",
+                    "value":[line("test:sketch:line#1"), line("test:sketch:line#2")]}}},
+            "method":{"kind":"project","value":{"kind":"sketch_normal"}},
+            "kept":{"kind":"all","value":{"form":"bodies"}}}}}),
+    )
+    .unwrap_err();
+    assert!(why.contains("by sketch curves"), "{why}");
+}
+
+#[test]
+fn a_fixed_turn_after_another_step_is_refused() {
+    let shift = json!({"kind":"fixed","value":[[1,0,0,3],[0,1,0,0],[0,0,1,0]]});
+    let turn = json!({"kind":"fixed","value":[[0,-1,0,0],[1,0,0,0],[0,0,1,0]]});
+    let why = motion(&json!({"steps":[shift, turn]})).unwrap_err();
+    assert!(why.contains("after an earlier step"), "{why}");
+    // The other way round it is one turn and one translation.
+    let (delta, rotation) = motion(&json!({"steps":[turn, shift]})).unwrap();
+    assert_eq!(delta, [3.0, 0.0, 0.0]);
+    assert!(rotation.is_some());
+}
+
 #[test]
 fn split_refuses_unstated_kept_pieces_and_methods() {
     assert!(normalize(&json!({"kind":"split","value":{"native_options":{},"source_settings":{},"mode":{"kind":"mutual"}}})).is_err());

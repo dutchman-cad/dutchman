@@ -1547,6 +1547,9 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             json!({"kind":"sketch","value":sketches.first()})
         }
         _ if label == "split_face" => json!({"kind":"unsupported"}),
+        "sketch_entity" => {
+            return Err("splitting a body by sketch curves is not supported yet, only by planes and flat faces; the final shape is kept".into())
+        }
         _ => return Err("its splitting tool is not supported yet".into()),
     };
     let extend = match tools.get("extend") {
@@ -1664,10 +1667,173 @@ fn point(value: &Value) -> Result<[f64; 3], String> {
         .filter(|v| v.iter().all(|n| n.is_finite()))
         .ok_or_else(|| "its body transform has no finite coordinates".into())
 }
-fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
-    if value.get("resolved").is_some() {
-        return Err("composed body transform caches are not supported yet".into());
+/// How far a stored matrix entry may be from the value it is checked against.
+const MATRIX_TOLERANCE: f64 = 1e-9;
+
+/// The three rows of a stored placement, each its turn and then its translation.
+type Placement = [[f64; 4]; 3];
+
+/// A turn: its axis direction and its angle in radians.
+type Turn = ([f64; 3], f64);
+
+fn placement(value: &Value) -> Result<Placement, String> {
+    let malformed = "its fixed body transform is not a finite 3 by 4 matrix";
+    let rows = value.as_array().filter(|rows| rows.len() == 3);
+    let mut out = [[0.0; 4]; 3];
+    for (row, stated) in out.iter_mut().zip(rows.ok_or(malformed)?) {
+        let stated = stated.as_array().filter(|row| row.len() == 4);
+        for (entry, stated) in row.iter_mut().zip(stated.ok_or(malformed)?) {
+            *entry = stated
+                .as_f64()
+                .filter(|entry| entry.is_finite())
+                .ok_or(malformed)?;
+        }
     }
+    Ok(out)
+}
+
+/// The turn about `direction` through `origin` by `angle`, followed by `translation`.
+fn turned(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    angle: f64,
+    translation: [f64; 3],
+) -> Option<Placement> {
+    let [x, y, z] = direction;
+    let norm = x.hypot(y).hypot(z);
+    if norm == 0.0 || !norm.is_finite() || !angle.is_finite() {
+        return None;
+    }
+    let [x, y, z] = direction.map(|n| n / norm);
+    let (sin, cos) = angle.sin_cos();
+    let rest = 1.0 - cos;
+    let turn = [
+        [
+            cos + x * x * rest,
+            x * y * rest - z * sin,
+            x * z * rest + y * sin,
+        ],
+        [
+            y * x * rest + z * sin,
+            cos + y * y * rest,
+            y * z * rest - x * sin,
+        ],
+        [
+            z * x * rest - y * sin,
+            z * y * rest + x * sin,
+            cos + z * z * rest,
+        ],
+    ];
+    let mut out = [[0.0; 4]; 3];
+    for (((row, [a, b, c]), pivot), moved) in out.iter_mut().zip(turn).zip(origin).zip(translation)
+    {
+        let [px, py, pz] = origin;
+        *row = [a, b, c, moved + pivot - (a * px + b * py + c * pz)];
+    }
+    Some(out)
+}
+
+/// Whether two placements put a body in the same place. Lengths grow with the distance from
+/// the origin, so their tolerance does too.
+fn same_placement(a: &Placement, b: &Placement) -> bool {
+    a.iter().zip(b).all(|([ax, ay, az, at], [bx, by, bz, bt])| {
+        [(ax, bx), (ay, by), (az, bz)]
+            .iter()
+            .all(|(a, b)| (**a - **b).abs() <= MATRIX_TOLERANCE)
+            && (at - bt).abs() <= MATRIX_TOLERANCE * at.abs().max(bt.abs()).max(1.0)
+    })
+}
+
+/// A stored placement as a translation after a turn about an axis through the origin. A
+/// matrix that scales, shears or mirrors is no such motion and is refused.
+fn fixed_motion(matrix: &Placement) -> Result<([f64; 3], Option<Turn>), String> {
+    let [[a, b, c, x], [d, e, f, y], [g, h, i, z]] = *matrix;
+    let rows = [[a, b, c], [d, e, f], [g, h, i]];
+    let mut others = rows.iter();
+    while let Some(row) = others.next() {
+        let dot = |other: &[f64; 3]| row.iter().zip(other).map(|(a, b)| a * b).sum::<f64>();
+        if (dot(row) - 1.0).abs() > MATRIX_TOLERANCE
+            || others
+                .clone()
+                .any(|other| dot(other).abs() > MATRIX_TOLERANCE)
+        {
+            return Err("a fixed body transform that scales or shears is not supported yet".into());
+        }
+    }
+    if a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g) < 0.0 {
+        return Err("a fixed body transform that mirrors is not supported yet".into());
+    }
+    let translation = [x, y, z];
+    let still = [a - 1.0, b, c, d, e - 1.0, f, g, h, i - 1.0];
+    // Below this the turn is the rounding of a matrix that only translates.
+    if still.iter().all(|entry| entry.abs() <= 1e-12) {
+        return Ok((translation, None));
+    }
+    let skew = [h - f, c - g, d - b];
+    let [sx, sy, sz] = skew;
+    let sin = sx.hypot(sy).hypot(sz);
+    let cos = a + e + i - 1.0;
+    let angle = sin.atan2(cos);
+    let axis = if cos >= 0.0 {
+        skew
+    } else {
+        // Near half a turn the skew part vanishes. The symmetric part is then a multiple of
+        // the axis times each of its own coordinates: read its longest row.
+        let turn = 0.5 * cos;
+        let symmetric = [
+            [a - turn, 0.5 * (b + d), 0.5 * (c + g)],
+            [0.5 * (b + d), e - turn, 0.5 * (f + h)],
+            [0.5 * (c + g), 0.5 * (f + h), i - turn],
+        ];
+        let length = |row: &[f64; 3]| row.iter().map(|n| n * n).sum::<f64>();
+        let axis = symmetric
+            .into_iter()
+            .max_by(|a, b| length(a).total_cmp(&length(b)))
+            .unwrap_or(skew);
+        let along = axis.iter().zip(skew).map(|(a, b)| a * b).sum::<f64>();
+        axis.map(|n| if along < 0.0 { -n } else { n })
+    };
+    let [x, y, z] = axis;
+    let norm = x.hypot(y).hypot(z);
+    let axis = axis.map(|n| n / norm);
+    if !turned([0.0; 3], axis, angle, translation)
+        .is_some_and(|written| same_placement(&written, matrix))
+    {
+        return Err("the turn of its fixed body transform is not supported yet".into());
+    }
+    Ok((translation, Some((axis, angle))))
+}
+
+fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
+    let (translation, rotation) = stepped_motion(value)?;
+    // The stored result of the steps is only a check on them: it never replaces a step.
+    if let Some(stated) = value.get("resolved").filter(|stated| !stated.is_null()) {
+        let stated = placement(stated)?;
+        let turn = rotation.as_ref().map(|turn: &Value| {
+            Some((
+                turn.get("origin").and_then(vector)?,
+                turn.get("direction").and_then(vector)?,
+                turn.get("angle").and_then(Value::as_f64)?,
+            ))
+        });
+        let composed = match turn {
+            None => turned([0.0; 3], [0.0, 0.0, 1.0], 0.0, translation),
+            Some(turn) => turn.and_then(|(origin, direction, angle)| {
+                turned(origin, direction, angle, translation)
+            }),
+        };
+        if !composed.is_some_and(|composed| same_placement(&composed, &stated)) {
+            return Err(
+                "its body transform steps and their stored result disagree, which is not supported yet"
+                    .into(),
+            );
+        }
+    }
+    Ok((translation, rotation))
+}
+
+/// The motion the steps state, one after another.
+fn stepped_motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
     let steps = value
         .get("steps")
         .and_then(Value::as_array)
@@ -1755,6 +1921,21 @@ fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
                 rotation =
                     Some(json!({"origin":xyz(origin),"direction":xyz(direction),"angle":angle}));
                 [0.0; 3]
+            }
+            Some("fixed") => {
+                let (delta, turn) = fixed_motion(&placement(v)?)?;
+                if let Some((direction, angle)) = turn {
+                    if rotation.is_some() || translation.iter().any(|n| *n != 0.0) {
+                        return Err(
+                            "a fixed body transform that turns the body after an earlier step is not supported yet"
+                                .into(),
+                        );
+                    }
+                    rotation = Some(
+                        json!({"origin":xyz([0.0; 3]),"direction":xyz(direction),"angle":angle}),
+                    );
+                }
+                delta
             }
             Some(other) => return Err(format!("a {other} body transform is not supported yet")),
             None => return Err("its body transform kind is absent".into()),
