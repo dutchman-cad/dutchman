@@ -641,6 +641,7 @@ fn hand_over(
     let mut history = handover::history(&model.ir, format_id, &model.name, report);
     if !share.owned {
         assembly::withhold(&mut history);
+        share.add_materials(&mut history);
     }
     let steps = history.get("steps").and_then(Value::as_array);
     let unread = steps

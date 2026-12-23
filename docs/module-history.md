@@ -538,6 +538,40 @@ surface written as a geometric set. It is also `not_stated` when there is no `sh
 
 `items` lists solids and surface models only. Wire and point items are never in it.
 
+## Color, material, and visibility
+
+An entry of `bodies` also says how the body looks and what it is made of, when the file states it:
+
+```json
+{"id": "…", "kind": "solid", "name": "Lid",
+ "color": {"rgb": [0.8, 0.1, 0.1], "opacity": 1.0},
+ "face_colors": [
+   {"face": {"id": "…", "body": "…", "surface": {"kind": "plane", "origin": [0, 0, 5], "normal": [0, 0, 1]},
+             "point": [12.5, 4.0, 5.0], "point_on": "inside"},
+    "color": {"rgb": [1.0, 1.0, 1.0], "opacity": 1.0}}],
+ "material": {"name": "Steel", "density": 7.85},
+ "visible": true}
+```
+
+| Field | Meaning |
+|---|---|
+| `color` | The body's color. `rgb` is sRGB from 0 to 1, and `opacity` is 1 for a solid color and 0 for an invisible one. |
+| `face_colors` | The faces whose color differs from the body's. `face` has the same fields as a picked face, so find it in `shape.step` by its surface and its point. |
+| `material` | The material's `name`, and its `density` in g/cm3. Either can be missing. |
+| `visible` | Whether the source shows the body. |
+
+- A field that is missing means the file doesn't state it. Don't fill in a default as if it did.
+- The colors are the ones the SolidCraft writer uses. An appearance wins over a color stored with the
+  body, and when every face has the same color, it is the body's.
+- A `point_on` of `border` is on an edge of the face. We give it only when the faces beside it have
+  another kind of surface or another radius, so the surface tells them apart.
+- A color or a material we can't tie to a body or a face is in `notes`: one for a single placed
+  instance, one for an earlier shape, or one for a face we can't point to. Two different colors or
+  materials for the same body are left out with a note too.
+- Textures, roughness, and other surface properties are not handed over. A note says so. Mass and
+  friction are not handed over either.
+- In an [assembly](module-assembly.md), a part cut out of the assembly's file has these fields too.
+
 ## Notes
 
 `notes` lists what was assumed, approximated, or left out while the file was read:
