@@ -649,6 +649,7 @@ fn project_planned<'a>(
         refusals,
     } = construction::find(&plan, &entities);
     plan.constructions = constructions;
+    plan.offset_bodies = end_body::offset_bodies(ir, &plan);
     plan.after_possible_body = after_possible_body(
         &plan.order.members,
         &plan.owners,
@@ -920,6 +921,8 @@ struct Plan<'a> {
     saves_sheet: bool,
     /// Steps that make construction geometry only, left out of the history.
     constructions: BTreeSet<String>,
+    /// The offset steps among them whose surface body the writer can build.
+    offset_bodies: BTreeMap<String, Value>,
     /// The target lists that name bodies by the steps that made them.
     body_targets: body_targets::BodyTargets,
     result_topologies: Vec<Value>,
@@ -1316,6 +1319,7 @@ impl<'a> Plan<'a> {
             final_body_count: None,
             saves_sheet: false,
             constructions: BTreeSet::new(),
+            offset_bodies: BTreeMap::new(),
             body_targets: body_targets::BodyTargets::default(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
@@ -1704,13 +1708,20 @@ impl<'a> Plan<'a> {
             {
                 properties.insert("construction_only".into(), json!("true"));
             }
-            set_operation(&mut row, native_operation("construction geometry"));
-            report.push_coded(
-                Severity::Info,
-                &header.name,
-                CODE_CONSTRUCTION_STEP,
-                "the step was left out because it makes construction geometry only and changes no solid; the rebuilt part must match the original",
-            );
+            if let Some(surface) = self.offset_bodies.get(id) {
+                set_operation(
+                    &mut row,
+                    json!({"kind": "surface_offset", "value": surface}),
+                );
+            } else {
+                set_operation(&mut row, native_operation("construction geometry"));
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_CONSTRUCTION_STEP,
+                    "the step was left out because it makes construction geometry only and changes no solid; the rebuilt part must match the original",
+                );
+            }
             out.features.push(row);
             return;
         }

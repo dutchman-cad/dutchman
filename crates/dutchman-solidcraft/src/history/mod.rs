@@ -40,6 +40,7 @@ mod modify;
 mod move_body;
 mod move_face;
 mod next_end;
+mod offset_surface;
 mod open_profile;
 mod open_region;
 pub(crate) mod order;
@@ -1700,6 +1701,9 @@ pub(crate) struct Context<'a> {
     native_loft_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
+    /// Names of the surface bodies the source hides. No later step takes a surface body, so
+    /// they are not among `named_bodies`.
+    hidden_surfaces: Vec<String>,
     /// Ids of bodies an earlier step removed.
     removed_bodies: std::collections::BTreeSet<String>,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
@@ -1884,6 +1888,7 @@ impl<'a> Context<'a> {
             unwritten_bodies: BTreeSet::new(),
             planes: BTreeMap::new(),
             builds: false,
+            hidden_surfaces: Vec::new(),
             sheet_rules: Vec::new(),
             sheet_flanges: BTreeMap::new(),
             blends: Vec::new(),
@@ -2853,7 +2858,7 @@ fn format_hides_absorbed_sketches(format: &str) -> bool {
 
 /// The names of the bodies the history builds whose source body is hidden, once each.
 fn hidden_bodies(ctx: &Context) -> Vec<String> {
-    let mut names = Vec::new();
+    let mut names = ctx.hidden_surfaces.clone();
     for (id, name) in &ctx.named_bodies {
         let hidden = ctx
             .row("bodies", id)
@@ -3180,10 +3185,17 @@ fn map_into(
             ));
             continue;
         }
-        if construction_only(feature) {
+        if construction_only(feature) && !offset_surface::builds(feature, &ctx) {
             // The projection already reported the step. Nothing proves that no later step needs
             // the surface but the finished part, so the history stays hidden until it matches.
             ctx.topological_replay_required |= blocked.is_none();
+            if operation_kind(feature) == Some("surface_offset") {
+                report.push(
+                    Severity::Info,
+                    describe(feature),
+                    "the offset surface is left out: it cannot be written for this target; it changes no solid",
+                );
+            }
             out.push(outcome(
                 FeatureStatus::LeftOut,
                 Some("makes construction geometry only; changes no solid".to_owned()),
@@ -6808,6 +6820,9 @@ fn map_feature(
             blend::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("move_face") => move_face::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("surface_offset") => {
+            offset_surface::map(feature, definition, ctx).map(Mapped::Feature)
+        }
         Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("hole") if definition.get("both_sides").is_some() => {

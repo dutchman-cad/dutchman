@@ -2,12 +2,13 @@
 //!
 //! The source ends the extrusion at a surface body that copies faces of the part at a distance.
 //! SolidCraft's To Object takes one of the copied faces and an offset, and moves the surface of
-//! that face by the offset, so the end follows the face. SolidCraft refuses a profile that reaches
-//! past the offset surface.
+//! that face by the offset, so the end follows the face. SolidCraft carries that surface on past the
+//! edges of the face, and refuses only a profile the surface never crosses.
 
 use serde_json::Value;
 
-use super::super::sketch::{along, dot, minus, number, unit, v3, V3};
+use super::super::offset_surface::project;
+use super::super::sketch::{dot, minus, number, V3};
 use super::super::Context;
 
 /// The largest distance in millimeters between a measured offset and the stated one.
@@ -58,35 +59,8 @@ pub(super) fn side(termination: &Value, ctx: &Context, travel: V3) -> Result<(V3
 
 /// Why an end surface of several copied faces stops the history.
 fn several() -> String {
-    "it ends at a surface body that copies several different faces, which is not supported yet: SolidCraft ends an extrude on one face"
+    "it ends at a surface body that copies several different faces, which is not supported yet: SolidCraft ends an extrude on one face, and that the whole profile lies over one of them is not proven"
         .to_owned()
-}
-
-/// The point of the analytic surface `surface` nearest to `point`.
-fn project(surface: &Value, point: V3) -> Option<V3> {
-    let read = |key: &str| v3(surface.get(key));
-    let radius = |key: &str| number(surface.get(key)).map(f64::abs);
-    let from = |center: V3, radius: f64| {
-        let out = unit(minus(point, center))?;
-        Some(along(center, radius, out))
-    };
-    match surface.get("kind").and_then(Value::as_str)? {
-        "cylinder" => {
-            let (origin, axis) = (read("origin")?, unit(read("axis")?)?);
-            let height = dot(minus(point, origin), axis);
-            from(along(origin, height, axis), radius("radius")?)
-        }
-        "sphere" => from(read("center")?, radius("radius")?),
-        "torus" => {
-            let (center, axis) = (read("center")?, unit(read("axis")?)?);
-            let between: V3 = minus(point, center);
-            let height = dot(between, axis);
-            let out = unit(along(between, -height, axis))?;
-            let major = number(surface.get("major_radius"))?;
-            from(along(center, major, out), radius("minor_radius")?)
-        }
-        _ => None,
-    }
 }
 
 #[cfg(test)]

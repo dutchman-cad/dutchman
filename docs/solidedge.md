@@ -86,11 +86,13 @@ to what it was made from is not kept. Any other source option on a plane is refu
 
 ## Construction surfaces
 
-Solid Edge lists construction surfaces between the solid features. An offset surface that no
-later step uses is left out with an Info note, and the history goes on after it. So is a mirror
-or pattern of offset surfaces only. A step that
-uses the surface stops the history, and its reason names the surface. Other construction steps
-still stop the history until cadmpeg states that they make a construction body only. See
+Solid Edge lists construction surfaces between the solid features. An offset of flat, cylindrical,
+spherical or toroidal faces whose surface body the file stores is written as SolidCraft's Offset
+Surface, hidden when the file hides it. Any other offset surface that no later step uses is left
+out with an Info note, and the history goes on after it. So is a mirror or pattern of offset
+surfaces only. A step that uses the surface stops the history, and its reason names the surface;
+an extrusion that ends at the whole body is the one exception. Other construction steps still stop
+the history until cadmpeg states that they make a construction body only. See
 [Feature history](history.md) for the full rule.
 
 ## Part copies

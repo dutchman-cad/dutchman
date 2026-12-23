@@ -774,6 +774,10 @@ pub enum VersionGate {
     CurvedTerminalFace,
     /// To Object with an offset from a curved face.
     OffsetSurfaceEnd,
+    /// Offset Surface (`surface_offset`): faces copied at a distance as a surface body.
+    OffsetSurfaceBody,
+    /// Offset Surface faces that meet at a sharp edge move as one sheet (`corners`).
+    OffsetSurfaceCorners,
     /// To Object on a whole cylindrical terminal face.
     CylindricalTerminalFace,
     /// Removals of whole bodies (`remove`).
@@ -880,6 +884,8 @@ impl VersionGate {
             Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
             Self::OffsetSurfaceEnd => SolidCraftVersion::V0_65_0,
+            Self::OffsetSurfaceBody => SolidCraftVersion::V0_60_0,
+            Self::OffsetSurfaceCorners => SolidCraftVersion::V0_69_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,

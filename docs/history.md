@@ -47,6 +47,14 @@ no stored body between the steps. Dutchman follows those bodies through the time
 - When the design does not state what an earlier step does to the bodies, the history stops at
   the step with the list, and the reason names the earlier step.
 
+An offset surface is written as SolidCraft's Offset Surface when the source file stores exactly one
+surface body that the step makes, with plane, cylinder, sphere or torus faces. Each face of the
+new body is picked on the face it copies, and the body is hidden when the source hides it.
+SolidCraft keeps it a surface body, which no Join or Cut takes. An offset of several faces needs
+SolidCraft 0.69 or newer. Every other construction step is left out: an offset of a swept, blended
+or free-form face, or of another construction surface, is one of these. A design with an intersect
+step builds no offset surface, since SolidCraft would refuse the intersect.
+
 One case is not a use. An extrusion that ends at a surface body is rebuilt when the body is the
 offset of the faces that exactly one earlier step copies:
 
@@ -54,10 +62,12 @@ offset of the faces that exactly one earlier step copies:
   offset.
 - A copy of one cylindrical, spherical, or toroidal face ends at that face with the offset
   distance (SolidCraft's To Object with an offset), so the end follows the face. This needs
-  SolidCraft 0.65 or newer. SolidCraft refuses a profile that reaches past the offset surface.
+  SolidCraft 0.65 or newer. SolidCraft carries the offset surface on past the edges of the face,
+  and refuses only a profile the surface never crosses.
 
 An end at a free-form or cone body, at a copy of several different faces, or at a body that no
-earlier offset makes is refused.
+earlier offset makes is refused. SolidCraft ends an extrude on one face, not on a surface body,
+and nothing proves which single face the whole profile lies over.
 
 ## What maps
 
