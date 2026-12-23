@@ -3817,15 +3817,25 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return None;
     }
-    let picks = selection
-        .pointer(match selection.pointer("/picks/kind")?.as_str()? {
-            "named" => "/picks/value",
-            "rule" => "/picks/value/resolved",
-            _ => return None,
-        })?
-        .as_array()
-        .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
-    if picks.iter().all(unread_pick) {
+    let picks: Vec<&Value> = match selection.pointer("/picks/kind")?.as_str()? {
+        "named" => selection
+            .pointer("/picks/value")?
+            .as_array()?
+            .iter()
+            .collect(),
+        "rule" => match selection
+            .pointer("/picks/value/resolved")
+            .and_then(Value::as_array)
+            .filter(|picks| !picks.is_empty())
+        {
+            Some(stated) => stated.iter().collect(),
+            // A list of edges states no result of its own. A rule that does not state which
+            // edges it takes is refused by name in `blend_edges`.
+            None => rule_seeds(selection.pointer("/picks/value")).ok()?,
+        },
+        _ => return None,
+    };
+    if picks.is_empty() || picks.len() > 256 || picks.iter().all(|pick| unread_pick(pick)) {
         return None;
     }
     let mut edges = Vec::new();
@@ -3905,7 +3915,8 @@ fn arc_ends(pick: &Value) -> Option<Value> {
 }
 
 // An empty curve list can still state a bounded straight edge, but only when
-// the direction independently agrees with its two finite, distinct endpoints.
+// the direction independently agrees with its two finite, distinct endpoints, and
+// the witness point, where one is stated, lies between them.
 fn segment_witness(pick: &Value) -> Option<Value> {
     let ends = pick.pointer("/witness/endpoints")?.as_array()?;
     let [start, end] = ends.as_slice() else {
@@ -3934,6 +3945,27 @@ fn segment_witness(pick: &Value) -> Option<Value> {
         .sum();
     if (dot.abs() - 1.0).abs() > 1e-12 {
         return None;
+    }
+    if let Some(point) = pick
+        .pointer("/witness/point")
+        .filter(|point| !point.is_null())
+    {
+        let [px, py, pz] = vector(point)?;
+        let offset = [px - ax, py - ay, pz - az];
+        let run: f64 = offset
+            .iter()
+            .zip(delta)
+            .map(|(o, d)| o * (d / length))
+            .sum();
+        let [rx, ry, rz] = [
+            offset[0] - run * (dx / length),
+            offset[1] - run * (dy / length),
+            offset[2] - run * (dz / length),
+        ];
+        let between = run > 1e-6 && run < length - 1e-6 && rx.hypot(ry).hypot(rz) <= 1e-6;
+        if !between {
+            return None;
+        }
     }
     Some(json!({"start":start,"end":end}))
 }
@@ -4324,6 +4356,56 @@ mod blend_tests {
         assert!(carrier_edges(&selection(&pick)).is_none());
         pick["witness"]["endpoints"] = json!([]);
         assert!(carrier_edges(&selection(&pick)).is_none());
+    }
+
+    #[test]
+    fn a_stated_witness_point_must_lie_between_the_ends() {
+        let pick = |point: Value| {
+            json!({"witness":{"point":point,"direction":{"x":1.0,"y":0.0,"z":0.0},
+                "endpoints":[{"x":0.0,"y":0.0,"z":0.0},{"x":6.0,"y":0.0,"z":0.0}]}})
+        };
+        assert!(segment_witness(&pick(json!({"x":2.0,"y":0.0,"z":0.0}))).is_some());
+        for (x, y) in [(2.0, 0.5), (0.0, 0.0), (6.0, 0.0), (8.0, 0.0)] {
+            assert!(
+                segment_witness(&pick(json!({"x":x,"y":y,"z":0.0}))).is_none(),
+                "{x} {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_explicit_rule_without_propagation_selects_its_sampled_edges() {
+        let seed = |y: f64| {
+            json!({"target":{"kind":"native","value":{}},
+                "witness":{"point":{"x":1.0,"y":y,"z":2.0},"direction":{"x":0.0,"y":0.0,"z":-1.0},
+                    "endpoints":[{"x":1.0,"y":y,"z":4.0},{"x":1.0,"y":y,"z":0.0}],"curves":[]}})
+        };
+        let term = |y: f64| json!({"rule":{"kind":"explicit"},"seeds":[seed(y)],"propagation":{"kind":"off"}});
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{
+            "terms":[term(3.0), term(5.0)],"excluded":[]}}});
+        let segment = |y: f64| json!({"segment":{"start":{"x":1.0,"y":y,"z":4.0},"end":{"x":1.0,"y":y,"z":0.0}}});
+        assert_eq!(
+            carrier_edges(&selection).unwrap().unwrap(),
+            json!({"kind":"carrier_edge","value":{"edges":[segment(3.0), segment(5.0)]}})
+        );
+        for (path, value) in [
+            (
+                "/picks/value/terms/0/propagation",
+                json!({"kind":"minimal"}),
+            ),
+            ("/picks/value/terms/0/rule", json!({"kind":"synthetic"})),
+            ("/picks/value/excluded", json!([seed(3.0)])),
+        ] {
+            let mut open = selection.clone();
+            *open.pointer_mut(path).unwrap() = value;
+            assert!(carrier_edges(&open).is_none(), "{path}");
+            assert!(
+                blend_edges(&open, "f", &[])
+                    .unwrap_err()
+                    .contains("not supported yet"),
+                "{path}"
+            );
+        }
     }
 
     #[test]
