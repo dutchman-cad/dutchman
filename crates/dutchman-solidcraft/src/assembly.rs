@@ -1023,6 +1023,15 @@ fn prepare_history(
             writer.check_import(part, &original, &mut part_report, progress, None);
         }
     }
+    // A part that stays its import rebuilds no step.
+    if mapping
+        .result
+        .as_ref()
+        .map_or(true, history::base::only_stored)
+        || crate::only_stored_geometry(&mapping.features)
+    {
+        crate::step_check::drop_unrebuilt(&mut mapping.features);
+    }
     Ok(PreparedHistory {
         mapping,
         report: part_report,

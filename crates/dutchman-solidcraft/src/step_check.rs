@@ -87,6 +87,16 @@ pub(crate) fn mark(mapping: &mut history::Mapping, checks: &[(usize, ShapeCheck)
     }
 }
 
+/// Takes from a result that rebuilds no history what was said of its steps: it has none to
+/// check, and inspection says nothing of them either. A step that differed still says why.
+pub(crate) fn drop_unrebuilt(features: &mut [FeatureOutcome]) {
+    for feature in features {
+        if feature.shape_check != Some(ShapeCheck::Differs) {
+            feature.shape_check = None;
+        }
+    }
+}
+
 /// The kept rows whose step is equal to its stored state.
 pub(crate) fn equal_rows(mapping: &history::Mapping) -> impl Iterator<Item = usize> + '_ {
     mapping

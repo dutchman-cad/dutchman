@@ -3581,6 +3581,9 @@ impl SolidCraftWriter {
             } else if let Ok(history) = &mapping.result {
                 output_links::history(&mut outcome.features, history, 0);
             }
+            if outcome.mode == Mode::Import {
+                step_check::drop_unrebuilt(&mut outcome.features);
+            }
             (bytes, outcome)
         };
         drop(step);
