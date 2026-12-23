@@ -32247,10 +32247,10 @@ fn a_projected_sketch_goes_through_the_same_region_check_as_model_rows() {
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
     );
-    // The line meets the square partway along its sides, so the curves don't settle which
-    // loops are holes, and nothing checks the result.
+    // The line only divides the square, so it can't make a hole: with nothing to check the
+    // result, the extrude is kept.
     assert!(
-        history_line(&unchecked).contains("its sketch doesn't say which of its loops are holes"),
+        history_line(&unchecked).starts_with("2 of 2 features rebuilt"),
         "{}",
         history_line(&unchecked)
     );
