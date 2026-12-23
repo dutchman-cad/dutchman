@@ -1133,6 +1133,7 @@ fn uses_named<'a>(
     let mut uses = Vec::new();
     let mut spans: Vec<(Curve<'a>, Curve<'a>)> = Vec::new();
     let mut duplicates = 0;
+    let mut overlap = None;
     for edge in edges {
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
         if let Some(reason) = unread.get(id) {
@@ -1251,42 +1252,20 @@ fn uses_named<'a>(
                 && midpoint.is_some_and(|t| near(other.at(t), c.at((a + b) / 2.)))
         });
         if let Some(index) = duplicate {
-            // A pick on another carrier states its direction in that carrier's
-            // terms; the kept row holds it in its own.
-            if let (Some(value), Some((row, start, end))) = (stated, uses.get_mut(index)) {
-                let other = text(row, "entity").and_then(|id| curves.get(id));
-                if let Some(other) = other.filter(|other| !c.same_carrier(**other)) {
-                    let value = value != c.runs_against(*other);
-                    match row.get("reversed").and_then(Value::as_bool) {
-                        Some(kept) if kept != value => {
-                            return Err("two picks of one stretch state opposite directions".into());
-                        }
-                        Some(_) => {}
-                        None => {
-                            if let Some(fields) = row.as_object_mut() {
-                                fields.insert("reversed".into(), json!(value));
-                            }
-                            if value {
-                                std::mem::swap(start, end);
-                            }
-                        }
-                    }
-                }
+            if let (Some(row), Some((other, _))) = (uses.get_mut(index), spans.get(index)) {
+                merge_direction(row, *other, stated, c)?;
             }
             duplicates += 1;
             continue;
         }
-        // Only the complete same path above can be merged. Partial overlaps
-        // still lack proof of a single boundary.
+        // Picks on different carriers that run together over part of a stretch are
+        // divided below, once every pick is read.
         let span = c.span(a, b);
         if spans
             .iter()
             .any(|(carrier, used)| !c.same_carrier(*carrier) && span.shares_stretch(*used))
         {
-            return Err(format!(
-                "{}: two picked pieces run along one stretch",
-                c.coincident_refusal()
-            ));
+            overlap = Some(c.coincident_refusal());
         }
         spans.push((c, span));
         let mut row = json!({"entity":id,"interval":[a,b]});
@@ -1301,12 +1280,142 @@ fn uses_named<'a>(
         };
         uses.push((row, start, end));
     }
+    if let Some(refusal) = overlap {
+        let open = || {
+            format!(
+                "{refusal}: two picked pieces run along one stretch, and using each stretch once \
+                 does not make one closed outline"
+            )
+        };
+        duplicates += split_overlaps(&mut uses, &mut spans)?;
+        chain(uses.clone(), duplicates).map_err(|_| open())?;
+    }
     split_at_seams(&mut uses, &mut spans);
     Ok(Uses {
         rows: uses,
         spans,
         duplicates,
     })
+}
+
+/// Keeps one direction for two picks of one stretch. A pick on another carrier states its
+/// direction in that carrier's terms; the kept row holds it in its own.
+fn merge_direction(
+    kept: &mut (Value, P, P),
+    carrier: Curve,
+    stated: Option<bool>,
+    other: Curve,
+) -> Result<(), String> {
+    let Some(value) = stated.filter(|_| !other.same_carrier(carrier)) else {
+        return Ok(());
+    };
+    let value = value != other.runs_against(carrier);
+    let (row, start, end) = kept;
+    match row.get("reversed").and_then(Value::as_bool) {
+        Some(held) if held != value => {
+            return Err("two picks of one stretch state opposite directions".into());
+        }
+        Some(_) => {}
+        None => {
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("reversed".into(), json!(value));
+            }
+            if value {
+                std::mem::swap(start, end);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Divides every picked line or arc where another pick on the same line or circle ends inside
+/// it, then keeps each stretch once. Returns how many repeated stretches it dropped.
+fn split_overlaps<'a>(
+    uses: &mut Vec<(Value, P, P)>,
+    spans: &mut Vec<(Curve<'a>, Curve<'a>)>,
+) -> Result<usize, String> {
+    const MAX_PIECES: usize = 4096;
+    let picked = std::mem::take(spans);
+    let rows = std::mem::take(uses);
+    let mut dropped = 0;
+    let mut pieces = 0;
+    for ((row, _, _), (carrier, used)) in rows.into_iter().zip(&picked) {
+        let (carrier, used) = (*carrier, *used);
+        let interval = row
+            .get("interval")
+            .and_then(Value::as_array)
+            .and_then(|v| Some((v.first()?.as_f64()?, v.get(1)?.as_f64()?)));
+        let (from, to) = interval.ok_or("a fragment interval is not stated")?;
+        let (first, last) = used.bounds();
+        let (start, stop) = (used.at(first), used.at(last));
+        let mut cuts = vec![from, to];
+        for (_, other) in picked
+            .iter()
+            .filter(|(_, other)| used.shares_stretch(*other))
+        {
+            let (a, b) = other.bounds();
+            for point in [other.at(a), other.at(b)] {
+                if near(point, start) || near(point, stop) {
+                    continue;
+                }
+                let Some(t) = used.parameter(point).filter(|t| used.inside(*t)) else {
+                    continue;
+                };
+                // The span of a line counts from 0 to 1; an arc keeps its carrier's angles.
+                cuts.push(match used {
+                    Curve::Line(..) => from + t * (to - from),
+                    _ => t,
+                });
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        // The two ends of a whole circle are one point a full turn apart, and both stay.
+        cuts.dedup_by(|x, y| near(carrier.at(*x), carrier.at(*y)) && *x - *y < 1.);
+        pieces += cuts.len() - 1;
+        if pieces > MAX_PIECES {
+            return Err("the fragment arrangement exceeds the supported size".into());
+        }
+        let stated = row.get("reversed").and_then(Value::as_bool);
+        for (a, b) in cuts.iter().zip(cuts.iter().skip(1)) {
+            let (a, b) = (*a, *b);
+            let part = if cuts.len() == 2 {
+                used
+            } else {
+                carrier.span(a, b)
+            };
+            let (low, high) = part.bounds();
+            let middle = part.at((low + high) / 2.);
+            let (one, two) = (carrier.at(a), carrier.at(b));
+            let same =
+                uses.iter()
+                    .zip(spans.iter())
+                    .position(|((_, start, end), (other, held))| {
+                        let (low, high) = held.bounds();
+                        (carrier.same_carrier(*other) || carrier.same_line_or_circle(*other))
+                            && ((near(*start, one) && near(*end, two))
+                                || (near(*end, one) && near(*start, two)))
+                            && near(held.at((low + high) / 2.), middle)
+                    });
+            if let Some(index) = same {
+                if let (Some(kept), Some((other, _))) = (uses.get_mut(index), spans.get(index)) {
+                    merge_direction(kept, *other, stated, carrier)?;
+                }
+                dropped += 1;
+                continue;
+            }
+            let mut row = row.clone();
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("interval".into(), json!([a, b]));
+            }
+            uses.push(if stated == Some(true) {
+                (row, two, one)
+            } else {
+                (row, one, two)
+            });
+            spans.push((carrier, part));
+        }
+    }
+    Ok(dropped)
 }
 
 /// The parameters of a closed spline end at its seam, so a piece across the seam becomes two.
@@ -2116,6 +2225,94 @@ mod tests {
             .map(|edge| edge["entity"].as_str().unwrap())
             .collect();
         assert_eq!(picked, ["long", "right", "top"]);
+    }
+
+    #[test]
+    fn a_line_over_part_of_a_longer_line_is_used_once() {
+        let curves = open_square(&[
+            ("bottom", line((0., 0.), (10., 0.))),
+            ("part", line((10., 0.), (4., 0.))),
+        ]);
+        let boundary = json!([{"entity":"bottom"},{"entity":"part"},
+            {"entity":"right"},{"entity":"top"},{"entity":"left"}]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 5);
+        assert_intervals(&resolved, &[(0., 0.4), (0.4, 1.)]);
+    }
+
+    #[test]
+    fn two_lines_that_overlap_partly_make_one_side() {
+        let curves = open_square(&[
+            ("a", line((0., 0.), (6., 0.))),
+            ("b", line((4., 0.), (10., 0.))),
+        ]);
+        let boundary = json!([{"entity":"a"},{"entity":"b"},
+            {"entity":"right"},{"entity":"top"},{"entity":"left"}]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn two_equal_lines_are_used_once() {
+        let curves = open_square(&[
+            ("a", line((0., 0.), (10., 0.))),
+            ("b", line((10., 0.), (0., 0.))),
+        ]);
+        let boundary = json!([{"entity":"a"},{"entity":"b"},
+            {"entity":"right"},{"entity":"top"},{"entity":"left"}]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn equal_and_partly_shared_arcs_are_used_once() {
+        let chord = line((-10., 0.), (10., 0.));
+        for other in [arc(0., 180.), arc(90., 180.)] {
+            let curves = sketch(&[("a", arc(0., 180.)), ("b", other), ("chord", chord.clone())]);
+            let boundary = json!([{"entity":"a"},{"entity":"b"},{"entity":"chord"}]);
+            let resolved = ring(&boundary, &curves).unwrap();
+            let arcs = resolved
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|edge| edge["entity"] != "chord");
+            let turned: f64 = arcs
+                .map(|edge| {
+                    edge["interval"][1].as_f64().unwrap() - edge["interval"][0].as_f64().unwrap()
+                })
+                .sum();
+            assert!((turned - std::f64::consts::PI).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn overlapping_pieces_with_a_gap_or_a_second_outline_are_refused() {
+        let gap = open_square(&[
+            ("a", line((0., 0.), (6., 0.))),
+            ("b", line((4., 0.), (8., 0.))),
+        ]);
+        // A second rectangle hangs from the overlapping side: the picks bound two outlines.
+        let two = open_square(&[
+            ("a", line((0., 0.), (6., 0.))),
+            ("b", line((4., 0.), (10., 0.))),
+            ("down", line((0., 0.), (0., -5.))),
+            ("under", line((0., -5.), (10., -5.))),
+            ("up", line((10., -5.), (10., 0.))),
+        ]);
+        let outer = json!([{"entity":"a"},{"entity":"b"},
+            {"entity":"right"},{"entity":"top"},{"entity":"left"}]);
+        let mut divided = outer.clone();
+        divided
+            .as_array_mut()
+            .unwrap()
+            .extend(["down", "under", "up"].map(|id| json!({"entity":id})));
+        for (boundary, curves) in [(&outer, &gap), (&divided, &two)] {
+            let reason = ring(boundary, curves).unwrap_err();
+            assert!(
+                reason.contains("does not make one closed outline"),
+                "{reason}"
+            );
+        }
     }
 
     #[test]

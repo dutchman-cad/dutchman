@@ -1062,8 +1062,10 @@ history is written that way, inside the part's own component.
 
 Fusion profile picks on different line or circle carriers can share one complete stretch.
 When both ends and the path between them agree, reconstruction keeps one boundary edge,
-including a shared whole circle; separate hole boundaries remain separate. Picked pieces that
-only partly overlap are refused by name, as are such picks on different carriers that state
+including a shared whole circle; separate hole boundaries remain separate. Picked lines or
+arcs on one line or circle that overlap only partly are divided where each other ends, and each
+stretch is used once when the result is one closed outline. A gap or more than one outline is
+refused by name, as are such picks on different carriers that state
 opposite directions; a direction stated by only one of them is kept. Complementary arcs of one
 circle stay two edges. Identical whole ellipses give one edge, but ellipses that coincide where
 intersections are needed are refused. The existing native selection
