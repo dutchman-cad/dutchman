@@ -93,6 +93,15 @@ Other uses keep the history flattened with a specific placement reason.
 A simple binder over a resolved construction plane can likewise be carried in its attached
 sketches. A binder used by a later feature remains a blocker when its source geometry
 reference is not resolved; the report says `a binder used by a later feature is not mapped yet`.
+A Body that starts with a copy of another object's shape (a base feature, as made from another
+Body, a part's stored solid, or a pattern) keeps its later steps. The copy comes over as an
+imported solid: the shape the document stores for that step, with its placement, not a live
+link to the source, and the report names the source. Copies of copies and several copies of
+one object each take their own stored shape. When later steps follow and the document keeps no
+single solid for the copy as it was before them, the step is refused and the original geometry
+stays. A copy does not lift the one-timeline limit: where a document's Bodies are separate
+timelines of one part, only one of them has its history rebuilt.
+
 A linked copy in another modeling root keeps the earlier primary history as a partial
 history; the other root retains its original geometry.
 

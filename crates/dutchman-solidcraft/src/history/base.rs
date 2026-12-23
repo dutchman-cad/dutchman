@@ -428,6 +428,10 @@ fn nested_model(
     ir.source.clone_from(&model.ir.source);
     ir.tolerances.clone_from(&model.ir.tolerances);
     ir.geometry = records;
+    // A reader marks the shape of an inner step hidden. Imported to be built on, it is shown.
+    for body in &mut ir.geometry.bodies {
+        body.visible = None;
+    }
     Ok(Model {
         ir,
         fidelity: None,

@@ -194,6 +194,11 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     {
                         for id in other {
                             if features.get(id.as_str()).is_some_and(|feature| {
+                                // A base feature comes over as the shape stored for it, so it
+                                // reads nothing of the Body it copies.
+                                if super::base_copy::is_base_copy(feature) {
+                                    return false;
+                                }
                                 // Datums and unsupported native recipes in an imported
                                 // secondary root cannot change the primary recipe.
                                 if feature
