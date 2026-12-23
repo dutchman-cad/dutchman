@@ -636,9 +636,13 @@ fn project_planned<'a>(
                     .get(id)
                     .and_then(|f| f.pointer("/definition/operation"));
                 if operation.and_then(kind) == Some("pattern") {
-                    // Only a mirror whose plane is a picked face reads that face's surface.
+                    // Only a mirror whose plane is a picked face, and a run or axis against its
+                    // picked reference, read the shape of what is picked.
                     operation
-                        .filter(|operation| pattern::mirrors_across_a_pick(operation))
+                        .filter(|operation| {
+                            pattern::mirrors_across_a_pick(operation)
+                                || pattern::reverses_a_pick(operation, id)
+                        })
                         .and_then(|_| outputs_index.input_topology(id))
                         .or_else(|| outputs_index.input_bodies(id))
                 } else {

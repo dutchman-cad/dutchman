@@ -156,8 +156,11 @@ body bindings are retained. Unsupported operations still carry their own named r
 
 A linear pattern, circular pattern, or mirror becomes an editable step when the design reader
 states its seeds, layout, and every control. The reader's `onshape/history.not-supported` note
-about replaying stored geometry does not stop such a step. A pattern with a reversed run or axis
-stays stopped, because the reader states the direction of the selected reference for it.
+about replaying stored geometry does not stop such a step. A linear pattern can have a second
+direction. A run or axis with **Opposite direction** goes against the picked edge or face, whose
+own direction Dutchman reads from the shape stored before the step. When that shape doesn't hold
+the picked edge or face, the step stops with that reason. Copies spread over a whole turn need no
+direction.
 
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
 body, face, and edge selections need a unique earlier producer proved by rollback
