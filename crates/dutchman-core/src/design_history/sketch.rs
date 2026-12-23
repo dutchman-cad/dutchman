@@ -779,7 +779,7 @@ impl<'a> Sketches<'a> {
         };
         // Lines that share an end point belong to one part. A circle is a part of its own.
         // A source can state one corner twice with a last-digit difference.
-        let mut points: Vec<[f64; 2]> = Vec::new();
+        let mut corners = fragments::Corners::default();
         let mut lines: Vec<(&Value, usize, usize)> = Vec::new();
         let mut boxes: Vec<[f64; 4]> = Vec::new();
         for edge in edges {
@@ -803,14 +803,7 @@ impl<'a> Sketches<'a> {
                         let Some(point) = uv(geometry.get(key)) else {
                             return Err(reason);
                         };
-                        let [u, v] = point;
-                        let known = points
-                            .iter()
-                            .position(|&[a, b]| fragments::near((a, b), (u, v)));
-                        *end = known.unwrap_or_else(|| {
-                            points.push(point);
-                            points.len() - 1
-                        });
+                        *end = corners.number(point);
                     }
                     lines.push((edge, ends[0].min(ends[1]), ends[0].max(ends[1])));
                 }
@@ -824,9 +817,10 @@ impl<'a> Sketches<'a> {
         {
             return Err(reason);
         }
+        let points = corners.points();
         for part in connected_parts(points.len(), &lines) {
             let ring: Vec<&Value> = part.iter().map(|(edge, ..)| *edge).collect();
-            if !divided_convex_outline(&points, &part)
+            if !divided_convex_outline(points, &part)
                 && !matches!(
                     self.prove_curve_boundary(sketch, &json!(ring)),
                     Ok(Loops::One(_))
