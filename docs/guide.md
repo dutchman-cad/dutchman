@@ -748,7 +748,8 @@ match for planes, cylinders, cones, and spheres. For sources with free-form face
 explicit analytic counts are minimums, allowing source B-splines to replay as analytic
 surfaces. Mesh bodies skip that check too. A face split leaves its pieces apart in the
 rebuilt design's merged counts and can be joined in the original's; that is no mismatch when the raw
-face, edge, and shell counts are equal. Any other mismatch
+face, edge, and shell counts are equal. Where the split line lies on the face is not compared, because
+no measurement shows it; the report says so beside these counts. Any other mismatch
 retains the imported final shape, even when volume and area pass. Raw kernel counts remain
 informational.
 
