@@ -1093,6 +1093,115 @@ fn solidcraft_native_option_loft_keeps_only_matching_geometry() {
     }
 }
 
+/// A thin loft between two parallel L sections, 20 by 10 mm and 30 by 16 mm, 10 mm apart. Both
+/// turn left, and the wall is 2 mm thick.
+fn thin_loft(side: &str, corner_round: Value) -> Model {
+    let mut wire = loft_wire_with_history(10.0, |definition| {
+        definition["sections"] = json!([
+            {"kind": "sketch", "value": SKETCH},
+            {"kind": "sketch", "value": TOP},
+        ]);
+    });
+    let model = &mut wire["model"];
+    let on_top = |mut row: Value| {
+        row["sketch"] = json!(TOP);
+        row
+    };
+    for sketch in model["sketches"].as_array_mut().unwrap() {
+        sketch["profiles"] = json!([]);
+    }
+    model["sketch_entities"] = json!([
+        line(1, [0.0, 0.0], [20.0, 0.0]),
+        line(2, [20.0, 0.0], [20.0, 10.0]),
+        on_top(line(11, [0.0, 0.0], [30.0, 0.0])),
+        on_top(line(12, [30.0, 0.0], [30.0, 16.0])),
+    ]);
+    model["sketch_constraints"] = json!([]);
+    model["features"][2]["outputs"] = json!([]);
+    let mut model = cube_model(&wire);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["operation"]["kind"] == "loft")
+        .unwrap();
+    feature["definition"]["operation"]["value"]["output"]["body"] = json!({
+        "kind": "thin",
+        "thickness": {"kind": "one_side", "value": {
+            "value": {"kind": "literal", "value": 2.0}, "side": {"kind": side}}},
+        "corner_round": corner_round,
+    });
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+/// The hand-calculated volume of each `thin_loft`. A section's straight walls are 2 mm times
+/// their length, and its bend is a quarter ring of radii 1 and 3 mm (2 pi mm2). Corresponding
+/// lines are parallel, so the area grows evenly from one section to the other, and the volume
+/// is 10 mm times the mean of the two areas.
+#[test]
+fn a_thin_loft_becomes_a_loft_between_two_wall_outlines() {
+    let _integration_test = crate::parallel_test();
+    let round = json!({"kind": "round", "value": {"kind": "literal", "value": 1.0}});
+    let sharp = json!({"kind": "sharp"});
+    let ring = 2.0 * std::f64::consts::PI;
+    let cases = [
+        // The wall inside the turn: legs shortened by the outer radius, 3 mm.
+        ("left", &round, 48.0 + ring, 80.0 + ring),
+        // The wall outside the turn: legs shortened by the inner radius, 1 mm.
+        ("right", &round, 56.0 + ring, 88.0 + ring),
+        // Sharp corners: the 2 by 2 mm corner counts once less, or once more.
+        ("left", &sharp, 56.0, 88.0),
+        ("right", &sharp, 64.0, 96.0),
+    ];
+    for (side, corners, first, second) in cases {
+        let (bytes, report) = written_with(
+            &thin_loft(side, corners.clone()),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        // Without a check of the rebuilt body the original stays visible.
+        assert!(
+            history_line(&report).contains("kept hidden beside the original"),
+            "{}",
+            history_line(&report)
+        );
+        let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let features = document["features"].as_array().unwrap();
+        let loft = features.iter().find(|f| f["type"] == "loft").unwrap();
+        assert_eq!(loft["operation"], "new_body");
+        let sections = loft["sections"].as_array().unwrap();
+        assert_eq!(sections.len(), 2);
+        for (index, section) in sections.iter().enumerate() {
+            let sketch = features
+                .iter()
+                .find(|f| f["id"] == section["sketch"])
+                .unwrap();
+            assert_eq!(sketch["name"], format!("Block section {}", index + 1));
+            assert_eq!(section["profiles"]["loops"].as_array().unwrap().len(), 1);
+        }
+        let Some(cli) = solidcraft() else { continue };
+        let shown = with_document(&bytes, |document| {
+            for feature in document["features"].as_array_mut().unwrap() {
+                if feature["type"] == "loft" {
+                    feature["suppressed"] = json!(false);
+                }
+            }
+        });
+        let expected = 10.0 * (first + second) / 2.0;
+        let found = volumes(&cli, &shown);
+        assert!(
+            found
+                .iter()
+                .any(|volume| (volume - expected).abs() / expected
+                    < dutchman_solidcraft::VOLUME_TOLERANCE),
+            "{side}: {found:?}, expected {expected}"
+        );
+    }
+}
+
 /// Audit only decoded CADIR settings; this does not infer Inventor's native end conditions.
 #[test]
 fn loft_settings_audit_preserves_source_order_and_two_section_mode() {
@@ -2854,6 +2963,17 @@ fn a_retained_prefix_with_a_measured_source_state_difference_uses_the_final_impo
 
 /// The design's container with parameter `name`'s expression changed, every other entry kept.
 fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
+    with_document(bytes, |document| {
+        for param in document["params"].as_array_mut().unwrap() {
+            if param["name"] == name {
+                param["expr"] = json!(expr);
+            }
+        }
+    })
+}
+
+/// The design's container with its document changed by `edit`, every other entry kept.
+fn with_document(bytes: &[u8], edit: impl Fn(&mut Value)) -> Vec<u8> {
     let mut archive = ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -2863,11 +2983,7 @@ fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
         entry.read_to_end(&mut data).unwrap();
         if path == "document.json" {
             let mut document: Value = serde_json::from_slice(&data).unwrap();
-            for param in document["params"].as_array_mut().unwrap() {
-                if param["name"] == name {
-                    param["expr"] = json!(expr);
-                }
-            }
+            edit(&mut document);
             data = serde_json::to_vec(&document).unwrap();
         }
         out.start_file(path, zip::write::SimpleFileOptions::default())
