@@ -77,3 +77,16 @@ technical note from the file reader
 approximate curve carrier
 sketch relation not read
 appearance scope not resolved
+Dutchman worked out the edges or the size of a fillet or chamfer; check both if the shape looks wrong.
+Dutchman worked out the path or a section of a sweep or loft; check them if the shape looks wrong.
+Dutchman worked out that a step is a sweep or loft, or that it is solid; check it if the shape looks wrong.
+Dutchman worked out the size, angle, or material side of a flange or flat wall; check it if the part looks wrong.
+Dutchman worked out which face a shell opens or which way its walls go; check it if the shape looks wrong.
+Dutchman worked out how deep a hole goes or which way it is drilled; check it if the hole looks wrong.
+Dutchman worked out the axis and direction of a partial revolve; check them if the shape looks wrong.
+Dutchman worked out a step's sketch, its plane, or its construction lines; check the sketch if the shape looks wrong.
+Dutchman worked out the order of some steps; check the timeline before you change an early step.
+Dutchman worked out which parameter sets a size in a step; check that size before you change the parameter.
+Dutchman worked out the shape or an edge of a face; check the part for gaps or faces that look wrong.
+The file's length unit couldn't be read, so Dutchman used millimeters; check one size you know.
+A step that was already deleted in the source was left out; there is nothing to do.

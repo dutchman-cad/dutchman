@@ -157,6 +157,152 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "Some sketch dimensions couldn't be read and may be missing; add any you need again in SolidCraft.",
         Shown::Yes,
     ),
+    // Creo: values the reader worked out from the finished shape or assumed, because the file
+    // doesn't state them. A row names its whole code, so a later code about something that
+    // couldn't be read is not called worked out. The reader's note doesn't say whether the
+    // result matches the source, so no sentence does.
+    coded(
+        "creo/feature.blend-edge-inferred",
+        "Dutchman worked out the edges or the size of a fillet or chamfer; check both if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.chamfer-distance-assumed",
+        "Dutchman worked out the edges or the size of a fillet or chamfer; check both if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.round-sweep-assumed",
+        "Dutchman worked out the edges or the size of a fillet or chamfer; check both if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    // A later section of a loft, not a fillet: keep it apart from `blend-edge-inferred`.
+    coded(
+        "creo/feature.blend-section-axes-inferred",
+        "Dutchman worked out the path or a section of a sweep or loft; check them if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.sweep-path-inferred",
+        "Dutchman worked out the path or a section of a sweep or loft; check them if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.sweep-profile-inferred",
+        "Dutchman worked out the path or a section of a sweep or loft; check them if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.sweep-section-constant-assumed",
+        "Dutchman worked out the path or a section of a sweep or loft; check them if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.sweep-section-frame-inferred",
+        "Dutchman worked out the path or a section of a sweep or loft; check them if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.sweep-blend-form-only",
+        "Dutchman worked out that a step is a sweep or loft, or that it is solid; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.sweep-solid-inferred",
+        "Dutchman worked out that a step is a sweep or loft, or that it is solid; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.flange-angle-assumed",
+        "Dutchman worked out the size, angle, or material side of a flange or flat wall; check it if the part looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.flange-dimension-roles-assumed",
+        "Dutchman worked out the size, angle, or material side of a flange or flat wall; check it if the part looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.wall-side-inferred",
+        "Dutchman worked out the size, angle, or material side of a flange or flat wall; check it if the part looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.shell-direction-inferred",
+        "Dutchman worked out which face a shell opens or which way its walls go; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.shell-removed-face-assumed",
+        "Dutchman worked out which face a shell opens or which way its walls go; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.hole-depth-computed",
+        "Dutchman worked out how deep a hole goes or which way it is drilled; check it if the hole looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.hole-direction-assumed",
+        "Dutchman worked out how deep a hole goes or which way it is drilled; check it if the hole looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.revolve-sense-inferred",
+        "Dutchman worked out the axis and direction of a partial revolve; check them if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.section-construction-inferred",
+        "Dutchman worked out a step's sketch, its plane, or its construction lines; check the sketch if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.section-owner-inferred",
+        "Dutchman worked out a step's sketch, its plane, or its construction lines; check the sketch if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.section-plane-inferred",
+        "Dutchman worked out a step's sketch, its plane, or its construction lines; check the sketch if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.timeline-order-inferred",
+        "Dutchman worked out the order of some steps; check the timeline before you change an early step.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.dimension-binding-inferred",
+        "Dutchman worked out which parameter sets a size in a step; check that size before you change the parameter.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/geometry.fillet-boundary-curve-inferred",
+        "Dutchman worked out the shape or an edge of a face; check the part for gaps or faces that look wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/geometry.periodic-twin-carrier-assumed",
+        "Dutchman worked out the shape or an edge of a face; check the part for gaps or faces that look wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/geometry.ruled-line-rail-parameter-assumed",
+        "Dutchman worked out the shape or an edge of a face; check the part for gaps or faces that look wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/geometry.length-unit-assumed",
+        "The file's length unit couldn't be read, so Dutchman used millimeters; check one size you know.",
+        Shown::Yes,
+    ),
+    // Deleted by whoever made the design, so it isn't part of the source's design either.
+    coded(
+        "creo/feature.deleted-record-omitted",
+        "A step that was already deleted in the source was left out; there is nothing to do.",
+        Shown::No,
+    ),
     // Records the reader kept or could not give a meaning to, and records STEP has no place for.
     // None of these changes the shape or the features.
     coded(
@@ -489,6 +635,97 @@ mod tests {
         assert_eq!(redundant.shown, Shown::No);
         let wire = row_for(Some("dutchman/appearance.wire"), "", "").unwrap();
         assert_eq!(wire.shown, Shown::Yes);
+    }
+
+    /// The Creo codes for values the reader worked out or assumed that have a sentence.
+    const CREO_WITH_SENTENCE: &[&str] = &[
+        "creo/feature.blend-edge-inferred",
+        "creo/feature.blend-section-axes-inferred",
+        "creo/feature.chamfer-distance-assumed",
+        "creo/feature.deleted-record-omitted",
+        "creo/feature.dimension-binding-inferred",
+        "creo/feature.flange-angle-assumed",
+        "creo/feature.flange-dimension-roles-assumed",
+        "creo/feature.hole-depth-computed",
+        "creo/feature.hole-direction-assumed",
+        "creo/feature.revolve-sense-inferred",
+        "creo/feature.round-sweep-assumed",
+        "creo/feature.section-construction-inferred",
+        "creo/feature.section-owner-inferred",
+        "creo/feature.section-plane-inferred",
+        "creo/feature.shell-direction-inferred",
+        "creo/feature.shell-removed-face-assumed",
+        "creo/feature.sweep-blend-form-only",
+        "creo/feature.sweep-path-inferred",
+        "creo/feature.sweep-profile-inferred",
+        "creo/feature.sweep-section-constant-assumed",
+        "creo/feature.sweep-section-frame-inferred",
+        "creo/feature.sweep-solid-inferred",
+        "creo/feature.timeline-order-inferred",
+        "creo/feature.wall-side-inferred",
+        "creo/geometry.fillet-boundary-curve-inferred",
+        "creo/geometry.length-unit-assumed",
+        "creo/geometry.periodic-twin-carrier-assumed",
+        "creo/geometry.ruled-line-rail-parameter-assumed",
+    ];
+
+    /// Those left out on purpose: they are about dimensions and tolerances noted on the model,
+    /// which the converted design doesn't have.
+    const CREO_LEFT_OUT: &[&str] = &[
+        "creo/pmi.angular-unit-assumed",
+        "creo/pmi.attribute-unit-assumed",
+        "creo/pmi.datum-definition-slot-assumed",
+        "creo/pmi.datum-identity-inferred",
+        "creo/pmi.datum-tag-boundary-assumed",
+        "creo/pmi.datum-target-inferred",
+        "creo/pmi.dimension-kind-inferred",
+        "creo/pmi.dimension-limit-form-assumed",
+        "creo/pmi.dimension-target-inferred",
+        "creo/pmi.first-attribute-assumed",
+        "creo/pmi.length-unit-assumed",
+        "creo/pmi.text-magnitude-inferred",
+        "creo/pmi.tolerance-target-inferred",
+    ];
+
+    #[test]
+    fn every_creo_code_has_a_sentence_or_is_left_out_on_purpose() {
+        for code in CREO_WITH_SENTENCE {
+            assert_eq!(row_for(Some(code), "", "").unwrap().code, *code);
+        }
+        for code in CREO_LEFT_OUT {
+            assert!(row_for(Some(code), "", "").is_none(), "{code}");
+        }
+        let rows = PLAIN_NOTES.iter().filter(|r| r.code.starts_with("creo/"));
+        for row in rows {
+            assert!(CREO_WITH_SENTENCE.contains(&row.code), "{}", row.code);
+            assert!(!row.sentence.contains("match"), "{}", row.sentence);
+        }
+    }
+
+    #[test]
+    fn a_creo_step_that_was_deleted_is_hidden_unless_it_was_dropped() {
+        let code = "creo/feature.deleted-record-omitted";
+        assert!(!view(Some(code), code, "1 operation").shown);
+        assert!(plain_view(Severity::Dropped, Some(code), code, "1 operation").shown);
+        for code in CREO_WITH_SENTENCE.iter().filter(|c| **c != code) {
+            assert!(view(Some(code), code, "1 value").shown, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_creo_loft_section_is_not_called_a_fillet() {
+        let sentence = |code| row_for(Some(code), "", "").unwrap().sentence;
+        assert!(sentence("creo/feature.blend-edge-inferred").contains("fillet"));
+        assert!(sentence("creo/feature.blend-section-axes-inferred").contains("loft"));
+        // A code of the same family that says something else keeps its own words.
+        assert!(row_for(Some("creo/feature.blend-unread"), "", "").is_none());
+    }
+
+    #[test]
+    fn no_row_is_hidden_behind_an_earlier_one() {
+        for row in PLAIN_NOTES.iter().filter(|row| !row.code.is_empty()) {
+            assert_eq!(row_for(Some(row.code), "", "").unwrap().code, row.code);
+        }
     }
 
     #[test]
