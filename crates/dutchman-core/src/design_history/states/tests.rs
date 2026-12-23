@@ -3282,3 +3282,36 @@ fn a_window_ends_at_the_next_state_that_resolves() {
         assert_eq!(window.bodies.is_empty(), !unknown, "{at}");
     }
 }
+
+/// A state right after the first step holding the final cube proves it stood there as the
+/// design ends; one point elsewhere, or another body, proves nothing.
+#[test]
+fn a_body_stands_as_final_only_when_every_record_matches() {
+    for (moved, renamed, expected) in [
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let ir = history(|earlier, _| {
+            let mut records = earlier.clone();
+            if !renamed {
+                let text = serde_json::to_string(earlier).unwrap();
+                records =
+                    serde_json::from_str(&text.replace("synthetic:earlier:", "synthetic:cube:"))
+                        .unwrap();
+            }
+            if moved {
+                records["points"][0]["position"] = records["points"][1]["position"].clone();
+            }
+            vec![state(1, 1, &records)]
+        });
+        let index = super::StateIndex::new(&ir);
+        assert_eq!(
+            index.stands_as_final(&feature_id(1), &["synthetic:cube:body#0"]),
+            expected,
+            "moved {moved}, renamed {renamed}"
+        );
+        assert!(!index.stands_as_final(&feature_id(2), &["synthetic:cube:body#0"]));
+        assert!(!index.stands_as_final(&feature_id(1), &[]));
+    }
+}

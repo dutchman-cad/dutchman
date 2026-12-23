@@ -1153,6 +1153,28 @@ impl<'a> StateIndex<'a> {
         Some((body, self.records(&evaluation)?))
     }
 
+    /// Whether each body of `ids` stood right after `feature` exactly as the final geometry holds
+    /// it, with every record it reaches. A later step that lists such a body as its result left
+    /// it, in the end, as this feature made it. `false` when no state says.
+    pub fn stands_as_final(&self, feature: &str, ids: &[&str]) -> bool {
+        if ids.is_empty() || self.omits_bodies(feature) {
+            return false;
+        }
+        let Some((then, last)) = self
+            .records_after(feature)
+            .and_then(|then| body_records(&then))
+            .zip(body_records(&self.ir.geometry))
+        else {
+            return false;
+        };
+        ids.iter().all(|id| {
+            // A body without faces states no shape to compare.
+            then.get(*id).is_some_and(|records| {
+                !faces(&self.ir.geometry, id).is_empty() && last.get(*id) == Some(records)
+            })
+        })
+    }
+
     /// The records of the state right after `feature`. `None` when no state says.
     pub fn records_after(&self, feature: &str) -> Option<Rc<Topology>> {
         let place = self.outputs.places.get(feature)?;
