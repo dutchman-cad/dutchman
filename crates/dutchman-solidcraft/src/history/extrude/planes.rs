@@ -6,7 +6,6 @@
 use serde_json::{json, Map, Value};
 
 use super::super::sketch::{dot, number, unit, v3, V3};
-use super::super::Context;
 use super::ALONG_NORMAL;
 
 /// The smallest absolute cosine between a limiting plane's normal and the sketch normal. SolidCraft

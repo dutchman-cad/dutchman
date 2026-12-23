@@ -2703,6 +2703,7 @@ fn independent_sketches_reuse_the_history_the_sketch_wire_projected() {
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     };
@@ -2740,6 +2741,7 @@ fn a_design_wide_left_out_history_is_every_embedded_components_stop_not_an_absen
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     };
@@ -3187,6 +3189,7 @@ mod feature_history_accounting_tests {
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
