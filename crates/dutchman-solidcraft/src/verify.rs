@@ -798,6 +798,10 @@ pub enum VersionGate {
     /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
     /// window.
     HollowCoil,
+    /// Hole, pattern, and revolve sizes written as the parameters that drive them. New work, so
+    /// it starts at the default target, inside the support window; older targets keep the
+    /// numbers.
+    DrivenSizes,
 }
 
 impl VersionGate {
@@ -836,6 +840,7 @@ impl VersionGate {
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
             Self::HollowCoil => SolidCraftVersion::V0_60_0,
+            Self::DrivenSizes => SolidCraftVersion::V0_60_0,
         }
     }
 

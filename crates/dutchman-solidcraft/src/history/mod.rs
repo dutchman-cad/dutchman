@@ -19,6 +19,7 @@ mod datum;
 mod delete_face;
 mod dof;
 mod draft;
+mod driven;
 mod edge_path;
 mod extrude;
 mod face_profile;
@@ -984,6 +985,20 @@ impl History {
                 ("extent", "distance"),
                 ("extent", "distance2"),
                 ("", "angle"),
+                ("", "diameter"),
+                ("", "depth"),
+                ("hole", "tip_angle"),
+                ("hole", "cb_diameter"),
+                ("hole", "cb_depth"),
+                ("hole", "cs_diameter"),
+                ("hole", "cs_angle"),
+                ("pattern", "count"),
+                ("pattern", "spacing"),
+                ("pattern", "angle"),
+                ("pattern", "count1"),
+                ("pattern", "spacing1"),
+                ("pattern", "count2"),
+                ("pattern", "spacing2"),
             ] {
                 let slot = if parent.is_empty() {
                     fields.get_mut(key)
@@ -2472,6 +2487,7 @@ fn map_into(
             ),
             _ => Ok(mapped),
         });
+        let mapped = driven::linked(feature, mapped, &ctx, report);
         let mut imported_body = false;
         let mapped = mapped.or_else(|reason| {
             // Measured inference above has already had its chance. Only a source input
@@ -5537,6 +5553,36 @@ mod tests {
             "Part_rise"
         );
         assert_eq!(history.features[0]["id"], 11);
+    }
+
+    #[test]
+    fn hole_and_pattern_sizes_follow_a_renamed_parameter() {
+        let mut history = History {
+            params: vec![
+                json!({"name":"bore", "expr":"6 mm", "unit":"mm"}),
+                json!({"name":"count", "expr":"3", "unit":""}),
+            ],
+            features: vec![
+                json!({"id":1, "type":"hole", "diameter":"bore", "depth":"10 mm - bore / 2",
+                    "hole":{"type":"counterbore", "cb_diameter":"bore * 2", "cb_depth":"2 mm"}}),
+                json!({"id":2, "type":"pattern", "pattern":{"type":"rectangular",
+                    "count1":"count", "spacing1":"60 mm / (count - 1)"}}),
+            ],
+            ..History::default()
+        };
+        let mut taken = ["bore".to_owned(), "count".to_owned()]
+            .into_iter()
+            .collect();
+        history.relocate(10, 2, "Part", &mut taken);
+        let [hole, pattern] = history.features.as_slice() else {
+            panic!("two features")
+        };
+        assert_eq!(hole["diameter"], "Part_bore");
+        assert_eq!(hole["depth"], "10 mm - Part_bore / 2");
+        assert_eq!(hole["hole"]["cb_diameter"], "Part_bore * 2");
+        assert_eq!(hole["hole"]["cb_depth"], "2 mm");
+        assert_eq!(pattern["pattern"]["count1"], "Part_count");
+        assert_eq!(pattern["pattern"]["spacing1"], "60 mm / (Part_count - 1)");
     }
 
     #[test]
