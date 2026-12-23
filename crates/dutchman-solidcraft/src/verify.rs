@@ -725,6 +725,8 @@ pub enum VersionGate {
     ThinExtrude,
     /// Sweep paths selected from proven input edges.
     TopologicalEdges,
+    /// A sweep path joining the curves of several sketches, first stored by SolidCraft 0.45.0.
+    CrossSketchPath,
     /// Explicit flat tips compensate for changed entry-recess angle handling.
     EntryRecessTip,
     /// Editable sketch-profile coils.
@@ -794,6 +796,10 @@ pub enum VersionGate {
     /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
     /// 0.51.0; the gate starts at the default target, which is inside the support window.
     CornerJoin,
+    /// Body splits with unread options, kept when one replayed reading matches the recorded
+    /// bodies. The gate starts at the default target, which is inside the support window;
+    /// older targets keep the original geometry.
+    MeasuredSplit,
 }
 
 impl VersionGate {
@@ -805,7 +811,7 @@ impl VersionGate {
             Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
-            Self::MoveBody => SolidCraftVersion::V0_45_0,
+            Self::MoveBody | Self::CrossSketchPath => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
@@ -831,6 +837,7 @@ impl VersionGate {
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::MeasuredSplit => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -932,6 +939,11 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
+    /// First release that imports the retained result of an adjusted pattern.
+    pub const V0_58_0: Self = Self([0, 58, 0]);
+
+    /// Oldest release supported by shell-direction inference.
+    pub const V0_58_3: Self = Self([0, 58, 3]);
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 
@@ -1488,7 +1500,7 @@ fn blocked_failure(cli: &Path) -> Option<String> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn launch_failure(cli: &Path, err: std::io::Error) -> String {
+pub(crate) fn launch_failure(cli: &Path, err: std::io::Error) -> String {
     blocked_failure(cli).unwrap_or_else(|| format!("cannot run {}: {err}", cli.display()))
 }
 
@@ -1651,6 +1663,56 @@ fn compare_measurements(
     } else {
         match_bodies(&replayed.bodies, &expected.bodies)
     }
+}
+
+/// Compares a replay with the `solids` solid bodies the source records at the same point, for a
+/// candidate that only this comparison can admit. The bodies are compared as
+/// [`compare_complete`] compares them: their count, and each one's box, center, volume, and
+/// area. Unlike it, a design SolidCraft could not evaluate or measure is `Unverified` on either
+/// side, never `Differs`, so a candidate is ruled out only by its measured shape.
+pub(crate) fn compare_recorded(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    history: &[u8],
+    recorded: &[u8],
+    solids: usize,
+) -> Outcome {
+    let measured = |name: &str, design: &[u8]| {
+        let eval = match evaluate(cli, timeout, name, design) {
+            Ok(Evaluation::Done(eval)) => eval,
+            Ok(Evaluation::Failed(why)) | Err(why) => return Err(why),
+        };
+        match eval.errors.first() {
+            Some(why) => Err(why.clone()),
+            None => Ok(eval),
+        }
+    };
+    let (expected, replayed) = match (measured("original", recorded), measured("history", history))
+    {
+        (Ok(expected), Ok(replayed)) => (expected, replayed),
+        (Err(why), _) | (_, Err(why)) => return Outcome::Unverified(why),
+    };
+    let bodies = |solids| Expected {
+        surfaced: 0,
+        solids,
+        sheets: 0,
+        single_body_regions: 0,
+    };
+    let mut problems = volume_problems(&expected.volumes(), bodies(solids));
+    problems.extend(volume_problems(
+        &replayed.volumes(),
+        bodies(replayed.bodies.len()),
+    ));
+    if solids == 0 || expected.bodies.len() != solids {
+        problems.push(format!(
+            "{} recorded bodies imported, {solids} expected",
+            expected.bodies.len()
+        ));
+    }
+    if !problems.is_empty() {
+        return Outcome::Unverified(problems.join("; "));
+    }
+    match_complete_bodies(&replayed.bodies, &expected.bodies)
 }
 
 /// A successful replay is not evidence that it can replace an unmeasurable source.
@@ -2548,6 +2610,72 @@ pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Pla
     }
 }
 
+/// Whether every stored body states a volume and a face count, and the replay holds exactly
+/// those bodies with the same measures. A step read as changing no shape needs this much.
+pub(crate) fn whole_shape_matches(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+) -> bool {
+    stored.zip(replayed).is_some_and(|(stored, replayed)| {
+        stored.len() == replayed.len()
+            && stored
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+    }) && bodies_match(stored, replayed)
+        && recorded_shape_matches(stored, replayed)
+}
+
+/// Whether each stored body agrees with its replayed one in every measure the source records:
+/// its box lengths, volume and face count. A measure the source does not record is no
+/// difference. Use it with [`bodies_match`], which requires the centers.
+pub(crate) fn recorded_shape_matches(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+) -> bool {
+    let (Some(bodies), Some(placed)) = (stored, replayed) else {
+        return false;
+    };
+    let mut free: Vec<&Placed> = placed.iter().collect();
+    for body in bodies {
+        let distance = |placed: &Placed| {
+            placed.center.map_or(f64::INFINITY, |at| {
+                at.iter()
+                    .zip(body.center)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum()
+            })
+        };
+        let Some((slot, got)) = free
+            .iter()
+            .enumerate()
+            .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+            .map(|(slot, got)| (slot, **got))
+        else {
+            return false;
+        };
+        if let Some(want) = body.lengths {
+            let (minimum, share) = if body.exact {
+                crate::tolerances::STORED_EXACT
+            } else {
+                APPROXIMATE_BODY_CENTER_TOLERANCE
+            };
+            let (Some(lengths), Some(size)) = (got.lengths, got.size) else {
+                return false;
+            };
+            let allowed = 2.0 * (size * share).max(minimum);
+            if want
+                .iter()
+                .zip(lengths)
+                .any(|(a, b)| !a.is_finite() || !b.is_finite() || (a - b).abs() > allowed)
+            {
+                return false;
+            }
+        }
+        free.remove(slot);
+    }
+    profile_bodies_differ(stored, replayed).is_none()
+}
+
 fn box_lengths(bounds: Option<([f64; 3], [f64; 3])>) -> Option<[f64; 3]> {
     let (low, high) = bounds?;
     let lengths = [
@@ -2626,13 +2754,13 @@ pub(crate) fn outside_bodies_match(
 /// many bodies inside out as the design has sheets are taken for them, and only the rest are
 /// reported.
 fn volume_problems(volumes: &[f64], bodies: Expected) -> Vec<String> {
-    let solids = bodies.solids;
+    let solids = bodies.solids.saturating_sub(bodies.surfaced);
     let mut problems = Vec::new();
     let inside_out = volumes
         .iter()
         .filter(|v| **v < -NO_VOLUME)
         .count()
-        .saturating_sub(bodies.sheets);
+        .saturating_sub(bodies.sheets.saturating_add(bodies.surfaced));
     if inside_out > 0 {
         problems.push(format!(
             "SolidCraft reads {inside_out} bod{} inside out, with a negative volume",
@@ -2672,6 +2800,9 @@ pub(crate) struct Expected {
     pub sheets: usize,
     /// Connected regions when the entire source is one solid body; zero otherwise.
     pub single_body_regions: usize,
+    /// Solids written as open surfaces because SolidCraft showed nothing of them as solids;
+    /// the report already says so, and they are still counted in `solids`.
+    pub surfaced: usize,
 }
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
@@ -2724,8 +2855,16 @@ pub(crate) struct Opened {
     pub faces: Option<u64>,
     /// The valid volumes together, in cubic millimeters.
     pub volume: f64,
+    /// The sides of the box around all bodies, in millimeters; `None` when SolidCraft gives no
+    /// box for one of them.
+    pub size: Option<[f64; 3]>,
+    /// The areas of all bodies together, in square millimeters; `None` when SolidCraft gives
+    /// none for one of them.
+    pub area: Option<f64>,
     /// SolidCraft says that it left out or couldn't import some of the geometry.
     pub omitted: bool,
+    /// The bodies SolidCraft may show nothing of: no bounding box, and no faces or no measure.
+    pub empty: u64,
 }
 
 impl Opened {
@@ -2741,6 +2880,9 @@ impl Opened {
         };
         for body in &eval.bodies {
             opened.bodies = opened.bodies.saturating_add(1);
+            if crate::empty_bodies::is_suspect(body.faces, body.bounds.is_some(), body.unmeasured) {
+                opened.empty = opened.empty.saturating_add(1);
+            }
             if body.volume.is_finite() && body.volume > NO_VOLUME {
                 opened.with_volume = opened.with_volume.saturating_add(1);
                 opened.volume += body.volume;
@@ -2752,6 +2894,28 @@ impl Opened {
                 .zip(body.faces)
                 .map(|(all, faces)| all.saturating_add(faces));
         }
+        opened.area = eval
+            .bodies
+            .iter()
+            .map(|body| body.area.filter(|area| area.is_finite()))
+            .sum::<Option<f64>>()
+            .filter(|_| !eval.bodies.is_empty());
+        let mut boxes = eval.bodies.iter().map(|body| body.bounds);
+        opened.size = boxes
+            .next()
+            .flatten()
+            .and_then(|first| {
+                boxes.try_fold(first, |(low, high), next| {
+                    let (next_low, next_high) = next?;
+                    let least = |axis: usize| Some(low.get(axis)?.min(*next_low.get(axis)?));
+                    let most = |axis: usize| Some(high.get(axis)?.max(*next_high.get(axis)?));
+                    Some((
+                        [least(0)?, least(1)?, least(2)?],
+                        [most(0)?, most(1)?, most(2)?],
+                    ))
+                })
+            })
+            .map(|(low, high)| [high[0] - low[0], high[1] - low[1], high[2] - low[2]]);
         opened
     }
 }
@@ -2776,7 +2940,7 @@ fn shown(eval: &Eval, expected: Expected) -> Shown {
     // SolidCraft merges faces that share a surface, so the face count is no measure. An import
     // has no original area or volume to compare, so an open shell is still a fault, except for
     // the design's sheets, which are open by design. SolidCraft may join several warnings.
-    let mut sheets = expected.sheets;
+    let mut sheets = expected.sheets.saturating_add(expected.surfaced);
     problems.extend(
         eval.warnings
             .iter()
@@ -3786,7 +3950,7 @@ fn check_must_stop() -> bool {
 
 /// Waits for `child` until `deadline`, killing it then.
 #[cfg(not(target_family = "wasm"))]
-fn wait(
+pub(crate) fn wait(
     child: &mut Process,
     cli: &Path,
     deadline: Option<Instant>,
@@ -5914,8 +6078,31 @@ mod cli_tests {
                 closed_without_volume: 1,
                 faces: Some(15),
                 volume: 1000.0,
+                size: None,
+                area: None,
                 omitted: true,
+                empty: 0,
             }
+        );
+        // The box goes around all bodies and the areas add up; both are unknown when one body
+        // has none.
+        let measured = |second: serde_json::Value| {
+            let eval = parse(&serde_json::json!({"bodies": [
+                {"volume_mm3": 6.0, "area_mm2": 22.0, "bbox": {"min": [0, 0, 0], "max": [1, 2, 3]}},
+                second,
+            ]}))
+            .unwrap();
+            let opened = super::Opened::of(&eval);
+            (opened.size, opened.area)
+        };
+        assert_eq!(
+            measured(serde_json::json!({"volume_mm3": 4.0, "area_mm2": 18.0,
+                "bbox": {"min": [-4, 0, 0], "max": [0, 1, 1]}})),
+            (Some([5.0, 2.0, 3.0]), Some(40.0))
+        );
+        assert_eq!(
+            measured(serde_json::json!({"volume_mm3": 1.0})),
+            (None, None)
         );
         // An older SolidCraft that doesn't count faces leaves the count open.
         let eval = parse(&serde_json::json!({"bodies": [{"volume_mm3": 1.0}]})).unwrap();
@@ -7157,6 +7344,14 @@ fn reg_query(_: &str, _: &str, _: &str) -> Option<String> {
 pub(crate) const OUTSIDE_TOO_SMALL: &str =
     "the outside cut region is too small for a measured input body";
 
+/// Past a meeting point inside the body, the file does not say which extension goes on.
+pub(crate) const MEETS_INSIDE: &str =
+    "the extensions of an open profile meet inside the body, and no stored result shows which one goes on";
+
+/// A cut without a stated target takes material from every body its region meets.
+pub(crate) const OPEN_CUT_TARGET: &str =
+    "an open profile cut does not state its target body, several bodies exist before it, and no stored result shows which ones it cuts";
+
 /// An estimated outside-cut rectangle is sufficient only when it encloses every
 /// measured input box, with the same positional clearance as profile proofs.
 pub(crate) fn outside_contained(
@@ -7183,6 +7378,9 @@ pub(crate) fn outside_contained(
         }) {
             return Err(mismatch.to_owned());
         }
+    }
+    if targets.is_none() && bodies.len() > 1 && bounds.get("open_side").is_some() {
+        return Err(OPEN_CUT_TARGET.to_owned());
     }
     let vector = |key: &str| -> Result<[f64; 3], String> {
         serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)
@@ -7251,7 +7449,72 @@ pub(crate) fn outside_contained(
             }
         }
     }
+    if let Some(meeting) = bounds.get("meeting") {
+        let meeting: [f64; 2] =
+            serde_json::from_value(meeting.clone()).map_err(|_| refused.to_owned())?;
+        for body in bodies {
+            let center = body.center.ok_or(unmeasured)?;
+            let lengths = body.lengths.ok_or(unmeasured)?;
+            // The box of the body along each sketch axis.
+            let inside = [x, y].iter().zip(meeting).all(|(axis, at)| {
+                let middle: f64 = center
+                    .iter()
+                    .zip(origin)
+                    .zip(axis)
+                    .map(|((c, o), a)| (c - o) * a)
+                    .sum();
+                let half: f64 = lengths
+                    .iter()
+                    .zip(axis)
+                    .map(|(l, a)| (l * a).abs() / 2.0)
+                    .sum();
+                (at - middle).abs() <= half + crate::tolerances::FACE_POSITION_MM
+            });
+            if inside {
+                return Err(MEETS_INSIDE.to_owned());
+            }
+        }
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod recorded_shape_tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_symmetric_step_keeps_the_center_but_not_the_recorded_shape() {
+        let stored = |lengths, faces| StoredBody {
+            lengths,
+            center: [0.0; 3],
+            exact: true,
+            volume: None,
+            faces,
+        };
+        let placed = Placed {
+            lengths: Some([10.0; 3]),
+            center: Some([0.0; 3]),
+            size: Some(300.0_f64.sqrt()),
+            volume: Some(1000.0),
+            faces: Some(6),
+        };
+        for (body, matches) in [
+            (stored(None, None), true),
+            (stored(Some([10.0; 3]), Some(6)), true),
+            (stored(Some([10.0, 10.0, 14.0]), None), false),
+            (stored(None, Some(8)), false),
+        ] {
+            // The centers alone cannot tell these bodies apart.
+            assert!(bodies_match(Some(&[body]), Some(&[placed])));
+            assert_eq!(
+                recorded_shape_matches(Some(&[body]), Some(&[placed])),
+                matches,
+                "{body:?}"
+            );
+        }
+        assert!(!recorded_shape_matches(None, Some(&[placed])));
+        assert!(!recorded_shape_matches(Some(&[stored(None, None)]), None));
+    }
 }
 
 #[cfg(test)]
@@ -7290,6 +7553,30 @@ mod outside_containment_tests {
             outside_contained(&bounds, None, None, None),
             Err("the outside cut has no measured input body".to_owned())
         );
+        for (meeting, proof) in [
+            ([3.0, 0.0], Ok(())),
+            ([0.5, 0.5], Err(MEETS_INSIDE.to_owned())),
+        ] {
+            let mut closed = bounds.clone();
+            closed["meeting"] = serde_json::json!(meeting);
+            assert_eq!(outside_contained(&closed, None, Some(&[body]), None), proof);
+        }
+        // An open profile cut reaches every body unless its targets are stated.
+        let mut open = bounds.clone();
+        open["open_side"] = serde_json::json!("left");
+        assert!(outside_contained(&open, None, Some(&[body]), None).is_ok());
+        assert_eq!(
+            outside_contained(&open, None, Some(&[body, body]), None),
+            Err(OPEN_CUT_TARGET.to_owned())
+        );
+        let names = ["First".to_owned(), "Second".to_owned()];
+        assert!(outside_contained(
+            &open,
+            Some(&serde_json::json!(names)),
+            Some(&[body, body]),
+            Some(&names)
+        )
+        .is_ok());
         let unmeasured = Placed {
             lengths: None,
             ..body

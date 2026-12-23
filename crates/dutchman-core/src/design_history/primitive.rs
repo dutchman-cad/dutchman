@@ -1,9 +1,15 @@
 //! Primitive dimensions and frames in the legacy mapper contract.
 use super::json::{kind, payload, vector, xyz};
 use super::parameters::Binder;
+use super::{boolean_scope, Plan};
 use serde_json::{json, Value};
 
-pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
+pub(super) fn project(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
     super::ops::refuse_stated(
         value,
         &[
@@ -56,8 +62,12 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
             _ => Err("its radius is malformed".into()),
         }
     };
-    let op = super::ops::required_op(value.get("output").ok_or("its result is malformed")?)?;
-    let row = match label {
+    let output = value.get("output").ok_or("its result is malformed")?;
+    let (op, targets) = match boolean_scope::named(output, feature, plan)? {
+        Some(scope) => scope,
+        None => (super::ops::required_op(output)?, None),
+    };
+    let mut row = match label {
         "sphere" | "torus" => {
             if body.get("latitudes").is_some() || body.get("longitude").is_some() {
                 return Err(format!("a partial {label} is not mapped yet"));
@@ -114,6 +124,9 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
         }
         _ => return Err(format!("{label} primitives are not mapped yet")),
     };
+    if let Some(fields) = row.get_mut("value") {
+        boolean_scope::insert(fields, targets);
+    }
     Ok((row, Vec::new()))
 }
 #[cfg(test)]

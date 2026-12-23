@@ -45,6 +45,9 @@ pub fn sync_helper_program(app: &Path, search: Option<&std::ffi::OsStr>) -> Opti
     candidates.into_iter().find(|path| path.is_file())
 }
 
+/// A product name, the same in every language.
+const FUSION_NAME: &str = "Fusion";
+
 /// Launches through the helper's single-instance entry point.
 fn activate_sync(
     app: &Path,
@@ -4902,6 +4905,8 @@ impl App {
                 dutchman::OutputFormat::Solidworks => {
                     crate::i18n::current_text(crate::i18n::Text::SolidWorksMacroNotSupportedYet)
                 }
+                // Not offered in the list below while the writer is off.
+                dutchman::OutputFormat::Fusion => FUSION_NAME,
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(

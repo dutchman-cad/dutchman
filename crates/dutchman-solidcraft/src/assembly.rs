@@ -9,6 +9,7 @@
 //! occurrence of the placed component inside the component of the assembly that places it
 //! (the root for the top assembly), at the placement's transform.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most hidden-occurrence paths written: a hidden occurrence deep inside components placed
@@ -17,7 +18,7 @@ const MAX_HIDDEN_PATHS: usize = 4096;
 
 use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::placement::{compose, rigid, IDENTITY};
-use dutchman_core::{Assembly, Joint, Motion};
+use dutchman_core::{Assembly, Motion};
 use dutchman_core::{
     Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, PartHistory, Report,
     Severity, Stage,
@@ -199,19 +200,11 @@ pub(crate) fn write(
         p.begin_assembly_for(0, &model.name, assembly.parts.len() as u64);
     }
     let stored = DesignStates::new(model, &source_losses, true);
-    let prepared = prepare_parts(
-        writer,
-        &stored,
-        assembly,
-        &repeats,
-        &source_losses,
-        report,
-        progress,
-    )
-    .into_iter();
+    let prepared = prepare_parts(writer, assembly, &repeats, report);
     let mut builder = Builder {
         progress,
         source_losses,
+        design_file: model.source_file.clone(),
         writer,
         design: &stored,
         prepared,
@@ -243,6 +236,7 @@ pub(crate) fn write(
         partial_hidden: BTreeSet::new(),
         reference_sketches: Vec::new(),
         emitted_sketches: BTreeMap::new(),
+        design_rows: None,
         slice_sketches: BTreeMap::new(),
         definition_components: BTreeMap::new(),
         written_sketches: BTreeSet::new(),
@@ -252,7 +246,7 @@ pub(crate) fn write(
     let top = builder.assembly(assembly, 0)?;
     builder.hold(&assembly.held, &top);
     let joints = if writer.joints {
-        builder.joints(&assembly.joints, &top)
+        builder.joints(assembly, &top)
     } else {
         Vec::new()
     };
@@ -288,21 +282,24 @@ pub(crate) fn write(
         "format": FORMAT,
         "name": model.name,
         "units": "mm",
-        "params": builder.params,
+        // Filled in last, by moving the rows: `json!` would copy them.
+        "params": null,
         "next_id": builder.next_id,
-        "components": builder.components,
-        "occurrences": builder.occurrences,
-        "features": builder.features,
+        "components": null,
+        "occurrences": null,
+        "features": null,
     });
     let mut appearances = serde_json::Map::new();
     if let (false, Some(fields)) = (groups.is_empty(), doc.as_object_mut()) {
         fields.insert("timeline_groups".to_owned(), json!(groups));
     }
     if !builder.looks.is_empty() {
-        appearances.insert("bodies".to_owned(), json!(builder.looks));
+        let looks = std::mem::take(&mut builder.looks).into_iter().collect();
+        appearances.insert("bodies".to_owned(), Value::Object(looks));
     }
     if !builder.face_looks.is_empty() {
-        appearances.insert("faces".to_owned(), json!(builder.face_looks));
+        let faces = std::mem::take(&mut builder.face_looks);
+        appearances.insert("faces".to_owned(), Value::Array(faces));
     }
     if let (false, Some(fields)) = (appearances.is_empty(), doc.as_object_mut()) {
         fields.insert("appearances".to_owned(), Value::Object(appearances));
@@ -381,6 +378,18 @@ pub(crate) fn write(
     if let (false, Some(fields)) = (visibility.is_empty(), doc.as_object_mut()) {
         fields.insert("visibility".to_owned(), Value::Object(visibility));
     }
+    let before = builder.outcomes.len();
+    if !builder.writer.import_only {
+        let projected = builder
+            .design_rows
+            .get_or_insert_with(|| design_rows(model));
+        retain_unassigned_rows(model, projected, &mut builder.outcomes);
+    }
+    if blocked_since(&builder.outcomes, before) {
+        builder
+            .histories
+            .push((model.name.clone(), unassigned_check()));
+    }
     let result = rooted(
         model,
         builder.writer.import_only,
@@ -388,6 +397,16 @@ pub(crate) fn write(
     );
     crate::state_tolerances(builder.report, &result);
     builder.report.set_outcome(result);
+    if let Some(fields) = doc.as_object_mut() {
+        for (name, rows) in [
+            ("params", builder.params),
+            ("components", builder.components),
+            ("occurrences", builder.occurrences),
+            ("features", builder.features),
+        ] {
+            fields.insert(name.to_owned(), Value::Array(rows));
+        }
+    }
     builder.container.finish(&doc)
 }
 
@@ -564,8 +583,26 @@ fn hidden_paths(
     (paths, left)
 }
 
-/// What writing an assembly would do with its parts' histories, without restating geometry,
-/// writing anything or running SolidCraft.
+/// The name of the part or sub-assembly that placement indices lead to, for a message.
+fn joined_part(assembly: &Assembly, path: &[usize]) -> String {
+    let mut level = Some(assembly);
+    let mut name = None;
+    for index in path {
+        let Some((placement, part)) = level.and_then(|level| {
+            let placement = level.placements.get(*index)?;
+            Some((placement, level.parts.get(placement.part)?))
+        }) else {
+            return "a part with no name".to_owned();
+        };
+        name = Some(placement.name.as_deref().unwrap_or(&part.name));
+        level = part.assembly.as_ref();
+    }
+    name.map_or_else(
+        || "the top assembly".to_owned(),
+        |name| format!("\"{name}\""),
+    )
+}
+
 /// Reports each joint the assembly leaves out or changes: SolidCraft gets the joints Dutchman
 /// converted and no other.
 fn joint_notes(assembly: &Assembly, report: &mut Report) {
@@ -574,6 +611,8 @@ fn joint_notes(assembly: &Assembly, report: &mut Report) {
     }
 }
 
+/// What writing an assembly would do with its parts' histories, without restating geometry,
+/// writing anything or running SolidCraft.
 pub(crate) fn plan(
     writer: &SolidCraftWriter,
     model: &Model,
@@ -594,9 +633,22 @@ pub(crate) fn plan(
     let repeats = repeats::find(assembly);
     let mut parts = Vec::new();
     repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
-    plan_parts(writer, &parts, report, &mut checks, &mut features);
+    plan_parts(
+        writer,
+        &parts,
+        model.source_file.as_deref(),
+        report,
+        &mut checks,
+        &mut features,
+    );
+    let projected = if writer.import_only {
+        Value::Null
+    } else {
+        design_rows(model)
+    };
     if writer.sketches && !writer.import_only {
-        let (kept, _) = history::sketches(model, report);
+        let wire = history::SketchWire::new();
+        let (kept, _) = history::sketches_where(model, &wire, report, &|_| true);
         let mut emitted = BTreeMap::<String, Vec<u64>>::new();
         for feature in &kept.features {
             if let Some((id, source)) = feature
@@ -607,7 +659,7 @@ pub(crate) fn plan(
                 emitted.entry(source.clone()).or_default().push(id);
             }
         }
-        let mut rows = independent_sketch_outcomes(model, &emitted, &features);
+        let mut rows = independent_sketch_outcomes(model, &wire, &emitted, &features);
         if !rows.is_empty() {
             crate::output_links::not_written(&mut rows);
             let check = sketches_check(writer);
@@ -618,6 +670,11 @@ pub(crate) fn plan(
             checks.push((name, check));
             features.extend(rows);
         }
+    }
+    let before = features.len();
+    retain_unassigned_rows(model, &projected, &mut features);
+    if blocked_since(&features, before) {
+        checks.push((model.name.clone(), unassigned_check()));
     }
     rooted(model, writer.import_only, outcome(&checks, features))
 }
@@ -659,6 +716,7 @@ fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
 fn plan_parts(
     writer: &SolidCraftWriter,
     parts: &[&Model],
+    design_file: Option<&str>,
     report: &mut Report,
     checks: &mut Vec<(String, Check)>,
     features: &mut Vec<FeatureOutcome>,
@@ -685,6 +743,7 @@ fn plan_parts(
             writer.plan_deadline,
         );
         writer.plan_blends(&mut mapping);
+        mapping.withdraw_notes(&mut part_report);
         crate::output_links::not_written(&mut mapping.features);
         features.extend(mapping.features.iter().cloned().map(|mut feature| {
             feature.name = Some(format!("{file}: {}", feature.name.unwrap_or_default()));
@@ -699,7 +758,7 @@ fn plan_parts(
                 part,
                 &mapping.features,
                 reason.clone(),
-                report.history_left_out(Some(file)),
+                history_left_out(report, part, design_file),
             ),
         };
         report.push_part(part_history(part, &mapping.features, check));
@@ -770,6 +829,25 @@ fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> Part
             .count(),
         total: counted.count(),
     }
+}
+
+/// Why the decoder left out the history of `part` and wrote its geometry alone, when it did. A
+/// design read from a file of its own states its own loss under that file. A component embedded
+/// in the design's file has none of its own: it shares the design's, which says why no part of
+/// the design has history, not that the design carries none.
+fn history_left_out<'r>(
+    report: &'r Report,
+    part: &Model,
+    design_file: Option<&str>,
+) -> Option<&'r str> {
+    let file = part.source_file.as_deref().unwrap_or(&part.name);
+    report.history_left_out(Some(file)).or_else(|| {
+        if part.source_file.as_deref() == design_file {
+            report.history_left_out(None)
+        } else {
+            None
+        }
+    })
 }
 
 /// The check of a part whose history was not written for `reason`: flattened when it has
@@ -967,12 +1045,12 @@ fn prepare_history(
         }
     }
     writer.prove_blends(part, &mut mapping, step, progress)?;
-    let mut checked = if let Ok(history) = &mapping.result {
+    let mut checked = if let Ok(history) = &mut mapping.result {
         if history.stop.is_some() {
             None
         } else {
             let written = writer.history_design(part, history, step, Live::History, false)?;
-            Some(writer.check(part, history, step, &written, progress, &mut part_report)?)
+            Some(writer.check_replay(part, history, step, &written, progress, &mut part_report)?)
         }
     } else {
         None
@@ -1005,6 +1083,8 @@ fn prepare_history(
         None
     };
 
+    crate::note_circle_lofts(part, &mapping, checked.as_ref(), &mut part_report);
+    mapping.withdraw_notes(&mut part_report);
     crate::report_sketches(&mapping.features, &mut part_report);
     if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
@@ -1012,12 +1092,57 @@ fn prepare_history(
             writer.check_import(part, &original, &mut part_report, progress, None);
         }
     }
+    if let Ok(history) = &mut mapping.result {
+        state_body_names(writer, part, history, step);
+    }
     Ok(PreparedHistory {
         mapping,
         report: part_report,
         checked,
         partial_check,
     })
+}
+
+/// States the names of the bodies `history` knows only by SolidCraft's automatic names, which
+/// count the bodies of the whole design and so change when the part joins an assembly.
+fn state_body_names(
+    writer: &SolidCraftWriter,
+    part: &Model,
+    history: &mut history::History,
+    step: &str,
+) {
+    if writer.memory_refusal().is_some() {
+        return;
+    }
+    // The proof of a blend may be the only check that runs, and is what names its body.
+    let Ok(cli) = writer
+        .selected_evaluator(&writer.verification)
+        .or_else(|_| writer.selected_evaluator(&writer.replay))
+    else {
+        return;
+    };
+    let work = crate::work::Budget::calls(writer.timeout, "assembly body names");
+    let counted = crate::evaluator::Counted {
+        evaluator: cli.as_ref(),
+        work: &work,
+    };
+    let replay = |history: &history::History| {
+        let design = writer
+            .history_design(part, history, step, Live::History, false)
+            .ok()?;
+        match verify::replay_named(&counted, writer.timeout, &design) {
+            (verify::Outcome::Matches, Some(bodies), Some(names)) => {
+                Some(names.into_iter().zip(bodies).collect())
+            }
+            _ => None,
+        }
+    };
+    // An automatic suffix follows the name it is put after, so it must be measured again.
+    if history.state_automatic_names(replay) && history.unstated_cleanup() {
+        history.replayed_bodies = replay(history).map(|bodies: history::automatic::NamedBodies| {
+            bodies.into_iter().map(|(name, _)| name).collect()
+        });
+    }
 }
 
 fn prepare_part(
@@ -1062,24 +1187,21 @@ fn prepare_part(
     })
 }
 
-fn prepare_parts(
+fn prepare_parts<'a>(
     writer: &SolidCraftWriter,
-    design: &DesignStates<'_>,
-    assembly: &Assembly,
+    assembly: &'a Assembly,
     repeats: &BTreeMap<PartPath, PartPath>,
-    source_losses: &[dutchman_core::Loss],
     report: &mut Report,
-    progress: Option<&dutchman_core::Progress<'_>>,
-) -> Vec<Option<PreparedPart>> {
+) -> Ahead<'a> {
     if writer.threads == 1 {
         report.set_threads(1, 1);
-        return Vec::new();
+        return Ahead::default();
     }
     let mut parts = Vec::new();
     repeats::leaves(assembly, repeats, &mut Vec::new(), &mut parts);
     // Include geometry density, not just bodies: preparing one detailed body can keep
     // STEP, history and a replay child alive together. Prepared results stay resident
-    // until the coordinator writes them, so also budget the whole retained queue.
+    // until the coordinator writes them ([`Ahead`] bounds how many).
     let peaks: Vec<_> = parts
         .iter()
         .map(|part| {
@@ -1123,25 +1245,76 @@ fn prepare_parts(
     };
     report.set_threads(writer.threads, workers);
     if workers == 1 {
-        return Vec::new();
+        return Ahead::default();
     }
     if !writer.import_only {
         // Initialize version detection on the coordinator; workers only read the cache.
         writer.resolved_version();
     }
-    dutchman_core::parallel::prepare_ordered(&parts, workers, |part| {
-        #[cfg(test)]
-        if let Some(hook) = writer.prepare_hook {
-            hook(part);
+    Ahead {
+        parts,
+        taken: 0,
+        workers,
+        ready: Vec::new().into_iter(),
+    }
+}
+
+/// Prepared parts that may wait for the coordinator, for each worker.
+const AHEAD_PER_WORKER: usize = 4;
+
+/// The leaf parts prepared on workers ahead of the coordinator, a few at a time, in the order
+/// they are written. Each prepared part holds its STEP text and mapped history until it is
+/// written, so preparing them all first would hold every component's at once. Empty when the
+/// coordinator prepares each part itself.
+#[derive(Default)]
+struct Ahead<'a> {
+    parts: Vec<&'a Model>,
+    /// How many of `parts` have been handed to workers.
+    taken: usize,
+    workers: usize,
+    ready: std::vec::IntoIter<Option<PreparedPart>>,
+}
+
+impl Ahead<'_> {
+    /// The next part's preparation; `None` when the coordinator must prepare it.
+    fn take_next(
+        &mut self,
+        writer: &SolidCraftWriter,
+        design: &DesignStates<'_>,
+        source_losses: &[dutchman_core::Loss],
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Option<PreparedPart> {
+        if let Some(prepared) = self.ready.next() {
+            return prepared;
         }
-        let result = prepare_part(writer, design, part, source_losses, progress);
-        if result.is_ok() {
-            if let Some(p) = progress {
-                p.finish_work_for(part, (part.ir.design.features.len() as u64).max(1));
+        let count = self.workers.saturating_mul(AHEAD_PER_WORKER);
+        let parts: Vec<&Model> = self
+            .parts
+            .iter()
+            .skip(self.taken)
+            .take(count)
+            .copied()
+            .collect();
+        if parts.is_empty() {
+            return None;
+        }
+        self.taken += parts.len();
+        self.ready = dutchman_core::parallel::prepare_ordered(&parts, self.workers, |part| {
+            #[cfg(test)]
+            if let Some(hook) = writer.prepare_hook {
+                hook(part);
             }
-        }
-        result
-    })
+            let result = prepare_part(writer, design, part, source_losses, progress);
+            if result.is_ok() {
+                if let Some(p) = progress {
+                    p.finish_work_for(part, (part.ir.design.features.len() as u64).max(1));
+                }
+            }
+            result
+        })
+        .into_iter();
+        self.ready.next().flatten()
+    }
 }
 
 /// The design's components, occurrences and Import features as they are built.
@@ -1149,7 +1322,9 @@ struct Builder<'r> {
     progress: Option<&'r dutchman_core::Progress<'r>>,
     /// The source's decode losses: evidence for each part's history, never written.
     source_losses: Vec<dutchman_core::Loss>,
-    prepared: std::vec::IntoIter<Option<PreparedPart>>,
+    /// The design's own source file, which the components embedded in it share.
+    design_file: Option<String>,
+    prepared: Ahead<'r>,
     writer: &'r SolidCraftWriter,
     /// The states the design stores, which describe all of its components.
     design: &'r DesignStates<'r>,
@@ -1202,6 +1377,8 @@ struct Builder<'r> {
     partial_hidden: BTreeSet<u64>,
     reference_sketches: Vec<Value>,
     emitted_sketches: BTreeMap<String, Vec<u64>>,
+    /// The whole design's projected history rows, worked out once and only when needed.
+    design_rows: Option<Value>,
     /// The component of the first part whose slice of the source holds each sketch (by its
     /// CADIR id): where a sketch no part wrote itself belongs.
     slice_sketches: BTreeMap<String, u64>,
@@ -1358,17 +1535,21 @@ impl Builder<'_> {
     /// Joints in the frames the core places their parts by. Source offsets are already
     /// folded into those frames; write both snaps and the frame sense unchanged so the
     /// SolidCraft solver closes A * motion * facing = B at those placements.
-    fn joints(&mut self, joints: &[Joint], top: &[Option<u64>]) -> Vec<Value> {
+    fn joints(&mut self, assembly: &Assembly, top: &[Option<u64>]) -> Vec<Value> {
         let mut out = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for joint in joints {
+        for joint in &assembly.joints {
             let (Some((a, _)), Some((b, _))) =
                 (self.resolve(&joint.a, top), self.resolve(&joint.b, top))
             else {
                 self.report.push(
                     Severity::Dropped,
                     "joints",
-                    "a joint is left out: a part it joins was left out".to_owned(),
+                    format!(
+                        "the joint between {} and {} is left out: a part it joins was left out",
+                        joined_part(assembly, &joint.a),
+                        joined_part(assembly, &joint.b)
+                    ),
                 );
                 continue;
             };
@@ -1532,6 +1713,12 @@ impl Builder<'_> {
     /// geometry SolidCraft cannot show and is left out. A part with no bodies at all, as a
     /// component empty in its source, becomes an empty component, so joints to it still hold.
     fn part(&mut self, part: &Model, parent: u64) -> Result<Option<(u64, String)>, Error> {
+        let prepared = if part.assembly.is_none() {
+            self.prepared
+                .take_next(self.writer, self.design, &self.source_losses, self.progress)
+        } else {
+            None
+        };
         let _preparing = self.progress.map(|p| {
             p.step(
                 dutchman_core::StepKind::Preparing,
@@ -1540,11 +1727,6 @@ impl Builder<'_> {
                 None,
             )
         });
-        let prepared = if part.assembly.is_none() {
-            self.prepared.next().flatten()
-        } else {
-            None
-        };
         #[cfg(all(debug_assertions, not(target_family = "wasm")))]
         if prepared.is_none() && part.assembly.is_none() {
             crate::slow_part(&part.name);
@@ -1789,7 +1971,8 @@ impl Builder<'_> {
                     part_report.push(Severity::Info, "sketches", detail);
                 }
                 self.report.append_prefixed(part_report, &file);
-                let left_out = self.report.history_left_out(Some(&file)).map(str::to_owned);
+                let left_out = history_left_out(self.report, part, self.design_file.as_deref())
+                    .map(str::to_owned);
                 let check = unwritten(part, &mapping.features, reason, left_out.as_deref());
                 if matches!(check, Check::Flattened(_)) {
                     self.histories.push((part.name.clone(), check.clone()));
@@ -2107,7 +2290,8 @@ impl Builder<'_> {
             self.report.push(Severity::Info, "sketches", detail);
         }
         if !self.writer.import_only {
-            let rows = independent_sketch_outcomes(model, &self.emitted_sketches, &self.outcomes);
+            let rows =
+                independent_sketch_outcomes(model, &wire, &self.emitted_sketches, &self.outcomes);
             if !rows.is_empty() {
                 let check = sketches_check(self.writer);
                 let mut part = part_history(model, &rows, check.clone());
@@ -2156,22 +2340,133 @@ fn snap(frame: &[[f64; 4]; 3]) -> Value {
     json!({"type": "frame", "origin": column(3), "z": column(2), "x": column(0)})
 }
 
+/// The whole design's history rows, or null when it states none. Working them out is slow on a
+/// large assembly, so callers keep the result.
+fn design_rows(model: &Model) -> Value {
+    dutchman_core::design_history::project(&model.ir, &mut Report::default())
+        .map_or(Value::Null, |(rows, _)| rows)
+}
+
+/// Why an assembly with steps of no part is only partly rebuilt.
+fn unassigned_check() -> Check {
+    Check::Partial(
+        "some read steps could not be assigned to a part; the original geometry is retained"
+            .to_owned(),
+    )
+}
+
+/// Whether a step after the first `before` of `rows` was left out of the rebuilt history.
+fn blocked_since(rows: &[FeatureOutcome], before: usize) -> bool {
+    rows.iter()
+        .skip(before)
+        .any(|row| row.status == FeatureStatus::Blocked)
+}
+
+/// Gives every read step that no part lists a row with its reason, so the rows add up to the
+/// steps of the source.
+// True when one of the added steps could have changed a shape.
+fn retain_unassigned_rows(model: &Model, rows: &Value, reported: &mut Vec<FeatureOutcome>) -> bool {
+    let mut unproven = false;
+    let mut listed: BTreeSet<String> = reported
+        .iter()
+        .filter_map(|row| row.source_id.clone())
+        .collect();
+    let missing: Vec<(&str, &Value)> = rows
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row.get("id").and_then(Value::as_str)?, row)))
+        .filter(|(id, _)| listed.insert((*id).to_owned()))
+        .collect();
+    if missing.is_empty() {
+        return false;
+    }
+    let ids: Vec<String> = missing.iter().map(|(id, _)| (*id).to_owned()).collect();
+    let reasons = dutchman_core::unclaimed_steps(&model.ir, &ids);
+    let stated: BTreeMap<&str, Value> = model
+        .ir
+        .design
+        .features
+        .iter()
+        .filter(|feature| listed.contains(feature.id.as_str()))
+        .filter_map(|feature| Some((feature.id.as_str(), serde_json::to_value(feature).ok()?)))
+        .collect();
+    for (id, row) in missing {
+        let stated = stated.get(id);
+        let kind = stated
+            .and_then(|feature| feature.pointer("/definition/operation/kind"))
+            .or_else(|| row.pointer("/definition/value/kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let suppressed = stated
+            .and_then(|feature| feature.get("suppressed"))
+            .and_then(|state| state.get("value").unwrap_or(state).as_bool())
+            == Some(true);
+        let (status, reason) = if suppressed {
+            (FeatureStatus::LeftOut, "suppressed in the source")
+        } else if matches!(kind, "sketch" | "spatial_sketch" | "datum") {
+            (FeatureStatus::NotNeeded, "no rebuilt step uses it")
+        } else if let Some(stated) = history::shapeless(row) {
+            stated
+        } else {
+            let reason = reasons.get(id).copied().unwrap_or(
+                "the step was read, but its part ownership or output could not be proven; the original geometry is retained",
+            );
+            (FeatureStatus::Blocked, reason)
+        };
+        unproven |= status == FeatureStatus::Blocked;
+        reported.push(FeatureOutcome {
+            body_unchecked: false,
+            source_id: Some(id.to_owned()),
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: row.get("name").and_then(Value::as_str).map(str::to_owned),
+            kind: kind.to_owned(),
+            status,
+            reason: Some(reason.to_owned()),
+            ordinal: row.get("ordinal").and_then(Value::as_u64),
+            variant: None,
+            profile_unverified: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        });
+    }
+    unproven
+}
+
+/// The feature rows the design layer projects for `model`: those `wire` holds, else projected
+/// now. A projection reads the whole history, so a source is projected once.
+fn source_features<'w>(model: &Model, wire: &'w history::SketchWire) -> Cow<'w, [Value]> {
+    if let Some(rows) = wire.projected_features(&model.ir) {
+        return Cow::Borrowed(rows);
+    }
+    let rows = dutchman_core::design_history::project(&model.ir, &mut Report::default())
+        .and_then(|(mut rows, _)| rows.get_mut("features").map(Value::take));
+    match rows {
+        Some(Value::Array(rows)) => Cow::Owned(rows),
+        _ => Cow::Owned(Vec::new()),
+    }
+}
+
 /// A source sketch emitted outside a body's timeline is still an editable source feature.
 /// Associate it with the ids recorded during emission, without inferring a link from a name.
 fn independent_sketch_outcomes(
     model: &Model,
+    wire: &history::SketchWire,
     emitted: &BTreeMap<String, Vec<u64>>,
     reported: &[FeatureOutcome],
 ) -> Vec<FeatureOutcome> {
-    let file = model.source_file.as_deref().unwrap_or(&model.name);
-    let Some((rows, _)) = dutchman_core::design_history::project(&model.ir, &mut Report::default())
-    else {
+    // Every outcome names an emitted sketch, so without one there is no history to read.
+    if emitted.values().all(Vec::is_empty) {
         return Vec::new();
-    };
-    rows.get("features")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    }
+    let file = model.source_file.as_deref().unwrap_or(&model.name);
+    source_features(model, wire)
+        .iter()
         .filter_map(|source| {
             if source.get("suppressed").and_then(Value::as_bool) == Some(true) {
                 return None;
@@ -2303,6 +2598,7 @@ fn a_sketch_belongs_to_the_scope_whose_timeline_holds_its_owning_feature() {
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
     };
@@ -2312,6 +2608,115 @@ fn a_sketch_belongs_to_the_scope_whose_timeline_holds_its_owning_feature() {
             (first.to_owned(), owner_a.to_owned()),
             (second.to_owned(), owner_b.to_owned()),
         ])
+    );
+}
+
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+fn independent_sketches_reuse_the_history_the_sketch_wire_projected() {
+    const STEPS: usize = 64;
+    let mut wire = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap();
+    let timeline = "test:design:container#1";
+    let feature = |n: usize| format!("test:design:feature#{n}");
+    let sketch = |n: usize| format!("test:design:sketch#{n}");
+    let axis = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    let members: Vec<Value> = (1..=STEPS)
+        .map(|n| json!({"kind": "feature", "value": feature(n)}))
+        .collect();
+    let features: Vec<Value> = (1..=STEPS)
+        .map(|n| {
+            json!({"id": feature(n), "name": format!("Section {n}"),
+                "definition": {"operation": {"kind": "sketch", "value": sketch(n)}}})
+        })
+        .collect();
+    let sketches: Vec<Value> = (1..=STEPS)
+        .map(|n| {
+            json!({"id": sketch(n), "owner": feature(n),
+                "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {},
+                    "resolved": {"origin": axis(0.0, 0.0, 0.0), "x_axis": axis(1.0, 0.0, 0.0),
+                        "y_axis": axis(0.0, 1.0, 0.0), "z_axis": axis(0.0, 0.0, 1.0)}},
+                "solve": {"status": "current"}, "loops": [], "native_options": {}, "source_settings": {}})
+        })
+        .collect();
+    let design = &mut wire["design"];
+    design["scopes"] = json!([{"definition": "test:design:component#1", "roots": [timeline],
+        "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]);
+    design["containers"] = json!([{"kind": "ordered", "value": {"id": timeline, "kind": "timeline",
+        "members": members, "folders": [], "rollback": {"kind": "end"}}}]);
+    design["features"] = json!(features);
+    design["sketches"] = json!(sketches);
+    let model = Model {
+        preview: None,
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        fidelity: None,
+        name: "synthetic".to_owned(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
+    let empty = history::SketchWire::new();
+    let held = history::SketchWire::new();
+    history::sketches_where(&model, &held, &mut Report::default(), &|_| true);
+    let projected = source_features(&model, &empty);
+    let reused = source_features(&model, &held);
+    assert!(matches!(projected, Cow::Owned(_)));
+    // Borrowed rows are the ones already projected: no second projection ran.
+    assert!(matches!(reused, Cow::Borrowed(_)));
+    assert_eq!(reused.len(), STEPS);
+    assert_eq!(projected, reused);
+
+    let emitted: BTreeMap<String, Vec<u64>> =
+        (1..=STEPS).map(|n| (sketch(n), vec![n as u64])).collect();
+    let first = independent_sketch_outcomes(&model, &empty, &emitted, &[]);
+    let second = independent_sketch_outcomes(&model, &held, &emitted, &[]);
+    assert_eq!(second.len(), STEPS);
+    assert_eq!(format!("{first:?}"), format!("{second:?}"));
+    // A sketch already reported is not reported again, and none written means none reported.
+    assert!(independent_sketch_outcomes(&model, &held, &emitted, &second).is_empty());
+    assert!(independent_sketch_outcomes(&model, &held, &BTreeMap::new(), &[]).is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn a_design_wide_left_out_history_is_every_embedded_components_stop_not_an_absence() {
+    let part = |source_file: Option<&str>| Model {
+        preview: None,
+        ir: cadmpeg_ir::CadIr::empty(),
+        fidelity: None,
+        name: "Bracket".to_owned(),
+        source_file: source_file.map(str::to_owned),
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
+    let mut report = Report::default();
+    report.push_coded_at(
+        Stage::Project,
+        Severity::Degraded,
+        "history",
+        "history/left-out-for-checks",
+        "left out: a reason",
+    );
+    // Embedded in the design's own file: the design's reason is the component's.
+    assert_eq!(
+        history_left_out(&report, &part(Some("a.f3d")), Some("a.f3d")),
+        Some("left out: a reason")
+    );
+    // Read from a file of its own: its history is its own to lose.
+    assert_eq!(
+        history_left_out(&report, &part(Some("b.f3d")), Some("a.f3d")),
+        None
+    );
+    // A design that left no history out leaves none out of its components.
+    assert_eq!(
+        history_left_out(&Report::default(), &part(Some("a.f3d")), Some("a.f3d")),
+        None
     );
 }
 
@@ -2409,6 +2814,46 @@ mod prepare_tests {
     use dutchman_core::{Format, Writer};
 
     #[test]
+    fn a_left_out_joint_names_both_parts() {
+        let cube = dutchman_core::read(
+            Format::InventorPart,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dutchman-core/tests/fixtures/synthetic_cube.ipt"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let place = |name: Option<&str>, part| dutchman_core::Placement {
+            unproven: false,
+            hidden: false,
+            name: name.map(str::to_owned),
+            part,
+            transform: IDENTITY,
+        };
+        let holding = |parts: Vec<Model>, placements| Assembly {
+            parts: parts.into(),
+            placements,
+            own_part: None,
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+            identities: Vec::new(),
+            definitions: Vec::new(),
+        };
+        let mut arm = cube.clone();
+        arm.name = "Arm".to_owned();
+        let mut frame = cube;
+        frame.name = "Frame".to_owned();
+        frame.assembly = Some(holding(vec![arm], vec![place(None, 0)]));
+        let assembly = holding(vec![frame], vec![place(Some("Frame:2"), 0)]);
+        assert_eq!(joined_part(&assembly, &[0]), "\"Frame:2\"");
+        assert_eq!(joined_part(&assembly, &[0, 0]), "\"Arm\"");
+        assert_eq!(joined_part(&assembly, &[]), "the top assembly");
+        assert_eq!(joined_part(&assembly, &[3]), "a part with no name");
+    }
+
+    #[test]
     fn a_worker_panic_retries_the_part_serially_without_changing_the_design() {
         let part = dutchman_core::read(
             Format::InventorPart,
@@ -2421,7 +2866,7 @@ mod prepare_tests {
         let mut second = part.clone();
         second.name = "Forced panic".to_owned();
         model.assembly = Some(Assembly {
-            parts: vec![part, second],
+            parts: vec![part, second].into(),
             placements: vec![
                 dutchman_core::Placement {
                     unproven: false,
@@ -2515,7 +2960,7 @@ mod prepare_tests {
         let mut second = part.clone();
         second.name = "Right".to_owned();
         model.assembly = Some(Assembly {
-            parts: vec![part, second],
+            parts: vec![part, second].into(),
             placements: vec![
                 dutchman_core::Placement {
                     unproven: false,
@@ -2545,7 +2990,7 @@ mod prepare_tests {
         model.name = "Box".into();
         let mut nested = model.clone();
         nested.name = "Frame".into();
-        model.assembly.as_mut().unwrap().parts = vec![nested];
+        model.assembly.as_mut().unwrap().parts = vec![nested].into();
         model.assembly.as_mut().unwrap().placements.truncate(1);
         for threads in [1, 4] {
             let events = std::sync::Mutex::new(Vec::new());
@@ -2677,5 +3122,163 @@ mod outcome_tests {
         assert!(why.contains("P0, P1, P2, and 497 more: timed out"), "{why}");
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
+    }
+}
+
+#[cfg(test)]
+mod feature_history_accounting_tests {
+    use super::*;
+
+    fn model(ir: cadmpeg_ir::CadIr) -> Model {
+        Model {
+            preview: None,
+            ir,
+            fidelity: None,
+            name: "Synthetic assembly".to_owned(),
+            source_file: None,
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    fn every_source_step_no_part_holds_has_one_row_with_its_reason() {
+        let mut wire = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap();
+        let root = "test:design:component#root";
+        let timeline = "test:design:container#root";
+        let id = |n: usize| format!("test:design:feature#{n}");
+        let native = |kind: &str| json!({"kind":"native","value":{"kind":kind,"native_options":{},"source_settings":{}}});
+        let steps = [
+            ("Unclaimed shape", native("test:Extrude"), false),
+            (
+                "Unused sketch",
+                json!({"kind":"sketch","value":"test:design:sketch#1"}),
+                false,
+            ),
+            ("Suppressed shape", native("test:Fillet"), true),
+            ("Placement", native("f3d:Position"), false),
+        ];
+        let members: Vec<_> = (1..=steps.len())
+            .map(|n| json!({"kind":"feature","value":id(n)}))
+            .collect();
+        wire["design"]["scopes"] = json!([{
+            "definition":root,"roots":[timeline],"active_arrangements":[],
+            "occurrences":{},"current":[],"unproduced":[]
+        }]);
+        wire["design"]["containers"] = json!([{"kind":"ordered","value":{
+            "id":timeline,"kind":"timeline","members":members,
+            "folders":[],"rollback":{"kind":"end"}
+        }}]);
+        wire["design"]["features"] = steps
+            .iter()
+            .enumerate()
+            .map(|(n, (name, operation, suppressed))| {
+                let mut row =
+                    json!({"id":id(n + 1),"name":name,"definition":{"operation":operation}});
+                if *suppressed {
+                    row["suppressed"] = json!({"kind":"literal","value":true});
+                }
+                row
+            })
+            .collect();
+        let model = model(dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap());
+        let source = design_rows(&model);
+        let mut rows = Vec::new();
+        retain_unassigned_rows(&model, &source, &mut rows);
+        // Rebuilt plus named rows are the source's steps, its placement aside.
+        assert_eq!(rows.len(), steps.len() - 1);
+        let row = |name: &str| {
+            rows.iter()
+                .find(|row| row.name.as_deref() == Some(name))
+                .unwrap()
+        };
+        let shape = row("Unclaimed shape");
+        assert_eq!(shape.source_id, Some(id(1)));
+        assert_eq!(shape.status, FeatureStatus::Blocked);
+        assert!(shape.reason.as_deref().unwrap().contains("no stored state"));
+        assert_eq!(row("Unused sketch").status, FeatureStatus::NotNeeded);
+        assert_eq!(row("Suppressed shape").status, FeatureStatus::LeftOut);
+        assert!(blocked_since(&rows, 0));
+        // Only a shape step leaves the history incomplete.
+        assert!(!blocked_since(&rows, 1));
+        // A second pass adds nothing.
+        retain_unassigned_rows(&model, &source, &mut rows);
+        assert_eq!(rows.len(), steps.len() - 1);
+    }
+
+    #[test]
+    fn feature_history_keeps_unmatched_steps_and_deduplicates_by_identity() {
+        let source = json!({"features":[
+            {"id":"first-step", "name":"Step", "ordinal":0},
+            {"id":"second-step", "name":"Step", "ordinal":1},
+            {"id":"unmatched-step", "ordinal":2}
+        ]});
+        let empty = model(cadmpeg_ir::CadIr::empty());
+        let mut rows = Vec::new();
+        retain_unassigned_rows(&empty, &source, &mut rows);
+        retain_unassigned_rows(&empty, &source, &mut rows);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.status == FeatureStatus::Blocked
+            && row
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("no stored state"))));
+    }
+
+    #[test]
+    fn feature_history_suppressed_step_is_left_out_and_keeps_the_design_complete() {
+        let source = json!({"features":[{"id":"hole", "suppressed":true,
+            "definition":{"kind":"operation", "value":{"kind":"extrude", "value":{}}}}]});
+        let mut rows = Vec::new();
+        assert!(!retain_unassigned_rows(
+            &model(cadmpeg_ir::CadIr::empty()),
+            &source,
+            &mut rows
+        ));
+        assert_eq!(rows[0].status, FeatureStatus::LeftOut);
+        assert_eq!(rows[0].reason.as_deref(), Some("suppressed in the source"));
+    }
+
+    #[test]
+    fn feature_history_datum_plane_is_not_needed_and_keeps_the_design_complete() {
+        let source = json!({"features":[{"id":"plane",
+            "definition":{"kind":"operation", "value":{"kind":"datum_plane", "value":{}}}}]});
+        let mut rows = Vec::new();
+        assert!(!retain_unassigned_rows(
+            &model(cadmpeg_ir::CadIr::empty()),
+            &source,
+            &mut rows
+        ));
+        assert_eq!(rows[0].status, FeatureStatus::NotNeeded);
+    }
+
+    #[test]
+    fn feature_history_unassigned_shape_step_stays_blocked() {
+        let source = json!({"features":[
+            {"id":"plane", "definition":{"kind":"operation", "value":{"kind":"datum_plane", "value":{}}}},
+            {"id":"boss", "definition":{"kind":"operation", "value":{"kind":"extrude", "value":{}}}}
+        ]});
+        let mut rows = Vec::new();
+        assert!(retain_unassigned_rows(
+            &model(cadmpeg_ir::CadIr::empty()),
+            &source,
+            &mut rows
+        ));
+        assert_eq!(rows[1].status, FeatureStatus::Blocked);
+    }
+
+    #[test]
+    fn feature_history_empty_design_adds_no_steps() {
+        let mut rows = Vec::new();
+        retain_unassigned_rows(
+            &model(cadmpeg_ir::CadIr::empty()),
+            &json!({"features":[]}),
+            &mut rows,
+        );
+        assert!(rows.is_empty());
     }
 }

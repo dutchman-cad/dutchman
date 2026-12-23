@@ -73,6 +73,13 @@ placement also prevents replay. Native profile picks and other evaluation states
 remain unsupported, with a reason in the history report. This shared mapping does
 not enable native Solid Edge decoding before the codec dependency lands.
 
+## Reference planes
+
+A reference plane keeps its stored position. When the file also names how the plane was made
+(the construction method, the object that selects it, or up to three parent objects), the plane
+is written as a fixed plane and the Info code `design-history/option-ignored` says that the link
+to what it was made from is not kept. Any other source option on a plane is refused by name.
+
 ## Resolved hole history
 
 When cadmpeg supplies holes in shared model history, Dutchman uses the same hole
@@ -112,11 +119,18 @@ keeps an empty occurrence and reports the Solid Edge reference and folder search
 For SolidCraft 0.60.0 or newer, resolved one-sided revolve history preserves literal
 negative angles by reversing the proven sweep direction. Zero angles, turns beyond
 a full revolution, and signed two-sided ends without a proven angular start retain
-the stored geometry. Chamfer reference
-faces and unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
+the stored geometry. Unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
 provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-face
 selector by identity or point: `flip` switches between the face facing most upward
-and the other face. A stated source reference face therefore retains a named
+and the other face. A chamfer's reference face maps when the stored input topology proves it:
+both faces of each picked edge are planes through the edge, and the reference face is exactly
+one of them. The first distance (or the distance of a distance-and-angle chamfer) then belongs
+to the reference face, or to the other face when the chamfer is flipped, and SolidCraft's face
+order is chosen to match. That order must also put the chamfer where the source's final body has
+it, so a body that disagrees keeps the refusal. A reference face the file does not identify (an
+unread or source-only record) leaves the order to the source's final body alone: the chamfer maps
+only when that body shows exactly one order. A reference face that is identified but not proven,
+a face that is not a plane, and edges of one chamfer that need different sides keep a named
 refusal rather than being discarded.
 
 Sheet walls, contour flanges, and edge flanges may carry unread native option maps,
@@ -127,6 +141,12 @@ same check, with an Info note that counts unread keys without exposing values.
 Typed thickness, bend radius, neutral factor, relief, and side operands still must
 be supported and unambiguous. Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
+
+An extrusion that ends at a vertex becomes a fixed length, measured from the
+profile plane to the stored point, and the report says so. It is not rebuilt
+when the point lies on the profile plane or on the other side of it, when the
+limit names more than one point, or when the limit has an offset or a taper. An
+extrusion can run to the next face on one side or on both.
 
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
