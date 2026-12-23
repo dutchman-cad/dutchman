@@ -2133,7 +2133,11 @@ fn side(
             let on_face = termination.get("source").and_then(Value::as_str) == Some("face_surface");
             let point = v3(plane.get("origin"))
                 .ok_or("its terminating plane origin is malformed")?;
-            if ctx.builds && !on_face {
+            let offset = number(termination.get("offset")).unwrap_or(0.0);
+            if !ctx.builds && offset != 0.0 {
+                return Ok(Side::ToPlane(point, offset));
+            }
+            if ctx.builds && (!on_face || offset != 0.0) {
                 // Other plane ends become a blind distance from the start to the plane.
                 if !crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version) {
                     return Err(
@@ -2141,7 +2145,7 @@ fn side(
                             .to_owned(),
                     );
                 }
-                return Ok(Side::ToPlane(point, 0.0));
+                return Ok(Side::ToPlane(point, offset));
             }
             Ok(Side::ToObject(point, None))
         }

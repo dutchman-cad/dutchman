@@ -3537,4 +3537,5 @@ A projected extrude face termination may include `offset_kind: "distance"`: the 
 offset along its own normals (CADIR LimitOffset::Distance). Without this field, the face is
 moved rigidly along the travel. The offset is positive farther along that side's travel in
 both cases, whichever way the face looks. Curved and unresolved carriers retain a named
-refusal of a distance.
+refusal of a distance. A `to_plane` termination for a pinned face may include the same
+`offset`, from the stated plane, which has to be parallel to the profile.
