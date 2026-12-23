@@ -1691,7 +1691,7 @@ fn corner_relief(
         for side in sides {
             // The same proof as for a wall's edges: named edges of this step's own input.
             pair.push(
-                attachment(&json!({"attachment":side}), feature, plan, binder)
+                attachment(&json!({"attachment":side}), feature, plan)
                     .map_err(|why| format!("an edge of its relieved corner: {why}"))?,
             );
         }
