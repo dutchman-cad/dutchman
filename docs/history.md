@@ -1776,6 +1776,13 @@ A face pick that states only its plane takes a face of the rebuilt body on that 
 that match the same faces take one each when there are as many picks as faces; any other count
 keeps the original geometry.
 
+A design that stores no state of the body before a step, as a Solid Edge thin wall does, states
+each picked planar face by its plane, its outward side and its outline. Dutchman takes the rebuilt
+face on that plane that faces that way and has that outline, holes included, so several open faces
+on one plane are told apart. Only lines and circles of the outline are compared; a spline or another
+curve is left out, and the rest must still leave one face for each pick. A pick that fits more faces
+than there are picks like it stops the history with a reason that says so.
+
 Shell face overrides equal to the default thickness use the uniform wall only
 after proving every selected face in the feature's input topology. SolidCraft's
 shell takes one thickness, so a face with another thickness is written as the

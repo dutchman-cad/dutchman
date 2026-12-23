@@ -200,9 +200,27 @@ fn stated_curves_sides_and_producers_are_kept() {
     assert_eq!(face["side"], xyz([0.0, 0.0, 1.0]));
     assert_eq!(face["feature"], feature_id(1));
 
-    let mut curved = stated.clone();
-    curved["witness"]["curves"] = json!([{"kind": "ellipse"}]);
-    assert!(faces(&selection(&[curved])).unwrap().is_err());
+    assert!(face.get("partial_boundary").is_none(), "{face}");
+
+    // A spline or another curve is left out, and the pick keeps the rest.
+    for (curves, kept) in [
+        (
+            json!([line, {"kind": "nurbs"}, {"kind": "ellipse"}]),
+            Some(json!([line])),
+        ),
+        (json!([{"kind": "nurbs"}]), None),
+    ] {
+        let mut curved = stated.clone();
+        curved["witness"]["curves"] = curves;
+        let row = faces(&selection(&[curved])).unwrap().unwrap();
+        let face = &row["value"]["faces"][0];
+        assert_eq!(face.get("curves"), kept.as_ref(), "{face}");
+        assert_eq!(face["partial_boundary"], true, "{face}");
+        assert_eq!(face["side"], xyz([0.0, 0.0, 1.0]), "{face}");
+    }
+    let mut broken = stated.clone();
+    broken["witness"]["curves"] = json!({"kind": "line"});
+    assert!(faces(&selection(&[broken])).unwrap().is_err());
     let mut pointed = stated.clone();
     pointed["witness"]["point"] = xyz([1.0, 1.0, 5.0]);
     assert!(faces(&selection(&[pointed])).unwrap().is_err());
