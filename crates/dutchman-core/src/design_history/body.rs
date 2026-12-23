@@ -116,7 +116,8 @@ pub(super) fn project(
                     let selection = row.get("targets").ok_or("its split targets are missing")?;
                     let resolved = producer_bodies(selection, feature, plan)
                         .ok_or("its split producer target is not a plain pick of an earlier feature with one stored body")?;
-                    let (targets, deps) = combine_selection(Some(&resolved), feature, plan)?;
+                    let (targets, deps) =
+                        combine_selection(Some(&resolved), feature, plan, input_bodies)?;
                     dependencies.extend(deps);
                     targets
                 } else {
