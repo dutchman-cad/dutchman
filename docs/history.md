@@ -1139,3 +1139,8 @@ stated side, except between two parallel lines. When a step in between can have 
 material, the report says so. A join always needs the comparison with the stored result of
 the step or the final body, because the region it adds can also fill a hole or a gap that
 the profile spans. An open profile that makes a new body retains the original geometry.
+
+An extrusion that runs to both sides of its sketch and names one vertex reaches
+that vertex on one side and goes equally far on the other. It becomes a fixed
+length of twice the distance from the profile plane to the point, whichever side
+the point is on, and the report says so.

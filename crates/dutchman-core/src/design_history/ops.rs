@@ -1267,11 +1267,8 @@ pub(super) fn extrude(
         }
     }
     if let Some(span) = operation.get("span") {
-        let has_vertex = ["start", "end"]
-            .iter()
-            .any(|key| span.get(key).is_some_and(|v| kind(v) == Some("to_point")));
         let projected;
-        let span = if has_vertex {
+        let span = if extent::has_vertex(span) {
             if operation.get("draft").is_some()
                 || operation.get("origin") != Some(&json!({"kind":"profile_plane"}))
             {

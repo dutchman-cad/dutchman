@@ -157,6 +157,11 @@ stored body before it becomes a cut through everything when the stored result or
 body proves that both give the same shape, and the report says that the link to the face is
 not kept. A join like that stops the history with a reason.
 
+An extrusion that runs to both sides of its sketch and names one vertex reaches
+that vertex on one side and goes equally far on the other. It becomes a fixed
+length of twice the distance from the profile plane to the point, whichever side
+the point is on, and the report says so.
+
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
