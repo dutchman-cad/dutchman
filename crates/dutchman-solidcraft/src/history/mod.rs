@@ -677,7 +677,9 @@ fn checkpoint_centers(records: &Value) -> Option<Vec<crate::verify::StoredBody>>
 
 /// Whether `feature`'s profile is a whole sketch that has more than one profile. cadmpeg
 /// doesn't say which of them such a reference takes: a cut that took them all can remove
-/// the body Fusion keeps.
+/// the body Fusion keeps. Onshape's whole sketch takes every region, so nothing is open where
+/// its loops lie apart. With a loop inside another, its filter for inner loops decides, and the
+/// reference does not state that.
 fn whole_of_several(feature: &Value, ctx: &Context) -> bool {
     let Some(profile) = operation(feature).get("profile") else {
         return false;
@@ -687,7 +689,14 @@ fn whole_of_several(feature: &Value, ctx: &Context) -> bool {
         && profile
             .get("value")
             .and_then(Value::as_str)
-            .is_some_and(|sketch| profile::profile_count(ctx, sketch) > 1)
+            .is_some_and(|sketch| {
+                profile::profile_count(ctx, sketch) > 1
+                    && !(feature
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.starts_with("onshape:"))
+                        && profile::without_inner_loops(ctx, sketch))
+            })
 }
 
 /// Why a feature that took the only body of its part can't stay unless the finished shape
@@ -9118,6 +9127,40 @@ mod tests {
         assert!(joined.first_unproven_side(Some(&[placed(1.0)])).is_some());
         // An unverified complete history with such a sheet stays behind the original.
         assert!(crate::SolidCraftWriter::new().keep_unverified_history_hidden(&right));
+    }
+
+    #[test]
+    fn a_whole_onshape_sketch_of_separate_outlines_needs_no_confirmation() {
+        let circle = |id: &str, sketch: &str, u: f64, radius: f64| {
+            json!({"id": id, "sketch": sketch, "construction": false, "geometry": {
+                "kind": "circle", "center": {"u": u, "v": 0.0}, "radius": radius}})
+        };
+        let model = json!({
+            "sketches": [
+                {"id": "apart", "profiles": [[{"entity": "a", "reversed": false}], [{"entity": "b", "reversed": false}]]},
+                {"id": "nested", "profiles": [[{"entity": "c", "reversed": false}], [{"entity": "d", "reversed": false}]]},
+            ],
+            "sketch_entities": [
+                circle("a", "apart", 0.0, 5.0), circle("b", "apart", 20.0, 5.0),
+                circle("c", "nested", 0.0, 5.0), circle("d", "nested", 0.0, 2.0),
+            ],
+        });
+        let ctx = Context::testing(&model);
+        let waits = |codec: &str, sketch: &str| {
+            let mut whole = feature(
+                1,
+                0,
+                "Extrude",
+                json!({"kind": "extrude", "value": {
+                    "profile": {"kind": "planar", "value": {"kind": "sketch", "value": sketch}}
+                }}),
+            );
+            whole["id"] = json!(format!("{codec}:model:feature#1"));
+            whole_of_several(&whole, &ctx)
+        };
+        assert!(!waits("onshape", "apart"));
+        assert!(waits("onshape", "nested"));
+        assert!(waits("f3d", "apart"));
     }
 
     #[test]

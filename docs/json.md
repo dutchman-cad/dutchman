@@ -622,7 +622,8 @@ history stays unverified there.
 A feature whose source profile is the whole of a sketch with more than one profile is kept only
 when SolidCraft confirms it: the full history matches the original, or, in a partial history, the
 replay holds the bodies the source stores at that point. Otherwise the history stops before it,
-saying its profile is the whole of a sketch with several profiles.
+saying its profile is the whole of a sketch with several profiles. Onshape's whole sketch takes every
+region, so a sketch whose outlines all lie apart needs no confirmation there.
 
 A helical sweep whose profile sketch is on a plane across the coil's axis is rewritten on a plane
 through the axis, because SolidCraft 0.51 needs that. The loss `history/coil-profile-moved` has level
