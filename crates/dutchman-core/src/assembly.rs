@@ -5818,6 +5818,14 @@ fn slice(
             keep.insert(id, ());
         }
     }
+    // A sketch the whole design's projection refuses has no model row, so nothing above reaches
+    // it. Its record still goes with the feature that builds it: the part then stops at the
+    // sketch for the sketch's own reason, not as if the design never stated it.
+    if history {
+        for id in unprojected_sketches(&model.ir.design, rows, &keep)? {
+            keep.insert(id, ());
+        }
+    }
     let ir = typed_part(
         model,
         slices,
@@ -5938,6 +5946,40 @@ fn slice(
     })
 }
 
+/// The design's sketches without a model row in `rows` that a feature in `keep` builds: one it
+/// owns, or the one its operation names.
+fn unprojected_sketches<'a>(
+    design: &'a cadmpeg_ir::document::Design,
+    rows: &BTreeMap<String, slicing::Entry<'_>>,
+    keep: &BTreeMap<&str, ()>,
+) -> Result<Vec<&'a str>, String> {
+    let missing: Vec<_> = design
+        .sketches
+        .iter()
+        .filter(|sketch| !rows.contains_key(sketch.id.as_str()))
+        .collect();
+    if missing.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut built = BTreeSet::new();
+    for feature in &design.features {
+        if !keep.contains_key(feature.id.as_str()) {
+            continue;
+        }
+        let row = serde_json::to_value(feature).map_err(|err| err.to_string())?;
+        if let Some(sketch) = crate::design_history::sketch_of(&row) {
+            built.insert(sketch.to_owned());
+        }
+    }
+    Ok(missing
+        .into_iter()
+        .filter(|sketch| {
+            keep.contains_key(sketch.owner.as_str()) || built.contains(sketch.id.as_str())
+        })
+        .map(|sketch| sketch.id.as_str())
+        .collect())
+}
+
 /// What a part takes over from other components beside the planes of their sketches.
 #[derive(Default)]
 struct Taken {
@@ -5984,7 +6026,6 @@ fn typed_part(
         }
     }
     crate::design_history::left_out::record(&mut ir, &taken.left_out);
-    history_slice::parameters(&mut ir.design, &source.design)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches
@@ -5998,6 +6039,8 @@ fn typed_part(
         .filter(|entity| sketch_ids.contains(entity.sketch.as_str()))
         .cloned()
         .collect();
+    // After the sketch entities: a sketch text can take its height from a parameter.
+    history_slice::parameters(&mut ir.design, &source.design)?;
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
     crate::ir_retain::drop_unowned_shells(&mut ir.geometry);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
@@ -7776,6 +7819,30 @@ mod tests {
         let builder =
             crate::design_history::synthetic(&design::feature_id(2), &design::sketch_id(2));
         (model, builder)
+    }
+
+    #[test]
+    fn a_sketch_without_a_model_row_goes_with_the_feature_that_builds_it() {
+        use crate::design_history::tests as design;
+        let ir = design::design_only(
+            vec![design::feature(
+                3,
+                "Label",
+                json!({"kind": "sketch", "value": design::sketch_id(3)}),
+            )],
+            vec![design::square_sketch(3, 3)],
+            None,
+        );
+        let rows = BTreeMap::new();
+        let label = design::feature_id(3);
+        let keep = BTreeMap::from([(label.as_str(), ())]);
+        assert_eq!(
+            unprojected_sketches(&ir.design, &rows, &keep).unwrap(),
+            [design::sketch_id(3).as_str()]
+        );
+        assert!(unprojected_sketches(&ir.design, &rows, &BTreeMap::new())
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

@@ -2337,7 +2337,7 @@ fn after_possible_body(
 }
 
 /// The sketch a feature of the `sketch` operation names.
-fn sketch_of(feature: &Value) -> Option<&str> {
+pub(crate) fn sketch_of(feature: &Value) -> Option<&str> {
     let operation = feature.pointer("/definition/operation")?;
     (kind(operation) == Some("sketch")).then(|| payload(operation).as_str())?
 }
