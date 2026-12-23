@@ -9,11 +9,14 @@ use crate::work::Budget;
 use std::time::Duration;
 
 use super::{describe, map_feature, profile, stored_body_centers, Context, History, Mapped};
-use dutchman_core::{Inferred, InferredAgainst, InferredSelection, Report, Severity};
+use dutchman_core::{Inferred, InferredAgainst, InferredSelection, Model, Report, Severity};
 use serde_json::{json, Value};
 
 #[path = "infer_line_rings.rs"]
 pub(super) mod line_rings;
+#[path = "infer_split.rs"]
+mod split;
+pub(super) use split::REFUSAL as SPLIT_OPTIONS;
 
 /// What measuring one candidate's replay against the source found.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +47,12 @@ pub(crate) struct Measure {
 pub(crate) trait Host {
     /// Complete final-body measurements and a surface comparison for every body.
     fn extent_fit(&mut self, _prefix: &History, _budget: Duration) -> Fit {
+        Fit::Unknown
+    }
+
+    /// Compare every replayed body's count, box, center, volume, and area with `recorded`, the
+    /// bodies the source holds at the same point. Only a measured shape is `Differs`.
+    fn recorded_fit(&mut self, _prefix: &History, _recorded: &Model) -> Fit {
         Fit::Unknown
     }
 
@@ -120,6 +129,18 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    if split::has_unread_options(feature) {
+        let recorded = split::recorded(feature, ctx, final_state);
+        return Some(split::map(
+            feature,
+            ctx,
+            report,
+            history,
+            params,
+            recorded.as_ref(),
+            check,
+        ));
+    }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
             return Some(found);

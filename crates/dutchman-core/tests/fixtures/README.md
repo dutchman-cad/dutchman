@@ -756,3 +756,7 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+The unread split option tests in `dutchman-solidcraft/tests/all/history.rs` build 10 mm boxes
+from `cadmpeg_ir::examples::unit_cube()`, halved in height by body transforms, with synthetic
+design operations and recorded states. No external CAD files are used or stored.

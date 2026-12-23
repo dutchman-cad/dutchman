@@ -619,6 +619,15 @@ the target body. Curved or noncoplanar tools, incomplete input selections, and f
 face selections receive specific refusal reasons; conversion keeps the original geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
+A body split whose file holds options Dutchman does not read stays editable only when
+SolidCraft's replay up to it shows which pieces the source kept. Dutchman tries both pieces
+and each single piece, and compares each result with the bodies the file records right after
+the split: their count, volumes, areas, boxes, and centers. When no later feature changes the
+geometry and the file records no such state, the final solids are compared instead. Exactly
+one result must match; an Info note then says the options were not read. Without a recorded
+state, with no match or several, or with `--no-verify`, the split is refused and conversion
+keeps the original geometry. This needs SolidCraft 0.60 or newer; older targets keep the original
+geometry with a named version reason.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
