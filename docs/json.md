@@ -1164,6 +1164,10 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].faces` | unsigned integer | Source face count. | For each affected part. |
 | `missing_geometry.parts[].faces_missing` | unsigned integer | Source faces absent from the result, including unread faces. | For each affected part. |
 | `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
+| `missing_geometry.parts[].missing_bodies` | array of objects | Missing bodies that SolidCraft named; empty when it named none clearly. At most `bodies_missing`. | For each affected part. |
+| `missing_geometry.parts[].missing_bodies[]` | object | One missing body. | For each named body. |
+| `missing_geometry.parts[].missing_bodies[].name` | string | The body's name. | For each named body. |
+| `missing_geometry.parts[].missing_bodies[].reason` | string or null | `faces_do_not_fit` or `solid_not_closed`; null when SolidCraft gives no reason of these. | For each named body. |
 | `missing_geometry.parts[].name` | string | Part or body name. | For each affected part. |
 | `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces. | For each affected part. |
 | `missing_geometry.parts[].preview_area_mm2` | number or null | Area of the file's own preview, when it is clearly more than the result's. | For each affected part. |
@@ -3445,6 +3449,7 @@ has, or has a solid whose volume clearly differs from the source's. `ok` is then
 | `message` | What is missing, in words. It names the first three parts and counts the rest. |
 | `parts[].name` | The part. |
 | `parts[].message` | What is missing from this part. |
+| `parts[].missing_bodies` | The missing bodies that SolidCraft named, each with `name` and `reason` (`faces_do_not_fit`, `solid_not_closed`, or null). Empty when it named none clearly. |
 | `parts[].faces`, `parts[].faces_missing` | Faces in the source, and how many of them the result lacks. Faces we couldn't read are included. |
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |
