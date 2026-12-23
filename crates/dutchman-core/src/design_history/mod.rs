@@ -639,13 +639,8 @@ fn project_planned<'a>(
         })
         .cloned()
         .collect();
-    for name in end_body::resolve(ir, &mut plan, &rewritten.flat_ends) {
-        report.push_coded(
-            Severity::Info,
-            &name,
-            CODE_PLANE_LIMIT_FIXED,
-            "the surface body it ends at is a flat offset copy; the extrusion ends at the stored plane of that body and no longer follows the offset",
-        );
+    for (name, note) in end_body::resolve(ir, &mut plan, &rewritten.flat_ends) {
+        report.push_coded(Severity::Info, &name, CODE_PLANE_LIMIT_FIXED, note);
     }
     let construction::Constructions {
         steps: constructions,
