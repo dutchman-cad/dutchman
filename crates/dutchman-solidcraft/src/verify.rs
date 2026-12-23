@@ -799,6 +799,9 @@ pub enum VersionGate {
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
     MeasuredSplit,
+    /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has it in the oldest
+    /// supported release; older targets keep the original geometry.
+    SheetFold,
 }
 
 impl VersionGate {
@@ -837,6 +840,7 @@ impl VersionGate {
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
             Self::MeasuredSplit => SolidCraftVersion::V0_60_0,
+            Self::SheetFold => SolidCraftVersion::V0_60_0,
         }
     }
 

@@ -1,3 +1,4 @@
 ### History
 
-- A sheet-metal fold along a line that Dutchman cannot rebuild yet now names what the source file leaves out.
+- A sheet-metal fold along a sketch line becomes an editable SolidCraft fold when the source states
+  everything it needs, and otherwise names what the source file leaves out.
