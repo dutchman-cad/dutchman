@@ -423,6 +423,25 @@ fn attached_plate_keeps_profile_side_and_sketch_dependency() {
 }
 
 #[test]
+fn an_unchanged_corner_stops_where_the_stored_body_changes() {
+    let d = design();
+    let corner = sheet("unchanged_corner", json!({"bend":feature_id(1)}));
+    for (changes, stops) in [(true, true), (false, false)] {
+        let mut plan = Plan::new(&d).unwrap();
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":feature_id(2),"corner_changes":changes})];
+        let result = project(
+            &corner,
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        );
+        assert_eq!(result.is_err(), stops, "{result:?}");
+    }
+}
+
+#[test]
 fn an_explicitly_unchanged_corner_reaches_the_writers_no_op() {
     let source = sheet("unchanged_corner", json!({"bend":feature_id(1)}));
     let _: cadmpeg_ir::design::feature::FeatureOperation =

@@ -1221,6 +1221,17 @@ impl SolidCraftWriter {
             return Ok(check);
         };
         let unchecked = history::mark_unchecked(mapping, &confirmed);
+        let message = match history::mark_unchecked_corners(mapping, &confirmed) {
+            0 => message,
+            1 => format!(
+                "{message}; 1 sheet-metal corner was read as changing no shape, and its body \
+                 could not be compared with the original"
+            ),
+            n => format!(
+                "{message}; {n} sheet-metal corners were read as changing no shape, and their \
+                 bodies could not be compared with the original"
+            ),
+        };
         Ok(Check::Partial(match unchecked {
             // Said only here: a count of 0 without a comparison proves nothing.
             0 if !confirmed.is_empty() => format!(
@@ -1386,6 +1397,7 @@ impl SolidCraftWriter {
                                 .iter()
                                 .all(|body| body.center.is_some() && body.size.is_some())
                         });
+                    let whole = measured && verify::whole_shape_matches(stored, bodies.as_deref());
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material.
@@ -1502,6 +1514,9 @@ impl SolidCraftWriter {
                         if let Ok(history) = &mapping.result {
                             confirmed_rows.extend(history.sources.values());
                         }
+                    }
+                    if whole {
+                        confirmed_rows.extend(history::unchanged_corners(mapping));
                     }
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }

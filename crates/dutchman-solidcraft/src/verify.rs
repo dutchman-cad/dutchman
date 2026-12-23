@@ -2606,6 +2606,21 @@ pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Pla
     }
 }
 
+/// Whether every stored body states a volume and a face count, and the replay holds exactly
+/// those bodies with the same measures. A step read as changing no shape needs this much.
+pub(crate) fn whole_shape_matches(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+) -> bool {
+    stored.zip(replayed).is_some_and(|(stored, replayed)| {
+        stored.len() == replayed.len()
+            && stored
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+    }) && bodies_match(stored, replayed)
+        && recorded_shape_matches(stored, replayed)
+}
+
 /// Whether each stored body agrees with its replayed one in every measure the source records:
 /// its box lengths, volume and face count. A measure the source does not record is no
 /// difference. Use it with [`bodies_match`], which requires the centers.

@@ -643,7 +643,7 @@ fn operation(
             }
             Ok(json!({"kind":"sheet_metal_bend","value":row}))
         }
-        Some("unchanged_corner") => unchanged_corner(data),
+        Some("unchanged_corner") => unchanged_corner(data, feature, plan),
         Some("flange") => {
             Err("its edge flange needs complete historical input edge geometry".into())
         }
@@ -921,8 +921,16 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
 
 // This variant proves geometry and topology unchanged. The bend is provenance,
 // not a recipe requiring replay or correspondence with a newly built bend.
-fn unchanged_corner(data: &Value) -> Result<Value, String> {
+fn unchanged_corner(data: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     super::ops::refuse_stated(data, &["bend"], &[])?;
+    if plan.input_topologies.iter().any(|state| {
+        super::implicit_input_of(state, feature)
+            && state.get("corner_changes").and_then(Value::as_bool) == Some(true)
+    }) {
+        return Err(
+            "its corner is read as changing no shape, but the body stored after it differs".into(),
+        );
+    }
     let bend = text(data, "bend").ok_or("its unchanged corner names no bend")?;
     Ok(json!({"kind":"sheet_metal_corner","value":{"bend":bend,"effect":"unchanged"}}))
 }
