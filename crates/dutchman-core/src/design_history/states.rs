@@ -1140,9 +1140,16 @@ impl<'a> StateIndex<'a> {
         if let Some(earlier) = &place.input_after {
             return held(&Position::After(Member::Feature(earlier.clone())));
         }
-        // Nothing before the first step of a scope that can build a body.
-        let rank = self.outputs.positions.get(&place.after)?;
-        let first = !self.outputs.places.iter().any(|(id, other)| {
+        self.first_step(place).then(BTreeSet::new)
+    }
+
+    /// Whether no step that can build a body comes before `place` in its scope, so that the model
+    /// held nothing before it.
+    fn first_step(&self, place: &Place<'_>) -> bool {
+        let Some(rank) = self.outputs.positions.get(&place.after) else {
+            return false;
+        };
+        !self.outputs.places.iter().any(|(id, other)| {
             other.scope.definition == place.scope.definition
                 && !self.outputs.bodyless.contains(id.as_str())
                 && self
@@ -1150,8 +1157,7 @@ impl<'a> StateIndex<'a> {
                     .positions
                     .get(&other.after)
                     .is_none_or(|other| other < rank)
-        });
-        first.then(BTreeSet::new)
+        })
     }
 
     /// The bodies stored states prove `feature` made. [`Self::made_by`] counts every body after a
@@ -1354,23 +1360,32 @@ impl<'a> StateIndex<'a> {
     }
     /// The bodies first appearing after the last step that changes bodies. A Fusion file stores
     /// no state after that step: the current model is its end state. Nothing is claimed unless
-    /// the state before the step is stored too.
+    /// the state before the step is stored too, or no earlier step can have built a body.
     fn born_into_current(&self, place: &Place<'a>) -> Vec<String> {
         let fusion = self.ir.source.as_ref().map(|source| source.format()) == Some("f3d");
         if !fusion || self.evaluations.any_stale(place.scope) {
             return Vec::new();
         }
-        let (Some((_, before, _)), Some(current)) =
-            (self.bodies_before(place), self.current_after(place))
-        else {
+        let Some(current) = self.current_after(place) else {
             return Vec::new();
+        };
+        let before: BTreeSet<String> = match self.bodies_before(place) {
+            Some((_, before, _)) => before.into_keys().collect(),
+            // A state stored before the step that can't be read is no proof of an empty model.
+            None if self.evaluations.at(place.scope, &place.before).is_none()
+                && place.input_after.is_none()
+                && self.first_step(place) =>
+            {
+                BTreeSet::new()
+            }
+            None => return Vec::new(),
         };
         current
             .bodies
             .iter()
             .filter(|body| !place.scope.unproduced.contains(*body))
             .map(|body| body.as_str())
-            .filter(|id| !before.contains_key(*id) && self.final_faces().bodies.contains(*id))
+            .filter(|id| !before.contains(*id) && self.final_faces().bodies.contains(*id))
             .map(str::to_owned)
             .collect()
     }

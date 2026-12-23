@@ -342,6 +342,56 @@ fn the_current_model_binds_no_body_it_does_not_prove() {
     }
 }
 
+/// `features` with no stored state at all, as a Fusion file of one body step states them: the
+/// current model, holding the cube, is the state after the last member, feature `last`.
+fn current_model_only(features: Vec<Value>, sketch: u32, last: u32) -> CadIr {
+    let ir = design_only(features, vec![square_sketch(sketch, sketch)], None);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+    wire["design"]["scopes"][0]["current"] = json!([{
+        "at":{"kind":"after","value":{"kind":"feature","value":feature_id(last)}},
+        "bodies":["synthetic:cube:body#0"],"poses":[],"status":"current"}]);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+#[test]
+fn the_only_body_step_is_bound_to_the_current_bodies() {
+    let block = |n, sketch| feature(n, "Block", extrude(sketch, Some(blind(5.0)), new_body()));
+    let alone = current_model_only(vec![block(1, 1)], 1, 1);
+    let after_reference_steps =
+        current_model_only(vec![sketch_feature(2), plane_feature(3), block(4, 2)], 2, 4);
+    for (ir, step) in [(alone, 1), (after_reference_steps, 4)] {
+        assert_eq!(
+            super::final_outputs(&ir, &feature_id(step)),
+            vec!["synthetic:cube:body#0"]
+        );
+        let mut report = crate::Report::default();
+        crate::design_history::project(&ir, &mut report).unwrap();
+        assert!(!report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some(crate::design_history::CODE_UNBOUND_PARTS)
+        }));
+    }
+}
+
+#[test]
+fn a_step_after_a_base_feature_with_no_stored_state_binds_nothing() {
+    let ir = current_model_only(
+        vec![
+            feature(
+                1,
+                "Base",
+                crate::design_history::tests::native("BaseFeature"),
+            ),
+            feature(2, "Block", extrude(1, Some(blind(5.0)), new_body())),
+        ],
+        1,
+        2,
+    );
+    for step in [1, 2] {
+        assert!(super::final_outputs(&ir, &feature_id(step)).is_empty());
+    }
+}
+
 #[test]
 fn indexed_outputs_match_stored_state_bindings() {
     let base = history(|_, _| Vec::new());
