@@ -1057,6 +1057,17 @@ mod map_tests {
             ..cube()
         };
         let mut model = designed(cube_with_history, vec![], vec![base, turn], vec![]);
+        // No step makes the cube, and a complete model says so.
+        let bodies: Vec<_> = model
+            .ir
+            .model
+            .bodies
+            .iter()
+            .map(|body| body.id.clone())
+            .collect();
+        for scope in &mut model.ir.design.scopes {
+            scope.unproduced.extend(bodies.iter().cloned());
+        }
         let mut checks = Report::default();
         dutchman_core::check_design(&mut model.ir, &mut checks).unwrap();
         assert!(checks.losses().iter().any(|loss| {
