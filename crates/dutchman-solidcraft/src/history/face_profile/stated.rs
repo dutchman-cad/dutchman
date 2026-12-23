@@ -196,6 +196,37 @@ pub(super) fn point(face: &Boundary, surface: &Value) -> Option<V3> {
     found.iter().all(|v| v.is_finite()).then_some(found)
 }
 
+/// The whole cylinder `face` is when its boundary is exactly two whole circles, with no seam
+/// between them, and the input state gives it the cylinder `surface` they lie on: a point on the
+/// axis, the axis, the radius, and the heights of the two circles from that point.
+pub(super) fn seamless_cylinder(
+    face: &Boundary,
+    surface: &Value,
+) -> Option<(V3, V3, f64, (f64, f64))> {
+    let round = Round::read(surface)?;
+    let Shape::Straight { radius, growth } = round.shape else {
+        return None;
+    };
+    // A cylinder's radius is the same at every height.
+    if growth != 0.0 {
+        return None;
+    }
+    let height = |edge: &Edge| match edge {
+        Edge::Circle {
+            center,
+            radius,
+            axis,
+            ..
+        } => round.ring(*center, *radius, *axis),
+        _ => None,
+    };
+    let [first, second] = face.edges.as_slice() else {
+        return None;
+    };
+    let (a, b) = (height(first)?, height(second)?);
+    ((a - b).abs() > NEAR).then_some((round.origin, round.axis, radius, (a.min(b), a.max(b))))
+}
+
 /// A surface with a nearest point and an outward normal in closed form.
 struct Form {
     origin: V3,

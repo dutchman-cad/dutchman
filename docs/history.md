@@ -722,8 +722,11 @@ A hole placed on a face of the model as it stood before the hole maps when that 
 the source's own extrusion just before the hole proves (its cap), or a whole cylinder drilled
 with an explicit entry point and inward drilling direction, including oblique directions:
 the hole starts where the source places it on the cylinder. An unsigned axis still needs a
-radial intersection whose nearer end uniquely identifies the entry. A hole on part of a cylinder, or on any other surface, is not mapped
-yet, and the report says which.
+radial intersection whose nearer end uniquely identifies the entry. A cylinder that the source
+draws without a seam line, as Fusion can, counts as whole when the stored model says that its
+surface is a cylinder and exactly two full circles bound it. That needs a target of SolidCraft
+0.60.0 or newer, and the wall must be an outer one, not the inside of a bore. A hole on part of
+a cylinder, or on any other surface, is not mapped yet, and the report says which.
 
 
 3D sketches (Fusion spatial sketches) become SolidCraft sketches with 3D Sketch on, written at
