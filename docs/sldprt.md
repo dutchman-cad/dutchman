@@ -62,6 +62,11 @@ region is refused with a named solid/void relationship reason, because separate 
 can turn cavities into bodies or leave an open body with no measured volume. Export STEP from
 the source application and convert that file instead.
 
+Only a solid's own cavities count. When cadmpeg names the solid whose shells it could not close
+and that solid has no cavities, the part converts: the solid with cavities stays whole, the open
+one is written as an open surface, and the result is partial (exit code 3). When cadmpeg doesn't
+name the solid, or the solid has no face left to write, the part is refused as above.
+
 
 | What the codec gives | What Dutchman does |
 |---|---|
