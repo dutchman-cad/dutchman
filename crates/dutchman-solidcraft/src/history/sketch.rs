@@ -4,7 +4,7 @@
 //! constraints. Curves that meet share a SolidCraft point: by the source's endpoint records
 //! where it gives them, else by position.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
@@ -59,9 +59,9 @@ impl Mapped {
             .map(|ring| {
                 ring.into_iter()
                     .map(|entity| {
-                        self.curve(&entity).map(Curve::ids).ok_or_else(|| {
-                            "its profile uses a curve the sketch does not carry".to_owned()
-                        })
+                        self.curve(&entity)
+                            .map(Curve::ids)
+                            .ok_or_else(|| self.not_carried(&entity).to_owned())
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map(|chains| chains.into_iter().flatten().collect())
@@ -91,6 +91,47 @@ impl Mapped {
             Shape::Point(_) | Shape::Collapsed(_) | Shape::Center(_) => None,
         }
     }
+
+    /// Why a profile cannot use the source entity `entity`, which became no curve.
+    pub(crate) fn not_carried(&self, entity: &str) -> &'static str {
+        match self.shapes.get(entity) {
+            Some(Shape::Collapsed(_)) => {
+                "its profile uses a sketch curve with zero length, which was left out; give the curve a length or remove it before converting"
+            }
+            _ => "its profile uses a curve the sketch does not carry",
+        }
+    }
+}
+
+/// The solid lines among `entities` (all of `sketch`'s) whose two ends are one point and that
+/// nothing names: not the sketch's own profile table, not a constraint or dimension, and not a
+/// feature. Leaving one out joins its neighbors at the point where it sits.
+fn spare_lines(sketch: &Value, entities: &[&Value], ctx: &Context) -> BTreeSet<String> {
+    let mut spare: BTreeSet<String> = entities
+        .iter()
+        .filter(|entity| entity.get("construction").and_then(Value::as_bool) != Some(true))
+        .filter_map(|entity| {
+            let geometry = entity.get("geometry")?;
+            if geometry.get("kind").and_then(Value::as_str) != Some("line") {
+                return None;
+            }
+            let (start, end) = (p2(geometry.get("start"))?, p2(geometry.get("end"))?);
+            (distance(start, end) <= GAP).then_some(())?;
+            entity.get("id")?.as_str().map(str::to_owned)
+        })
+        .collect();
+    if spare.is_empty() {
+        return spare;
+    }
+    let mut named = BTreeSet::new();
+    for row in std::iter::once(sketch)
+        .chain(ctx.arena("sketch_constraints"))
+        .chain(ctx.arena("features"))
+    {
+        super::crossing::named_in(row, &spare, &mut named, 0);
+    }
+    spare.retain(|id| !named.contains(id));
+    spare
 }
 
 /// Maps a sketch feature whose operation is `definition`.
@@ -123,7 +164,11 @@ pub(crate) fn map(
     }
     let (plane, frame) = plane(sketch)?;
     let source_origin = frame.origin;
-    let (plane, frame) = source_plane_origin(sketch_id, plane, frame, ctx);
+    let (plane, frame) = if starts_at_frame_origin(sketch) {
+        (plane, frame)
+    } else {
+        source_plane_origin(sketch_id, plane, frame, ctx)
+    };
     if source_origin
         .iter()
         .zip(frame.origin)
@@ -171,7 +216,10 @@ pub(crate) fn map(
     let stray_count = stray.difference(&crossing).count();
     let crossing_count = crossing.len();
     crossing.extend(stray);
-    let mut builder = Builder::on_plane([origin, x, y]);
+    let mut builder = Builder {
+        spare: spare_lines(sketch, &entities, ctx),
+        ..Builder::on_plane([origin, x, y])
+    };
     for source in &entities {
         let moved = turn.and_then(|turn| turned(source, turn));
         let entity: &Value = moved.as_ref().unwrap_or(source);
@@ -704,6 +752,17 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
     ))
 }
 
+/// Whether the source states which point of its plane the sketch's coordinates start from. The
+/// frame's origin is that point then, also where a construction plane has the same anchor: a
+/// sketch on a plane in the middle of a part can start at the plane's own anchor, and moving it
+/// would move its whole profile.
+fn starts_at_frame_origin(sketch: &Value) -> bool {
+    sketch
+        .pointer("/placement/starts_at")
+        .and_then(Value::as_str)
+        .is_some_and(|stated| matches!(stated, "stored" | "design_origin_foot"))
+}
+
 // Only a Fusion sketch can carry its plane's anchor in place of its own origin. Every other
 // source supplies the sketch's own model-space origin, even when it coincides with a datum
 // anchor: the correction would erase its in-plane offset and move the profile.
@@ -785,7 +844,8 @@ pub(crate) enum Shape {
     Point(usize),
     /// A curve.
     Curve(Curve),
-    /// A construction curve of no length or sweep that was left out: both ends are this point.
+    /// A curve of no length or sweep that was left out, a construction curve or a line nothing
+    /// uses: both ends are this point.
     Collapsed(usize),
     /// A construction circle of no radius that was left out: its center is this point.
     Center(usize),
@@ -841,6 +901,8 @@ pub(crate) struct Builder {
     pub(crate) frame: Option<[V3; 3]>,
     /// The fixed lines drawn to mirror about. They hold no profile to the sketch origin.
     pub(crate) axes: Vec<usize>,
+    /// Solid lines of no length that nothing uses ([`spare_lines`]), by source id.
+    spare: BTreeSet<String>,
 }
 
 impl Default for Builder {
@@ -857,6 +919,7 @@ impl Default for Builder {
             shapes: BTreeMap::new(),
             frame: None,
             axes: Vec::new(),
+            spare: BTreeSet::new(),
         }
     }
 }
@@ -1099,6 +1162,18 @@ impl Builder {
                 let a = self.point(start, refs.first().copied());
                 let b = self.point(end, refs.get(1).copied());
                 if a == b {
+                    if let Some(id) = source.filter(|id| !construction && self.spare.contains(*id))
+                    {
+                        self.shapes.insert(id.to_owned(), Shape::Collapsed(a));
+                        report.push(
+                            Severity::Degraded,
+                            "sketch",
+                            format!(
+                                "line \"{id}\" has zero length (its ends are within {GAP} mm) and is left out; no profile, constraint, or dimension uses it"
+                            ),
+                        );
+                        return Ok(());
+                    }
                     let Some(id) = source.filter(|_| construction) else {
                         return Err(
                             "its line has zero length; give it a length or remove it before converting"
@@ -3036,6 +3111,112 @@ mod tests {
             builder.entity(&entity(ellipse), &mut report).unwrap_err(),
             "an unbounded hyperbola cannot be expressed by SolidCraft's bounded conic"
         );
+    }
+
+    /// An open outline of two long lines, `a` and `b`, joined by the solid line `z` of
+    /// `length`, mapped with the given profile table, constraints, and further features.
+    fn sliver_sketch(
+        length: f64,
+        profiles: Value,
+        constraints: Value,
+        consumers: Value,
+    ) -> (Result<Value, String>, Report, Option<Mapped>) {
+        let row = |id: &str, start: P2, end: P2| {
+            let mut row = line(start, end);
+            row["id"] = json!(id);
+            row["sketch"] = json!("s");
+            row
+        };
+        let mut sketch = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        sketch["id"] = json!("s");
+        sketch["profiles"] = profiles;
+        let model = json!({
+            "sketches": [sketch],
+            "sketch_entities": [
+                row("a", [0.0, 0.0], [10.0, 0.0]),
+                row("z", [10.0, 0.0], [10.0, length]),
+                row("b", [10.0, length], [30.0, 20.0]),
+            ],
+            "sketch_constraints": constraints,
+            "features": consumers,
+        });
+        let mut ctx = Context::testing(&model);
+        let mut report = Report::default();
+        let written = map(
+            &json!({"id": "f", "name": "Outline"}),
+            &json!({"kind": "sketch", "sketch": {"kind": "planar", "sketch": "s"}}),
+            &mut ctx,
+            &mut report,
+        );
+        let mapped = ctx.sketches.get("s").cloned();
+        (written, report, mapped)
+    }
+
+    #[test]
+    fn a_solid_line_of_zero_length_that_nothing_uses_is_left_out_with_a_note() {
+        for length in [0.0, 1e-5] {
+            let (written, report, mapped) = sliver_sketch(length, json!([]), json!([]), json!([]));
+            let written = written.unwrap();
+            let curves = written["sketch"]["curves"].as_array().unwrap();
+            assert_eq!(curves.len(), 2, "{curves:?}");
+            // Its neighbors meet at the one point where it sat.
+            assert_eq!(curves[0]["b"], curves[1]["a"]);
+            let notes: Vec<&str> = report
+                .losses()
+                .iter()
+                .map(|l| l.detail.as_str())
+                .filter(|note| note.contains("zero length"))
+                .collect();
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].contains("\"z\"") && !notes[0].contains("construction"));
+            // A profile that turns out to use it still has no curve to take.
+            let mapped = mapped.unwrap();
+            let why = mapped
+                .boundaries(vec![vec!["a".to_owned(), "z".to_owned()]])
+                .unwrap_err();
+            assert!(why.contains("zero length"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_solid_line_of_zero_length_that_something_uses_is_still_refused() {
+        let profile = json!([[{"entity": "a", "reversed": false},
+            {"entity": "z", "reversed": false}, {"entity": "b", "reversed": false}]]);
+        let constraint = json!([{"id": "k", "sketch": "s",
+            "definition": {"kind": "vertical", "entity": "z"}}]);
+        let dimension = json!([{"id": "d", "sketch": "s", "definition": {"kind": "distance",
+            "first": {"kind": "start", "value": "z"}, "second": {"kind": "end", "value": "b"}}}]);
+        let feature = json!([{"id": "sweep", "definition": {"path": {"curves": ["z"]}}}]);
+        for (profiles, constraints, consumers) in [
+            (profile, json!([]), json!([])),
+            (json!([]), constraint, json!([])),
+            (json!([]), dimension, json!([])),
+            (json!([]), json!([]), feature),
+        ] {
+            let (written, _, mapped) = sliver_sketch(1e-5, profiles, constraints, consumers);
+            let why = written.unwrap_err();
+            assert!(
+                why.contains("\"z\"") && why.contains("zero length"),
+                "{why}"
+            );
+            assert!(mapped.is_none());
+        }
+    }
+
+    #[test]
+    fn a_short_solid_line_with_two_distinct_ends_stays() {
+        let (written, report, _) = sliver_sketch(2e-4, json!([]), json!([]), json!([]));
+        assert_eq!(
+            written.unwrap()["sketch"]["curves"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(report
+            .losses()
+            .iter()
+            .all(|loss| !loss.detail.contains("zero length")));
     }
 
     fn text(extra: Value) -> Value {

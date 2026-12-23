@@ -780,6 +780,16 @@ pub(super) fn thin_operands(
     {
         return Ok((operands, None));
     }
+    // Picked regions are resolved as a solid extrude's are.
+    if picks
+        .iter()
+        .all(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_region"))
+    {
+        for pick in picks {
+            refuse_stated(pick, &["target"], &[])?;
+        }
+        return Ok((operands, None));
+    }
     let mut ids = Vec::new();
     let mut sketch = None;
     let mut seen = BTreeSet::new();

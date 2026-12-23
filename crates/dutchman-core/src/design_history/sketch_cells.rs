@@ -419,6 +419,16 @@ impl Cell {
         Some(true)
     }
 
+    /// Three points along each piece of its boundary, holes included.
+    pub(in crate::design_history) fn runs(&self) -> Vec<[P; 3]> {
+        self.pieces()
+            .map(|piece| {
+                let (a, b) = piece.curve.bounds();
+                [0.1, 0.5, 0.9].map(|part| piece.curve.at(a + (b - a) * part))
+            })
+            .collect()
+    }
+
     /// The region as a profile states it: directed pieces of its boundary curves.
     pub(in crate::design_history) fn region(&self) -> Value {
         let ring = |ring: &[Piece<'static>]| -> Vec<Value> {

@@ -78,6 +78,7 @@ fn name_step(step: Option<&str>, reason: String) -> String {
         Some("delete_faces") => "face deletion",
         Some("replace_faces") => "face replacement",
         Some("transform_bodies") => "body move",
+        Some("extract") => "body copy",
         Some("split") => "split",
         Some("combine") => "combine",
         _ => return reason,
@@ -110,7 +111,8 @@ fn project_operation(
     // Every reader of this feature's input rows takes them whole.
     let inputs = plan.whole_inputs(feature);
     let normalized = super::native_picks::normalize(operation, feature, &inputs);
-    let operation = &normalized;
+    let settled = super::consumed_picks::settle(&normalized, feature, &inputs);
+    let operation = settled.as_ref().unwrap_or(&normalized);
     if kind(operation) == Some("native")
         && text(payload(operation), "kind") == Some("dutchman:validation-refused")
     {
@@ -297,7 +299,7 @@ fn project_operation(
         }
         Some(
             "move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "split"
-            | "combine" | "delete_bodies",
+            | "combine" | "delete_bodies" | "extract",
         ) => super::body::project(operation, feature, plan, sketches, binder),
         Some("unresolved") if text(payload(operation), "family") == Some("thread") => Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".into()),
         Some("unresolved") => Err(super::json::kind_reason(
@@ -887,6 +889,9 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+const SURFACE_TARGETS: &str =
+    "a surface result that names the target bodies of its Boolean is not supported yet";
+
 /// `operation` for a reader whose row has no target list: a named list is left out only after
 /// it is proven to name every input body. A list of only some bodies is refused.
 pub(super) fn every_body_operation(
@@ -900,6 +905,9 @@ pub(super) fn every_body_operation(
             if kind(boolean) == Some("apply")
                 && targets.pointer("/picks/kind").and_then(Value::as_str) == Some("named") =>
         {
+            if operation.pointer("/output/body").and_then(kind) == Some("sheet") {
+                return Err(SURFACE_TARGETS.into());
+            }
             all_input_bodies(targets, feature, plan)?;
             Ok(super::boolean_scope::unscoped_operation(operation))
         }
@@ -1675,7 +1683,11 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
                         .get("bodies")
                         .and_then(Value::as_array)
                         .is_some_and(|bodies| {
-                            bodies.len() == 1 && bodies.first().is_some_and(Value::is_string)
+                            bodies.len() == 1
+                                && bodies
+                                    .first()
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|body| body != super::states::OMITTED_BODIES)
                         })
                     {
                         return Ok(match op {
@@ -2011,17 +2023,29 @@ pub(super) fn native_sketch_profile(
         carrier(sketch, feature, plan, sketches)?;
         let region = match sketches.native_region(sketch, pick.get("witness")) {
             Ok(region) => region,
-            // The solid the feature made still shows which outline of the sketch it took.
-            Err(reason) => match plan.made_flats.get(feature) {
-                Some(flats) if picks.len() == 1 && pick.get("witness").is_none() => {
-                    sketches.outlined_region(sketch, flats).map_err(|why| {
-                        format!(
-                            "{reason}; the feature's stored result does not name one either: {why}"
-                        )
-                    })?
+            Err(reason) => {
+                let counted = |reason: String| match sketches.closed_regions(sketch) {
+                    Some(count) if count > 1 => {
+                        format!("{reason}; the sketch has {count} closed regions")
+                    }
+                    _ => reason,
+                };
+                match (pick.get("witness"), plan.made_flats.get(feature)) {
+                    // The source can state the curves around the region and not name it.
+                    (Some(witness), _) => sketches
+                        .witnessed_region(sketch, witness)?
+                        .ok_or_else(|| counted(reason))?,
+                    // The end face the feature left still shows which outline it took.
+                    (None, Some(flats)) if picks.len() == 1 => {
+                        sketches.outlined_region(sketch, flats).map_err(|why| {
+                            counted(format!(
+                                "{reason}; the feature's stored result does not name one either: {why}"
+                            ))
+                        })?
+                    }
+                    _ => return Err(counted(reason)),
                 }
-                _ => return Err(reason),
-            },
+            }
         };
         let row =
             json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}});
@@ -4080,7 +4104,11 @@ fn unaliased(listed: Vec<&Value>) -> Result<Vec<&Value>, String> {
                 {
                     return Err(super::native_picks::DISAGREEMENT.to_owned());
                 }
-                return Err("one of its edge picks did not resolve to a single edge in its input state, which is not supported yet".to_owned());
+                let candidates = pick
+                    .pointer("/resolution/candidates")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                return Err(format!("one of its edge picks did not resolve to a single edge in its input state ({candidates} candidates), which is not supported yet"));
             }
             Some(_) => {
                 return Err(
@@ -6696,6 +6724,27 @@ mod native_profile_tests {
 
 #[cfg(test)]
 mod sheet_output_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_surface_that_names_every_input_body_keeps_its_target_list_and_is_refused() {
+        let mut plan = super::Plan::new(&json!({})).unwrap();
+        plan.input_topologies
+            .push(json!({"input_of":"consumer","bodies":["body-a"]}));
+        plan.input_index.take();
+        let mut operation = json!({"output":{"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body-a"},
+                    "resolved":[{"kind":"body","value":"body-a"}]}]}}}}});
+        let whole = super::every_body_operation(&operation, "consumer", &plan).unwrap();
+        assert_eq!(whole.pointer("/output/boolean/targets"), None);
+        operation["output"]["body"] = json!({"kind":"sheet"});
+        assert_eq!(
+            super::every_body_operation(&operation, "consumer", &plan).unwrap_err(),
+            super::SURFACE_TARGETS
+        );
+    }
+
     #[test]
     fn typed_sheet_output_projects_as_a_surface() {
         assert_eq!(
@@ -6868,6 +6917,10 @@ mod boolean_target_tests {
         plan.input_index.take();
         assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "join");
         plan.input_topologies[0]["bodies"] = json!(["body-a", "body-b"]);
+        plan.input_index.take();
+        assert!(extrude_op(&output, "consumer", &plan).is_err());
+        // A state that leaves its bodies out proves no single target.
+        plan.input_topologies[0]["bodies"] = json!([super::super::states::OMITTED_BODIES]);
         plan.input_index.take();
         assert!(extrude_op(&output, "consumer", &plan).is_err());
         plan.input_topologies[0]["bodies"] = json!(["body-a"]);

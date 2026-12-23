@@ -578,7 +578,7 @@ impl Timeline {
 /// The kinds of a native timeline item that create, place, join or display occurrences, as
 /// cadmpeg names them. `CutPaste` and `CopyPaste` transfer occurrences; their relatives for
 /// bodies have kinds of their own.
-const OCCURRENCE_ITEMS: [&str; 8] = [
+pub(crate) const OCCURRENCE_ITEMS: [&str; 8] = [
     "f3d:NewComponent",
     "f3d:Ground",
     "f3d:MotionLink",
@@ -980,6 +980,20 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
                 pieces: pieces.get(id).copied().unwrap_or(0),
                 as_it_ends: false,
             }
+        })
+        .collect()
+}
+
+/// The box and volume of each body of `records`.
+pub(super) fn shapes(ir: &CadIr, records: Topology) -> super::Shapes {
+    measure(ir, records)
+        .into_iter()
+        .map(|body| {
+            let shape = super::Shape {
+                bounds: body.bounds,
+                volume: body.volume,
+            };
+            (body.id, shape)
         })
         .collect()
 }

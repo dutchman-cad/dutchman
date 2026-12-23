@@ -463,12 +463,20 @@ of time, blends are refused, saying why. SolidCraft reports each edge's ends, mi
 length but no tangent. For an open line or circular arc, its midpoint must
 lie on exactly one rebuilt edge across every body, and that edge must have the same ends (in
 either order) and length; a straight one must lie along the input tangent. Arcs SolidCraft
-splits into pieces and other non-circular curves are refused. Closed input circles map for
+splits into pieces and curves other than ellipses and splines are refused. An open ellipse
+arc or spline edge (not a straight line or a circular arc) maps when its stored curve can be
+evaluated over the edge's parameter range and passes through the edge's ends and midpoint.
+Exactly one rebuilt edge must have those ends and a midpoint at the curve's middle parameter or
+halfway along it, with a length above the chord, at least 99% of the curve's and no more than
+it; no other rebuilt edge may reach the pick or have its midpoint within 0.01 mm of the curve.
+The pick is the curve's point at its middle parameter. An edge SolidCraft splits, a variable
+radius, a 45-degree or offset-face chamfer and a sweep path are refused on these curves, and
+they are never inferred from the final shape. Closed input circles map for
 targets of SolidCraft 0.44.1 or newer. The selected source edge must reference a
 stored circle with exact center, axis, radius, and full-turn parameter range; historical
 samples cannot establish circularity. Stored topology must identify one earlier named owning
 body, and only that body supplies replay candidates. Missing carrier or ownership evidence,
-ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
+closed ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
 plane and radius, with mesh length between the sample chords and the circular arc. An extra
 `inspect.measure` pass confirms the circular carrier's center, axis, radius, and analytic
 length; it cannot certify a circle from its two seam samples alone. Sorted

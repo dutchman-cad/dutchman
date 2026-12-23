@@ -11,6 +11,7 @@ pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
 mod blocks;
+mod body_groups;
 mod cap;
 #[cfg(test)]
 mod captured_profile_tests;
@@ -50,6 +51,7 @@ mod open_region;
 pub(crate) mod order;
 pub(crate) mod params;
 mod part_split;
+mod path_corner;
 mod pattern;
 mod placed_start;
 mod primitive;
@@ -111,6 +113,8 @@ const CUT_STOP: &str = "the feature where its history was cut on request";
 pub(crate) struct History {
     /// The bodies called by their source names because a split that divides them mapped.
     pub(crate) split_names: Vec<SplitName>,
+    /// Names held by bodies one step made together, each good only while its Combine is held.
+    pub(crate) group_names: Vec<body_groups::GroupNames>,
     /// Imported names that previously came from STEP rather than CADIR. They
     /// must not reserve slots in the existing explicit-name allocator.
     pub(crate) default_bodies: BTreeMap<String, String>,
@@ -164,6 +168,8 @@ pub(crate) struct History {
     /// Newly mapped topological picks cannot replace the original after an inconclusive check.
     pub(crate) topological_replay_required: bool,
     pub(crate) native_loft_replay_required: bool,
+    /// The features that import the stored shape of a Combine tool.
+    pub(crate) tool_imports: BTreeSet<u64>,
     /// Source features that became SolidCraft features or needed none.
     pub(crate) mapped: usize,
     /// Of those, the ones that needed no feature: a component insert, a joint, a default plane.
@@ -224,6 +230,9 @@ pub(crate) struct History {
     /// source feature. Each is kept only when the source's bodies prove its copies
     /// ([`History::unproven_copies`]).
     pub(crate) copies_unknown: BTreeMap<u64, String>,
+    /// Ids of thin walls whose side at a region's holes the source does not settle. Each is
+    /// kept only when the source's bodies prove the result, like `holes_unknown`.
+    pub(crate) wall_sides_unknown: BTreeSet<u64>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -309,6 +318,7 @@ fn growth_of(feature: &Value) -> Growth {
     if feature.get("suppressed").and_then(Value::as_bool) == Some(true)
         || unchanged_geometry(feature)
         || construction_only(feature)
+        || is_occurrence_item(feature)
     {
         return Growth::Inert;
     }
@@ -1040,16 +1050,21 @@ impl History {
         self.features.iter().find_map(|feature| {
             let id = feature.get("id").and_then(Value::as_u64)?;
             let row = *self.sources.get(&id)?;
-            if !self.holes_unknown.contains(&id) || proven.contains(&row) {
+            let why = if self.holes_unknown.contains(&id) {
+                "its sketch doesn't say which of its loops are holes"
+            } else if self.wall_sides_unknown.contains(&id) {
+                "the source doesn't say which side of each boundary its thin wall takes \
+                 around a hole"
+            } else {
+                return None;
+            };
+            if proven.contains(&row) {
                 return None;
             }
             let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
             Some((
                 row,
-                format!(
-                    "feature \"{name}\": its sketch doesn't say which of its loops are holes, \
-                     and nothing stored proves the result"
-                ),
+                format!("feature \"{name}\": {why}, and nothing stored proves the result"),
             ))
         })
     }
@@ -1269,6 +1284,15 @@ enum Mapped {
 }
 
 impl History {
+    /// Whether the history holds the stored shape of a Combine tool. Only a replay that matches
+    /// the original shows that the shape stands in place, so no other history with one is shown.
+    pub(crate) fn imports_a_tool(&self) -> bool {
+        self.features
+            .iter()
+            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+            .any(|id| self.tool_imports.contains(&id))
+    }
+
     /// Names inferred from a STEP default select looks, but must not override
     /// the import's existing naming behavior or its automatic body numbering.
     pub(crate) fn preserve_import_names(&mut self) {
@@ -1834,6 +1858,12 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
+    /// Bodies steps made together that a later Combine takes all at once.
+    body_groups: Vec<body_groups::Group>,
+    /// The names given to each of those groups, and the Combine that consumes it.
+    group_names: Vec<body_groups::GroupNames>,
+    /// The timeline ordinal of the first feature the rollback bar leaves out.
+    rolled_back: Option<u64>,
     /// Mirrors whose copy goes without a name only because the target is too old to give it one.
     unnamed_mirror_copies: Vec<String>,
     /// The source names of split bodies whose extrude could only number them.
@@ -1884,6 +1914,8 @@ pub(crate) struct Context<'a> {
     /// Set by the feature being mapped, to its source id: it is a pattern kept only where its
     /// copies are proven.
     copies_unknown: Option<String>,
+    /// Set by the feature being mapped: its thin wall's side around a hole needs proof.
+    wall_sides_unknown: bool,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
@@ -2014,6 +2046,9 @@ impl<'a> Context<'a> {
             removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
+            body_groups: Vec::new(),
+            group_names: Vec::new(),
+            rolled_back: None,
             unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
@@ -2040,6 +2075,7 @@ impl<'a> Context<'a> {
             holes_unknown: false,
             copies: infer::Copies::default(),
             copies_unknown: None,
+            wall_sides_unknown: false,
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
@@ -2128,7 +2164,18 @@ impl<'a> Context<'a> {
             .iter()
             .map(|(_, known)| known)
             .chain(self.generated_bodies.iter().map(|(_, known)| known))
+            // A group's names stay its own after its bodies are consumed.
+            .chain(
+                self.group_names
+                    .iter()
+                    .flat_map(body_groups::GroupNames::names),
+            )
             .any(|known| known == name)
+    }
+
+    /// Whether an earlier feature made a body that no name is bound to.
+    fn unnamed(&self) -> bool {
+        self.unnamed_bodies || !self.body_groups.is_empty()
     }
 
     /// A feature's output in current geometry, or its own uniquely bound history state.
@@ -3205,6 +3252,9 @@ fn map_into(
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
+    ctx.rolled_back = rollback
+        .and_then(|at| features.get(at))
+        .and_then(|feature| feature.get("ordinal").and_then(Value::as_u64));
     let last_builder = features.iter().take(live).rposition(|feature| {
         !is_sketch(feature)
             && !ctx.refused_reference(feature)
@@ -3489,6 +3539,8 @@ fn map_into(
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
+        let body_groups = ctx.body_groups.clone();
+        let formed = ctx.group_names.len();
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
@@ -3533,6 +3585,7 @@ fn map_into(
                     ctx.builds = builds;
                     ctx.named_bodies.truncate(named_bodies);
                     ctx.unnamed_bodies = unnamed_bodies;
+                    body_groups::restore(&body_groups, formed, &mut ctx);
                     ctx.extra.clear();
                     ctx.blends.truncate(blends);
                     ctx.terminal_faces.truncate(terminal_faces);
@@ -3555,6 +3608,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            body_groups::restore(&body_groups, formed, &mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3612,6 +3666,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            body_groups::restore(&body_groups, formed, &mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3676,6 +3731,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            body_groups::restore(&body_groups, formed, &mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3815,6 +3871,11 @@ fn map_into(
                     }
                     let name = ctx.unique_name(&extra, history.features.iter());
                     if let Some(fields) = extra.as_object_mut() {
+                        history.tool_imports.extend(base::report_tool_import(
+                            fields,
+                            &describe(feature),
+                            report,
+                        ));
                         fields.insert("name".to_owned(), Value::String(name));
                     }
                     history.features.push(extra);
@@ -4052,6 +4113,7 @@ fn map_into(
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
+                body_groups::restore(&body_groups, formed, &mut ctx);
                 out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
             }
             // Stored geometry with no face adds no shape. It is left out, and only a later
@@ -4100,6 +4162,7 @@ fn map_into(
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
+                body_groups::restore(&body_groups, formed, &mut ctx);
                 if blocked.is_none() {
                     blocked_at_sheet = is_sheet_metal(feature);
                     blocked = Some(format!("{}: {reason}", describe(feature)));
@@ -4107,9 +4170,14 @@ fn map_into(
                 out.push(outcome(FeatureStatus::Blocked, Some(reason)));
             }
         }
+        if let Some(step) = feature.get("id").and_then(Value::as_str) {
+            let emitted = history.features.get(before..).unwrap_or_default();
+            body_groups::named_by(&mut ctx.group_names, step, emitted);
+        }
         let measured = ctx.measured.take();
         let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
         let copies_unknown = ctx.copies_unknown.take();
+        let wall_sides_unknown = std::mem::take(&mut ctx.wall_sides_unknown);
         let profiles_measured = std::mem::take(&mut ctx.profiles_measured);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
@@ -4132,6 +4200,11 @@ fn map_into(
                     )
                 {
                     history.holes_unknown.insert(id);
+                }
+                if wall_sides_unknown
+                    && emitted.get("type").and_then(Value::as_str) == Some("extrude")
+                {
+                    history.wall_sides_unknown.insert(id);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
@@ -4346,6 +4419,8 @@ fn map_into(
         .collect();
     history.blends = std::mem::take(&mut ctx.blends);
     history.name_split_bodies(std::mem::take(&mut ctx.split_names));
+    history.group_names = std::mem::take(&mut ctx.group_names);
+    history.unname_body_groups(report);
     history.frozen_notes = std::mem::take(&mut ctx.frozen_notes);
     Ok(history)
 }
@@ -6021,6 +6096,7 @@ pub(crate) fn leave_out(mapping: &mut Mapping, dropped: &BTreeSet<usize>, reason
         return;
     };
     history.drop_rows(dropped);
+    history.unname_body_groups(&mut mapping.notes);
     for (index, feature) in mapping.features.iter_mut().enumerate() {
         if dropped.contains(&index) && feature.status == FeatureStatus::Mapped {
             feature.status = FeatureStatus::Blocked;
@@ -6119,6 +6195,7 @@ fn cut_at(mapping: &mut Mapping, source: usize, reason: String) {
                 .is_some_and(|row| *row < source)
     });
     history.unname_split_bodies();
+    history.unname_body_groups(&mut mapping.notes);
     // Only the 0.44 writer emits wire_constraints. Keep its independent/repaired spatial
     // sketches as reference rows, just like planar sketches, when body history stops.
     let spatial: BTreeSet<usize> = history
@@ -7503,12 +7580,23 @@ fn is_assembly_feature(feature: &Value) -> bool {
         ) => true,
         // cadmpeg retains unresolved As-built joints as native operations with a stable
         // source tag. Display names may be edited and must never identify an operation.
-        Some("native") => matches!(
-            feature.get("source_tag").and_then(Value::as_str),
-            Some("As-built" | "As-built Joint")
-        ),
+        Some("native") => {
+            matches!(
+                feature.get("source_tag").and_then(Value::as_str),
+                Some("As-built" | "As-built Joint")
+            ) || is_occurrence_item(feature)
+        }
         _ => false,
     }
+}
+
+/// A native timeline item that works on component occurrences only, as cadmpeg names it.
+fn is_occurrence_item(feature: &Value) -> bool {
+    operation_kind(feature) == Some("native")
+        && operation(feature)
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(dutchman_core::is_native_occurrence_item)
 }
 
 /// The tagged operation enum, looking through the definition wrapper.
@@ -9508,6 +9596,25 @@ mod tests {
     }
 
     #[test]
+    fn a_grounding_or_moved_occurrence_changes_no_shape() {
+        // A row as the neutral history keeps it, with the reason a refused one carries.
+        let row = |kind: &str| {
+            json!({"definition": {"kind": "operation", "value": {"kind": "native", "value": {
+                "kind": kind, "parameters": {}, "projection_reason": "not mapped"}}}})
+        };
+        for kind in ["f3d:Ground", "f3d:CutPaste"] {
+            assert_eq!(
+                shapeless(&row(kind)),
+                Some((FeatureStatus::NotNeeded, "changes no shape")),
+                "{kind}"
+            );
+        }
+        for kind in ["f3d:CutPasteBodies", "other:Ground"] {
+            assert_eq!(shapeless(&row(kind)), None, "{kind}");
+        }
+    }
+
+    #[test]
     fn component_copies_and_moves_in_the_timeline_stop_the_history() {
         let copy = design::native(2, "CopyPaste 1", "component_transfer");
         let moved = design::native(3, "CutPaste 1", "component_transfer");
@@ -11161,6 +11268,25 @@ mod end_face_chain_tests {
             reason.starts_with(BASE_FACE_UNPROVEN) && reason.ends_with(NO_RESULT_AFTER),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn a_history_with_an_imported_tool_is_shown_only_when_its_replay_matched() {
+        let writer =
+            crate::SolidCraftWriter::new().target_version(Some(crate::SolidCraftVersion::V0_69_0));
+        let mut history = History {
+            features: vec![json!({"id": 5, "type": "import"})],
+            replayed_bodies: Some(vec!["Body1".to_owned()]),
+            ..History::default()
+        };
+        assert!(writer.writes_rest_visibly(&history));
+        assert!(!writer.keep_unverified_history_hidden(&history));
+        history.tool_imports.insert(5);
+        assert!(!writer.writes_rest_visibly(&history));
+        assert!(writer.keep_unverified_history_hidden(&history));
+        // A history cut before the Combine holds the import no more.
+        history.features.clear();
+        assert!(!history.imports_a_tool());
     }
 }
 

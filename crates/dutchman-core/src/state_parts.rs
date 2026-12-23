@@ -25,8 +25,9 @@ const SHARED: [&str; 5] = [
     "unsampled_faces",
 ];
 
-/// The row inside a shell's input row that states the state after the shell.
-const NESTED: &str = "shell_result";
+/// The rows inside an input row that state the state after its step: a shell, or a fillet or
+/// chamfer whose picks are read from it.
+const NESTED: [&str; 2] = ["shell_result", "blend_result"];
 
 /// The key of a list that names shared entries in place of holding them.
 const HELD: &str = "parts";
@@ -139,8 +140,10 @@ impl Parts {
                 Value::Object(Map::from_iter([(HELD.to_owned(), Value::Array(held))])),
             );
         }
-        if let Some(nested) = fields.get_mut(NESTED) {
-            self.share(nested);
+        for key in NESTED {
+            if let Some(nested) = fields.get_mut(key) {
+                self.share(nested);
+            }
         }
     }
 
@@ -209,8 +212,10 @@ impl Parts {
                 }
             }
         }
-        if let Some(nested) = fields.get_mut(NESTED) {
-            self.follow_row(nested, old, numbers);
+        for key in NESTED {
+            if let Some(nested) = fields.get_mut(key) {
+                self.follow_row(nested, old, numbers);
+            }
         }
     }
 
@@ -283,7 +288,7 @@ fn shares(row: &Value) -> bool {
     SHARED
         .iter()
         .any(|key| row.get(key).and_then(held).is_some())
-        || row.get(NESTED).is_some_and(shares)
+        || NESTED.iter().any(|key| row.get(key).is_some_and(shares))
 }
 
 fn unpacked<'a>(entries: &[Value], row: &'a Value) -> Cow<'a, Value> {
@@ -303,7 +308,7 @@ fn unpacked<'a>(entries: &[Value], row: &'a Value) -> Cow<'a, Value> {
                     .cloned()
                     .collect(),
             )
-        } else if key == NESTED {
+        } else if NESTED.contains(&key.as_str()) {
             unpacked(entries, value).into_owned()
         } else {
             value.clone()

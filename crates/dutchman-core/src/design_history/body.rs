@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 mod entries;
+mod touched;
+pub(super) use touched::{measures_shapes, reads_touched_bodies};
 
 type Projection = Result<(Value, Vec<String>), String>;
 
@@ -39,7 +41,25 @@ pub(super) fn project(
             let normalized = normalize_unread(operation)?;
             let label = kind(&normalized).ok_or("its split kind is missing")?;
             let mut row = payload(&normalized).clone();
-            if label == "combine" {
+            let apart = (label == "combine")
+                .then(|| touched::told_apart(operation, feature, plan))
+                .flatten()
+                .transpose()?;
+            if let Some((target, tools)) = apart {
+                let state = plan
+                    .input_topologies
+                    .iter()
+                    .find(|state| super::implicit_input_of(state, feature))
+                    .and_then(|state| state.get("id"))
+                    .ok_or("its input topology is missing")?;
+                let held = |bodies: &[String]| json!({"kind":"historical","value":{"state":state,"bodies":bodies}});
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert(
+                        "operands".into(),
+                        json!({"target":held(&[target]),"tools":held(&tools)}),
+                    );
+                }
+            } else if label == "combine" {
                 let (target, target_dependencies) = combine_selection(
                     row.pointer("/operands/target"),
                     feature,
@@ -317,7 +337,20 @@ pub(super) fn project(
             let bodies = input_bodies(picked, feature, plan).or_else(|reason| {
                 removed_as_picked(picked, feature, plan)
                     .map(<[String]>::to_vec)
-                    .ok_or(reason)
+                    .ok_or_else(|| {
+                        if !removes_an_unread_body(operation) {
+                            return reason;
+                        }
+                        match plan.removed_bodies.get(feature) {
+                            Some(removed) => format!(
+                                "{reason}; the stored states show {} bodies removed by this step, which does not match its picks",
+                                removed.len()
+                            ),
+                            None => format!(
+                                "{reason}; the stored states on each side of this step do not show which bodies it removed"
+                            ),
+                        }
+                    })
             })?;
             let state = plan
                 .input_topologies
@@ -415,6 +448,7 @@ pub(super) fn project(
             }
             json!({"kind":"move_body","value":row})
         }
+        "extract" => extracted(value, feature, plan)?,
         "move_faces" => {
             super::ops::refuse_stated(
                 value,
@@ -478,6 +512,57 @@ pub(super) fn project(
     dependencies.dedup();
     Ok((row, dependencies))
 }
+/// A copy of one body, which is a copying move that moves nothing.
+fn extracted(value: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    const UNRESOLVED: &str = "what it copies is not resolved in the source";
+    super::ops::refuse_stated(value, &["source", "reversed"], &[])?;
+    if value.get("reversed").and_then(Value::as_bool) == Some(true) {
+        return Err("a copy with reversed faces is not supported yet".into());
+    }
+    let source = value.get("source").ok_or("what it copies is not given")?;
+    let picks = source
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| !picks.is_empty())
+        .ok_or(UNRESOLVED)?;
+    for pick in picks {
+        if pick.get("resolved").is_none() {
+            return Err(UNRESOLVED.into());
+        }
+        match selection_kind(pick).and_then(Value::as_str) {
+            Some("body") => {}
+            Some("face") => {
+                return Err("copying faces into a new surface body is not supported yet".into())
+            }
+            Some("edge" | "curve" | "sketch_entity") => {
+                return Err("copying edges or curves into a wire body is not supported yet".into())
+            }
+            _ => return Err("copying anything but a body is not supported yet".into()),
+        }
+    }
+    if source.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+        return Err("what it copies is not selected at its input".into());
+    }
+    // A copy between components that stand at different places has to move, and the source
+    // states no motion for it.
+    if plan.placed_components && !super::ops::one_component_builds(plan) {
+        return Err("it may copy a body into a component that stands elsewhere, and the source does not state where the copy goes; this is not supported yet".into());
+    }
+    // The body has to be in the step's own input, so that the copy stands where it does.
+    let bodies = input_bodies(source, feature, plan)?;
+    if bodies.len() != 1 {
+        return Err("copying several bodies in one step is not supported yet".into());
+    }
+    let state = plan
+        .input_topologies
+        .iter()
+        .find(|state| super::implicit_input_of(state, feature))
+        .ok_or("what it copies has no resolved input state")?;
+    Ok(json!({"kind":"move_body","value":{
+        "bodies":{"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}},
+        "copies":1,"translation":xyz([0.0; 3])}}))
+}
+
 pub(super) fn historical(
     selection: Option<&Value>,
     feature: &str,
@@ -508,6 +593,11 @@ pub(super) fn historical(
             .is_some_and(|picks| picks.iter().any(recorded))
     }) {
         let row = super::extent::input_faces(selection, feature, std::slice::from_ref(state))
+            .or_else(|reason| {
+                // Several faces on the picked surface: the picked point tells which one.
+                let settled = super::picked_face::settle(selection, state).ok_or(reason)?;
+                super::extent::input_faces(&settled, feature, std::slice::from_ref(state))
+            })
             .map_err(|_| {
                 "one of its face picks has neither a resolved input face nor a surface that only one input face has"
                     .to_owned()
@@ -1181,8 +1271,28 @@ pub(super) fn input_body_list(
     picked_bodies(value, feature, plan, true)
 }
 
-/// The picked bodies in the order the selection states them.
+const NATIVE_UNRESOLVED: &str = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
+
+/// The picked bodies: as the picks resolve, or else as the states around the step prove them.
 fn picked_bodies(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+    list: bool,
+) -> Result<Vec<String>, String> {
+    resolved_bodies(value, feature, plan, list).or_else(|reason| {
+        if reason != NATIVE_UNRESOLVED {
+            return Err(reason);
+        }
+        match touched::proven(value, feature, plan) {
+            Some(proof) => proof.map_err(|missing| format!("{reason}; {missing}")),
+            None => Err(reason),
+        }
+    })
+}
+
+/// The picked bodies in the order the selection states them.
+fn resolved_bodies(
     value: &Value,
     feature: &str,
     plan: &Plan,
@@ -1191,7 +1301,7 @@ fn picked_bodies(
     let (row, held, picks) = input_picks(value, feature, plan)?;
     let state = plan.whole(row);
     let state: &Value = &state;
-    let refusal = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
+    let refusal = NATIVE_UNRESOLVED;
     let mut bodies = Vec::new();
     let mut seen = BTreeSet::new();
     let mut add = |body: &str| {
@@ -2029,6 +2139,20 @@ fn projected_split_line(
     ))
 }
 
+/// What the report says of a Boolean whose result the source puts into a new component.
+///
+/// The bodies and the Boolean are the same either way; the flag states no more of the
+/// component than that the feature makes one, so the history keeps the result where its
+/// target is.
+pub(super) fn new_component_note(operation: &Value) -> Option<&'static str> {
+    let flag = payload(operation)
+        .get("native_options")?
+        .get("f3d:combine_new_component")?;
+    (kind(operation) == Some("combine")
+        && flag == &json!({"kind":"bool","value":{"kind":"literal","value":true}}))
+    .then_some("the source puts its result into a new component that it makes; the history keeps the result in the component of its target")
+}
+
 fn normalize(operation: &Value) -> Result<Value, String> {
     let inventor = payload(operation)
         .pointer("/native_options/inventor:property_6_boolean")
@@ -2040,16 +2164,20 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     // Keep opaque options refused even when their values look like typed facts.
     let by_plane = kind(&operation) == Some("split")
         && value.pointer("/mode/tools/kind").and_then(Value::as_str) == Some("plane");
+    let combine = kind(&operation) == Some("combine");
+    // The one native option a Boolean may state: its new component, which the report names.
+    let new_component = new_component_note(&operation).is_some();
     for key in ["native_options", "source_settings"] {
+        let what = if combine { "its Boolean" } else { "split" };
         let options = value
             .get(key)
             .and_then(Value::as_object)
-            .ok_or_else(|| format!("split {key} is not supported yet"))?;
+            .ok_or_else(|| format!("{what} {key} is not supported yet"))?;
         // A split takes a setting only when its meaning is known. A Boolean's other source
         // settings have no design effect, so whatever they hold is ignored.
         if let Some((name, _)) = options.iter().find(|(name, option)| {
             if key == "native_options" {
-                return true;
+                return !(new_component && name.as_str() == "f3d:combine_new_component");
             }
             if name.as_str() == EXTEND_TOOL {
                 return !(by_plane && extends_plane(name, option));
@@ -2064,10 +2192,10 @@ fn normalize(operation: &Value) -> Result<Value, String> {
                 }
                 .into());
             }
-            return Err(format!("split {key} is not supported yet: {name}"));
+            return Err(format!("{what} {key} is not supported yet: {name}"));
         }
     }
-    if kind(&operation) == Some("combine") {
+    if combine {
         if value.get("new_component").is_some() {
             return Err("a Boolean destination is not supported yet".into());
         }
@@ -2364,8 +2492,9 @@ fn split_plane(tools: &Value) -> Result<Value, String> {
     }
 }
 
-fn resolved(value: Option<&Value>) -> Result<&Value, String> {
-    let value = value.ok_or("its transform construction is absent")?;
+/// The resolved construction of the part of a motion that `what` names.
+fn resolved<'a>(value: Option<&'a Value>, what: &str) -> Result<&'a Value, String> {
+    let value = value.ok_or_else(|| format!("{what} of its body transform is not given"))?;
     if value
         .get("resolved_in")
         .and_then(Value::as_object)
@@ -2375,7 +2504,7 @@ fn resolved(value: Option<&Value>) -> Result<&Value, String> {
     }
     value
         .get("resolved")
-        .ok_or_else(|| "its transform construction is not resolved".into())
+        .ok_or_else(|| format!("{what} of its body transform is not resolved"))
 }
 fn point(value: &Value) -> Result<[f64; 3], String> {
     vector(value)
@@ -2562,7 +2691,7 @@ fn stepped_motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
         let v = payload(step);
         let delta = match kind(step) {
             Some("translate") => {
-                let direction = point(resolved(v.get("direction"))?)?;
+                let direction = point(resolved(v.get("direction"), "the direction")?)?;
                 let [x, y, z] = direction;
                 let norm = x.hypot(y).hypot(z);
                 if norm == 0.0 || !norm.is_finite() {
@@ -2577,7 +2706,7 @@ fn stepped_motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
                 direction.map(|n| n * distance)
             }
             Some("components") => {
-                let frame = resolved(v.get("frame"))?;
+                let frame = resolved(v.get("frame"), "the frame")?;
                 let axes = ["x_axis", "y_axis", "z_axis"]
                     .map(|key| point(frame.get(key).unwrap_or(&Value::Null)));
                 let [x_axis, y_axis, z_axis] = axes;
@@ -2614,8 +2743,8 @@ fn stepped_motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
                 delta
             }
             Some("point_to_point") => {
-                let from = point(resolved(v.get("from"))?)?;
-                let to = point(resolved(v.get("to"))?)?;
+                let from = point(resolved(v.get("from"), "the start point")?)?;
+                let to = point(resolved(v.get("to"), "the end point")?)?;
                 let mut delta = [0.0; 3];
                 for ((d, t), f) in delta.iter_mut().zip(to).zip(from) {
                     *d = t - f;
@@ -2623,7 +2752,7 @@ fn stepped_motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
                 delta
             }
             Some("rotate") if rotation.is_none() && translation.iter().all(|n| *n == 0.0) => {
-                let axis = resolved(v.get("axis"))?;
+                let axis = resolved(v.get("axis"), "the axis")?;
                 let origin = point(
                     axis.get("origin")
                         .ok_or("its rotation pivot is not resolved")?,
@@ -2732,7 +2861,11 @@ pub(super) fn combine_selection(
         // The fallback below reads one identity per pick and only typed targets, so it
         // cannot restate these reasons. A pick that names its body only by a feature has no
         // other reading below, so the reason about that feature stands as well.
-        if reason == AMBIGUOUS_REPEAT || entries::several(value) || (names_a_feature && !witnessed)
+        // Where the states were read for this step, the reason says what they leave open.
+        if reason == AMBIGUOUS_REPEAT
+            || entries::several(value)
+            || (names_a_feature && !witnessed)
+            || (reason.starts_with(NATIVE_UNRESOLVED) && plan.touched_bodies.contains_key(feature))
         {
             return Err(reason.clone());
         }

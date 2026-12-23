@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::{consumed_by, input_topology, made_by, topology};
 
+use crate::design_history::stored_profile::tests::{block, together};
 use crate::design_history::tests::{
     blind, construction, cut, datum, design_only, extrude, feature, feature_id, new_body,
     sketch_id, square_sketch, xyz,
@@ -147,6 +148,49 @@ fn a_step_after_a_sketch_makes_only_the_bodies_the_step_before_the_sketch_did_no
 }
 
 #[test]
+fn a_first_step_after_a_sketch_makes_only_what_the_state_at_the_start_does_not_hold() {
+    // A component's history can begin while the model already holds another body.
+    let ir = design_only(
+        vec![
+            sketch_feature(1),
+            feature(2, "Block", extrude(1, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let already = elsewhere(&ir);
+    let added: Value = serde_json::from_str(
+        &already
+            .to_string()
+            .replace("synthetic:earlier:", "synthetic:added:"),
+    )
+    .unwrap();
+    let mut both = already.clone();
+    for (arena, rows) in both.as_object_mut().unwrap() {
+        if let (Some(rows), Some(more)) = (rows.as_array_mut(), added[arena].as_array()) {
+            rows.extend(more.iter().cloned());
+        }
+    }
+    let root = ir.design.scopes[0].roots[0].as_str().to_owned();
+    let mut start = state(1, 2, &already);
+    start["of"]["value"] = json!({"kind":"start","value":root});
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([start, state(2, 2, &both)]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+
+    let made: Vec<String> = made_by(&ir, &feature_id(2))
+        .into_iter()
+        .map(|body| body.id)
+        .collect();
+    assert_eq!(made, ["synthetic:added:body#0"]);
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index.new_bodies(&feature_id(2)),
+        Some(vec!["synthetic:added:body#0".to_owned()])
+    );
+}
+
+#[test]
 fn a_step_that_only_takes_bodies_out_of_the_model_shows_which() {
     let (ir, _, second) = second_body_after_a_sketch();
     let index = super::StateIndex::new(&ir);
@@ -154,6 +198,25 @@ fn a_step_that_only_takes_bodies_out_of_the_model_shows_which() {
     // The other two steps each add a body.
     assert_eq!(index.removed_bodies(&feature_id(3)), None);
     assert_eq!(index.removed_bodies(&feature_id(1)), None);
+}
+
+#[test]
+fn the_current_model_is_the_state_after_the_last_step_of_a_part() {
+    let (ir, _, second) = second_body_after_a_sketch();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"].as_array_mut().unwrap().pop();
+    wire["design"]["scopes"][0]["current"] = json!([{
+        "at":{"kind":"after","value":{"kind":"feature","value":feature_id(4)}},
+        "bodies":["synthetic:cube:body#0"],"poses":[],"status":"current"}]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index.removed_bodies(&feature_id(4)),
+        Some(vec![second.clone()])
+    );
+    let touched = index.touched_bodies(&feature_id(4)).unwrap();
+    assert_eq!(touched.gone, [second]);
+    assert!(!touched.made);
 }
 
 #[test]
@@ -946,6 +1009,80 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
             } else {
                 Some("synthetic:earlier:body#0")
             }
+        );
+    }
+}
+
+/// A loft through two sections that pick `holes` in one sketch region each.
+fn ring_loft(holes: &Value) -> Value {
+    let section = |n: u32| {
+        json!({"form": {"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named",
+            "value": [{"target": {"kind": "sketch_region", "value": {"sketch": sketch_id(n),
+                "region": {"outer": [{"entity": "test:design:sketch-entity#outer"}],
+                    "holes": holes}}}}]}}})
+    };
+    json!({"kind": "loft", "value": {"sections": [section(1), section(2)], "cross": [],
+        "guides": [], "shape": {}, "output": {"body": {"kind": "solid"},
+            "boolean": {"kind": "new_body"}}, "native_options": {}, "source_settings": {}}})
+}
+
+#[test]
+fn a_loft_fills_its_rings_only_where_its_stored_solid_has_no_hole_in_a_flat_face() {
+    let ring = json!([[{"entity": "test:design:sketch-entity#inner"}]]);
+    // What the state after the loft holds, the holes of the sections, and whether it is proven.
+    type Change = fn(&mut Value, &mut Value);
+    let cases: [(Change, Value, bool); 6] = [
+        (|_, _| {}, ring.clone(), true),
+        // No section has a hole, so there is nothing to prove.
+        (|_, _| {}, json!([]), false),
+        // The hole goes through: a flat end has a second loop.
+        (
+            |records, _| {
+                let other = records["loops"][1]["id"].clone();
+                let first = records["loops"][0]["id"].clone();
+                records["faces"][0]["loops"] =
+                    json!({"kind": "unspecified", "loops": [first, other]});
+            },
+            ring.clone(),
+            false,
+        ),
+        // A boundary that is stated only in part can lack the hole's loop.
+        (
+            |records, _| {
+                let first = records["loops"][0]["id"].clone();
+                records["faces"][0]["loops"] =
+                    json!({"kind": "partial_unspecified", "loops": [first]});
+            },
+            ring.clone(),
+            false,
+        ),
+        (
+            |_, evaluation| evaluation["status"] = json!("stale"),
+            ring.clone(),
+            false,
+        ),
+        (
+            |_, evaluation| evaluation["of"]["value"]["value"]["value"] = json!(feature_id(2)),
+            ring,
+            false,
+        ),
+    ];
+    for (n, (change, holes, proven)) in cases.into_iter().enumerate() {
+        let ir = history(|earlier, _| {
+            let mut records = earlier.clone();
+            let mut stored = state(1, 1, &json!({}));
+            change(&mut records, &mut stored);
+            stored["content"]["delta"]["records"] = records;
+            vec![stored]
+        });
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][0]["definition"]["operation"] = ring_loft(&holes);
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        plan.collect_filled_lofts(&super::StateIndex::new(&ir));
+        assert_eq!(
+            plan.filled_lofts.contains(&feature_id(1)),
+            proven,
+            "case {n}"
         );
     }
 }
@@ -2848,56 +2985,51 @@ fn changed_bodies_need_both_states_and_the_same_bodies_on_each_side() {
     }
 }
 
-/// A loft between two sketches whose sections name only their sketch, and the solid stored
-/// right after it. Each sketch holds the solid's outline, a smaller ring inside it, one side
-/// drawn twice and one drawn past its corners.
-fn loft_between_nested_rings(change: impl FnOnce(&mut Value)) -> Result<Value, String> {
-    let line = |n: u32, k: usize, a: [f64; 2], b: [f64; 2]| {
+/// Sketch `n` at `height`: a square, a smaller one inside it, one side drawn twice and one
+/// drawn past its corners.
+fn nested_rings(n: u32, height: f64) -> (Value, Vec<Value>) {
+    let line = |k: usize, a: [f64; 2], b: [f64; 2]| {
         json!({"id": format!("test:design:sketch-entity#{n}{k}"), "sketch": sketch_id(n),
             "definition": {"kind": "free", "value": {"kind": "line", "value": {
                 "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}}},
             "roles": [], "native_options": {}, "source_settings": {}})
     };
-    let nested = |n: u32, height: f64| {
-        let (mut sketch, mut entities) = square_sketch(n, n);
-        sketch["plane"]["resolved"]["origin"]["z"] = json!(height);
-        let corners = [[3.0, 3.0], [7.0, 3.0], [7.0, 7.0], [3.0, 7.0]];
-        for k in 0..4 {
-            entities.push(line(n, 4 + k, corners[k], corners[(k + 1) % 4]));
-        }
-        entities.push(line(n, 8, [10.0, 0.0], [0.0, 0.0]));
-        entities.push(line(n, 9, [0.0, -2.0], [0.0, 9.0]));
-        (sketch, entities)
-    };
+    let (mut sketch, mut entities) = square_sketch(n, n);
+    sketch["plane"]["resolved"]["origin"]["z"] = json!(height);
+    let corners = [[3.0, 3.0], [7.0, 3.0], [7.0, 7.0], [3.0, 7.0]];
+    for k in 0..4 {
+        entities.push(line(4 + k, corners[k], corners[(k + 1) % 4]));
+    }
+    entities.push(line(8, [10.0, 0.0], [0.0, 0.0]));
+    entities.push(line(9, [0.0, -2.0], [0.0, 9.0]));
+    (sketch, entities)
+}
+
+fn sketch_step(n: u32) -> Value {
+    feature(
+        n,
+        &format!("Sketch step {n}"),
+        json!({"kind": "sketch", "value": sketch_id(n)}),
+    )
+}
+
+/// A loft from sketch 1 to sketch 2 whose sections name only their sketch.
+fn unnamed_loft(boolean: Value) -> Value {
     let section = |n: u32| {
         json!({"form": {"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named",
             "value": [{"target": {"kind": "native", "value": {"within": {"kind": "sketch",
                 "value": sketch_id(n)}}},
                 "native": {"codec": "test", "value": {"kind": "integers", "value": [7]}}}]}}})
     };
-    let sketch_step = |n: u32| {
-        feature(
-            n,
-            &format!("Sketch step {n}"),
-            json!({"kind": "sketch", "value": sketch_id(n)}),
-        )
-    };
     let loft = json!({"kind": "loft", "value": {"sections": [section(1), section(2)],
         "cross": [], "guides": [], "shape": {},
-        "output": {"body": {"kind": "solid"}, "boolean": {"kind": "new_body"}},
+        "output": {"body": {"kind": "solid"}, "boolean": boolean},
         "native_options": {}, "source_settings": {}}});
-    let base = design_only(
-        vec![
-            sketch_step(1),
-            sketch_step(2),
-            feature(3, "Transition", loft),
-        ],
-        vec![nested(1, 0.0), nested(2, 10.0)],
-        None,
-    );
-    let mut wire = crate::ir_wire::to_value(&base).unwrap();
-    wire["design"]["evaluations"] = json!([state(1, 3, &elsewhere(&base))]);
-    change(&mut wire["design"]);
+    feature(3, "Transition", loft)
+}
+
+/// The mapped loft of `wire`, or everything said about it.
+fn mapped_loft(wire: Value) -> Result<Value, String> {
     let ir = crate::ir_wire::from_value(wire).unwrap();
     let mut report = crate::Report::default();
     let rows = crate::design_history::project(&ir, &mut report);
@@ -2910,6 +3042,147 @@ fn loft_between_nested_rings(change: impl FnOnce(&mut Value)) -> Result<Value, S
             .filter(|definition| definition["kind"] == "loft")
     })
     .ok_or_else(|| format!("{report:?}"))
+}
+
+/// A new body lofted between two sketches of nested rings, and the solid stored right after it.
+fn loft_between_nested_rings(change: impl FnOnce(&mut Value)) -> Result<Value, String> {
+    let base = design_only(
+        vec![sketch_step(1), sketch_step(2), unnamed_loft(new_body())],
+        vec![nested_rings(1, 0.0), nested_rings(2, 10.0)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&base).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 3, &elsewhere(&base))]);
+    change(&mut wire["design"]);
+    mapped_loft(wire)
+}
+
+/// The same loft joined to the body of an earlier extrude, with the bodies stored right before
+/// it and right after it.
+fn joined_loft(before: Option<&[Value]>, after: Option<&[Value]>) -> Result<Value, String> {
+    let join = json!({"kind": "apply", "op": {"kind": "join"}});
+    let base = design_only(
+        vec![
+            sketch_step(1),
+            sketch_step(2),
+            feature(4, "Base", extrude(4, Some(blind(5.0)), new_body())),
+            unnamed_loft(join),
+        ],
+        vec![
+            nested_rings(1, 0.0),
+            nested_rings(2, 10.0),
+            square_sketch(4, 4),
+        ],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&base).unwrap();
+    let states: Vec<Value> = [(1, 4, before), (2, 3, after)]
+        .into_iter()
+        .filter_map(|(n, step, bodies)| Some(state(n, step, &together(bodies?))))
+        .collect();
+    wire["design"]["evaluations"] = json!(states);
+    mapped_loft(wire)
+}
+
+/// Each section's sketch curves, in order.
+fn section_curves(row: &Value) -> Vec<Vec<String>> {
+    let sections = row["value"]["sections"].as_array().unwrap();
+    sections
+        .iter()
+        .map(|section| {
+            let regions = section["value"]["value"]["regions"].as_array().unwrap();
+            assert_eq!(regions.len(), 1, "{row}");
+            let mut curves: Vec<String> = regions[0]["outer_boundary"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|edge| edge["entity"].as_str().unwrap().to_owned())
+                .collect();
+            curves.sort_unstable();
+            curves
+        })
+        .collect()
+}
+
+fn sides(n: u32, of: [u32; 4]) -> Vec<String> {
+    of.map(|k| format!("test:design:sketch-entity#{n}{k}"))
+        .to_vec()
+}
+
+#[test]
+fn a_joining_loft_takes_the_regions_its_own_end_faces_show() {
+    let base = block("base", [20., 1., 1.], [30., 9., 5.]);
+    for (low, high, of) in [(0., 10., [0, 1, 2, 3]), (3., 7., [4, 5, 6, 7])] {
+        let loft = block("loft", [low, low, 0.], [high, high, 10.]);
+        let row = joined_loft(
+            Some(std::slice::from_ref(&base)),
+            Some(&[base.clone(), loft]),
+        )
+        .unwrap();
+        assert_eq!(row["value"]["op"], "join");
+        assert_eq!(section_curves(&row), [sides(1, of), sides(2, of)], "{row}");
+    }
+}
+
+#[test]
+fn a_joining_loft_without_end_faces_of_its_own_is_refused() {
+    let loft = block("loft", [0.; 3], [10.; 3]);
+    let refused = |base: Value| {
+        joined_loft(
+            Some(std::slice::from_ref(&base)),
+            Some(&[base.clone(), loft.clone()]),
+        )
+        .unwrap_err()
+    };
+    for reason in [
+        // The body before already had a face in the first section's plane.
+        refused(block("base", [20., 1., 0.], [30., 9., 5.])),
+        // A wall continues a face of the body before, which can have cut the end face short.
+        refused(block("base", [0., 20., 1.], [9., 30., 5.])),
+    ] {
+        assert!(
+            reason.contains("no end face in the sketch's plane"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("the sketch has 2 closed regions"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_joining_loft_with_two_fitting_regions_is_refused_with_their_number() {
+    let base = block("base", [20., 1., 1.], [30., 9., 5.]);
+    let outer = block("loft", [0.; 3], [10.; 3]);
+    let inner = block("other", [3., 3., 0.], [7., 7., 10.]);
+    let reason = joined_loft(
+        Some(std::slice::from_ref(&base)),
+        Some(&[base.clone(), outer, inner]),
+    )
+    .unwrap_err();
+    assert!(
+        reason.contains("2 closed outlines of the sketch fit"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_joining_loft_without_both_stored_states_is_refused() {
+    let base = block("base", [20., 1., 1.], [30., 9., 5.]);
+    let loft = block("loft", [0.; 3], [10.; 3]);
+    let after = [base.clone(), loft];
+    for reason in [
+        joined_loft(Some(std::slice::from_ref(&base)), None).unwrap_err(),
+        joined_loft(None, Some(&after)).unwrap_err(),
+        joined_loft(None, None).unwrap_err(),
+    ] {
+        assert!(
+            reason.contains("the sketch has 2 closed regions"),
+            "{reason}"
+        );
+        assert!(!reason.contains("stored result does not name"), "{reason}");
+    }
 }
 
 #[test]
@@ -3620,6 +3893,117 @@ fn large_states_make_room_by_their_records() {
     assert_eq!(index.resolved.borrow().len(), super::FEWEST_KEPT_STATES);
 }
 
+/// Projects a Move of the cube, picked by the source's own record, after a base extrude and the
+/// steps `between`. `evaluations` gets the state's records with more faces than are sampled, so
+/// that only its bodies can be read. Returns the Move's operation and the report's messages.
+fn moved_after(
+    between: Vec<Value>,
+    pick: &Value,
+    to: &Value,
+    evaluations: impl FnOnce(&Value) -> Vec<Value>,
+) -> (Value, String) {
+    let mut features = vec![feature(1, "Base", extrude(1, Some(blind(5.0)), new_body()))];
+    features.extend(between);
+    let mover = u32::try_from(features.len()).unwrap() + 1;
+    features.push(feature(
+        mover,
+        "Shift",
+        json!({"kind":"transform_bodies","value":{
+            "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
+            "mode":{"kind":"move"},
+            "transformation":{"steps":[{"kind":"point_to_point","value":{
+                "from":construction(xyz([0.0; 3])),"to":to}}]},
+            "native_options":{},"source_settings":{}}}),
+    ));
+    let mut sketches = vec![square_sketch(1, 1)];
+    if mover > 2 {
+        sketches.push(square_sketch(2, 2));
+    }
+    let ir = design_only(features, sketches, None);
+    let mut records = serde_json::to_value(&ir.geometry).unwrap();
+    let faces = records["faces"].as_array_mut().unwrap();
+    let face = faces[0].clone();
+    for n in 0..=super::SAMPLED_EDGES {
+        let mut more = face.clone();
+        more["id"] = json!(format!("synthetic:many:face#{n}"));
+        faces.push(more);
+    }
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = Value::Array(evaluations(&records));
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    assert!(input_topology(&ir, &feature_id(mover)).is_none());
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let row = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == feature_id(mover))
+        .unwrap()["definition"]["value"]
+        .clone();
+    let messages = report
+        .losses()
+        .iter()
+        .map(|loss| loss.detail.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (row, messages)
+}
+
+/// A pick that names the cube by the source's own record and by the body it resolves to.
+fn native_cube() -> Value {
+    json!({"target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+        "resolved":[{"kind":"body","value":"synthetic:cube:body#0"}]})
+}
+
+#[test]
+fn a_move_of_a_whole_body_needs_only_the_bodies_of_its_input() {
+    let to = construction(xyz([3.0, 0.0, 0.0]));
+    // The state right before the Move, and one that only a sketch and a plane follow.
+    for (between, stored) in [
+        (vec![], 1),
+        (vec![sketch_feature(2), plane_feature(3)], 1),
+        (vec![sketch_feature(2), plane_feature(3)], 2),
+    ] {
+        let (row, messages) = moved_after(between, &native_cube(), &to, |records| {
+            vec![state(1, stored, records)]
+        });
+        assert_eq!(row["kind"], "move_body", "{row} {messages}");
+        assert_eq!(row["value"]["translation"], xyz([3.0, 0.0, 0.0]));
+        assert_eq!(
+            row["value"]["bodies"]["value"]["bodies"],
+            json!(["synthetic:cube:body#0"])
+        );
+    }
+}
+
+#[test]
+fn a_move_after_an_unstored_change_or_an_unsure_state_is_refused() {
+    let to = construction(xyz([3.0, 0.0, 0.0]));
+    let changed = || vec![feature(2, "Hole", extrude(2, Some(blind(2.0)), cut()))];
+    let (row, messages) = moved_after(changed(), &native_cube(), &to, |records| {
+        vec![state(1, 1, records)]
+    });
+    assert_ne!(row["kind"], "move_body", "{row}");
+    assert!(
+        messages.contains("its input topology is missing"),
+        "{messages}"
+    );
+    // Two states at one place, and a state that is out of date, prove nothing either.
+    for twice in [true, false] {
+        let (row, _) = moved_after(vec![sketch_feature(2)], &native_cube(), &to, |records| {
+            let mut first = state(1, 1, records);
+            if twice {
+                return vec![first, state(2, 1, records)];
+            }
+            first["status"] = json!("stale");
+            vec![first]
+        });
+        assert_ne!(row["kind"], "move_body", "{row}");
+    }
+}
+
 /// The records of `earlier` renamed to `name` and placed `x` along X.
 fn placed_copy(earlier: &Value, name: &str, x: f64) -> Value {
     let mut copy: Value = serde_json::from_str(
@@ -3690,6 +4074,19 @@ fn the_pieces_of_a_body_are_what_the_next_state_adds() {
 }
 
 #[test]
+fn a_move_with_an_unresolved_end_point_names_it() {
+    let open = json!({"inputs":[],"after":[],"resolved_in":{}});
+    let (row, messages) = moved_after(vec![], &native_cube(), &open, |records| {
+        vec![state(1, 1, records)]
+    });
+    assert_ne!(row["kind"], "move_body", "{row}");
+    assert!(
+        messages.contains("the end point of its body transform is not resolved"),
+        "{messages}"
+    );
+}
+
+#[test]
 fn a_missing_or_unchanged_result_shows_no_pieces() {
     let body = "synthetic:earlier:body#0";
     for (case, reason) in [
@@ -3724,4 +4121,96 @@ fn a_missing_or_unchanged_result_shows_no_pieces() {
         .pieces_of(&feature_id(2), "synthetic:absent:body#0")
         .unwrap_err();
     assert!(why.contains("not in the state before"), "{why}");
+}
+
+#[test]
+fn a_paste_of_an_input_body_projects_as_a_copying_move_with_the_copy_as_its_output() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &both(earlier))]);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"extract","value":{
+        "source":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[7]}},
+                "resolved":[{"kind":"body","value":"synthetic:earlier:body#0"}]}]}},
+        "native_options":{},"source_settings":{}}});
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let paste = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row.pointer("/definition/value/kind") == Some(&json!("move_body")))
+        .unwrap_or_else(|| panic!("{rows}{report:?}"));
+    let input = rows["feature_input_topologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|state| state["input_of"] == json!(feature_id(2)))
+        .unwrap();
+    assert_eq!(input["bodies"], json!(["synthetic:earlier:body#0"]));
+    assert_eq!(
+        paste.pointer("/definition/value/value/bodies"),
+        Some(&json!({"kind":"historical",
+            "value":{"state":input["id"],"bodies":["synthetic:earlier:body#0"]}}))
+    );
+    // The copy is the one output, which the writer names it by.
+    assert_eq!(paste["outputs"], json!(["synthetic:twin:body#0"]));
+}
+
+#[test]
+fn a_combine_into_a_new_component_is_projected_and_reported() {
+    let pick = |feature: u32, body: &str| {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"feature_result","value":feature_id(feature)},
+                "resolved":[{"kind":"body","value":body}]}]}})
+    };
+    let ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Second", extrude(2, Some(blind(5.0)), new_body())),
+            feature(
+                3,
+                "Mix",
+                json!({"kind":"combine","value":{
+                    "target":pick(1, "synthetic:earlier:body#0"),
+                    "tools":pick(2, "synthetic:twin:body#0"),
+                    "op":{"kind":"join"},"tools_after":"consumed",
+                    "native_options":{"f3d:combine_new_component":
+                        {"kind":"bool","value":{"kind":"literal","value":true}}},
+                    "source_settings":{}}}),
+            ),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let earlier = elsewhere(&ir);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([
+        state(1, 1, &earlier),
+        state(2, 2, &both(&earlier)),
+        state(3, 3, &earlier)
+    ]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    assert!(
+        rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row.pointer("/definition/value/kind") == Some(&json!("combine"))),
+        "{rows}{report:?}"
+    );
+    let noted: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.ends_with("design-history/combine-new-component"))
+        })
+        .collect();
+    assert_eq!(noted.len(), 1, "{report:?}");
+    assert_eq!(noted[0].subject, "Mix");
 }

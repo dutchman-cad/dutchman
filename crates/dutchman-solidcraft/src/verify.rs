@@ -718,6 +718,10 @@ pub enum VersionGate {
     /// Trimmed regions whose boundary is pinched where a hole touches the outer boundary from
     /// inside, named by one interior point; older releases pick a different region there.
     PinchedRegion,
+    /// Trimmed regions settled by how their boundary's pieces meet: joined within tolerance,
+    /// touched by several holes, or run along both ways. New work, so it starts at the oldest
+    /// release in the support window.
+    BranchedRegion,
     /// Sketch dimensions from a point or circle to the edge of a circle or arc. SolidCraft has
     /// had them since 0.60.0; the gate starts at the default target, which is inside the support
     /// window.
@@ -924,6 +928,7 @@ impl VersionGate {
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
             Self::ClosedCorner => SolidCraftVersion::V0_69_0,
             Self::HollowCoil => SolidCraftVersion::V0_60_0,
+            Self::BranchedRegion => SolidCraftVersion::V0_60_0,
             Self::UnequalRevolve
             | Self::CrossSketchPath
             | Self::StoredBodyTargets

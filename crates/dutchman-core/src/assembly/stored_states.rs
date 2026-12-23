@@ -40,6 +40,11 @@ pub(super) struct Index {
     pub isolated: BTreeSet<String>,
     /// The final bodies, or the unresolved identity, each body followed to.
     descendants: BTreeMap<usize, BTreeSet<String>>,
+    /// The steps whose whole change is known: the states on both sides of them are complete, or
+    /// they state every body they add.
+    pub settled: BTreeSet<String>,
+    /// The bodies the history made that are gone at its end, and the steps that use them.
+    pub consumed: super::consumed::Consumed,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -56,6 +61,14 @@ enum Read<'a> {
     State(&'a Evaluation),
     /// The bodies a step made.
     Step(&'a str),
+}
+
+/// What is noted of a stored state while it is at hand.
+struct Stated {
+    /// Whether it states every body of the model at its position.
+    complete: bool,
+    /// Its bodies that the finished design does not have.
+    gone: Vec<String>,
 }
 
 /// The current state a chain of evaluations starts from.
@@ -167,6 +180,15 @@ fn removed_id(record: &RecordRef) -> &str {
 }
 
 impl Index {
+    /// What is kept beside the document for the readers after the slices.
+    pub fn step_bodies(&self) -> super::consumed::StepBodies {
+        super::consumed::StepBodies {
+            feature_bodies: self.feature_bodies.clone(),
+            settled: self.settled.clone(),
+            consumed: self.consumed.clone(),
+        }
+    }
+
     pub fn new(ir: &CadIr) -> Result<Self, String> {
         let mut index = Self {
             ids: HashMap::new(),
@@ -175,6 +197,8 @@ impl Index {
             evidence: BTreeMap::new(),
             isolated: BTreeSet::new(),
             descendants: BTreeMap::new(),
+            settled: BTreeSet::new(),
+            consumed: super::consumed::Consumed::default(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -255,11 +279,10 @@ impl Index {
                                 | "component_transfer"
                                 | "mirror_components"
                         )
-                    ) && !matches!(
-                        row.pointer("/definition/operation/value/kind")
-                            .and_then(Value::as_str),
-                        Some("f3d:NewComponent" | "f3d:Position")
-                    )
+                    ) && !row
+                        .pointer("/definition/operation/value/kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(crate::is_native_occurrence_item)
                 })
             })
             .map(|f| f.id.as_str())
@@ -303,14 +326,23 @@ impl Index {
             .map(|&feature| (stored.step_visit(feature), Read::Step(feature)));
         let mut reads: Vec<(usize, Read<'_>)> = states.chain(steps).collect();
         reads.sort_by_key(|(visit, _)| *visit);
-        let mut readable: BTreeSet<&str> = BTreeSet::new();
+        let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
+        let mut stated: BTreeMap<&str, Stated> = BTreeMap::new();
         let mut made = Vec::new();
         for (_, read) in reads {
             match read {
                 Read::State(evaluation) => {
                     if let Some(state) = stored.resolved_state(evaluation) {
                         observe(state.records());
-                        readable.insert(evaluation.id.as_str());
+                        let gone = state.records().bodies.iter().map(|body| body.id.as_str());
+                        let gone = gone.filter(|id| !finals.contains(id)).map(str::to_owned);
+                        stated.insert(
+                            evaluation.id.as_str(),
+                            Stated {
+                                complete: stored.complete(evaluation),
+                                gone: gone.collect(),
+                            },
+                        );
                     }
                 }
                 Read::Step(feature) => made.push((feature, stored.proven_made_by(feature))),
@@ -332,7 +364,6 @@ impl Index {
                     .insert(first.as_str());
             }
         }
-        let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
         let mut descendants: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
         for (body, &number) in &self.ids {
             if !self.reach.contains_key(&number) {
@@ -381,7 +412,8 @@ impl Index {
         }
         // The later of two current states that a step stands between alone: its evaluation, or
         // `None` for the final geometry. Nothing after the step changed a body before it.
-        let mut settled: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+        let mut later_state: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+        let mut lives = super::consumed::Lives::default();
         for history in &histories {
             let ranks: BTreeMap<&str, usize> = history
                 .members
@@ -412,12 +444,15 @@ impl Index {
                 let Some(content) = &evaluation.content else {
                     continue;
                 };
-                if !readable.contains(evaluation.id.as_str()) {
+                let Some(state) = stated.get(evaluation.id.as_str()) else {
                     continue;
-                }
+                };
                 let Evaluated::State(position) = &evaluation.of else {
                     continue;
                 };
+                if let Some(at) = rank(position) {
+                    lives.read(&history.definition, at, state.complete, &state.gone);
+                }
                 let base = match &content.base {
                     StateBase::Empty => Some(0),
                     StateBase::Current(p) => rank(p),
@@ -460,7 +495,19 @@ impl Index {
                         StateBase::Current(_) if b > a => None,
                         _ => Some(evaluation.id.as_str()),
                     };
-                    settled.entry(feature).or_insert(later);
+                    later_state.entry(feature).or_insert(later);
+                }
+                let from_complete = match &content.base {
+                    StateBase::Empty => true,
+                    StateBase::Current(_) => !stored.omits_in(&history.definition),
+                    StateBase::Evaluation(id) => evaluations.get(id.as_str()).is_some_and(|base| {
+                        stated
+                            .get(id.as_str())
+                            .map_or_else(|| stored.complete(base), |state| state.complete)
+                    }),
+                };
+                if state.complete && from_complete {
+                    self.settled.insert(feature.to_owned());
                 }
                 let mut changed = BTreeSet::new();
                 ir_retain::each_identity(&content.delta.records, &mut |id| {
@@ -491,6 +538,43 @@ impl Index {
         }
         let mut features: Vec<_> = ir.design.features.iter().collect();
         features.sort_by_cached_key(|feature| stored.step_visit(feature.id.as_str()));
+        for feature in &ir.design.features {
+            // An import adds the bodies it states and changes no other.
+            if let cadmpeg_ir::design::feature::FeatureOperation::Stored {
+                bodies: Some(added),
+                ..
+            } = &feature.definition.operation
+            {
+                let id = feature.id.as_str();
+                if !added.is_empty()
+                    && self.feature_bodies.get(id).is_some_and(|changed| {
+                        added.iter().all(|body| changed.contains(body.as_str()))
+                    })
+                {
+                    self.settled.insert(id.to_owned());
+                }
+            }
+        }
+        let names: HashMap<usize, &str> = self
+            .ids
+            .iter()
+            .filter(|(_, number)| self.reach.contains_key(number))
+            .map(|(id, number)| (*number, id.as_str()))
+            .collect();
+        let consumed = super::consumed::find(
+            ir,
+            &histories,
+            &lives,
+            &self.feature_bodies,
+            &|id| {
+                self.bodies(id)
+                    .filter_map(|number| names.get(&number))
+                    .map(|id| (*id).to_owned())
+                    .collect()
+            },
+            &|scope| stored.omits_in(scope),
+        );
+        self.consumed = consumed;
         for feature in &features {
             let id = feature.id.as_str();
             if !matches!(
@@ -566,7 +650,7 @@ impl Index {
             if changed.iter().any(home) {
                 continue;
             }
-            let bound = settled.get(id).copied();
+            let bound = later_state.get(id).copied();
             let after = stored
                 .records_after(id)
                 .or_else(|| stored.records(bound.flatten()?));

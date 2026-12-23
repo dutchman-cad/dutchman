@@ -349,7 +349,7 @@ pub(super) fn unsampled_face_on(state: &Value, surface: &Value) -> bool {
 
 /// One plane can state any of its points as its origin, and either side as its normal.
 /// Other surfaces compare only when both sides state the same fields.
-fn face_agrees(witness: &Value, surface: &Value) -> Option<bool> {
+pub(super) fn face_agrees(witness: &Value, surface: &Value) -> Option<bool> {
     let Some(stated) = only_surface(witness) else {
         return placed_on(witness, surface);
     };

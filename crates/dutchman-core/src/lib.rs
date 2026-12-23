@@ -32,8 +32,8 @@ pub use decode::{read_onshape_codec, read_onshape_in_tree};
 pub mod design_history;
 pub mod drawing;
 mod edge_gaps;
-mod failed_steps;
 mod edge_repair;
+mod failed_steps;
 pub use blend_gaps::{BLEND_SELECTION_UNREAD, BLEND_WEIGHT_UNREAD};
 pub use edge_gaps::EdgeGap;
 pub use failed_steps::FailedStep;
@@ -102,7 +102,7 @@ use std::path::Path;
 pub use assembly::{
     frame_aligned, local_assembly, local_assembly_with_positions, nothing_placed, unclaimed_steps,
     Assembly, Joint, JointNote, LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion, Parts,
-    Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
+    Placement, UnclaimedStep, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
@@ -266,6 +266,13 @@ pub fn is_native_binder(kind: &str) -> bool {
 /// it is a helper.
 pub fn is_native_coordinate_system(kind: &str) -> bool {
     matches!(kind, "CoordinateSystem" | "JointOrigin")
+}
+
+/// Whether a source-native CADIR operation creates, places, joins or displays component
+/// occurrences only (a Fusion grounding, a cut or copied occurrence). It leaves the shape of
+/// every body as it was.
+pub fn is_native_occurrence_item(kind: &str) -> bool {
+    design_history::states::measures::OCCURRENCE_ITEMS.contains(&kind)
 }
 
 /// The largest input file Dutchman will open, in bytes. Native CAD files beyond this are

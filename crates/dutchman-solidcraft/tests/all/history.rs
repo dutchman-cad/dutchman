@@ -1275,6 +1275,64 @@ fn a_circular_section_needs_one_open_path_of_sketch_curves() {
     }
 }
 
+/// A square profile following a path of two lines, the first along Z when `slant` is 0 and the
+/// second turned a further `turn`, both in degrees.
+fn cornered_sweep(slant: f64, turn: f64) -> Model {
+    let base = sweep_history(|definition| {
+        definition["orientation"] = json!({"kind": "follow_path"});
+        definition["path"]["value"]["curves"] =
+            json!(["f3d:model:sketch-entity#21", "f3d:model:sketch-entity#22"]);
+    });
+    let mut wire = unshared_value(&base.ir).unwrap();
+    let on = |[u, v]: [f64; 2], degrees: f64| {
+        let angle = degrees.to_radians();
+        [u + 30.0 * angle.sin(), v + 30.0 * angle.cos()]
+    };
+    let corner = on([0.0, 0.0], slant);
+    let entities = wire["model"]["sketch_entities"].as_array_mut().unwrap();
+    entities.retain(|entity| entity["id"] != "f3d:model:sketch-entity#21");
+    for mut path in [
+        line(21, [0.0, 0.0], corner),
+        line(22, corner, on(corner, slant + turn)),
+    ] {
+        path["sketch"] = json!(PATH);
+        entities.push(path);
+    }
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..base
+    }
+}
+
+#[test]
+fn a_profile_at_a_slant_to_a_path_with_a_corner_stops_the_history() {
+    let _integration_test = crate::parallel_test();
+    for (slant, turn, mapped) in [
+        (0.0, 0.0, true),
+        (0.0, 30.0, true),
+        (10.0, 0.0, true),
+        (10.0, 30.0, false),
+        (10.0, -30.0, false),
+    ] {
+        let (document, report) = convert(
+            &cornered_sweep(slant, turn),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let swept = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "sweep");
+        assert_eq!(swept, mapped, "{slant} {turn}: {}", history_line(&report));
+        assert_eq!(
+            history_line(&report).contains("when the path has a sharp corner"),
+            !mapped,
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
 #[test]
 fn solidcraft_sweeps_a_circular_section_along_its_path() {
     let _integration_test = crate::parallel_test();
@@ -8521,6 +8579,51 @@ fn solidcraft_extrudes_the_square_without_the_hole_that_touches_it() {
     );
     let got = volumes(&cli, &design);
     // SolidCraft 0.53 also took the disk: 2 (400 + 25 pi).
+    let want = 2.0 * (400.0 - 25.0 * std::f64::consts::PI);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+}
+
+/// The same square with a line that ends inside it and a circle on the end of that line, all
+/// stated as one boundary: it runs along the line both ways and around the circle once.
+fn bridged_hole_history() -> Model {
+    let use_ = |key: u32, range: [f64; 2], reversed: bool| {
+        json!({"entity": format!("f3d:model:sketch-entity#{key}"),
+        "parameter_range": range, "reversed": reversed})
+    };
+    let whole = |key: u32| use_(key, [0.0, 1.0], false);
+    let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
+    "regions": [{"kind": "trimmed", "outer_boundary": [
+        whole(5), whole(6), whole(11), use_(7, [0.0, std::f64::consts::TAU], true),
+        use_(11, [0.0, 1.0], true), whole(8), whole(9), whole(10)
+    ], "hole_boundaries": []}]}});
+    let mut wire = cube_wire_with_history(2.0, profile, None);
+    wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            line(5, [20.0, 0.0], [40.0, 0.0]),
+            line(6, [40.0, 0.0], [40.0, 10.0]),
+            circle(7, [30.0, 10.0], 5.0),
+            line(8, [40.0, 10.0], [40.0, 20.0]),
+            line(9, [40.0, 20.0], [20.0, 20.0]),
+            line(10, [20.0, 20.0], [20.0, 0.0]),
+            line(11, [40.0, 10.0], [35.0, 10.0]),
+        ]);
+    cube_model(&wire)
+}
+
+#[test]
+fn solidcraft_extrudes_a_square_whose_hole_a_line_joins_to_its_side() {
+    let _integration_test = crate::parallel_test();
+    let writer = pinched_region_writer("0.69.0".parse().unwrap());
+    let (design, report) = written_with(&bridged_hole_history(), &writer);
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    let Some(cli) = solidcraft() else { return };
+    let got = volumes(&cli, &design);
     let want = 2.0 * (400.0 - 25.0 * std::f64::consts::PI);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
@@ -48498,6 +48601,54 @@ fn combine_resolves_exact_bodies_in_its_multi_body_input_state() {
             }
         }
     }
+}
+
+/// An extrude makes two bodies at once, one the colored cube the final model holds changed, and
+/// a Combine that fails was to consume both: the written history names neither and says so.
+#[test]
+fn bodies_made_together_lose_their_names_when_the_combine_fails() {
+    let _integration_test = crate::parallel_test();
+    let mut wire = cube_wire_with_history(10.0, first_profile(), None);
+    let made = json!(["synthetic:cube:body#0", "test:made:body#other"]);
+    wire["model"]["features"][1]["outputs"] = json!([]);
+    wire["model"]["feature_result_topologies"] = json!([{
+        "id": "test:made:result", "output_of": "f3d:model:feature#2",
+        "members": [{"kind": "body", "id": made[0]}, {"kind": "body", "id": made[1]}]}]);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+        "id": "f3d:model:feature#4", "ordinal": 2, "name": "Boolean", "suppressed": false,
+        "definition": {"kind": "operation", "value": {"kind": "combine", "value": {
+            "operands": {"target": {"kind": "bodies", "value": ["test:made:body#absent"]},
+                "tools": {"kind": "bodies", "value": made}},
+            "op": "cut", "keep_tools": false, "destination": "target_component"}}},
+        "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    let mut model = cube_model(&wire);
+    // The stored state after the extrude holds the cube as it was before later changes, with no
+    // name for it, so the final body is not one of the extrude's outputs.
+    let mut design = serde_json::to_value(&*model.ir).unwrap();
+    for evaluation in design["design"]["evaluations"].as_array_mut().unwrap() {
+        let delta = &mut evaluation["content"]["delta"];
+        delta["names"] = json!([]);
+        delta["records"]["faces"] = json!([]);
+    }
+    *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let features = document["features"].as_array().unwrap();
+    let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
+    assert!(extrude.get("body_names").is_none(), "{report:?}");
+    assert!(features.iter().all(|f| f["type"] != "combine"));
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| { loss.code.as_deref() == Some("history/shared-body-names-left-out") }),
+        "{report:?}"
+    );
 }
 
 /// One operand with only an opaque native reference refuses the Combine, whichever it is.

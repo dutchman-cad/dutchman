@@ -270,13 +270,13 @@ fn owner_body(feature: &Value, selection: &Value, ctx: &Context) -> Result<Owner
         owner = Some(body);
     }
     let owner = owner.ok_or("its face selection is empty")?;
-    let chosen = json!({"value": {
-        "state": selection.pointer("/value/state"), "bodies": [owner]}});
-    let names = super::modify::input_state_body(feature, &chosen, ctx).unwrap_or_default();
-    Ok(match names.as_slice() {
-        [(_, name)] => Owner::Named(name.clone()),
-        _ => Owner::Unnamed,
-    })
+    // A body that no earlier step names is found on the replay, by all its selected faces.
+    Ok(
+        match super::modify::held_body_name(feature, state, held, owner, ctx) {
+            Some(name) => Owner::Named(name),
+            None => Owner::Unnamed,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -298,6 +298,74 @@ mod tests {
             let definition = json!({"motion": motion, "faces": {"kind": "native", "value": "synthetic"}});
             assert_eq!(map(&json!({}), &definition, &mut ctx), Err(expected.to_owned()));
         }
+    }
+
+    /// Two bodies in the input of an offset of a face of `one`, each made by its own step.
+    fn two_bodies(results: Value) -> Value {
+        json!({"features": [{"id": "f:one", "ordinal": 1, "outputs": ["end-one"]},
+                {"id": "f:two", "ordinal": 2, "outputs": ["end-two"]},
+                {"id": "f:offset", "ordinal": 3, "outputs": []}],
+            "bodies": [{"id": "end-one"}, {"id": "end-two"}],
+            "feature_input_topologies": [{"id": "s", "input_of": "f:offset",
+                "bodies": ["one", "two"], "faces": ["top", "side"], "face_owners": [
+                    {"face": "top", "body": "one"}, {"face": "side", "body": "two"}]}],
+            "feature_result_topologies": results})
+    }
+
+    fn made(by: &str, body: &str) -> Value {
+        json!({"id": format!("r:{by}"), "output_of": by,
+            "members": [{"kind": "body", "id": body}]})
+    }
+
+    fn owner(model: &Value, named: &[(&str, &str)], unnamed: bool) -> Result<Owner, String> {
+        let mut ctx = Context::testing(model);
+        for step in ["f:one", "f:two"] {
+            ctx.feature_names.insert(step.into(), step.into());
+        }
+        for (id, name) in named {
+            ctx.named_bodies.push(((*id).into(), (*name).into()));
+        }
+        ctx.unnamed_bodies = unnamed;
+        let faces = json!({"kind": "historical", "value": {"state": "s", "faces": ["top"]}});
+        owner_body(&json!({"id": "f:offset", "ordinal": 3}), &faces, &ctx)
+    }
+
+    const NAMED: [(&str, &str); 2] = [("end-one", "Body 1"), ("end-two", "Body 2")];
+
+    #[test]
+    fn the_owner_of_offset_faces_is_named_by_the_one_step_that_made_it() {
+        let model = two_bodies(json!([made("f:one", "one"), made("f:two", "two")]));
+        assert_eq!(
+            owner(&model, &NAMED, false),
+            Ok(Owner::Named("Body 1".to_owned()))
+        );
+        // Two steps that may have made it, and no name for the other body either.
+        let twice = two_bodies(json!([made("f:one", "one"), made("f:two", "one")]));
+        assert_eq!(owner(&twice, &NAMED, false), Ok(Owner::Unnamed));
+    }
+
+    #[test]
+    fn the_owner_of_offset_faces_is_the_only_body_left_without_a_name() {
+        let model = two_bodies(json!([made("f:two", "two")]));
+        assert_eq!(
+            owner(&model, &NAMED, false),
+            Ok(Owner::Named("Body 1".to_owned()))
+        );
+        let open = |model: &Value, named: &[(&str, &str)], unnamed: bool| {
+            owner(model, named, unnamed) == Ok(Owner::Unnamed)
+        };
+        // Two names are left, a body has no name, or neither body has a known maker.
+        let three = [NAMED[0], NAMED[1], ("end-three", "Body 3")];
+        assert!(open(&model, &three, false));
+        assert!(open(&model, &NAMED, true));
+        assert!(open(&two_bodies(json!([])), &NAMED, false));
+        // Another step than the one behind the name left made the owner.
+        let mut other = two_bodies(json!([made("f:two", "two"), made("f:zero", "one")]));
+        other["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "f:zero", "ordinal": 0, "outputs": []}));
+        assert!(open(&other, &NAMED, false));
     }
 
     #[test]

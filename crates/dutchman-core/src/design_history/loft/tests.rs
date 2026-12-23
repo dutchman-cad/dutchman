@@ -218,6 +218,57 @@ fn selected_section_regions_survive_projection_and_keep_timeline_checks() {
 }
 
 #[test]
+fn a_ring_section_lofts_its_outer_boundary_only_with_proof() {
+    let mut doc = document();
+    let circle = |n: u32, radius: f64| {
+        crate::design_history::tests::typed_region_carrier(
+            "test:design:sketch#1",
+            &format!("test:design:sketch-entity#{n}"),
+            "circle",
+            json!({"center":{"u":0.,"v":0.},"radius":radius}),
+        )
+    };
+    doc["design"]["sketch_entities"] = json!([circle(1, 5.), circle(2, 3.)]);
+    let section = "/design/features/2/definition/operation/value/sections/0/form";
+    *doc.pointer_mut(section).unwrap() = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[{"entity":"test:design:sketch-entity#1"}],"holes":[[{"entity":"test:design:sketch-entity#2"}]]}}}}]}});
+    let operation = doc["design"]["features"][2]["definition"]["operation"].clone();
+    assert!(has_ring_section(&operation));
+    // Without proof the hole stays, as the pick states it.
+    let kept = operand(&doc).unwrap();
+    let kept = &kept["sections"][0]["value"];
+    assert_eq!(kept["kind"], "sketch_regions");
+    assert_eq!(
+        kept["value"]["regions"][0]["holes"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    // A join is not filled: its stored result shows other faces too.
+    let mut joined = operation["value"].clone();
+    assert!(makes_new_body(&joined));
+    joined["output"]["boolean"] = json!({"kind":"apply","op":{"kind":"join"}});
+    assert!(!makes_new_body(&joined));
+    // A closed loft has no end faces that could show a filled ring.
+    let mut closed = operation.clone();
+    closed["value"]["shape"]["closed"] = json!({"kind":"literal","value":true});
+    assert!(!has_ring_section(&closed));
+
+    let filled = without_holes(&operation["value"]);
+    doc["design"]["features"][2]["definition"]["operation"]["value"] = filled;
+    let row = operand(&doc).unwrap();
+    let selected = &row["sections"][0]["value"];
+    assert_eq!(selected["kind"], "sketch_profiles");
+    let picked = selected["value"]["profiles"].as_array().unwrap();
+    assert_eq!(picked.len(), 1);
+    // The one loop it takes is the outer circle.
+    let loops = Sketches::new(&doc["design"]).boundaries("test:design:sketch#1");
+    let taken = usize::try_from(picked[0].as_u64().unwrap()).unwrap();
+    assert!(loops[taken]
+        .to_string()
+        .contains("test:design:sketch-entity#1"));
+}
+
+#[test]
 fn named_native_regions_reuse_the_extrude_profile_proof() {
     use super::super::tests::{feature_id, sketch_id, square_sketch};
     let (sketch, entities) = square_sketch(1, 1);
@@ -320,6 +371,61 @@ fn a_native_face_pick_is_a_loft_face_section() {
     let section = selections.selection(&selection, false).unwrap();
     assert_eq!(section["kind"], "historical_faces");
     assert_eq!(section["value"]["faces"], json!(["test:brep:face#1"]));
+}
+
+#[test]
+fn face_sections_require_input_membership_and_preserve_the_checkpoint() {
+    let doc = document();
+    let mut plan = Plan::new(&doc["design"]).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"checkpoint","input_of":"loft","faces":["test:brep:face#1"]})];
+    let projected = Sketches::new(&doc["design"]);
+    let faces = |selection: &Value| super::super::body::historical(Some(selection), "loft", &plan);
+    let selections = Selections {
+        input_after: None,
+        own: &[],
+        profile: &|_| Err("this document has no mapped profile".to_owned()),
+        faces: &faces,
+        projected: &projected,
+        sketches: &BTreeMap::new(),
+        entities: &BTreeMap::new(),
+        positions: &BTreeMap::new(),
+        consumer: 2,
+    };
+    // The target names the producer; the resolved identity is the face.
+    let mut pick = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"entity","value":{"kind":"generated","value":{
+            "kind":"face","feature":"test:design:feature#1","index":0}}},
+        "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+    let section = selections.selection(&pick, false).unwrap();
+    assert_eq!(section["kind"], "historical_faces");
+    assert_eq!(section["value"]["state"], "checkpoint");
+    assert_eq!(section["value"]["faces"], json!(["test:brep:face#1"]));
+    pick["picks"]["value"][0]["resolved"][0]["value"] = json!("test:brep:face#2");
+    let refusal = selections.selection(&pick, false).unwrap_err();
+    assert!(
+        refusal.contains("not resolved in its input topology"),
+        "{refusal}"
+    );
+    // A held face is still refused when it is picked in another state.
+    pick["picks"]["value"][0]["resolved"][0]["value"] = json!("test:brep:face#1");
+    pick["at"]["kind"] = json!("output");
+    let refusal = selections.selection(&pick, false).unwrap_err();
+    assert!(
+        refusal.contains("not selected in its input state"),
+        "{refusal}"
+    );
+    // The design has no pick target that is a face itself, so one is refused, held or not.
+    for face in ["test:brep:face#1", "test:brep:face#2"] {
+        let bare = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"face","value":face}}]}});
+        assert!(
+            serde_json::from_value::<cadmpeg_ir::design::selection::OrderedSelection>(bare.clone())
+                .is_err()
+        );
+        let refusal = selections.selection(&bare, false).unwrap_err();
+        assert!(refusal.contains("pick of kind face"), "{refusal}");
+    }
 }
 
 #[test]
@@ -751,6 +857,69 @@ fn a_thin_loft_without_one_stated_side_is_refused() {
         let error = thin(json!({"kind":"thin","thickness":thickness})).unwrap_err();
         assert!(error.contains(reason), "{reason}: {error}");
     }
+}
+
+/// A circle around the origin split by a line, and what a pick of one part of it can state.
+#[test]
+fn a_section_that_states_its_boundary_curves_takes_the_one_region_they_fit() {
+    use super::super::tests::{sketch_id, square_sketch};
+    let (mut sketch, _) = square_sketch(1, 1);
+    sketch["plane"]["resolved"]["origin"]["z"] = json!(4.0);
+    let row = |id: &str, value: Value| {
+        json!({"id":id,"sketch":sketch_id(1),"construction":false,
+            "definition":{"kind":"free","value":value}})
+    };
+    let circle = |id: &str, radius: f64| {
+        row(
+            id,
+            json!({"kind":"circle","value":{"center":{"u":0.0,"v":0.0},"radius":radius}}),
+        )
+    };
+    let chord = row(
+        "chord",
+        json!({"kind":"line","value":{"start":{"u":-6.0,"v":1.0},"end":{"u":6.0,"v":1.0}}}),
+    );
+    let round = |radius: f64, z: f64| {
+        json!({"kind":"circle","center":{"x":0.0,"y":0.0,"z":z},
+            "axis":{"x":0.0,"y":0.0,"z":-1.0},"radius":radius})
+    };
+    let straight = json!({"kind":"line","origin":{"x":90.0,"y":1.0,"z":4.0},
+        "direction":{"x":-1.0,"y":0.0,"z":0.0}});
+    let run = |entities: Value, witness: Value| {
+        let design = json!({"sketches":[sketch.clone()],"sketch_entities":entities});
+        let sketches = Sketches::new(&design);
+        sketches.witnessed_region(&sketch_id(1), &witness)
+    };
+    let rings = json!([circle("outer", 5.0), circle("inner", 2.0)]);
+    let region = run(rings.clone(), json!({"curves":[round(2.0, 4.0)]}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(region["outer"][0]["entity"], "inner");
+    assert_eq!(region["holes"], json!([]));
+    let region = run(
+        rings.clone(),
+        json!({"curves":[round(2.0, 4.0), round(5.0, 4.0)]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(region["outer"][0]["entity"], "outer");
+    assert_eq!(region["holes"][0][0]["entity"], "inner");
+    // Another size, another plane, and the edge of a region without its hole.
+    for curve in [round(3.0, 4.0), round(2.0, 4.5), round(5.0, 4.0)] {
+        let reason = run(rings.clone(), json!({"curves":[curve]})).unwrap_err();
+        assert!(reason.contains("fit no closed region"), "{reason}");
+    }
+    // Both parts of a split circle run along the same circle and line.
+    let split = json!([circle("outer", 5.0), chord]);
+    let curves = json!([round(5.0, 4.0), straight]);
+    let reason = run(split.clone(), json!({"curves":curves})).unwrap_err();
+    assert!(reason.contains("fit 2 closed regions"), "{reason}");
+    let at = json!({"curves":curves,"point":{"x":0.0,"y":3.0,"z":4.0}});
+    assert!(run(split, at).unwrap().is_some());
+    // No curves at all, and one of another kind.
+    assert_eq!(run(rings.clone(), json!({"curves":[]})), Ok(None));
+    let reason = run(rings, json!({"curves":[{"kind":"nurbs"}]})).unwrap_err();
+    assert!(reason.contains("not all lines and circles"), "{reason}");
 }
 
 /// A lofted flange as the Solid Edge reader states it, after another one that made the part's
