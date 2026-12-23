@@ -1717,6 +1717,7 @@ fn compare_measurements(
     };
     if let Some(evidence) = evidence {
         *evidence = evidence::measurements(&expected, &replayed);
+        evidence::keep_split_faces(evidence, || crate::saved::splits_faces(history));
     }
     let unsound = volume_problems(&expected.volumes(), bodies);
     if !unsound.is_empty() {
