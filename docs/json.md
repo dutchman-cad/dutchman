@@ -3082,6 +3082,18 @@ records a typed option ignored because it has no effect on geometry: an
 extrude's false outside flag or zero draft, or an extrude's or revolution's
 zero profile fit. The report fields are unchanged.
 
+An Inventor sheet-metal Cut converts as a plain extruded cut. Each of its options that is on
+adds one Degraded loss at stage `map`, with the Cut's name as subject:
+
+- `design-history/sheet-cut-across-bend`: "Cut Across Bend" is on. Inventor cuts the unfolded
+  sheet; the SolidCraft cut goes straight through the folded part.
+- `design-history/sheet-cut-normal`: "Cut Normal" is on. Inventor makes the cut's walls square
+  to the flat faces; the SolidCraft cut keeps them along the cut direction.
+
+The losses do not say whether this cut touches a bend, and they appear also when the Cut itself
+is not projected. An option that is off, or that cadmpeg could not read, adds no loss. The
+report fields are unchanged.
+
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
 Those rebuilt features require a successful geometry comparison with the original;

@@ -189,6 +189,10 @@ pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
+/// An Inventor sheet-metal Cut follows the unfolded sheet across its bends.
+pub const CODE_CUT_ACROSS_BEND: &str = "design-history/sheet-cut-across-bend";
+/// An Inventor sheet-metal Cut makes its walls square to the flat faces.
+pub const CODE_CUT_NORMAL: &str = "design-history/sheet-cut-normal";
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1150,6 +1154,7 @@ impl Plan {
                 );
             }
         }
+        report_sheet_cut_options(operation, &header.name, report);
         let linked = built
             .is_ok()
             .then(|| self.references.get(id))
@@ -1268,6 +1273,34 @@ fn sort_scopes(
         .flat_map(|scope| scope.members.iter().cloned())
         .collect();
     Ok(())
+}
+
+/// Names each option of an Inventor sheet-metal Cut that is on, also when the Cut itself is
+/// refused. cadmpeg states a Cut as an extrusion with both options as literal native options,
+/// and leaves one out when it could not read it. Whether the cut touches a bend is not known
+/// here, so an option that is on is always named.
+fn report_sheet_cut_options(operation: &Value, name: &str, report: &mut Report) {
+    for (key, code, detail) in [
+        (
+            "inventor:cut_across_bends",
+            CODE_CUT_ACROSS_BEND,
+            "the sheet-metal cut option \"Cut Across Bend\" is not supported yet: it cuts the unfolded sheet, and a SolidCraft cut goes straight through the folded part; check this cut where it meets a bend",
+        ),
+        (
+            "inventor:cut_normal_to_flat",
+            CODE_CUT_NORMAL,
+            "the sheet-metal cut option \"Cut Normal\" is not supported yet: it makes the cut's walls square to the flat faces, and a SolidCraft cut keeps them along the cut direction; check this cut where it meets a slanted wall",
+        ),
+    ] {
+        let on = payload(operation)
+            .get("native_options")
+            .and_then(|options| options.get(key))
+            .filter(|option| kind(option) == Some("bool"))
+            .and_then(|option| literal_bool(payload(option)));
+        if on == Some(true) {
+            report.push_coded(Severity::Degraded, name, code, detail);
+        }
+    }
 }
 
 /// Says which entities of a sketch the design defines without a curve: they carry no

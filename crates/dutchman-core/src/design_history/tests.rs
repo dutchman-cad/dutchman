@@ -3644,6 +3644,72 @@ fn no_effect_options_preserve_projected_geometry() {
 }
 
 #[test]
+fn sheet_cut_options_that_are_on_are_named_one_by_one() {
+    use crate::Severity::Degraded;
+    let across_loss = ("Slot", "design-history/sheet-cut-across-bend", Degraded);
+    let normal_loss = ("Slot", "design-history/sheet-cut-normal", Degraded);
+    let project_cut = |options: Value, refused: bool| {
+        let mut slot = extrude(2, Some(blind(1.0)), cut());
+        if refused {
+            slot["value"]["fit"] = json!({"outer": lit(json!(1.0)), "inner": lit(json!(0.0))});
+        }
+        slot["value"]["native_options"] = options;
+        let mut ir = design_only(
+            vec![
+                feature(1, "Plate", extrude(1, Some(blind(2.0)), new_body())),
+                feature(2, "Slot", slot),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        );
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        (rows(&ir), written.unprojected, report)
+    };
+    let named = |report: &Report| {
+        report
+            .losses()
+            .iter()
+            .filter_map(|loss| {
+                let code = loss.code.clone()?;
+                code.starts_with("design-history/sheet-cut-").then(|| {
+                    assert_eq!(loss.stage, crate::Stage::Map);
+                    (loss.subject.clone(), code, loss.severity)
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let owned = |losses: &[(&str, &str, crate::Severity)]| {
+        losses
+            .iter()
+            .map(|(subject, code, severity)| (subject.to_string(), code.to_string(), *severity))
+            .collect::<Vec<_>>()
+    };
+    let options = |across: bool, normal: bool| {
+        json!({
+            "inventor:cut_across_bends": {"kind": "bool", "value": lit(json!(across))},
+            "inventor:cut_normal_to_flat": {"kind": "bool", "value": lit(json!(normal))}})
+    };
+    let (plain, _, report) = project_cut(json!({}), false);
+    assert!(named(&report).is_empty(), "{report:?}");
+    for (across, normal, expected) in [
+        (false, false, vec![]),
+        (true, false, vec![across_loss]),
+        (false, true, vec![normal_loss]),
+        (true, true, vec![across_loss, normal_loss]),
+    ] {
+        let (projected, unprojected, report) = project_cut(options(across, normal), false);
+        assert_eq!(unprojected, 0, "{report:?}");
+        assert_eq!(named(&report), owned(&expected), "{report:?}");
+        assert_eq!(projected, plain, "an option must not change the history");
+    }
+    // A Cut that is itself refused still names the option.
+    let (_, unprojected, report) = project_cut(options(true, false), true);
+    assert_eq!(unprojected, 1, "{report:?}");
+    assert_eq!(named(&report), owned(&[across_loss]), "{report:?}");
+}
+
+#[test]
 fn split_box_native_options_do_not_prove_the_kept_side() {
     // Public encoder-generated cube; the plane crosses its middle at z = 5.
     let cube = cadmpeg_ir::examples::unit_cube().unwrap();

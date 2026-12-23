@@ -1805,6 +1805,8 @@ geometry with a reason asking for SolidCraft 0.52 or newer.
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
 new-body extrude or sheet-metal base flange without a decoded body name, provided only
 sketches intervene.
+An Inventor sheet-metal Cut converts as a plain cut along its direction; when "Cut Across Bend"
+or "Cut Normal" is on, the report names the option, so check that cut at bends and slanted walls.
 Multiple unnamed producers, intervening body operations, and stored result bodies
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
