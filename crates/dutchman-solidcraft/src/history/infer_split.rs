@@ -14,6 +14,26 @@ use serde_json::{json, Value};
 
 pub(in crate::history) const REFUSAL: &str = "split native_options is not supported yet";
 
+/// The refusal with the names of the options and settings that are not read.
+pub(in crate::history) fn refusal(definition: &Value) -> String {
+    let names = names(definition.get("unread_options"));
+    if names.is_empty() {
+        REFUSAL.to_owned()
+    } else {
+        format!("{REFUSAL}: {names}")
+    }
+}
+
+fn names(options: Option<&Value>) -> String {
+    options
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Bodies in a recorded state, at most.
 const MAX_BODIES: usize = 256;
 
@@ -115,10 +135,11 @@ pub(super) fn map(
     recorded: Option<&Model>,
     check: &mut Check<'_>,
 ) -> Result<Mapped, String> {
-    let refusal = || REFUSAL.to_owned();
+    let refusal = || refusal(operation(feature));
     if !crate::VersionGate::MeasuredSplit.supported(ctx.target_version) {
         return Err(format!(
-            "{REFUSAL} for SolidCraft older than 0.60 (target {})",
+            "{} for SolidCraft older than 0.60 (target {})",
+            refusal(),
             ctx.target_version.minor()
         ));
     }
@@ -151,13 +172,7 @@ pub(super) fn map(
     *ctx = trial.ctx;
     history.features = trial.preceding;
     report.append(trial.notes);
-    let names = options
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let names = names(Some(&options));
     report.push_coded(
         Severity::Info,
         describe(feature),
@@ -305,7 +320,7 @@ mod tests {
                 recorded,
                 &mut answers,
             );
-            assert!(matches!(result, Err(why) if why == REFUSAL));
+            assert!(matches!(result, Err(why) if why.starts_with(REFUSAL)));
             assert!(answers.0.is_empty());
             assert_eq!(ctx.next_id, next);
             assert_eq!(ctx.named_bodies, names);
@@ -398,6 +413,6 @@ mod tests {
         let mut ctx = context(&model);
         let feature = split();
         let result = crate::history::modify::split(&feature, operation(&feature), &mut ctx);
-        assert_eq!(result, Err(REFUSAL.to_owned()));
+        assert_eq!(result, Err(format!("{REFUSAL}: test:side")));
     }
 }
