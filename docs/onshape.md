@@ -348,7 +348,7 @@ stop body-building history rather than guessing a selection.
 A helix curve changes no body, so it does not stop the history. It is kept as a
 reference step: SolidCraft holds a helix only as part of a coil or on a cylindrical or
 conical face. A sweep along the helix becomes one editable coil, whether the helix states
-pitch and turns, height and turns, or height and pitch, and for either hand. The helix
+pitch with turns, height with turns, or height with pitch; the hand can be left or right. The helix
 start comes from a stated point, or from a radius with a start angle. It must lie in the
 profile's plane, and the profile must be at that start: on the same side of the axis,
 within half a pitch along it, and nearer to the start than to the end. Otherwise the

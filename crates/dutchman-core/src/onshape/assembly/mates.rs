@@ -194,7 +194,7 @@ fn joint(
         .any(Option::is_some)
         || offset.angle.is_some();
     if axes.is_some() || displaced || !drives.is_empty() {
-        return Err("its separate axes, offset or drives are not supported yet".to_owned());
+        return Err("its separate axes, offset, or drives are not supported yet".to_owned());
     }
     let flip = match source.alignment {
         Some(Alignment::Aligned) => true,
