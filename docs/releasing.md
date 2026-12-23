@@ -528,6 +528,42 @@ memory; then the top failure causes with an example and the layer that owns each
 Dutchman or SolidCraft), and the top reasons history stopped. `scripts/corpus_report.py` is tested
 by `scripts/tests/test_corpus_report.py`.
 
+## Public regressions
+
+The **Public regressions** workflow (`.github/workflows/public-regressions.yml`) turns red the day
+a public design stops converting. Each day at 11:37 UTC, unless main is still at the commit of the
+last green run, it builds main, converts a fixed selection of the public corpus, and compares the
+results with the last green run's. `scripts/public-regressions.py` fails the run when a design
+
+- gave a file and gives none now, or an empty one (no solids and no parts),
+- needs more than 1.5 times the peak memory it did, and more than 2 GB,
+- takes more than twice as long as it did, and more than 60 seconds, or
+- could not be tried, so a lost job or a failed download never passes for a good result.
+
+Designs with fewer rebuilt steps are listed; they fail the run only with the `fail_on_lost_steps`
+input. The run summary has one line per design: its source and file, what changed, and the error it
+gives now. A red run opens or updates one issue, labeled `public-regressions`, and a green run on
+main closes it. Each later run compares with the last green one, so a red check stays red until the
+cause is fixed or accepted.
+
+To accept a change on purpose, add a line to `corpus/accepted-regressions.txt`: the design (source
+and path), the reason, and the date. After the next green run the check reports the line as unused.
+Remove it then, because it would accept the design's next regression too.
+
+`corpus/daily.toml` says how many files of each format to take. Only the sources in
+`corpus/public.toml` are used, and the run names the formats they hold no file of. The commits and
+files are chosen once and kept with the last green results (the `public-regressions-green`
+artifact, kept for 90 days), so every run converts the same files. Editing either file makes a new
+choice. Large files convert one at a time and small ones one per processor core, each for at most
+15 minutes, and peak memory comes from `/usr/bin/time -v`.
+
+To check a branch against main's last green run, start the workflow on it. That changes neither the
+issue nor the results later runs are compared with:
+
+```
+gh workflow run public-regressions.yml --ref <branch>
+```
+
 For report fix notices, include the portal's `fixes_reports` hashes in release notes
 as the hidden `dutchman-release` JSON comment documented in [json.md](json.md).
 Use hashes of the exact diagnostic report ids, including their existing prefix.
