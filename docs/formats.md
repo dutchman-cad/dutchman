@@ -18,6 +18,7 @@ The **Designs** input row shows only the plain reader status.
 | FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
 | CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
+| Creo assembly | `.asm`, `.asm.N` | Reads geometry | L1 | Placed parts and sub-assemblies, read from their files in the project |
 | NX part | `.prt` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry through STEP; solids and surfaces SolidCraft can import |
@@ -59,6 +60,34 @@ An extrude of a whole Creo sketch is rebuilt when the sketch's solved lines and 
 closed outline. Helper entities, such as the ends of reference axes, don't count as part of
 the outline. An outline with unsolved curves, or a sketch with text, stops that feature.
 
+### Creo assemblies
+
+A Creo assembly (`.asm`, `.asm.N`) converts with its parts and sub-assemblies, each read from
+its own file and placed where the assembly saved it. A part placed several times is read once.
+
+- **Finding the files.** The assembly stores its components' names, not their paths. Dutchman
+  looks for `NAME.prt` or `NAME.asm`, ignoring letter case, beside the assembly first, then in
+  the project folder (`--project DIR`) and the other search folders (`--search DIR`). In the
+  nearest folder that has the file, the highest save number wins (`gear.prt.12` before
+  `gear.prt.9` and `gear.prt`), unless the assembly names a save.
+- **What is missing.** A component whose file isn't there or can't be read is named in the
+  report and left out, and the rest converts. If none can be read, the conversion stops and
+  names their files.
+- **Positions.** A component whose saved position isn't a rotation and a translation (it is
+  scaled or mirrored) is left out with that reason; the report gives its number in the assembly,
+  not its name. When part of the component list can't be
+  read, the report says so, with how many rows are missing when the file gives a count.
+- **Units.** Positions use the assembly's own length unit and each part uses its own, so an
+  inch assembly of millimeter parts keeps its true size.
+- **Limits.** Sub-assemblies nest up to 32 deep, and an assembly that places itself is refused
+  at that point. The limits on part files and placements are those of Inventor assemblies.
+- **Not supported yet.** Placement constraints (parts are placed, without joints), versions from
+  a family table, and bodies or cuts made in the assembly itself. The SolidCraft plugin doesn't
+  open Creo files; use the Dutchman app or the command line.
+
+Each part converts as far as a Creo part does on its own, so a part whose solids can't be
+read yet is reported and left out.
+
 ## How formats are recognized
 
 - Formats with geometry readers convert through STEP; Fusion, Inventor, and FreeCAD also
@@ -68,6 +97,8 @@ the outline. An outline with unsolved curves, or a sketch with text, stops that 
   reports the older ones as skipped; `bracket.prt.7` writes `bracket.sc`, and an existing
   output for a numbered save is kept unless you choose another path (or `--force` for one
   file).
+- Creo and Solid Edge share `.asm` and are told apart by their contents too. Numbered saves
+  (`.asm.N`) are Creo's and follow the same rules as `.prt.N`: `drive.asm.4` writes `drive.sc`.
 - Inputs without a geometry reader are refused with exit 1. IGES (`.igs`, `.iges`) is
   refused before decoding, in single files and folders alike: "Dutchman doesn't convert
   IGES yet: open it in SolidCraft directly (File > Import)."

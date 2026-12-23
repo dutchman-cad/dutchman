@@ -72,6 +72,7 @@ returned as a decode error.
 
 Shared `.prt` and numbered `.prt.N` suffixes use cadmpeg's bounded content detector before
 choosing Creo or NX. Inconclusive contents remain recognized without choosing a reader.
+The same detector tells a Creo `.asm` from a Solid Edge one; a numbered `.asm.N` is always Creo.
 Dutchman's `Format::reads_geometry` records whether the reader supplies geometry. Formats
 without geometry support or a codec in this build are refused before decode. All cadmpeg
 crates come from the same git revision; `scripts/use-cadmpeg-main.sh` updates those pins together.

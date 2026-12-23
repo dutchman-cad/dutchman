@@ -3285,6 +3285,62 @@ fn numbered_default_outputs_use_the_base_name_and_keep_existing_files() {
     assert!(!dir.path().join("bracket.prt.sc").exists());
 }
 
+/// A synthetic Creo assembly that places BRACKET (a part) once, laid out as section 9 of
+/// cadmpeg's `docs/formats/creo_prt.md` describes a component list.
+fn creo_assembly_of_one_bracket() -> Vec<u8> {
+    let mut out = b"#UGC:2 ASSEMBLY 2562 2120\n#-END_OF_UGC_HEADER\n#UGC_TOC\ntoc entry line\n\
+        #END_OF_TOC_HEADER\n#\n#BasBasData\n\xe0\x0amodel_name\0TOP\0\
+        #\n#VisibGeom\n_principal_sys_units_id\x003\
+        #\n#NeuAsmSld\n\xe0\x00Sld_NeutAssem\0\xe3\xe0\x00members\0\xf1\xf8\x01\xf7\x44\xfb\xe3\
+        \xe0\x01id\0\x2a\xe0\x01type\0\x02\
+        \xe0\x0aname\0BRACKET\0\xe0\x0afamily_name\0BRACKET\0"
+        .to_vec();
+    for (field, values) in [
+        ("e1", [1.0_f64, 0.0, 0.0]),
+        ("e2", [0.0, 1.0, 0.0]),
+        ("e3", [0.0, 0.0, 1.0]),
+        ("origin", [5.0, 0.0, 0.0]),
+    ] {
+        out.extend(b"\xe0\x02");
+        out.extend(field.as_bytes());
+        out.extend(b"\0\xf8\x03");
+        for value in values {
+            out.push(0xed);
+            out.extend(value.to_be_bytes());
+        }
+    }
+    out.extend([0xf4, 0x04]);
+    out
+}
+
+#[test]
+fn a_creo_assembly_without_its_parts_names_them_in_json() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("drive.asm.4");
+    std::fs::write(&input, creo_assembly_of_one_bracket()).unwrap();
+    let out = dutchman(&[input.to_str().unwrap(), "--json"]);
+    assert!(!out.status.success());
+    let report = json_of(&out);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["input"]["format"], "creo_assembly");
+    let message = report["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("none of the assembly's parts could be found"),
+        "{message}"
+    );
+    assert!(message.contains("BRACKET.prt"), "{message}");
+    assert!(!dir.path().join("drive.sc").exists());
+
+    // The part beside it, whatever its save number, is the file a bundle or a folder run takes.
+    let part = dir.path().join("bracket.prt.11");
+    std::fs::write(&part, b"#UGC:2").unwrap();
+    std::fs::write(dir.path().join("bracket.prt.9"), b"#UGC:2").unwrap();
+    let files =
+        dutchman_core::assembly_references(&input, &dutchman_core::PartSearch::default()).unwrap();
+    assert_eq!(files, [part]);
+}
+
 /// Off a terminal the text mode prints no progress lines: the error is the only stderr line.
 fn assert_text_error_with_progress(out: &Output, _input: &std::path::Path, expected: &str) {
     let stderr = String::from_utf8_lossy(&out.stderr);

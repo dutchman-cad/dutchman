@@ -487,7 +487,9 @@ pub struct Component<'a> {
 }
 
 /// The extensions of the files a design's components are read from.
-const COMPONENT_FILES: [&str; 6] = [".ipt", ".iam", ".f3d", ".f3z", ".sldprt", ".sldasm"];
+const COMPONENT_FILES: [&str; 8] = [
+    ".ipt", ".iam", ".f3d", ".f3z", ".sldprt", ".sldasm", ".prt", ".asm",
+];
 
 /// The component a loss belongs to: the deepest part file its subject names
 /// (`sub.iam: pin.ipt: …`), else the part file its message starts with

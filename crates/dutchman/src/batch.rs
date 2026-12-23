@@ -1291,6 +1291,11 @@ pub fn summary(jobs: &[Job]) -> String {
             drawings += 1;
             continue;
         }
+        // `.asm` is shared with Solid Edge and may be numbered, so Creo goes by contents.
+        if Format::from_path(&job.input) == Some(Format::CreoAssembly) {
+            assemblies += 1;
+            continue;
+        }
         match extension_of(&job.input).as_str() {
             "sldasm" | "iam" | "f3z" => assemblies += 1,
             "step" | "stp" => steps += 1,
@@ -1335,7 +1340,7 @@ pub fn summary(jobs: &[Job]) -> String {
     text
 }
 
-/// Keeps the highest numeric revision for each part found in a directory search.
+/// Keeps the highest numeric revision for each part and assembly found in a directory search.
 fn newest_revisions(found: &mut Vec<(PathBuf, PathBuf)>, skipped: &mut Vec<Value>) {
     let mut newest: BTreeMap<PathBuf, (String, PathBuf)> = BTreeMap::new();
     for (path, _) in found.iter() {
@@ -3636,6 +3641,33 @@ mod tests {
             std::fs::read(out.join("bracket.sc")).unwrap(),
             b"keep this design"
         );
+    }
+
+    #[test]
+    fn numbered_assembly_saves_keep_the_highest_number_and_the_base_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&input).unwrap();
+        for name in ["drive.asm.9", "drive.asm.10", "drive.prt.2"] {
+            std::fs::write(input.join(name), b"#UGC:2").unwrap();
+        }
+        let mut plan = plan(&[input], &out);
+        let mut inputs: Vec<_> = plan
+            .jobs
+            .iter()
+            .map(|job| job.input.file_name().unwrap().to_owned())
+            .collect();
+        inputs.sort();
+        assert_eq!(inputs, ["drive.asm.10", "drive.prt.2"]);
+        assert_eq!(plan.skipped_revisions.len(), 1);
+        prepare(&mut plan.jobs, &ConvertOptions::default());
+        // The assembly and the part of one name do not write to one file.
+        assert_ne!(plan.jobs[0].output, plan.jobs[1].output);
+        for job in &plan.jobs {
+            let name = job.output.file_name().unwrap().to_string_lossy();
+            assert!(!name.contains(".asm") && !name.contains(".prt"), "{name}");
+        }
     }
 
     #[test]

@@ -386,6 +386,11 @@ Unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
 If no referenced part can be read, the stop message names up to three distinct part files to find.
 
+Creo assemblies (`.asm`, `.asm.N`) convert with their part and sub-assembly files, found by name
+beside the assembly or with `--project DIR` and `--search DIR`; the highest numbered save of
+each file is used. A ZIP of the project works too. Missing components are named in the report
+and left out. See [Creo assemblies](formats.md#creo-assemblies).
+
 Before a history is built, Dutchman checks each extrude's profile region against the
 source. When the design's only geometry-building feature is a blind one-sided extrude whose
 end face survives in the stored model, the area of the region the extrude sweeps must match
@@ -722,6 +727,7 @@ what can be read; **Converts** describes what the output can keep.
 | FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
 | CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
+| Creo assembly | `.asm`, `.asm.N` | Reads geometry | L1 | Placed parts and sub-assemblies, read from their files in the project |
 | NX part | `.prt` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry through STEP; solids and surfaces SolidCraft can import |

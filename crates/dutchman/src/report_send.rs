@@ -143,7 +143,8 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Native formats identify their authoring app; exchange formats and shared `.prt` do not.
+/// Native formats identify their authoring app; exchange formats and the shared `.prt` and
+/// `.asm` do not.
 fn source_app(source_format: &str) -> &'static str {
     use dutchman_core::Format;
     let format = Format::ALL
@@ -151,7 +152,7 @@ fn source_app(source_format: &str) -> &'static str {
         .find(|format| {
             format.id().eq_ignore_ascii_case(source_format)
                 || format.extensions().iter().any(|extension| {
-                    !matches!(*extension, "prt" | "prt.N")
+                    !matches!(*extension, "prt" | "prt.N" | "asm" | "asm.N")
                         && extension.eq_ignore_ascii_case(source_format)
                 })
         })

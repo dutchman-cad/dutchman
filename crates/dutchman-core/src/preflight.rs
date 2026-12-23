@@ -176,8 +176,8 @@ impl Scan {
 fn hint(path: &Path) -> Option<Format> {
     // Do not use from_path: shared suffix resolution opens the file outside our budget.
     let ext = Format::source_extension(path)?;
-    if ext.eq_ignore_ascii_case("prt") || Format::part_revision(path).is_some() {
-        return Some(Format::UnclassifiedPart);
+    if let Some(shared) = Format::from_shared_name(path) {
+        return Some(shared);
     }
     Format::ALL.into_iter().find(|format| {
         format
@@ -322,6 +322,12 @@ fn finish(mut result: Scan, prefix: &[u8], budget: Budget, started: Instant) -> 
         return result;
     }
     result.detected_codec = crate::decode::preflight_codec(prefix);
+    // A Creo assembly shares `.asm` with Solid Edge, so its contents correct the name's hint.
+    if result.format_hint == Some(Format::SolidEdgeAssembly.id())
+        && result.detected_codec == Format::CreoAssembly.codec_id()
+    {
+        result.format_hint = Some(Format::CreoAssembly.id());
+    }
     if started.elapsed() >= budget.max_time {
         result.detected_codec = None;
         result.reason = Reason::TimeBudget;
@@ -399,7 +405,7 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
                 .and_then(Format::from_codec_id)
                 .filter(|format| matches!(*format, Format::CreoPart | Format::NxPart))
         } else {
-            Some(format)
+            Some(format.settle_shared(scan.detected_codec.and_then(Format::from_codec_id)))
         }
     });
     if source_hint == Some(Format::UnclassifiedPart) && format.is_none() {

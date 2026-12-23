@@ -460,9 +460,9 @@ Explicit output paths keep their given extension. The container format stays `so
 | `choices` | `part_positions` is `smart` (default), `last-shown`, or `first-placed`. Smart admits current poses after checking touching joints, assembly bounds, and repeated inserted designs; last-shown uses available current poses; first-placed ignores later moves. Compatibility `stored_placements` is true only for first-placed. Selected `preset` (`fast`, `standard`, or `full`) and effective `history`, `sketches`, and `joints` booleans after narrowing. `history` is false when Standard leaves history out to fit memory. These describe requested retention, not proof that every feature maps. FreeCAD output honors history only. |
 | `verify` | SolidCraft output: false when SolidCraft checking was turned off (`--no-verify`, MCP `verify: false`), true otherwise. Kept out of `choices` so it never changes when a journal entry is reused. The text reports use it to say whether an unchecked history needs checking turned back on or only a STEP export beside the file. |
 | `part_positions` | Per-conversion placement summary: `mode`, `total`, and disjoint rule counts `displayed`, `current`, `first_placed` whose sum equals `total`. `displayed` counts saved-scene poses, directly bound or derived from agreeing displayed children, which take precedence without the current-pose guards. `bound_displayed` and `derived_holders` partition `displayed`. Only bound rows are used; an absent arena supplies none. `derived_holders` counts world poses inferred bottom-up from displayed children whose estimates agree within 0.001 mm and 1e-6 rotation entries; `holder_conflicts` counts disagreements; the holder keeps its first placement. In Smart a displayed holder whose subtree would leave the grown bounds is counted under `bounds` and reverts with everything inside it, so `derived_holders` counts only holders still displayed. `fallbacks` counts `no_current_pose`, `ambiguous`, `unsupported`, `joints`, `bounds`, and `instances`. Fallback reasons can overlap for ambiguous carriers and are not a partition. Counts describe source occurrences including holders, excluding extra history representations. Smart keeps first placements for unsupported checks; bounds use conservative geometry envelopes. The matching Info note has subject `part positions`. `assumed` lists each part (not holders) whose position nothing confirms, as `{"part", "reason"}`, with `part` naming what holds it, outermost first: `identity` (the placement could not be read and the part sits at its design's origin; a Degraded loss names these), `later_pose_unused` (the file holds a later pose that was not used), or `only_stored_pose` (the stored pose is all the file holds and no joint holds the part). The last two are usually right, so an Info note names the first 20. With `first-placed`, only `identity` is listed, since that mode ignores later poses by choice. The anonymous report leaves part names out. A non-assembly read has zero counts; decode refusals may have no summary. |
-| `input.format` | `fusion_archive`, `fusion_multi_document`, `inventor_part`, `inventor_assembly`, `solidworks_part`, `solidworks_assembly`, `freecad_document`, `catia_part`, `creo_part`, `nx_part`, `creo_view`, `rhino`, `acis`, `step`, `iges`, `openscad`, `onshape_bundle`, `unclassified_part`, `inventor_drawing`, `solidworks_drawing`, `fusion_drawing`, `dwg_drawing`, `dxf_drawing`, `solid_edge_drawing`, `solid_edge_part`, `solid_edge_sheet_metal`, `solid_edge_assembly`, `null`, `format_name`, `unclassified_part`, `alibre_part`, or `null` for an unknown extension. `format_name` is the same for people. Creo and NX share `.prt` and are distinguished by contents; inconclusive contents give `unclassified_part`. |
+| `input.format` | `fusion_archive`, `fusion_multi_document`, `inventor_part`, `inventor_assembly`, `solidworks_part`, `solidworks_assembly`, `freecad_document`, `catia_part`, `creo_part`, `creo_assembly`, `nx_part`, `creo_view`, `rhino`, `acis`, `step`, `iges`, `openscad`, `onshape_bundle`, `unclassified_part`, `inventor_drawing`, `solidworks_drawing`, `fusion_drawing`, `dwg_drawing`, `dxf_drawing`, `solid_edge_drawing`, `solid_edge_part`, `solid_edge_sheet_metal`, `solid_edge_assembly`, `null`, `format_name`, `unclassified_part`, `alibre_part`, or `null` for an unknown extension. `format_name` is the same for people. Creo and NX share `.prt` and are distinguished by contents; inconclusive contents give `unclassified_part`. Creo and Solid Edge share `.asm`: contents that are not Creo give `solid_edge_assembly`, and a numbered `.asm.N` is always `creo_assembly`. |
 | `input.words` | Reader status: `reads geometry`, `opens, no geometry yet`, `recognized, not read yet`, or `open it in SolidCraft directly` (IGES); `null` for an unknown format. Present on successes and failures, including batch results and MCP reports. The conversion's history and verification describe what this file kept. |
-| `input.program`, `input.extension` | Program or format family, and the input's actual suffix without a dot, used for status text (`prt.12` for a numbered save). Unknown programs are `null`. |
+| `input.program`, `input.extension` | Program or format family, and the input's actual suffix without a dot, used for status text (`prt.12` or `asm.12` for a numbered save). Unknown programs are `null`. |
 | `output.format` | The SolidCraft design format written. |
 | `mode` | `history`: editable feature history, with the original geometry kept beside it, suppressed. A sketch-only design also uses `history`, with sketches and parameters and no bodies or STEP fallback; sketches need no source timeline row. When undecoded native timeline operations remain, sketch-only output uses `partial_history` with `verification.status: partial`; its reason states whether the retained sketches replayed, and no STEP Import is written because there are no source bodies. Its `verification.status` is `verified` when SolidCraft replays it without errors and creates no bodies, or `not_applicable` with a reason when replay is unavailable. `partial_history`: the retained editable features, a Remove of the bodies they make, then one Import of the rest of the design (the history object's `rest_imported_from` names the first feature not converted). `import`: geometry, possibly with reference sketches. |
 | `retried_after_low_memory` | Present and `true` when a batch file stopped for low memory alongside other files and was converted again alone at the end of the batch. The report is of that second try: if it converted, an Info line under `memory` says so; if not, `error` holds the memory stop. |
@@ -1404,7 +1404,7 @@ folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
 Each JSON `results` entry maps `input.path` to the actual `output.path`.
 Existing files can require an additional free-name suffix.
 
-For numbered `.prt.N` saves found in a directory, only the highest numeric revision per
+For numbered `.prt.N` and `.asm.N` saves found in a directory, only the highest numeric revision per
 part in that folder is converted. `skipped_revisions` lists each older save as
 `{"path": "bracket.prt.3", "newer": "bracket.prt.7"}` (full paths as supplied).
 These skips count in `skipped`, separately from `skipped_by_extension`. Explicit file
@@ -1446,7 +1446,7 @@ what carries across.
 `level` is cadmpeg's published headline in its format-support ladder (`L0`–`L9`),
 or `null` when none is published. It supplements `words` and does not promise conversion
 of a particular file. This additive field retains `dutchman.formats/1`.
-`extensions` lists all accepted suffixes without dots (`prt.N` denotes a numbered save);
+`extensions` lists all accepted suffixes without dots (`prt.N` and `asm.N` denote a numbered save);
 the existing `extension` remains the preferred suffix.
 Dutchman attempts conversion when the format reads geometry and its codec is available in
 this build. SolidWorks assemblies and unclassified `.prt` files are recognized
@@ -1719,8 +1719,8 @@ Ignored files, unsettled uploads, and previously recorded hashes emit no event.
 The private `.dutchman-watch.json` state has schema `dutchman.watch-state/1`, an `inbox`
 identity, `files` mapping relative paths to SHA-256 hashes to `{ "outcome": ... }`, and
 `owned` mapping relative output paths to `{ "sha256": "...", "input": "..." }`.
-The ownership input is relative to the inbox; numbered `.prt.N` saves share the base `.prt`
-owner. Outputs belonging to another input are protected. It is not a conversion report.
+The ownership input is relative to the inbox; numbered `.prt.N` and `.asm.N` saves share the
+base file's owner. Outputs belonging to another input are protected. It is not a conversion report.
 Watcher events and state contain paths; keep them private like batch journals.
 
 Unused construction helpers have `history.features[].status: "not_needed"` and an Info
@@ -2351,6 +2351,14 @@ Its gzip wraps the original offline ZIP archive, including the manifest and sour
 geometry. It is a whole document attachment; it is not a minimal reproduction.
 No fields or consent values change. Oversize archives remain available through
 the private-send card.
+
+### Creo assembly loss codes
+
+Components of a Creo assembly that are left out for their row in its component list use
+`dutchman/creo.component-not-rigid` (the stored position is scaled, mirrored, or skewed, not a
+rotation and a translation; `stage: "map"`) or `dutchman/creo.components-unread` (part of the
+component list could not be read, so the components in it are missing; `stage: "decode"`). Both
+count in `completeness.left_out`, except when the file does not say how many rows are missing.
 
 ### Appearance loss codes
 

@@ -26,6 +26,7 @@ words!(SourceFormat {
     FreecadDocument => "freecad_document",
     CatiaPart => "catia_part",
     CreoPart => "creo_part",
+    CreoAssembly => "creo_assembly",
     NxPart => "nx_part",
     CreoView => "creo_view",
     AlibrePart => "alibre_part",
@@ -359,6 +360,7 @@ pub fn report(input: &Value) -> Report {
                     | SourceFormat::SolidworksAssembly
                     | SourceFormat::FusionMultiDocument
                     | SourceFormat::AlibreAssembly
+                    | SourceFormat::CreoAssembly
             ) {
             Document::Assembly
         } else if format == SourceFormat::Unknown {

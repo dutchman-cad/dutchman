@@ -118,6 +118,19 @@
       "words": "reads geometry"
     },
     {
+      "converts": "placed parts and sub-assemblies, read from their files in the project",
+      "extension": "asm",
+      "extensions": [
+        "asm",
+        "asm.N"
+      ],
+      "id": "creo_assembly",
+      "level": "L1",
+      "name": "Creo assembly (.asm, .asm.N)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
       "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
       "extension": "prt",
       "extensions": [

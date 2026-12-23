@@ -466,7 +466,13 @@ fn publish(path: &Path, output: &Path, observed: &Observed) -> Result<(), String
         .and_then(|v| v.to_str())
         .unwrap_or("CAD")
         .to_ascii_lowercase();
+    // Creo shares `.asm` and `.prt` with other programs and may number them.
+    let creo = matches!(
+        dutchman_core::Format::from_path(Path::new(source)),
+        Some(dutchman_core::Format::CreoPart | dutchman_core::Format::CreoAssembly)
+    );
     let program = match extension.as_str() {
+        _ if creo => "Creo",
         "f3d" | "f3z" => "Fusion",
         "sldprt" | "sldasm" => "SolidWorks",
         "par" | "psm" | "asm" => "Solid Edge",

@@ -99,11 +99,14 @@ pub(crate) fn classify(files: Vec<PathBuf>, text: &str) -> Input {
     if name.contains(['/', '\\', ':']) || name.chars().any(char::is_control) {
         return Input::Other;
     }
-    // Consult the same format metadata as file detection, including numbered .prt saves.
+    // Consult the same format metadata as file detection, including numbered .prt and .asm saves.
     let path = Path::new(&name);
-    let suffix = dutchman_core::Format::part_revision(path)
-        .map(|_| "prt")
-        .or_else(|| path.extension().and_then(|s| s.to_str()));
+    let save = dutchman_core::Format::part_revision(path).map(|(save, _)| save);
+    let suffix = save
+        .as_deref()
+        .unwrap_or(path)
+        .extension()
+        .and_then(|s| s.to_str());
     let supported = dutchman::batch::extension_of(path) == "zip"
         || suffix.is_some_and(|suffix| {
             dutchman_core::Format::ALL.into_iter().any(|format| {
@@ -781,11 +784,11 @@ mod tests {
             .filter(|f| f.can_convert())
         {
             for extension in format.extensions() {
-                // `prt.N` stands for a numbered save such as `part.prt.3`.
-                let extension = if *extension == "prt.N" {
-                    "prt.3"
-                } else {
-                    *extension
+                // `prt.N` and `asm.N` stand for numbered saves such as `part.prt.3`.
+                let extension = match *extension {
+                    "prt.N" => "prt.3",
+                    "asm.N" => "asm.3",
+                    extension => extension,
                 };
                 assert!(
                     matches!(

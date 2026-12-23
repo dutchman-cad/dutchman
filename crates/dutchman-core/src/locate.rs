@@ -240,7 +240,7 @@ impl<'a> Finder<'a> {
                 }
             }
         }
-        if let Some(found) = self.search(&components, &folder, project) {
+        if let Some(found) = self.search(&components, &folder, project, Wanted::Name) {
             return Ok(found);
         }
         // Beside an assembly outside the project folder.
@@ -301,7 +301,7 @@ impl<'a> Finder<'a> {
                         .collect(),
                     truncated: index.truncated,
                 };
-                if let Some(found) = pick(&filtered, &wanted, &folder, root) {
+                if let Some(found) = pick(&filtered, &wanted, &folder, root, Wanted::Name) {
                     return Ok(found);
                 }
             }
@@ -335,6 +335,44 @@ impl<'a> Finder<'a> {
             }
         }
         self.locate(stored, folder)
+    }
+
+    /// The Creo model file `file` (`gear.prt`), for an assembly in `folder`: an assembly stores
+    /// only its components' names. Creo numbers its saves, so `gear.prt.12` is `gear.prt` too.
+    /// The assembly's own folder comes before the project's; in the nearest folder, save
+    /// `version` when the assembly names one, else the highest number.
+    pub(crate) fn creo(
+        &self,
+        file: &str,
+        version: Option<&str>,
+        folder: &Path,
+    ) -> Result<Found, NotFound> {
+        if self.source.is_some() {
+            let numbered = version.map(|version| format!("{file}.{version}"));
+            return self.source_file(numbered.as_deref().unwrap_or(file), folder);
+        }
+        let folder = absolute(folder);
+        let wanted = Wanted::CreoSave { version };
+        let mut beside = Index::default();
+        for path in std::fs::read_dir(&folder)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .take(MAX_SEARCHED)
+            .filter(|path| path.is_file())
+        {
+            if let Some(name) = path.file_name() {
+                let name = name.to_string_lossy().to_lowercase();
+                beside.by_name.entry(name).or_default().push(path);
+            }
+        }
+        if let Some(found) = pick(&beside, &[file], &folder, &folder, wanted) {
+            return Ok(found);
+        }
+        let project = self.project.get_or_init(|| self.project(&folder));
+        self.search(&[file], &folder, project, wanted)
+            .ok_or_else(|| self.not_found(&project.root))
     }
 
     fn not_found(&self, root: &Path) -> NotFound {
@@ -484,10 +522,16 @@ impl<'a> Finder<'a> {
 
     /// The file the stored path's `components` end in, under the project folder, else under
     /// the folders its project file names, else under the other folders given, in order.
-    fn search(&self, components: &[&str], folder: &Path, project: &Project) -> Option<Found> {
+    fn search(
+        &self,
+        components: &[&str],
+        folder: &Path,
+        project: &Project,
+        wanted: Wanted,
+    ) -> Option<Found> {
         let root = &project.root;
         let index = self.index.get_or_init(|| Index::of(root));
-        pick(index, components, folder, root)
+        pick(index, components, folder, root, wanted)
             .or_else(|| {
                 project.named.iter().find_map(|(named, index)| {
                     let (Some(dir), Some(index)) = (&named.path, index) else {
@@ -498,6 +542,7 @@ impl<'a> Finder<'a> {
                         components,
                         folder,
                         dir,
+                        wanted,
                     )
                 })
             })
@@ -508,19 +553,71 @@ impl<'a> Finder<'a> {
                         components,
                         folder,
                         dir,
+                        wanted,
                     )
                 })
             })
     }
 }
 
+/// Which files of an [`Index`] a stored name stands for.
+#[derive(Clone, Copy)]
+enum Wanted<'v> {
+    /// The file of that name.
+    Name,
+    /// Any numbered save of it too, or only save `version`.
+    CreoSave { version: Option<&'v str> },
+}
+
+/// A save number without its leading zeros, ordered by length and then by digits, so any count
+/// of digits compares; a name without a number comes before every numbered save.
+fn save_number(path: &Path) -> (usize, String) {
+    let digits = crate::Format::part_revision(path)
+        .map(|(_, digits)| digits.trim_start_matches('0').to_owned());
+    // One more than its length, as save 0 has no digits left.
+    digits.map_or((0, String::new()), |digits| (digits.len() + 1, digits))
+}
+
+impl Index {
+    /// The files that `file` stands for.
+    fn named(&self, file: &str, wanted: Wanted) -> Vec<&PathBuf> {
+        let file = file.to_lowercase();
+        let Wanted::CreoSave { version } = wanted else {
+            return self.by_name.get(&file).into_iter().flatten().collect();
+        };
+        let version = version.map(|version| version.trim_start_matches('0'));
+        self.by_name
+            .range(file.clone()..)
+            .take_while(|(name, _)| name.starts_with(&file))
+            .filter(|(name, _)| {
+                let save = name.get(file.len()..).unwrap_or_default();
+                match save.strip_prefix('.') {
+                    Some(digits) => {
+                        !digits.is_empty()
+                            && digits.bytes().all(|b| b.is_ascii_digit())
+                            && version.is_none_or(|v| v == digits.trim_start_matches('0'))
+                    }
+                    None => save.is_empty() && version.is_none(),
+                }
+            })
+            .flat_map(|(_, paths)| paths)
+            .collect()
+    }
+}
+
 /// The file in `index` (of the files under `base`) that the stored path's `components` end
 /// in. Of several with its name: the one in the most of the stored path's folders
 /// (`Parts/Brackets/` before `Brackets/`), then the nearest `folder` (in the folder above it
-/// that holds it), then the one fewest folders down, then by path.
-fn pick(index: &Index, components: &[&str], folder: &Path, base: &Path) -> Option<Found> {
+/// that holds it), then the one fewest folders down, then the highest save number, then by path.
+fn pick(
+    index: &Index,
+    components: &[&str],
+    folder: &Path,
+    base: &Path,
+    wanted: Wanted,
+) -> Option<Found> {
     let file = components.last()?;
-    let candidates = index.by_name.get(&file.to_lowercase())?;
+    let candidates = index.named(file, wanted);
     let matching = |path: &Path| {
         path.components()
             .rev()
@@ -541,14 +638,24 @@ fn pick(index: &Index, components: &[&str], folder: &Path, base: &Path) -> Optio
             .cmp(&matching(a))
             .then_with(|| shared(b).cmp(&shared(a)))
             .then_with(|| a.components().count().cmp(&b.components().count()))
+            .then_with(|| save_number(b).cmp(&save_number(a)))
             .then_with(|| a.cmp(b))
     })?;
-    let ambiguous = (candidates.len() > 1).then(|| {
+    // The saves of one file in one folder are one file here: only other folders' are others.
+    let files = match wanted {
+        Wanted::Name => candidates.len(),
+        Wanted::CreoSave { .. } => candidates
+            .iter()
+            .map(|path| path.parent())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+    };
+    let ambiguous = (files > 1).then(|| {
         let relative = path.strip_prefix(base).unwrap_or(path);
-        (candidates.len(), relative.display().to_string())
+        (files, relative.display().to_string())
     });
     Some(Found {
-        path: path.clone(),
+        path: (*path).clone(),
         ambiguous,
     })
 }
@@ -640,7 +747,9 @@ impl Index {
                         || name.ends_with(".fcstd")
                         || name.ends_with(".par")
                         || name.ends_with(".psm")
-                        || name.ends_with(".asm"))
+                        || name.ends_with(".asm")
+                        || name.ends_with(".prt")
+                        || crate::Format::part_revision(Path::new(&name)).is_some())
                 {
                     let name = if backups { inventor_name(&name) } else { name };
                     index.by_name.entry(name).or_default().push(entry.path());

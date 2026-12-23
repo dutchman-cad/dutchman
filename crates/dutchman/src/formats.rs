@@ -36,7 +36,7 @@ pub fn converts(format: Format) -> &'static str {
         Format::OpenScad => {
             "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report"
         }
-        Format::InventorAssembly | Format::SolidWorksAssembly => {
+        Format::InventorAssembly | Format::SolidWorksAssembly | Format::CreoAssembly => {
             "placed parts and sub-assemblies, read from their files in the project"
         }
         Format::FreeCadDocument => {

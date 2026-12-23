@@ -715,6 +715,11 @@ in code. These synthetic path-only inputs are never decoded as CAD files.
 `tests/alibre.rs` also truncates in-memory copies of `alibre-cc0/P01a.AD_PRT`
 and replaces its header signature with zeros to check incomplete-file messages.
 No modified native files are stored.
+The `assembly::creo` tests build synthetic CADIR product records in code, with empty placeholder
+paths and a test decoder returning `synthetic_cube.ipt`. A few of them, and one in
+`crates/dutchman/tests/all/cli.rs`, write the smallest component list that section 9 of cadmpeg's
+`docs/formats/creo_prt.md` describes, framed as the builder in cadmpeg's public test suite does.
+No Creo assembly is stored, and none was read to write them.
 The `assembly::solidworks` missing-part regression builds minimal synthetic CADIR references
 in code and uses empty placeholder paths with a test decoder returning `solidworks_cube.sldprt`.
 It adds no native assembly fixture or third-party design.

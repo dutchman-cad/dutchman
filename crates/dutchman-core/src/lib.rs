@@ -365,9 +365,14 @@ pub fn assembly_references(
         search.models_dir.as_deref(),
         &search.layers,
     )?;
-    let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
     let folder = assembly::input_folder(input);
+    if format == Format::CreoAssembly {
+        return Ok(assembly::creo::references(&model, &finder, folder)
+            .into_iter()
+            .collect());
+    }
+    let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let mut references: std::collections::BTreeSet<_> = value
         .as_array()
         .into_iter()

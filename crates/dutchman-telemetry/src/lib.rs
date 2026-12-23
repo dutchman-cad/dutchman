@@ -754,6 +754,7 @@ pub const FORMATS: &[&str] = &[
     "alibre_assembly",
     "alibre_part",
     "catia_part",
+    "creo_assembly",
     "creo_part",
     "creo_view",
     "dwg_drawing",

@@ -13,6 +13,8 @@ pub enum Format {
     FreeCadDocument,
     CatiaPart,
     CreoPart,
+    /// A Creo assembly (.asm); its parts and sub-assemblies are read from their own files.
+    CreoAssembly,
     NxPart,
     CreoView,
     AlibrePart,
@@ -51,7 +53,7 @@ pub enum Format {
 
 impl Format {
     /// Every recognized format.
-    pub const ALL: [Format; 30] = [
+    pub const ALL: [Format; 31] = [
         Self::FusionArchive,
         Self::FusionMultiDocument,
         Self::InventorPart,
@@ -60,7 +62,9 @@ impl Format {
         Self::SolidWorksAssembly,
         Self::FreeCadDocument,
         Self::CatiaPart,
+        // Before the assembly: `from_codec_id` takes the first format of a codec.
         Self::CreoPart,
+        Self::CreoAssembly,
         Self::NxPart,
         Self::CreoView,
         Self::AlibrePart,
@@ -120,6 +124,12 @@ impl Format {
             ),
             Self::CatiaPart => ("catia_part", "CATPart", "CATIA part (.CATPart)", "CATIA"),
             Self::CreoPart => ("creo_part", "prt", "Creo part (.prt, .prt.N)", "Creo"),
+            Self::CreoAssembly => (
+                "creo_assembly",
+                "asm",
+                "Creo assembly (.asm, .asm.N)",
+                "Creo",
+            ),
             Self::NxPart => ("nx_part", "prt", "NX part (.prt)", "NX"),
             Self::CreoView => ("creo_view", "pvz", "Creo View (.pvz)", "Creo View"),
             Self::AlibrePart => (
@@ -224,6 +234,7 @@ impl Format {
             Self::FreeCadDocument => &["FCStd"],
             Self::CatiaPart => &["CATPart"],
             Self::CreoPart => &["prt", "prt.N"],
+            Self::CreoAssembly => &["asm", "asm.N"],
             Self::NxPart | Self::UnclassifiedPart => &["prt"],
             Self::CreoView => &["pvz"],
             Self::AlibrePart => &["AD_PRT", "AD_SMP"],
@@ -273,7 +284,7 @@ impl Format {
                 Some("solidedge")
             }
             Self::CatiaPart => Some("catia"),
-            Self::CreoPart => Some("creo"),
+            Self::CreoPart | Self::CreoAssembly => Some("creo"),
             Self::NxPart => Some("nx"),
             Self::CreoView => Some("pvz"),
             Self::AlibrePart | Self::AlibreAssembly => Some("alibre"),
@@ -377,36 +388,78 @@ impl Format {
         format!("{} .{}: {}", self.family(), extension, self.words())
     }
 
-    /// The input suffix, keeping the part suffix on numbered saves.
+    /// The input suffix, keeping the `prt` or `asm` before the number of a numbered save.
     pub fn source_extension(path: &Path) -> Option<String> {
         let ext = path.extension()?.to_str()?;
         if let Some(compound) = crate::module::compound_suffix(path) {
             return Some(compound);
         }
-        if Self::part_revision(path).is_some() {
-            return Some(format!("prt.{ext}"));
+        if let Some(suffix) = Self::numbered_suffix(path) {
+            return Some(format!("{suffix}.{ext}"));
         }
         Some(ext.to_owned())
     }
 
-    /// A numbered part's path without its one revision suffix, and its revision digits.
+    /// A numbered save's path without its one revision suffix (`gear.prt` for `gear.prt.3`,
+    /// `drive.asm` for `drive.asm.12`), and its revision digits.
     pub fn part_revision(path: &Path) -> Option<(PathBuf, &str)> {
         let ext = path.extension()?.to_str()?;
         let part = path.with_extension("");
         if ext.is_empty()
             || !ext.bytes().all(|b| b.is_ascii_digit())
-            || !part.extension()?.eq_ignore_ascii_case("prt")
+            || Self::shared_suffix(part.extension()?.to_str()?).is_none()
         {
             return None;
         }
         Some((part, ext))
     }
 
+    /// `prt` or `asm` when `path` is a numbered save of one.
+    fn numbered_suffix(path: &Path) -> Option<&'static str> {
+        let (part, _) = Self::part_revision(path)?;
+        Self::shared_suffix(part.extension()?.to_str()?)
+    }
+
+    /// The suffixes Creo shares with another program and numbers its saves behind.
+    fn shared_suffix(ext: &str) -> Option<&'static str> {
+        ["prt", "asm"]
+            .into_iter()
+            .find(|suffix| ext.eq_ignore_ascii_case(suffix))
+    }
+
+    /// The format a name with a shared suffix stands for until its contents are looked at:
+    /// a `.prt` may be Creo or NX, and an `.asm` is taken for Solid Edge, which does not number
+    /// its saves. Opens no file.
+    pub(crate) fn from_shared_name(path: &Path) -> Option<Self> {
+        let numbered = Self::numbered_suffix(path);
+        let suffix = match numbered {
+            Some(suffix) => suffix,
+            None => Self::shared_suffix(path.extension()?.to_str()?)?,
+        };
+        Some(match (suffix, numbered) {
+            ("prt", _) => Self::UnclassifiedPart,
+            (_, Some(_)) => Self::CreoAssembly,
+            _ => Self::SolidEdgeAssembly,
+        })
+    }
+
+    /// [`Format::from_shared_name`], settled by the codec the contents were recognized as.
+    pub(crate) fn settle_shared(self, detected: Option<Self>) -> Self {
+        match (self, detected) {
+            (Self::UnclassifiedPart, Some(found @ (Self::CreoPart | Self::NxPart))) => found,
+            (Self::SolidEdgeAssembly, Some(Self::CreoPart)) => Self::CreoAssembly,
+            _ => self,
+        }
+    }
+
     /// Whether the geometry lives in separate part files.
     pub fn is_assembly(self) -> bool {
         matches!(
             self,
-            Self::InventorAssembly | Self::SolidWorksAssembly | Self::SolidEdgeAssembly
+            Self::InventorAssembly
+                | Self::SolidWorksAssembly
+                | Self::SolidEdgeAssembly
+                | Self::CreoAssembly
         )
     }
 
@@ -428,15 +481,16 @@ impl Format {
         format!("{list} files")
     }
 
-    /// Identifies extensions, using cadmpeg content detection for the shared `.prt` suffix.
+    /// Identifies extensions, using cadmpeg content detection for the shared `.prt` and `.asm`
+    /// suffixes.
     pub fn from_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?;
         // A compound suffix such as `.circuit.json` is matched at the end of the file name.
         if crate::module::reads_file(path) && !Self::is_known_extension(ext) {
             return Some(Self::ModuleBoard);
         }
-        if ext.eq_ignore_ascii_case("prt") || Self::part_revision(path).is_some() {
-            return Some(crate::decode::detect_part(path).unwrap_or(Self::UnclassifiedPart));
+        if let Some(named) = Self::from_shared_name(path) {
+            return Some(named.settle_shared(crate::decode::detect_shared(path)));
         }
         // Older SolidCraft packages register the alias without a hyphen.
         if ext.eq_ignore_ascii_case("onshapebundle") {

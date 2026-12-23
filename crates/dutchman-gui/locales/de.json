@@ -423,6 +423,26 @@
     "source": "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
     "text": "Einige Teile verwenden eine gespeicherte Position ohne weitere Bestätigung; prüfe diese, wenn ein Teil falsch platziert aussieht."
   },
+  "result.note_27": {
+    "source": "A component's saved position in the Creo assembly isn't a plain move and turn, so that component was left out; add it again in SolidCraft.",
+    "text": "Die gespeicherte Position einer Komponente in der Creo-Baugruppe ist keine reine Verschiebung und Drehung, deshalb wurde die Komponente ausgelassen. Füge sie in SolidCraft erneut hinzu."
+  },
+  "result.note_28": {
+    "source": "Part of the Creo assembly's component list couldn't be read, so some components may be missing; compare the result with the original.",
+    "text": "Ein Teil der Komponentenliste der Creo-Baugruppe konnte nicht gelesen werden, deshalb fehlen möglicherweise Komponenten. Vergleiche das Ergebnis mit dem Original."
+  },
+  "result.note_29": {
+    "source": "Some components are versions from a Creo family table or of a type Dutchman doesn't know; they aren't supported yet and were left out.",
+    "text": "Einige Komponenten sind Varianten aus einer Creo-Familientabelle oder haben einen Typ, den Dutchman nicht kennt. Sie werden noch nicht unterstützt und wurden ausgelassen."
+  },
+  "result.note_30": {
+    "source": "The Creo assembly's parts are in their own files, and Dutchman reads them from there.",
+    "text": "Die Teile der Creo-Baugruppe liegen in eigenen Dateien, und Dutchman liest sie von dort."
+  },
+  "result.note_31": {
+    "source": "Each part is placed where the Creo assembly saved it, but its placement constraints aren't supported yet, so add joints in SolidCraft if parts need to move.",
+    "text": "Jedes Teil sitzt dort, wo die Creo-Baugruppe es gespeichert hat. Ihre Platzierungsbedingungen werden noch nicht unterstützt. Füge in SolidCraft Gelenke hinzu, wenn sich Teile bewegen sollen."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

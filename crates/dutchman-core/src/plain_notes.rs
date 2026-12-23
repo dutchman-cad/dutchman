@@ -147,6 +147,38 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "Some sketch dimensions couldn't be read and may be missing; add any you need again in SolidCraft.",
         Shown::Yes,
     ),
+    // Creo assemblies. Each component left out is also named on its own.
+    coded(
+        "dutchman/creo.component-not-rigid",
+        "A component's saved position in the Creo assembly isn't a plain move and turn, so that component was left out; add it again in SolidCraft.",
+        Shown::Yes,
+    ),
+    coded(
+        "dutchman/creo.components-unread",
+        "Part of the Creo assembly's component list couldn't be read, so some components may be missing; compare the result with the original.",
+        Shown::Yes,
+    ),
+    // The reader's own note about the same list; Dutchman's says what it means.
+    coded(
+        "creo/assembly.member-table-",
+        "Part of the Creo assembly's component list couldn't be read, so some components may be missing; compare the result with the original.",
+        Shown::No,
+    ),
+    coded(
+        "creo/assembly.member-reference-unresolved",
+        "Some components are versions from a Creo family table or of a type Dutchman doesn't know; they aren't supported yet and were left out.",
+        Shown::No,
+    ),
+    coded(
+        "creo/assembly.components-external",
+        "The Creo assembly's parts are in their own files, and Dutchman reads them from there.",
+        Shown::No,
+    ),
+    coded(
+        "creo/assembly.constraints-not-transferred",
+        "Each part is placed where the Creo assembly saved it, but its placement constraints aren't supported yet, so add joints in SolidCraft if parts need to move.",
+        Shown::Yes,
+    ),
     // Records the reader kept or could not give a meaning to, and records STEP has no place for.
     // None of these changes the shape or the features.
     coded(

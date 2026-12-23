@@ -425,7 +425,7 @@ Batch output names are compared without case on every platform. If two inputs wo
 write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
 the report explains the numbered name. Inputs in different output subfolders stay separate.
 
-Directory conversion keeps the highest numbered `.prt.N` revision per part, reports older
+Directory conversion keeps the highest numbered `.prt.N` or `.asm.N` revision per file, reports older
 saves as skipped, and uses the part's base output name without replacing an existing file.
 After a refused conversion (except IGES and circuit boards) or a history that did not fully
 map, the invitation links to test-file recipes at <https://dutchmancad.xyz/fixtures/> and offers private help:
@@ -459,6 +459,10 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
 - **Creo**: only the features cadmpeg resolves to a solid are read. When none do, the
   conversion fails with "no geometry could be read"; suggest exporting STEP from Creo and
   converting that.
+- **Creo assemblies (`.asm`, `.asm.N`)** convert placed parts and sub-assemblies, found by name
+  beside the assembly or with `project` / `search`; the highest numbered save is used. Missing
+  components, versions from a family table, and positions that aren't a rotation and a
+  translation are left out and named in the report. Placement constraints aren't supported yet.
 - **Inventor assemblies (`.iam`)** convert, but need their part files next to the assembly
   (or at the paths it stores). If parts are missing, the report lists them as `Dropped`.
 

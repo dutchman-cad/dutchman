@@ -111,8 +111,9 @@ fn solid_edge_body_node(id: &str) -> Option<u32> {
     u32::try_from(key & u64::from(u32::MAX)).ok()
 }
 
-/// Uses cadmpeg's bounded detector to distinguish Creo and NX part files.
-pub(crate) fn detect_part(path: &Path) -> Option<Format> {
+/// Uses cadmpeg's bounded detector to tell apart the programs that share a suffix: Creo and NX
+/// (`.prt`), and Creo and Solid Edge (`.asm`).
+pub(crate) fn detect_shared(path: &Path) -> Option<Format> {
     use std::io::Read;
     catch_unwind(AssertUnwindSafe(|| {
         if !std::fs::metadata(path).ok()?.is_file() {
@@ -132,7 +133,7 @@ pub(crate) fn detect_part(path: &Path) -> Option<Format> {
             _ => None,
         };
         ctx.finish_session().ok()?;
-        found.filter(|f| matches!(f, Format::CreoPart | Format::NxPart))
+        found
     }))
     .ok()
     .flatten()
@@ -610,6 +611,11 @@ pub(crate) fn no_geometry_message(format: Format) -> String {
     if format == Format::CreoPart {
         message.push_str(
             "; Dutchman reads only the Creo features it can resolve to a solid. Export a STEP file from Creo and convert that instead",
+        );
+    }
+    if format == Format::CreoAssembly {
+        message.push_str(
+            "; an assembly holds its parts in their own files. Keep the part files (.prt) and sub-assembly files (.asm) in the assembly's folder, or export a STEP file from Creo and convert that instead",
         );
     }
     if format == Format::SolidEdgeAssembly {
@@ -1428,9 +1434,14 @@ fn undecoded_assembly_error(
         return None;
     }
     let (namespace, code) = RECORD_UNDECODED;
-    let note = losses
-        .iter()
-        .find(|note| note.code.namespace() == namespace && note.code.local_code() == code)?;
+    let note = losses.iter().find(|note| {
+        let (found, local) = (note.code.namespace(), note.code.local_code());
+        (found == namespace && local == code)
+            // A component list that isn't there, breaks off, or holds only refused rows.
+            || (format == Format::CreoAssembly
+                && ((found == namespace && local == "record.unreadable")
+                    || (found == "creo" && local.starts_with("assembly.member-table-"))))
+    })?;
     let reason = note.message.trim().trim_end_matches('.');
     Some(Error::Decode(format!(
         "this assembly's components could not be read: {reason}. Dutchman does not write an empty assembly. Not supported yet; please report the file"
@@ -3185,6 +3196,15 @@ fn select_codec<'a>(
         .map_err(|err| Error::Decode(err.to_string()))?;
     match resolved.map_err(|err| incomplete_input(format, err))? {
         ResolvedSource::Native { codec, .. } if codec.id().as_str() == codec_id => Ok(codec),
+        // Both programs use `.asm`; only a caller that has just a name takes one for the other.
+        ResolvedSource::Native { codec, .. }
+            if format == Format::SolidEdgeAssembly && codec.id().as_str() == "creo" =>
+        {
+            Err(Error::Decode(
+                "this .asm file is a Creo assembly, not a Solid Edge one; open it on its own in the Dutchman app"
+                    .to_owned(),
+            ))
+        }
         ResolvedSource::Native { codec, .. } => {
             let found = Format::from_codec_id(codec.id().as_str()).map_or_else(
                 || format!("{} data", codec.id().as_str()),
@@ -3207,7 +3227,14 @@ fn select_codec<'a>(
 
 /// The design's name: the input file's stem, or `Design` when it has none.
 fn design_name(path: &Path) -> String {
-    path.file_stem()
+    // `drive.asm.3` is save 3 of "drive".
+    let numbered = Format::part_revision(path)
+        .map(|(part, _)| part)
+        .filter(|_| Format::from_shared_name(path) == Some(Format::CreoAssembly));
+    numbered
+        .as_deref()
+        .unwrap_or(path)
+        .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .filter(|stem| !stem.trim().is_empty())
         .unwrap_or_else(|| "Design".to_owned())

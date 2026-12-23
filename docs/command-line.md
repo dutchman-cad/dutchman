@@ -514,6 +514,10 @@ paths it stores, else anywhere under the project folder, the nearest folder abov
 `.ipj`. Give another with `--project DIR`; `convert-all` searches each folder it is given. See
 [Finding the part files](inventor.md#finding-the-part-files).
 
+A Creo assembly (`.asm`, `.asm.N`) stores only its components' names. Dutchman looks for them
+beside the assembly, then in the same project and `--search` folders, and uses the highest
+numbered save. See [Creo assemblies](formats.md#creo-assemblies).
+
 When whatever reads Dutchman's output stops early (`dutchman … | head`), Dutchman ends quietly
 with status 141, as other command-line tools do, instead of printing a panic.
 
@@ -580,7 +584,7 @@ dutchman watch /mnt/inbox --out-dir /mnt/converted --once
 The watcher polls recursively every `--interval` seconds (default 5), keeping relative
 folders in the output. It ignores hidden files and folders, `~$*`, `*.part`, `*.tmp`,
 `*.crdownload`, unknown formats, and symbolic links. Like `convert-all`, it selects the
-newest numbered `.prt.N` save and derives its output from the base part name. Same-stem
+newest numbered `.prt.N` or `.asm.N` save and derives its output from the base part name. Same-stem
 inputs in one scan receive numbered output names as in `convert-all`.
 
 A file is ready after its size and modification time stay unchanged for `--settle`

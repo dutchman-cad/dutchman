@@ -243,6 +243,8 @@ fn recognizes_all_format_extensions_and_shared_part_contents() {
         ("x.CATPart", b"V5_CFV2", Format::CatiaPart),
         ("creo.prt", b"#UGC:2", Format::CreoPart),
         ("creo.prt.12", b"#UGC:1", Format::CreoPart),
+        ("creo.asm", b"#UGC:2", Format::CreoAssembly),
+        ("creo.asm.12", b"#UGC:2", Format::CreoAssembly),
         ("nx.prt", b"SPLMSSTR", Format::NxPart),
         ("nx.prt.3", b"SPLMSSTR", Format::NxPart),
         ("x.pvz", b"PK\x03\x04", Format::CreoView),
@@ -281,6 +283,9 @@ fn recognizes_all_format_extensions_and_shared_part_contents() {
         ("x.FCStd", b"PK\x03\x04", Format::FreeCadDocument),
         ("unknown.prt", b"unknown", Format::UnclassifiedPart),
         ("unknown.prt.7", b"unknown", Format::UnclassifiedPart),
+        // Solid Edge does not number its saves, so a numbered one is Creo's.
+        ("unknown.asm", b"unknown", Format::SolidEdgeAssembly),
+        ("unknown.asm.7", b"unknown", Format::CreoAssembly),
     ] {
         assert_eq!(
             Format::from_path(&scratch(name, bytes)),
@@ -322,6 +327,14 @@ fn a_numbered_save_strips_one_suffix_and_uses_contents_for_its_program() {
     }
     assert!(Format::part_revision(Path::new("bracket.prt.3.7")).is_none());
     assert!(Format::part_revision(Path::new("bracket.prt.x")).is_none());
+
+    let assembly = Path::new("drive.ASM.12");
+    let (save, revision) = Format::part_revision(assembly).unwrap();
+    assert_eq!((save.as_path(), revision), (Path::new("drive.ASM"), "12"));
+    assert_eq!(
+        Format::source_extension(assembly).as_deref(),
+        Some("asm.12")
+    );
 }
 
 #[test]

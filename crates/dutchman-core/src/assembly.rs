@@ -6,6 +6,7 @@
 //! it, so a part is looked for at that path, then by its file name next to the assembly. Each
 //! part file is read once, however often it is placed.
 
+pub(crate) mod creo;
 mod export;
 mod freecad;
 mod history_slice;
@@ -589,7 +590,7 @@ fn read_cached(
         } else if format == Format::SolidWorksAssembly {
             solidworks::resolve(&model, input, report, decode, finder, open, reads)
         } else {
-            resolve(&model, input, report, decode, finder, open).map(Some)
+            resolve(&model, format, input, report, decode, finder, open).map(Some)
         };
         open.pop();
         model.assembly = resolved?;
@@ -641,6 +642,7 @@ fn keep_solid_edge_empty(
 /// none left is an error.
 pub(crate) fn resolve(
     model: &Model,
+    assembly_format: Format,
     input: &Path,
     report: &mut Report,
     decode: &Decode,
@@ -667,7 +669,8 @@ pub(crate) fn resolve(
     }
     occurrences.sort_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
 
-    let solid_edge = Format::from_path(input) == Some(Format::SolidEdgeAssembly);
+    let solid_edge = assembly_format == Format::SolidEdgeAssembly;
+    let creo = (assembly_format == Format::CreoAssembly).then(|| creo::Components::of(model));
     let folder = input_folder(input);
     let mut parts: Vec<Model> = Vec::new();
     let mut identities = Vec::new();
@@ -677,6 +680,10 @@ pub(crate) fn resolve(
     let mut left_out: Vec<LeftOut> = Vec::new();
     let mut nested = 0usize;
     let mut suppressed_names: Vec<String> = Vec::new();
+    if creo.is_some() {
+        creo::leave_out_lost(report, &mut left_out);
+        creo::note_own_bodies(model, report);
+    }
     for occurrence in &occurrences {
         let name = occurrence
             .get("name")
@@ -687,9 +694,28 @@ pub(crate) fn resolve(
             nested += 1;
             continue;
         }
-        let Some(stored) = occurrence
-            .pointer("/prototype/document/path")
-            .and_then(Value::as_str)
+        // A Creo assembly names its components' models, the others the files they are in.
+        let creo_file = match creo.as_ref().map(|components| components.file(occurrence)) {
+            Some(Err(reason)) => {
+                leave_out(
+                    report,
+                    &mut left_out,
+                    (&subject, &name, None),
+                    Stage::Input,
+                    reason,
+                );
+                continue;
+            }
+            file => file.and_then(Result::ok),
+        };
+        let Some(stored) = creo_file
+            .as_ref()
+            .map(|component| component.file.as_str())
+            .or_else(|| {
+                occurrence
+                    .pointer("/prototype/document/path")
+                    .and_then(Value::as_str)
+            })
         else {
             if solid_edge {
                 keep_solid_edge_empty(
@@ -715,8 +741,21 @@ pub(crate) fn resolve(
             );
             continue;
         };
-        let file = file_name(stored);
-        let format = match Format::from_path(Path::new(file)) {
+        let file = if creo_file.is_some() {
+            stored
+        } else {
+            file_name(stored)
+        };
+        let named = creo_file
+            .as_ref()
+            .map(|component| component.format)
+            .or_else(|| match Format::from_shared_name(Path::new(file)) {
+                // The file itself is found below: a name alone must not open one here.
+                Some(shared) => Some(shared),
+                None => Format::from_path(Path::new(file)),
+            });
+        let format = match named {
+            Some(format) if creo_file.is_some() => format,
             Some(format @ (Format::InventorPart | Format::InventorAssembly)) if !solid_edge => {
                 format
             }
@@ -737,7 +776,9 @@ pub(crate) fn resolve(
             }
         };
         let path =
-            match if solid_edge {
+            match if let Some(component) = &creo_file {
+                finder.creo(file, component.version.as_deref(), folder)
+            } else if solid_edge {
                 finder.sibling_first(file, folder)
             } else {
                 finder.inventor(stored, folder)
@@ -798,7 +839,13 @@ pub(crate) fn resolve(
                     let result = read(format, &path, &mut part_report, decode, finder, open)
                         .map_err(|err| (err.stage(), err.to_string()));
                     report.append_prefixed(part_report, file);
-                    result.map(|part| {
+                    result.map(|mut part| {
+                        if creo_file.is_some() {
+                            // The model's own name, without its suffix and save number.
+                            if let Some((model_name, _)) = file.rsplit_once('.') {
+                                model_name.clone_into(&mut part.name);
+                            }
+                        }
                         parts.push(part);
                         identities.push(Some(format!("file {}", path.display())));
                         parts.len() - 1
@@ -830,7 +877,19 @@ pub(crate) fn resolve(
                 continue;
             }
         };
-        match transform(occurrence) {
+        let placed = transform(occurrence);
+        if let (true, Ok(placement)) = (creo_file.is_some(), &placed) {
+            let refused = match crate::placement::rigid(placement) {
+                Ok((_, false)) => None,
+                Ok((_, true)) => Some("mirrored placement"),
+                Err(why) => Some(why),
+            };
+            if let Some(why) = refused {
+                creo::leave_out_not_rigid(report, &mut left_out, (&subject, name, Some(file)), why);
+                continue;
+            }
+        }
+        match placed {
             Ok(transform) => {
                 if suppresses(occurrence) {
                     suppressed_names.push(name.clone().unwrap_or_else(|| file.to_owned()));
@@ -868,11 +927,15 @@ pub(crate) fn resolve(
     }
     // An assembly that places nothing, as Inventor's own templates do, is empty: there is
     // nothing to search for, so it converts as an empty design.
-    if occurrences.is_empty() {
+    if occurrences.is_empty() && left_out.is_empty() {
         report.push(
             Severity::Info,
             "assembly",
-            "the assembly places no parts: it is empty, as Inventor's assembly templates are",
+            if creo.is_some() {
+                "the assembly places no parts: it is empty"
+            } else {
+                "the assembly places no parts: it is empty, as Inventor's assembly templates are"
+            },
         );
     } else if placements.is_empty() {
         let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
@@ -895,9 +958,14 @@ pub(crate) fn resolve(
             .map(|(reason, count)| format!("{count}: {reason}"))
             .collect::<Vec<_>>()
             .join("; ");
+        let files = if creo.is_some() {
+            creo::file_names(&left_out)
+        } else {
+            String::new()
+        };
         return Err(Error::Assembly(format!(
-            "none of the assembly's parts could be found or read ({summary}); if they are elsewhere, \
-             give the project folder that holds them"
+            "none of the assembly's parts could be found or read ({summary}){files}; if they are \
+             elsewhere, give the project folder that holds them"
         )));
     }
     Ok(Assembly {

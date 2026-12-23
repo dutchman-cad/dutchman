@@ -12,6 +12,18 @@ fn test_budget() -> Budget {
 }
 
 #[test]
+fn an_asm_file_is_hinted_by_its_contents() {
+    for (name, bytes, hint) in [
+        ("drive.asm", b"#UGC:2 ASSEMBLY".as_slice(), "creo_assembly"),
+        ("drive.asm.3", b"#UGC:2 ASSEMBLY", "creo_assembly"),
+        ("drive.asm", b"unknown", "solid_edge_assembly"),
+    ] {
+        let result = scan_bytes(Path::new(name), bytes, test_budget());
+        assert_eq!(result.format_hint, Some(hint), "{name}");
+    }
+}
+
+#[test]
 fn fixtures_use_only_input_and_build_facts() {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut count = 0;

@@ -14,6 +14,12 @@ Some colors or appearances weren't carried over to the converted design.
 Bodies that belong to configurations that aren't active were left out of the converted design.
 The saved configuration couldn't be read, so bodies from other configurations may be included; check them.
 Some sketch dimensions couldn't be read and may be missing; add any you need again in SolidCraft.
+A component's saved position in the Creo assembly isn't a plain move and turn, so that component was left out; add it again in SolidCraft.
+Part of the Creo assembly's component list couldn't be read, so some components may be missing; compare the result with the original.
+Part of the Creo assembly's component list couldn't be read, so some components may be missing; compare the result with the original.
+Some components are versions from a Creo family table or of a type Dutchman doesn't know; they aren't supported yet and were left out.
+The Creo assembly's parts are in their own files, and Dutchman reads them from there.
+Each part is placed where the Creo assembly saved it, but its placement constraints aren't supported yet, so add joints in SolidCraft if parts need to move.
 Some of the file's internal records were kept but not interpreted; the shape and features are not affected.
 Some of the file's internal records were kept but not interpreted; the shape and features are not affected.
 Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.

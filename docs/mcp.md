@@ -574,7 +574,7 @@ or `open it in SolidCraft directly` for IGES (`.igs`, `.iges`). IGES is recogniz
 refused before decoding by `inspect`, `convert`, and `convert_all`, with `error.message`:
 `Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import).`
 Batch results retain that refusal; IGES does not trigger the CLI or GUI fixtures invitation.
-Numbered `.prt.N` saves are identified by contents too; a directory conversion keeps only
+Numbered `.prt.N` and `.asm.N` saves are recognized too; a directory conversion keeps only
 the highest revision per part and returns older saves in `skipped_revisions` (`path`, `newer`).
 Numbered saves use the part's base output name and keep existing output files.
 The CLI and desktop volunteer invitation links to <https://dutchmancad.xyz/fixtures/>
@@ -626,6 +626,9 @@ External parts and sub-assemblies resolve recursively; unreadable occurrences an
 referenced configurations appear in the shared conversion report.
 If no referenced part can be read, the stop message names up to three distinct part files
 to find, with `...` when there are more.
+
+Creo assemblies (`.asm`, `.asm.N`) use `project` and `search` too. Components are found by name
+beside the assembly first, and the highest numbered save of each file is used.
 
 FreeCAD external Body and Part links are resolved beside the assembly first, then through
 `project` and `search`. A missing linked `.FCStd` file is left out and named in losses and
