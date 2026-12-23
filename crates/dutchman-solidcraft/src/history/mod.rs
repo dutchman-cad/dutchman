@@ -70,7 +70,7 @@ mod thin_loft;
 mod thread;
 mod wire;
 
-pub(crate) use blend::{blend_listed_edges, with_listed_blends};
+pub(crate) use blend::{blend_listed_edges, walls, with_listed_blends};
 pub(crate) use extrude::{
     is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
     OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
@@ -4480,6 +4480,39 @@ fn split_blend(
         }
     }
     history.features.splice(at..at.saturating_add(1), features);
+    Ok(())
+}
+
+/// Writes the fillet at `at` as two in a row on the same body: `picks[0]`, then `picks[1]`
+/// ([`walls`]). Both belong to its source feature, and the last keeps its id.
+pub(crate) fn round_in_turn(
+    history: &mut History,
+    at: usize,
+    picks: [Vec<sketch::V3>; 2],
+) -> Result<(), String> {
+    let missing = "the mapped blend is missing";
+    let feature = history.features.get(at).ok_or(missing)?;
+    let body = feature
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or(missing)?
+        .to_owned();
+    let source = feature
+        .get("id")
+        .and_then(Value::as_u64)
+        .and_then(|id| history.sources.get(&id).copied())
+        .ok_or(missing)?;
+    let steps = picks
+        .into_iter()
+        .map(|points| blend::Selection {
+            body: body.clone(),
+            points,
+        })
+        .collect();
+    split_blend(history, at, source, steps)?;
+    if let Some(marker) = history.marker.as_mut().filter(|marker| **marker > at) {
+        *marker = marker.saturating_add(1);
+    }
     Ok(())
 }
 

@@ -1253,3 +1253,224 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
         }
     }
 }
+
+/// A cup 30 mm wide and 20 mm high with a wall of 0.4 mm, whose last step rounds an outer and
+/// an inner upright edge of one corner at 7.5 mm in one fillet.
+fn cup() -> (Model, String, history::History) {
+    let (model, step, _) = fixture();
+    let block = |id: u64, name: &str, width: &str, height: &str, z: f64| {
+        json!({"id": id, "name": name, "type": "box", "centred": true, "corner": [0.0, 0.0, z],
+            "length": width, "width": width, "height": height, "suppressed": false,
+            "operation": if id == 1 { "new_body" } else { "cut" }})
+    };
+    let mut outer = block(1, "Block", "30 mm", "20 mm", 10.0);
+    outer["body_names"] = json!(["Cup"]);
+    let history = history::History {
+        next_id: 4,
+        features: vec![
+            outer,
+            block(2, "Hollow", "29.2 mm", "19 mm", 10.5),
+            json!({"id": 3, "name": "Corner", "type": "fillet", "suppressed": false,
+                "body": "Cup", "edges": [CUP_OUTER, CUP_INNER], "radius": "7.5 mm",
+                "style": {"type": "constant"}}),
+        ],
+        sources: [(1, 0), (2, 1), (3, 2)].into_iter().collect(),
+        marker: Some(3),
+        ..Default::default()
+    };
+    (model, step, history)
+}
+
+const CUP_OUTER: [f64; 3] = [-15.0, -15.0, 10.0];
+const CUP_INNER: [f64; 3] = [-14.6, -14.6, 10.5];
+
+/// Answers for [`cup`] as SolidCraft does: it refuses the outer round until the inner one has
+/// filled the corner behind it, and with `always` even then.
+#[derive(Debug)]
+struct CupHost {
+    always: bool,
+}
+
+impl CupHost {
+    fn refusal(&self, design: &[u8]) -> Option<Value> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let mut filled = false;
+        for fillet in doc["features"].as_array().unwrap() {
+            if fillet["type"] != "fillet" {
+                continue;
+            }
+            let picks = fillet["edges"].as_array().unwrap();
+            if picks.contains(&json!(CUP_OUTER)) && (self.always || !filled) {
+                return Some(json!([{"name": fillet["name"], "error": CUP_REFUSED}]));
+            }
+            filled |= picks.contains(&json!(CUP_INNER));
+        }
+        None
+    }
+}
+
+const CUP_REFUSED: &str = "not supported yet: the fillet is larger than the faces beside its \
+    edges allow, at the edge at (-15.000, -15.000, 10.000): the blend would break through a wall \
+    into the hollow behind it; it builds at a radius of 1.355702 mm";
+
+impl SolidCraftEvaluator for CupHost {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(match self.refusal(design) {
+            Some(timeline) => json!({"bodies": [], "timeline": timeline}),
+            None => json!({"bodies": [{"volume_mm3": 1.0, "center_of_mass": [0, 0, 0],
+                "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}}], "timeline": []}),
+        })
+    }
+
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        _: Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        let mut edges = Vec::new();
+        let mut faces = vec!["top".to_owned(), "bottom".to_owned(), "floor".to_owned()];
+        for (side, half, low) in [("out", 15.0, 0.0), ("in", 14.6, 1.0)] {
+            let corner = |k: usize, z: f64| {
+                let (x, y) = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)][k % 4];
+                [x * half, y * half, z]
+            };
+            let mut edge = |a: [f64; 3], b: [f64; 3], name: String| {
+                let mid = [0, 1, 2].map(|i| (a[i] + b[i]) / 2.0);
+                let length = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+                edges.push(
+                    json!({"start": a, "end": b, "mid": mid, "length": length, "name": name}),
+                );
+            };
+            for k in 0..4 {
+                faces.push(format!("{side}{k}"));
+                let before = (k + 3) % 4;
+                edge(
+                    corner(k, low),
+                    corner(k, 20.0),
+                    format!("{side}{before}|{side}{k}"),
+                );
+                let base = if side == "in" { "floor" } else { "bottom" };
+                for (z, cap) in [(low, base), (20.0, "top")] {
+                    edge(corner(k, z), corner(k + 1, z), format!("{cap}|{side}{k}"));
+                }
+            }
+        }
+        let faces: Vec<Value> = faces
+            .iter()
+            .map(|name| json!({"name": name, "area": 1.0, "point": [0, 0, 0]}))
+            .collect();
+        Ok(commands
+            .iter()
+            .map(|command| match command["command"].as_str().unwrap() {
+                "document.inspect" => json!({"bodies": [{"name": "Cup"}], "timeline": []}),
+                "model.edges" => json!({"body": "Cup", "edges": edges}),
+                "model.faces" => json!({"body": "Cup", "faces": faces}),
+                _ => json!({}),
+            })
+            .collect())
+    }
+}
+
+/// Runs the repair of a refused fillet on [`cup`] with `host`.
+fn round_cup(host: std::sync::Arc<dyn SolidCraftEvaluator>, why: &str) -> (bool, history::History) {
+    let (model, step, history) = cup();
+    let version = SolidCraftVersion::default();
+    let writer = SolidCraftWriter::new()
+        .evaluator(host)
+        .target_version(Some(version));
+    let mut mapping = history::map(&model, &mut Report::default(), version);
+    mapping.result = Ok(history);
+    let turned = writer
+        .round_wall_in_turn(&model, &mut mapping, &step, why)
+        .unwrap();
+    (turned, mapping.result.unwrap())
+}
+
+fn assert_inner_first(history: &history::History) {
+    let [_, _, inner, outer] = history.features.as_slice() else {
+        panic!("{:?}", history.features);
+    };
+    assert_eq!(inner["edges"], json!([CUP_INNER]));
+    assert_eq!(outer["edges"], json!([CUP_OUTER]));
+    for step in [inner, outer] {
+        assert_eq!(step["radius"], "7.5 mm");
+        assert_eq!(step["body"], "Cup");
+        assert_eq!(history.sources[&step["id"].as_u64().unwrap()], 2);
+    }
+    assert_eq!(
+        (&inner["name"], &outer["name"]),
+        (&json!("Corner"), &json!("Corner (2)"))
+    );
+    assert_eq!(outer["id"], 3, "the last step keeps the source step's id");
+    assert_eq!(history.marker, Some(4));
+}
+
+#[test]
+fn a_fillet_on_both_sides_of_a_thin_wall_is_written_inner_round_first() {
+    let why = format!("feature \"Corner\" failed: {CUP_REFUSED}");
+    let host = |always| std::sync::Arc::new(CupHost { always });
+    let (turned, history) = round_cup(host(false), &why);
+    assert!(turned);
+    assert_inner_first(&history);
+
+    // Another refusal, another step, or a wall SolidCraft can't round either way: as it was.
+    let (_, _, before) = cup();
+    let narrow = why.replace(
+        "would break through a wall into the hollow behind it",
+        "runs off a face into the material",
+    );
+    for (always, why) in [
+        (true, why.clone()),
+        (false, narrow),
+        (false, why.replace("\"Corner\"", "\"Other\"")),
+    ] {
+        let (turned, history) = round_cup(host(always), &why);
+        assert!(!turned, "{why}");
+        assert_eq!(history.features, before.features, "{why}");
+        assert_eq!(history.marker, before.marker);
+    }
+}
+
+/// The same with SolidCraft itself, where `SOLIDCRAFT_CLI` names one.
+#[cfg(all(unix, not(target_family = "wasm")))]
+#[test]
+fn solidcraft_builds_both_rounds_of_a_thin_wall_in_turn() {
+    let Some(path) = std::env::var_os(CLI_ENV) else {
+        return;
+    };
+    let cli = std::sync::Arc::new(CliEvaluator::new(path.into()));
+    let writer = SolidCraftWriter::new()
+        .evaluator(cli.clone())
+        .target_version(Some(SolidCraftVersion::default()));
+    let (model, step, history) = cup();
+    let design = writer
+        .history_design(&model, &history, &step, Live::History, false)
+        .unwrap();
+    let verify::Outcome::Differs(why) =
+        verify::replay(cli.as_ref(), Duration::from_secs(120), &design).0
+    else {
+        return; // This SolidCraft rounds both edges in one step.
+    };
+    let (turned, history) = round_cup(cli.clone(), &why);
+    assert!(turned, "{why}");
+    assert_inner_first(&history);
+    let design = writer
+        .history_design(&model, &history, &step, Live::History, false)
+        .unwrap();
+    let measured = cli
+        .measure(&design, Duration::from_secs(120), "cup")
+        .unwrap();
+    // Each round takes (1 - π/4) r² off a corner: the outer one off the cup, the inner one off
+    // the hollow.
+    let corner = (1.0 - std::f64::consts::FRAC_PI_4) * 7.5 * 7.5;
+    let expected = (900.0 - corner) * 20.0 - (29.2 * 29.2 - corner) * 19.0;
+    let volume = measured["bodies"][0]["volume_mm3"].as_f64().unwrap();
+    assert!(
+        (volume - expected).abs() < 1e-5 * expected,
+        "{volume} is not {expected}"
+    );
+}

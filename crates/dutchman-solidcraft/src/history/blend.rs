@@ -74,6 +74,7 @@ use super::{describe, name, spatial, Context};
 use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
 
 mod variable;
+pub(crate) mod walls;
 
 const LIMIT: usize = 256;
 /// How far apart, in millimeters, two positions may be and still be the same.

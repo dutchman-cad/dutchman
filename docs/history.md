@@ -474,7 +474,11 @@ bodies, each body gets its own blend with the same parameters, in the order its 
 first appear. Names share the source name with numbered suffixes, as for radius groups;
 the report still records one mapped source feature. A chord-length fillet (Fusion's chord
 length) is written as SolidCraft's chord fillet, whose width between the two contact lines is
-the source's chord, whatever angle the faces meet at. Later feature patterns and mirrors
+the source's chord, whatever angle the faces meet at. When one fillet rounds
+both sides of a thin wall and SolidCraft refuses it because the outer round alone would cut
+through the wall, it is written as two fillets of the same radius, the inner side first. That
+needs edges whose rounds share no face, straight edges that no tangent edge continues, and a
+replay in SolidCraft that builds both; otherwise the refusal stays. Later feature patterns and mirrors
 select every emitted part of the blend. Later blends replay the expanded
 history before their edges are proven. Without `solidcraft-cli`, or when the replay fails or runs out
 of time, blends are refused, saying why. SolidCraft reports each edge's ends, midpoint and

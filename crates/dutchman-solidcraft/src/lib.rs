@@ -109,6 +109,8 @@ pub const FORMAT: &str = "solidcraft/23";
 
 /// The report subject of the lines that say what became of the history.
 const HISTORY: &str = "history";
+/// Most fillets of one history written in two steps at a thin wall.
+const WALL_FILLETS: usize = 8;
 
 /// The report subject of what SolidCraft shows of the written geometry.
 const GEOMETRY: &str = "geometry";
@@ -2302,6 +2304,9 @@ impl SolidCraftWriter {
                 verify::Outcome::Differs(why) => {
                     finished = None;
                     fewer_bodies = false;
+                    if self.round_wall_in_turn(model, mapping, step, &why)? {
+                        continue;
+                    }
                     let why = self.listed_only_reason(model, mapping, &why);
                     if !self.retry_listed_only(model, mapping, &why, report, &mut before_listed)
                         && !self.stop_replay(mapping, &why, report)
@@ -2937,6 +2942,124 @@ impl SolidCraftWriter {
         listed_only_release(solid_edge, self.resolved_version(), features, why)
     }
 
+    /// Replays the whole history and compares it with the original, first writing a fillet that
+    /// SolidCraft refuses at a thin wall as two ([`Self::round_wall_in_turn`]). `None` when there
+    /// is no history, or it stops early.
+    fn check_whole(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &mut Report,
+    ) -> Result<Option<verify::Outcome>, Error> {
+        let mut turns = 0;
+        loop {
+            let Some(history) = mapping.result.as_mut().ok().filter(|h| h.stop.is_none()) else {
+                return Ok(None);
+            };
+            let written = self.history_design(model, history, step, Live::History, false)?;
+            // A replay that is repaired and repeated leaves no notes of its own.
+            let mut notes = Report::default();
+            let outcome =
+                self.check_replay(model, history, step, &written, progress, &mut notes)?;
+            if let verify::Outcome::Differs(why) = &outcome {
+                if turns < WALL_FILLETS && self.round_wall_in_turn(model, mapping, step, why)? {
+                    turns += 1;
+                    continue;
+                }
+            }
+            report.append(notes);
+            return Ok(Some(outcome));
+        }
+    }
+
+    /// When SolidCraft refuses a fillet because the round of one edge would cut through a wall
+    /// that the round of another edge of the same step thickens, writes it as two fillets, the
+    /// refused edges last. Only edges whose rounds touch nothing in common are parted
+    /// ([`history::walls::apart`]), and only when SolidCraft builds the result. `false`, with the
+    /// history as it was, otherwise.
+    fn round_wall_in_turn(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        why: &str,
+    ) -> Result<bool, Error> {
+        let (Ok(history), Some(mut refused)) = (&mapping.result, history::walls::refused_edge(why))
+        else {
+            return Ok(false);
+        };
+        let text = |feature: &Value, key: &str| {
+            feature.get(key).and_then(Value::as_str).map(str::to_owned)
+        };
+        let failed =
+            |name: &str, why: &str| why.starts_with(&format!("feature \"{name}\" failed:"));
+        let Some((at, fillet, name)) =
+            history
+                .features
+                .iter()
+                .enumerate()
+                .find_map(|(at, feature)| {
+                    let name = text(feature, "name").filter(|name| failed(name, why))?;
+                    Some((at, feature, name))
+                })
+        else {
+            return Ok(false);
+        };
+        let id = |feature: &Value| feature.get("id").and_then(Value::as_u64);
+        let before = at.checked_sub(1).and_then(|at| history.features.get(at));
+        let (Some(id), Some(before)) = (id(fillet), before.and_then(id)) else {
+            return Ok(false);
+        };
+        let (Ok(cli), None) = (
+            self.selected_evaluator(&self.verification),
+            self.memory_refusal(),
+        ) else {
+            return Ok(false);
+        };
+        let up_to = |history: &history::History, id: u64| {
+            let prefix = through_last(history, &[id]);
+            let prefix = prefix.as_ref().unwrap_or(history);
+            self.history_design(model, prefix, step, Live::History, false)
+        };
+        let design = up_to(history, before)?;
+        let replayed =
+            verify::replay_edges(cli.as_ref(), self.timeout, &design, &[before], true, false);
+        let Some(groups) = replayed
+            .ok()
+            .and_then(|steps| steps.into_iter().next())
+            .and_then(Result::ok)
+            .and_then(|replay| history::walls::apart(fillet, &replay.bodies, &replay.faces))
+        else {
+            return Ok(false);
+        };
+        let mut order = history::walls::Order::new(groups);
+        // Each turn moves one more group to the second fillet, so this ends.
+        while let Some(picks) = order.after(refused) {
+            let mut turned = history.clone();
+            if history::round_in_turn(&mut turned, at, picks).is_err() {
+                return Ok(false);
+            }
+            let design = up_to(&turned, id)?;
+            match verify::replay(cli.as_ref(), self.timeout, &design).0 {
+                verify::Outcome::Matches => {
+                    mapping.result = Ok(turned);
+                    return Ok(true);
+                }
+                // The first fillet keeps the source's name.
+                verify::Outcome::Differs(why) if failed(&name, &why) => {
+                    match history::walls::refused_edge(&why) {
+                        Some(next) => refused = next,
+                        None => return Ok(false),
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(false)
+    }
+
     fn stop_replay(&self, mapping: &mut history::Mapping, why: &str, report: &mut Report) -> bool {
         let Ok(history) = &mut mapping.result else {
             return false;
@@ -3407,18 +3530,8 @@ impl SolidCraftWriter {
             self.prove_blends(model, &mut mapping, step, progress)?;
             (mapping, notes)
         };
-        if let (None, Ok(history)) = (&checked, &mut mapping.result) {
-            if history.stop.is_none() && (part || !only_stored_geometry(&mapping.features)) {
-                let written = self.history_design(model, history, step, Live::History, false)?;
-                checked = Some(self.check_replay(
-                    model,
-                    history,
-                    step,
-                    &written,
-                    progress,
-                    &mut checks,
-                )?);
-            }
+        if checked.is_none() && (part || !only_stored_geometry(&mapping.features)) {
+            checked = self.check_whole(model, &mut mapping, step, progress, &mut checks)?;
         }
         if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
             if let Some((confirmed, confirmed_notes)) =
