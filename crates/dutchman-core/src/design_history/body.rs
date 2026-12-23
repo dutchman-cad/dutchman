@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 mod entries;
+mod touched;
+pub(super) use touched::reads_touched_bodies;
 
 type Projection = Result<(Value, Vec<String>), String>;
 
@@ -301,7 +303,20 @@ pub(super) fn project(
             let bodies = input_bodies(picked, feature, plan).or_else(|reason| {
                 removed_as_picked(picked, feature, plan)
                     .map(<[String]>::to_vec)
-                    .ok_or(reason)
+                    .ok_or_else(|| {
+                        if !removes_an_unread_body(operation) {
+                            return reason;
+                        }
+                        match plan.removed_bodies.get(feature) {
+                            Some(removed) => format!(
+                                "{reason}; the stored states show {} bodies removed by this step, which does not match its picks",
+                                removed.len()
+                            ),
+                            None => format!(
+                                "{reason}; the stored states on each side of this step do not show which bodies it removed"
+                            ),
+                        }
+                    })
             })?;
             let state = plan
                 .input_topologies
@@ -1165,8 +1180,28 @@ pub(super) fn input_body_list(
     picked_bodies(value, feature, plan, true)
 }
 
-/// The picked bodies in the order the selection states them.
+const NATIVE_UNRESOLVED: &str = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
+
+/// The picked bodies: as the picks resolve, or else as the states around the step prove them.
 fn picked_bodies(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+    list: bool,
+) -> Result<Vec<String>, String> {
+    resolved_bodies(value, feature, plan, list).or_else(|reason| {
+        if reason != NATIVE_UNRESOLVED {
+            return Err(reason);
+        }
+        match touched::proven(value, feature, plan) {
+            Some(proof) => proof.map_err(|missing| format!("{reason}; {missing}")),
+            None => Err(reason),
+        }
+    })
+}
+
+/// The picked bodies in the order the selection states them.
+fn resolved_bodies(
     value: &Value,
     feature: &str,
     plan: &Plan,
@@ -1175,7 +1210,7 @@ fn picked_bodies(
     let (row, held, picks) = input_picks(value, feature, plan)?;
     let state = plan.whole(row);
     let state: &Value = &state;
-    let refusal = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
+    let refusal = NATIVE_UNRESOLVED;
     let mut bodies = Vec::new();
     let mut seen = BTreeSet::new();
     let mut add = |body: &str| {
@@ -2435,7 +2470,11 @@ pub(super) fn combine_selection(
         // The fallback below reads one identity per pick and only typed targets, so it
         // cannot restate these reasons. A pick that names its body only by a feature has no
         // other reading below, so the reason about that feature stands as well.
-        if reason == AMBIGUOUS_REPEAT || entries::several(value) || (names_a_feature && !witnessed)
+        // Where the states were read for this step, the reason says what they leave open.
+        if reason == AMBIGUOUS_REPEAT
+            || entries::several(value)
+            || (names_a_feature && !witnessed)
+            || (reason.starts_with(NATIVE_UNRESOLVED) && plan.touched_bodies.contains_key(feature))
         {
             return Err(reason.clone());
         }

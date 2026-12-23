@@ -884,6 +884,9 @@ struct Plan<'a> {
     /// The bodies each step that removes bodies took out of the model, as the states around it
     /// show, for the steps that pick a body the source does not resolve.
     removed_bodies: BTreeMap<String, Vec<String>>,
+    /// For each Boolean or combine with a pick the source does not resolve, what the states
+    /// around it show it did to its input bodies, or why they do not show it.
+    touched_bodies: BTreeMap<String, Result<states::Touched, String>>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
     /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
@@ -1297,6 +1300,7 @@ impl<'a> Plan<'a> {
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
             removed_bodies: BTreeMap::new(),
+            touched_bodies: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             hole_changes: BTreeMap::new(),
             hole_wires: BTreeMap::new(),

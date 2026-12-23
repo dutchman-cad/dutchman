@@ -150,6 +150,19 @@ pub(super) struct PinnedState {
     pub(super) faces: PinnedFaces,
 }
 
+/// What a step did to the bodies of its input state.
+#[derive(Debug)]
+pub(super) struct Touched {
+    /// The bodies the input state holds.
+    pub(super) held: Vec<String>,
+    /// Those the output state holds in another form.
+    pub(super) changed: Vec<String>,
+    /// Those the output state no longer holds.
+    pub(super) gone: Vec<String>,
+    /// Whether the output state holds a body the input state does not.
+    pub(super) made: bool,
+}
+
 /// Where a feature stands: its scope, the position before it and the position after it.
 struct Place<'a> {
     scope: &'a DesignScope,
@@ -1073,13 +1086,25 @@ impl<'a> StateIndex<'a> {
     pub(super) fn removed_bodies(&self, feature: &str) -> Option<Vec<String>> {
         let place = self.outputs.places.get(feature)?;
         let before = self.held_before(place)?;
-        let (_, after, _) = bodies(self, place.scope, &place.after)?;
-        if !after.keys().all(|id| before.contains(id)) {
+        // The last step of a part has no stored state after it: the current model is that state.
+        let after: BTreeSet<String> = match bodies(self, place.scope, &place.after) {
+            Some((_, after, _)) => after.into_keys().collect(),
+            None if !self.evaluations.any_stale(place.scope) => self
+                .step_state(place, true)
+                .ok()?
+                .records()
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str().to_owned())
+                .collect(),
+            None => return None,
+        };
+        if !after.iter().all(|id| before.contains(id)) {
             return None;
         }
         let removed: Vec<String> = before
             .into_iter()
-            .filter(|id| !after.contains_key(id))
+            .filter(|id| !after.contains(id))
             .collect();
         (!removed.is_empty()).then_some(removed)
     }
@@ -1392,6 +1417,18 @@ impl<'a> StateIndex<'a> {
     /// The input bodies a step changed, read from the stored states on each side of it. A body
     /// that appears or vanishes across the step leaves the answer open.
     pub(super) fn changed_bodies(&self, feature: &str) -> Result<Vec<String>, String> {
+        let touched = self.touched_bodies(feature)?;
+        if touched.made || !touched.gone.is_empty() {
+            return Err("a body appeared or vanished across the step".into());
+        }
+        if touched.changed.is_empty() {
+            return Err("the stored states show no body changed by this step".into());
+        }
+        Ok(touched.changed)
+    }
+
+    /// What a step did to the bodies of its input, read from the stored states on each side.
+    pub(super) fn touched_bodies(&self, feature: &str) -> Result<Touched, String> {
         let missing = "its input or output state is missing";
         let place = self.outputs.places.get(feature).ok_or(missing)?;
         if self.evaluations.any_stale(place.scope) {
@@ -1401,18 +1438,20 @@ impl<'a> StateIndex<'a> {
         let output = self.step_state(place, true)?;
         let old = body_records(input.records()).ok_or(missing)?;
         let new = body_records(output.records()).ok_or(missing)?;
-        if !old.keys().eq(new.keys()) {
-            return Err("a body appeared or vanished across the step".into());
-        }
-        let changed: Vec<String> = old
-            .iter()
-            .filter(|(id, records)| new.get(*id) != Some(*records))
-            .map(|(id, _)| id.clone())
-            .collect();
-        if changed.is_empty() {
-            return Err("the stored states show no body changed by this step".into());
-        }
-        Ok(changed)
+        Ok(Touched {
+            changed: old
+                .iter()
+                .filter(|(id, records)| new.get(*id).is_some_and(|after| after != *records))
+                .map(|(id, _)| id.clone())
+                .collect(),
+            gone: old
+                .keys()
+                .filter(|id| !new.contains_key(*id))
+                .cloned()
+                .collect(),
+            made: new.keys().any(|id| !old.contains_key(id)),
+            held: old.into_keys().collect(),
+        })
     }
 
     /// The state just before a step, or just after it. Only steps that never change a body

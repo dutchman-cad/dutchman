@@ -130,12 +130,21 @@ the history with "its target bodies are not resolved" and the reason. Older targ
 the final geometry with "an extrude that combines with only some bodies needs SolidCraft
 0.69 or newer". A pick that also carries the resolved identity of its input body is listed
 from the input state instead where the older rule reaches it, from SolidCraft 0.69. A native
-pick with no resolved identity names nothing: unless the picks are proven to be every input
-body, the extrude stops the history.
+pick with no resolved identity names nothing by itself: unless the states around the step settle
+it, as below, the extrude stops the history.
 
 A step that removes bodies can pick one only by a number of the source. It is then the body that
 the state before the step holds and the state after it does not. The step stops the history when
-the number of such bodies is not the number of different picks.
+the number of such bodies is not the number of different picks. After the last step of a part,
+the current model is the state after it.
+
+A join, cut or intersection can pick its targets the same way. A step changes only its targets,
+so they are the input bodies that the states on each side of it show changed or gone, when there
+are as many of those as different picks. When there are as many picks as input bodies, the picks
+name all of them. For a Combine the target is the one input body that changed and stayed, and
+the tools are the bodies that went, or with kept tools all the other bodies. The order of the
+picks is not used. A count that does not fit, a resolved pick of a body that the step did not
+change, or a missing state stops the history, and the reason says which.
 
 A target body keeps the name of the step that made it. The bodies a step makes are those its
 stored end state holds and the state before it does not. After a sketch or a work plane, which

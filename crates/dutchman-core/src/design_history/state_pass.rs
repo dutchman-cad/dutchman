@@ -185,6 +185,7 @@ pub(super) fn read(
     let mut stored_inputs = BTreeSet::new();
     let mut proven_joins = BTreeMap::new();
     let mut removed_bodies = BTreeMap::new();
+    let mut touched_bodies = BTreeMap::new();
     let mut hole_targets = BTreeMap::new();
     let mut hole_changes = BTreeMap::new();
     let mut hole_wires = BTreeMap::new();
@@ -316,6 +317,9 @@ pub(super) fn read(
                         removed_bodies.insert(id.clone(), bodies);
                     }
                 }
+                if operation(plan, id).is_some_and(super::body::reads_touched_bodies) {
+                    touched_bodies.insert(id.clone(), index.touched_bodies(id));
+                }
                 if changes_a_corner(plan, id) && index.changes_topology(id) {
                     corner_changes.insert(at);
                 }
@@ -398,6 +402,7 @@ pub(super) fn read(
     plan.stored_inputs = stored_inputs;
     plan.proven_joins = proven_joins;
     plan.removed_bodies = removed_bodies;
+    plan.touched_bodies = touched_bodies;
     plan.hole_targets = hole_targets;
     plan.hole_changes = hole_changes;
     plan.hole_wires = hole_wires;
