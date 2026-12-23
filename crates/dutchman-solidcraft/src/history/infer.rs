@@ -183,8 +183,6 @@ pub(crate) enum Copies {
     Unconfirmed,
     /// The pattern is written, and the caller compares it.
     Compared,
-    /// As [`Self::Compared`], in a trial that lets no stored result stand in.
-    Trial,
 }
 
 /// As [`Unmeasured`], for a plan of what converting would do: where conversion can compare the

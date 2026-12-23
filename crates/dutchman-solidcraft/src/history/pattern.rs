@@ -77,7 +77,7 @@ pub(super) const COPIES_UNCHECKED: &str =
 
 /// A pattern whose compute option isn't known: SolidCraft's pattern where the caller compares
 /// its copies with the original, else the stored result, else a stop. A step that can't be
-/// written as a pattern either stops with that reason.
+/// written as a pattern either stops with that reason: no stored result stands in for it.
 pub(super) fn unstated(
     feature: &Value,
     definition: &Value,
@@ -86,27 +86,45 @@ pub(super) fn unstated(
     report: &mut Report,
 ) -> Result<Value, String> {
     let (code, unknown) = copies_unproven(definition).ok_or(COPIES_UNKNOWN)?;
-    let mut unmapped = None;
-    let tried = matches!(ctx.copies, Copies::Compared | Copies::Trial);
-    if tried {
-        match attempt(feature, definition, ctx, preceding) {
-            Ok(mapped) => {
-                ctx.copies_unknown = feature.get("id").and_then(Value::as_str).map(str::to_owned);
-                report.push(
-                    Severity::Info,
-                    super::describe(feature),
-                    "Fusion's compute option for this pattern isn't known; it stays an editable \
-                     pattern only where its copies match what the original stores",
-                );
-                return Ok(mapped);
-            }
-            Err(why) => unmapped = Some(why),
-        }
+    let compared = ctx.copies == Copies::Compared;
+    // Writing a pattern can add to the sketches before it, so keep what there was.
+    let (before, extra) = (preceding.clone(), ctx.extra.len());
+    let flags = (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required);
+    let mapped = map(feature, definition, ctx, preceding);
+    if !compared || mapped.is_err() {
+        *preceding = before;
+        ctx.extra.truncate(extra);
+        (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required) = flags;
     }
-    let imported = match ctx.copies {
-        Copies::Unconfirmed => Err("an earlier step is not confirmed by a stored state, so its stored result does not stand in".to_owned()),
-        Copies::Trial => Err("a part tried on a linked body is compared only as a whole, so its stored result does not stand in".to_owned()),
-        _ => super::base::adjusted_pattern(feature, ctx),
+    let stopped = |why: &str, report: &mut Report| {
+        report.push_coded(
+            Severity::Info,
+            super::describe(feature),
+            "history/pattern-compute-unknown-stopped",
+            format!("{unknown}; {why}"),
+        );
+    };
+    let mapped = match mapped {
+        Ok(mapped) => mapped,
+        Err(why) => {
+            stopped(&why, report);
+            return Err(why);
+        }
+    };
+    if compared {
+        ctx.copies_unknown = feature.get("id").and_then(Value::as_str).map(str::to_owned);
+        report.push(
+            Severity::Info,
+            super::describe(feature),
+            "Fusion's compute option for this pattern isn't known; it stays an editable \
+             pattern only where its copies match what the original stores",
+        );
+        return Ok(mapped);
+    }
+    let imported = if ctx.copies == Copies::Unconfirmed {
+        Err("an earlier step is not confirmed by a stored state, so its stored result does not stand in".to_owned())
+    } else {
+        super::base::adjusted_pattern(feature, ctx)
     };
     match imported {
         Ok(mapped) => {
@@ -119,47 +137,17 @@ pub(super) fn unstated(
             Ok(mapped)
         }
         Err(why) => {
-            report.push_coded(
-                Severity::Info,
-                super::describe(feature),
-                "history/pattern-compute-unknown-stopped",
-                format!("{unknown}; {why}"),
-            );
-            // Where the pattern was not tried above, find out whether it could be written.
-            if !tried {
-                let (before, extra) = (preceding.len(), ctx.extra.len());
-                let flags = (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required);
-                unmapped = map(feature, definition, ctx, preceding).err();
-                preceding.truncate(before);
-                ctx.extra.truncate(extra);
-                (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required) = flags;
-            }
-            let stop = if ctx.copies == Copies::Unchecked
+            stopped(&why, report);
+            Err(if ctx.copies == Copies::Unchecked
                 || ctx.target_version < crate::SolidCraftVersion::V0_69_0
             {
                 COPIES_UNCHECKED
             } else {
                 COPIES_UNKNOWN
-            };
-            Err(unmapped.unwrap_or_else(|| stop.to_owned()))
+            }
+            .to_owned())
         }
     }
-}
-
-/// [`map`], leaving nothing behind in `preceding` or the extra features when it refuses.
-fn attempt(
-    feature: &Value,
-    definition: &Value,
-    ctx: &mut Context,
-    preceding: &mut Vec<Value>,
-) -> Result<Value, String> {
-    let (before, extra) = (preceding.len(), ctx.extra.len());
-    let mapped = map(feature, definition, ctx, preceding);
-    if mapped.is_err() {
-        preceding.truncate(before);
-        ctx.extra.truncate(extra);
-    }
-    mapped
 }
 
 /// Maps a pattern feature whose operation is `definition`.
@@ -1141,40 +1129,82 @@ mod tests {
     }
 
     #[test]
-    fn no_stored_result_stands_in_past_an_unconfirmed_step_or_in_a_trial() {
-        let model = json!({});
-        let grid = json!({"compute":"unstated", "seeds":[{"kind":"feature","value":"seed"}],
-            "pattern":{"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"count":2,
-                "spacing":7.0}});
-        for (copies, why) in [
-            (Copies::Unconfirmed, "an earlier step is not confirmed"),
-            (Copies::Trial, "compared only as a whole"),
-        ] {
+    fn a_step_that_cannot_be_written_stops_although_its_result_is_stored() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Seed", native_operation()),
+                design_feature(2, "Grid", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let records = wire["geometry"].clone();
+        wire["design"]["evaluations"] = json!([1, 2].map(|n| json!({
+            "id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature",
+                "value": format!("test:design:feature#{n}")}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}
+        })));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology("test:design:feature#2").unwrap();
+        let model = json!({"feature_input_topologies": [input]});
+        let convert = |copies: Copies, seed: Value| {
             let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
             ctx.copies = copies;
+            ctx.named_bodies
+                .push(("synthetic:cube:body#0".into(), "Seed body".into()));
             ctx.feature_names.insert("seed".into(), "Seed".into());
-            // A trial still writes a pattern it can compare.
-            let mut unwritten = grid.clone();
-            unwritten["seeds"] = json!([{"kind":"occurrences"}]);
-            let definition = if copies == Copies::Trial {
-                &unwritten
-            } else {
-                &grid
-            };
-            let mut report = Report::default();
-            let stopped = unstated(
-                &json!({"id": "pattern", "name": "Grid"}),
-                definition,
+            unstated(
+                &json!({"id": "test:design:feature#2", "name": "Grid"}),
+                &json!({"compute": "unstated", "seeds": [seed], "pattern": {"kind": "linear",
+                    "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "count": 2, "spacing": 7.0}}),
                 &mut ctx,
                 &mut Vec::new(),
-                &mut report,
-            );
-            assert!(stopped.is_err());
-            assert!(
-                report.losses().iter().any(|loss| loss.detail.contains(why)),
-                "{why}"
-            );
+                &mut Report::default(),
+            )
+        };
+        // The result is there to import, for a pattern that could be written.
+        let written = json!({"kind": "feature", "value": "seed"});
+        assert_eq!(convert(Copies::Refuted, written).unwrap()["type"], "import");
+        for copies in [
+            Copies::Compared,
+            Copies::Refuted,
+            Copies::Unconfirmed,
+            Copies::Unchecked,
+        ] {
+            let why = convert(copies, json!({"kind": "occurrences"})).unwrap_err();
+            assert!(why.starts_with("patterns of occurrences"), "{why}");
         }
+    }
+
+    #[test]
+    fn no_stored_result_stands_in_past_an_unconfirmed_step() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.copies = Copies::Unconfirmed;
+        ctx.feature_names.insert("seed".into(), "Seed".into());
+        let mut report = Report::default();
+        let stopped = unstated(
+            &json!({"id": "pattern", "name": "Grid"}),
+            &json!({"compute":"unstated", "seeds":[{"kind":"feature","value":"seed"}],
+                "pattern":{"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"count":2,
+                    "spacing":7.0}}),
+            &mut ctx,
+            &mut Vec::new(),
+            &mut report,
+        );
+        assert_eq!(stopped.unwrap_err(), COPIES_UNKNOWN);
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("an earlier step is not confirmed")));
     }
 
     #[test]

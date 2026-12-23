@@ -1735,7 +1735,9 @@ stored result and SolidCraft 0.69 or newer)". A pattern is judged only after ear
 profiles have been measured, and where the checks cut the history at an earlier step, the
 pattern's stored result is not imported. Where the finished check did not match, or timed
 out, the stored result stands in for a written pattern only if the stored states confirm
-every step before it that builds a body; otherwise the history stops at the pattern. A part
+every step before it that builds a body; otherwise the history stops at the pattern. A step
+that can't be written as a pattern either stops with that reason, and its stored result is not
+imported. A part
 rebuilt on a body from a linked file never takes a pattern's stored result, because only its
 finished shape is checked. The two bodies are compared as wholes; faces that would show from the geometry
 alone that both options agree are not examined.

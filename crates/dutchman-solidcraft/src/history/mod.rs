@@ -3590,7 +3590,7 @@ fn map_into(
                 });
             }
             // Holding the stored result as a frozen shape would import it after all.
-            let withheld = matches!(ctx.copies, infer::Copies::Unconfirmed | infer::Copies::Trial);
+            let withheld = ctx.copies == infer::Copies::Unconfirmed;
             if !freeze || (!custom && (withheld || !history.frozen.is_empty())) {
                 return Err(reason);
             }

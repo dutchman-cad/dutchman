@@ -1229,7 +1229,6 @@ impl SolidCraftWriter {
             search: None,
             rejected: None,
             refuted_copies: None,
-            linked_trial: false,
             choices: Default::default(),
             clock: Default::default(),
         };
@@ -3363,7 +3362,6 @@ impl SolidCraftWriter {
             search: None,
             rejected: None,
             refuted_copies: Some(Default::default()),
-            linked_trial: false,
             choices: Default::default(),
             clock: Default::default(),
         };
@@ -3824,8 +3822,6 @@ pub(crate) struct Measuring<'a, 'p> {
     /// feature id, and whether the stored result may stand in for each. `None` where this pass
     /// compares no copies.
     refuted_copies: Option<std::collections::BTreeMap<String, bool>>,
-    /// Whether the pass tries a part on a linked body, which only its finished shape checks.
-    linked_trial: bool,
     /// The profiles measured so far, by source feature id.
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
@@ -3839,7 +3835,6 @@ impl history::infer::Host for Measuring<'_, '_> {
             Some(refuted) if self.writer.compares_copies() => match refuted.get(feature) {
                 Some(true) => Copies::Refuted,
                 Some(false) => Copies::Unconfirmed,
-                None if self.linked_trial => Copies::Trial,
                 None => Copies::Compared,
             },
             _ => Copies::Unchecked,
