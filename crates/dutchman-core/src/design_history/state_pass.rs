@@ -355,6 +355,11 @@ pub(super) fn read(
             fields.insert("corner_changes".into(), json!(true));
         }
     }
+    let target_gaps = members
+        .iter()
+        .filter(|id| plan.names_target_producers(id))
+        .filter_map(|id| Some((id.clone(), index.changers_since_input(&windows, id)?)))
+        .collect();
     let axis_states: Vec<Value> = axis_states.into_values().collect();
     let pinned_rows = pinned_rows(plan, &pins, &inputs, pinned);
 
@@ -419,6 +424,7 @@ pub(super) fn read(
     plan.made_flats = made_flats;
     plan.target_producers = target_producers;
     plan.target_windows = target_windows;
+    plan.target_gaps = target_gaps;
     plan.datum_inputs = datum_inputs;
     // Which steps these are shows once the producers are read, and they are few.
     let mut changed = plan.targets_one_of_several();

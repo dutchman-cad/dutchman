@@ -921,10 +921,11 @@ pub(super) fn input_subset(
     }
     // A pick whose feature made several bodies is settled by the bodies the step changed.
     let bodies = match super::body::changed_targets(targets, feature, plan) {
-        Some(proof) => match proof? {
-            Some(bodies) => bodies,
-            None => return Ok(None),
-        },
+        Some(Ok(Some(bodies))) => bodies,
+        Some(Ok(None)) => return Ok(None),
+        // Where the list names several features, the whole-input proof says which one is unclear.
+        Some(Err(_)) if super::body::names_several_features(targets) => return Err(whole),
+        Some(Err(why)) => return Err(why),
         // A list that is neither proven refuses with the reason the whole-input proof gave.
         None => super::body::input_body_list(&selection, feature, plan).map_err(|_| whole)?,
     };
@@ -6749,6 +6750,7 @@ mod boolean_target_tests {
             "maker".into(),
             crate::design_history::states::BodyWindow {
                 bodies: made,
+                changers: std::rc::Rc::new(vec!["maker".into()]),
                 stored_after: "maker".into(),
             },
         );

@@ -1229,10 +1229,7 @@ fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
         format!("{rows}{report:?}")
     };
     let several = refusal(&first, both);
-    assert!(
-        several.contains("named by 1 features and its input holds 2 bodies"),
-        "{several}"
-    );
+    assert!(several.contains("made 2 bodies"), "{several}");
     let own = refusal(&itself, Value::clone);
     assert!(own.contains("does not come earlier"), "{own}");
 }
@@ -1284,6 +1281,116 @@ fn a_boolean_that_names_the_features_of_every_input_body_is_projected() {
             .find(|row| row.pointer("/definition/value/value/op") == Some(&json!(op)));
         assert!(combined.is_some(), "{rows}{report:?}");
     }
+}
+
+/// The refusal of the Boolean in `both_named` after `change` edits the wire form.
+fn refused_when(change: impl FnOnce(&mut Value)) -> String {
+    let mut wire = crate::ir_wire::to_value(&both_named("cut")).unwrap();
+    change(&mut wire);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let written = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row.pointer("/definition/value/value/op") == Some(&json!("cut")));
+    assert!(!written, "{rows}");
+    format!("{rows}{report:?}")
+}
+
+fn wire_feature(wire: &mut Value, n: u32) -> &mut Value {
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == json!(feature_id(n)))
+        .unwrap()
+}
+
+#[test]
+fn a_named_feature_that_may_have_made_no_body_stops_the_match() {
+    // The second feature joins the first one's body; the other body has no named maker.
+    let joined = refused_when(|wire| {
+        wire_feature(wire, 2)["definition"]["operation"]["value"]["output"]["boolean"] =
+            json!({"kind":"apply","op":{"kind":"join"},"targets":{"kind":"all"}});
+    });
+    assert!(joined.contains("does not state a new body"), "{joined}");
+    let suppressed = refused_when(|wire| {
+        wire_feature(wire, 2)["suppressed"] = json!({"kind":"literal","value":true});
+    });
+    assert!(
+        suppressed.contains("does not state a new body"),
+        "{suppressed}"
+    );
+}
+
+#[test]
+fn a_body_window_lists_what_appeared_between_two_stored_states() {
+    let ir = both_named("cut");
+    let index = super::StateIndex::new(&ir);
+    let (first, second) = (feature_id(1), feature_id(2));
+    let windows = index.body_windows(&[first.as_str(), second.as_str()].into());
+    assert_eq!(windows.len(), 2);
+    for window in windows.values() {
+        assert_eq!(window.bodies.len(), 2);
+        assert_eq!(*window.changers, [first.clone(), second.clone()]);
+        assert_eq!(window.stored_after, second);
+    }
+
+    let named = [first.as_str(), second.as_str()].into();
+    assert_eq!(
+        index.changers_since_input(&index.windows(&named), &feature_id(3)),
+        Some(Vec::new())
+    );
+
+    // A stored state between the two features separates them.
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let one = elsewhere(&ir);
+    let two = both(&one);
+    wire["design"]["evaluations"] = json!([state(1, 1, &one), state(2, 2, &two)]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let index = super::StateIndex::new(&ir);
+    let windows = index.body_windows(&[first.as_str(), second.as_str()].into());
+    assert_eq!(windows[&first].bodies, ["synthetic:earlier:body#0"]);
+    assert_eq!(*windows[&first].changers, [first.clone()]);
+    assert_eq!(windows[&second].bodies, ["synthetic:twin:body#0"]);
+    assert_eq!(*windows[&second].changers, [second.clone()]);
+
+    // Nothing is resolved when no feature is named.
+    let index = super::StateIndex::new(&ir);
+    assert!(index
+        .body_windows(&std::collections::BTreeSet::new())
+        .is_empty());
+    assert_eq!(index.resolve_calls.get(), 0);
+}
+
+#[test]
+fn features_after_the_stored_input_state_are_listed() {
+    let ir = both_named("cut");
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &elsewhere(&ir))]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let index = super::StateIndex::new(&ir);
+    let first = feature_id(1);
+    let windows = index.windows(&[first.as_str()].into());
+    assert_eq!(
+        index.changers_since_input(&windows, &feature_id(3)),
+        Some(vec![feature_id(2)])
+    );
+    assert_eq!(index.changers_since_input(&windows, &first), None);
+    assert_eq!(index.resolve_calls.get(), 0);
+}
+
+#[test]
+fn a_body_made_after_the_stored_input_state_refuses_the_boolean() {
+    // The only stored state holds two bodies after the first step. The second one adds another.
+    let refused = refused_when(|wire| {
+        let after_first = wire["design"]["evaluations"][0].clone();
+        wire["design"]["evaluations"] = json!([after_first]);
+        wire["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(1));
+    });
+    assert!(refused.contains("after the last stored state"), "{refused}");
 }
 
 #[test]
@@ -3219,11 +3326,14 @@ fn the_pass_gives_each_reader_the_answer_it_gets_alone() {
             let window = alone()
                 .body_windows(&BTreeSet::from([id]))
                 .remove(id)
-                .map(|window| (window.bodies, window.stored_after));
-            let read = plan
-                .target_windows
-                .get(id)
-                .map(|window| (window.bodies.clone(), window.stored_after.clone()));
+                .map(|window| (window.bodies, window.changers, window.stored_after));
+            let read = plan.target_windows.get(id).map(|window| {
+                (
+                    window.bodies.clone(),
+                    window.changers.clone(),
+                    window.stored_after.clone(),
+                )
+            });
             assert_eq!(read, window, "{case} {id}");
             assert_eq!(
                 plan.target_producers.get(id).cloned(),

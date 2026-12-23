@@ -900,6 +900,9 @@ struct Plan<'a> {
     step_changes: BTreeMap<String, Result<Vec<String>, String>>,
     /// What each of those features can have made when its own result does not tell.
     target_windows: BTreeMap<String, states::BodyWindow>,
+    /// The features that can have changed a body since the stored input state of each feature
+    /// that names its targets by other features.
+    target_gaps: BTreeMap<String, Vec<String>>,
     /// The solids around each pattern that names a seed body by its feature's result.
     seed_solids: BTreeMap<String, states::Solids>,
     axis_producers: BTreeMap<String, String>,
@@ -1000,6 +1003,20 @@ impl<'a> Plan<'a> {
             .flatten()
             .filter_map(body::named_feature)
             .collect()
+    }
+
+    /// Whether a Boolean or hole target of the feature is named by another feature's result.
+    fn names_target_producers(&self, id: &str) -> bool {
+        self.features.get(id).is_some_and(|feature| {
+            [
+                "/definition/operation/value/output/boolean/targets/picks/value",
+                "/definition/operation/value/targets/picks/value",
+            ]
+            .into_iter()
+            .filter_map(|path| feature.pointer(path)?.as_array())
+            .flatten()
+            .any(|pick| body::named_feature(pick).is_some())
+        })
     }
 
     /// Whether the feature is a loft whose section is read from the solid it made.
@@ -1307,6 +1324,7 @@ impl<'a> Plan<'a> {
             target_producers: BTreeMap::new(),
             step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),
+            target_gaps: BTreeMap::new(),
             seed_solids: BTreeMap::new(),
             axis_producers: BTreeMap::new(),
             creation_proofs: BTreeSet::new(),

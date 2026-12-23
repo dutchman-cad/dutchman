@@ -820,12 +820,12 @@ pub(super) fn feature_body<'a>(
     Ok(body)
 }
 
-/// The most features whose bodies are matched to the input bodies of one selection.
+/// The most targets that are matched to the bodies a step changed.
 const MAX_MATCHED_PRODUCERS: usize = 16;
 
 /// Proves that a selection is every input body when a feature it names cannot be told apart by
-/// its own result: each pick names a different earlier feature, and the picks can be assigned
-/// one to one to all the input bodies. Which body belongs to which feature stays unknown.
+/// its own result. The stored states around such features then have to show exactly one new body
+/// for each of them. Which body belongs to which feature stays unknown.
 /// `None` when this proof does not apply, so the reason from [`input_bodies`] stands.
 pub(super) fn every_body_by_producer(
     value: &Value,
@@ -841,15 +841,71 @@ pub(super) fn every_body_by_producer(
             named_feature(pick).filter(|_| pick.get("witness").is_none())
         })
         .collect::<Option<Vec<_>>>()?;
-    let known = |producer: &&str| {
-        plan.target_producers
-            .get(*producer)
-            .is_some_and(|made| made.len() == 1)
-    };
-    if producers.iter().all(known) {
+    if producers
+        .iter()
+        .all(|producer| known_body(producer, plan).is_some())
+    {
         return None;
     }
-    Some(match_producers(&producers, feature, held, plan))
+    // All the bodies of one feature can be fewer than the input holds. The count then says why.
+    let outnumbered = producers.iter().any(|producer| {
+        plan.target_producers
+            .get(*producer)
+            .is_some_and(|made| made.len() > 1 && made.len() < held.len())
+    });
+    match match_producers(&producers, feature, held, plan) {
+        // The reason for one name says more about it than the count does.
+        Err(_) if producers.len() == 1 && !outnumbered => None,
+        result => Some(result),
+    }
+}
+
+/// Whether a target list names the results of different features.
+pub(super) fn names_several_features(targets: &Value) -> bool {
+    targets
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| {
+            let mut names = picks.iter().filter_map(named_feature);
+            let first = names.next();
+            names.any(|name| Some(name) != first)
+        })
+}
+
+/// The body of a feature whose own stored result shows exactly one.
+fn known_body<'a>(producer: &str, plan: &'a Plan) -> Option<&'a str> {
+    match plan.target_producers.get(producer).map(Vec::as_slice) {
+        Some([body]) => Some(body),
+        _ => None,
+    }
+}
+
+fn is_suppressed(feature: &str, plan: &Plan) -> bool {
+    plan.features
+        .get(feature)
+        .is_some_and(|row| matches!(super::suppressed(row), Ok(Some(true))))
+}
+
+/// Whether a feature certainly adds a body and takes none away: it states a new body and is
+/// not suppressed.
+fn adds_a_body(feature: &str, plan: &Plan) -> bool {
+    plan.features.get(feature).is_some_and(|row| {
+        row.pointer("/definition/operation/value/output/boolean/kind")
+            .and_then(Value::as_str)
+            == Some("new_body")
+            && matches!(super::suppressed(row), Ok(None | Some(false)))
+    })
+}
+
+/// Whether a feature leaves the number of bodies as it is.
+fn keeps_body_count(feature: &str, plan: &Plan) -> bool {
+    is_suppressed(feature, plan)
+        || plan
+            .features
+            .get(feature)
+            .and_then(|row| row.pointer("/definition/operation"))
+            .and_then(kind)
+            .is_some_and(|kind| matches!(kind, "fillet" | "chamfer" | "thread"))
 }
 
 /// Whether the stored states speak against a pick that names a body only by its feature: the
@@ -904,61 +960,95 @@ fn match_producers(
     held: &[Value],
     plan: &Plan,
 ) -> Result<(), String> {
-    if producers.len() > MAX_MATCHED_PRODUCERS {
-        return Err(format!(
-            "its targets are named by {} features; at most {MAX_MATCHED_PRODUCERS} can be matched to their bodies",
-            producers.len()
-        ));
-    }
-    if producers.iter().collect::<BTreeSet<_>>().len() != producers.len() {
+    let named: BTreeSet<&str> = producers.iter().copied().collect();
+    if named.len() != producers.len() {
         return Err("its body selection names one feature twice, and the bodies that feature made cannot be told apart".into());
     }
-    let mut candidates = Vec::with_capacity(producers.len());
-    for &producer in producers {
-        if !comes_earlier(producer, feature, plan) {
-            return Err(NOT_EARLIER.into());
-        }
-        let made = match plan.target_producers.get(producer).map(Vec::as_slice) {
-            Some(known @ [_]) => known,
-            _ => {
-                let window = plan
-                    .target_windows
-                    .get(producer)
-                    .filter(|window| comes_earlier(&window.stored_after, feature, plan))
-                    .ok_or(NO_RESULT)?;
-                if window.bodies.is_empty() {
-                    return Err(NO_NEW_BODY.into());
-                }
-                window.bodies.as_slice()
-            }
-        };
-        let made: BTreeSet<&str> = made.iter().map(String::as_str).collect();
-        let still_held: Vec<usize> = held
-            .iter()
-            .enumerate()
-            .filter(|(_, body)| body.as_str().is_some_and(|id| made.contains(id)))
-            .map(|(at, _)| at)
-            .collect();
-        if still_held.is_empty() {
-            return Err(CONSUMED.into());
-        }
-        candidates.push(still_held);
+    if !producers
+        .iter()
+        .all(|producer| comes_earlier(producer, feature, plan))
+    {
+        return Err(NOT_EARLIER.into());
     }
-    if producers.len() != held.len() {
+    if held.len() > producers.len() {
         return Err(format!(
             "its targets are named by {} features and its input holds {} bodies; a Boolean targeting only some input bodies is not supported yet",
             producers.len(),
             held.len()
         ));
     }
-    let mut taken = vec![None; held.len()];
-    for pick in 0..candidates.len() {
-        if !assign(pick, &candidates, &mut vec![false; held.len()], &mut taken) {
+    // An unnamed body made after the stored input state would be combined as well.
+    if !plan
+        .target_gaps
+        .get(feature)
+        .is_some_and(|changers| changers.iter().all(|id| keeps_body_count(id, plan)))
+    {
+        return Err("a feature after the last stored state can have added or removed a body, so its named target bodies are not proven to be all of them".into());
+    }
+    let mut bodies: BTreeSet<&str> = BTreeSet::new();
+    // By the state that ends them. Windows that end together differ only where a state between
+    // their starts can't be read, so the longest covers the features of the others.
+    let mut windows: BTreeMap<&str, &super::states::BodyWindow> = BTreeMap::new();
+    for &producer in producers {
+        if let Some(body) = known_body(producer, plan) {
+            bodies.insert(body);
+            continue;
+        }
+        let window = plan
+            .target_windows
+            .get(producer)
+            .filter(|window| comes_earlier(&window.stored_after, feature, plan))
+            .ok_or(NO_RESULT)?;
+        // A feature that changes an existing body gives its name to that body, which another
+        // name can mean as well.
+        if !adds_a_body(producer, plan) {
             return Err(
-                "its target bodies cannot be matched one to one with the features that name them"
+                "its target body is named by a feature that does not state a new body, and no stored result shows which body it made"
                     .into(),
             );
         }
+        let longest = windows
+            .entry(window.stored_after.as_str())
+            .or_insert(window);
+        if window.changers.len() > longest.changers.len() {
+            *longest = window;
+        }
+    }
+    for window in windows.into_values() {
+        if window
+            .changers
+            .iter()
+            .any(|id| !named.contains(id.as_str()) && !keeps_body_count(id, plan))
+        {
+            return Err("another feature that can add or remove a body stands between the features that name its target bodies, and no stored result separates them".into());
+        }
+        if window.bodies.is_empty() {
+            return Err(NO_NEW_BODY.into());
+        }
+        // Each named feature adds at least one body, and nothing here removes one. Equal
+        // counts therefore leave exactly one body for each name.
+        let makers = window
+            .changers
+            .iter()
+            .filter(|id| named.contains(id.as_str()))
+            .count();
+        if window.bodies.len() != makers {
+            return Err(format!(
+                "its target bodies cannot be matched one to one with the features that name them (features: {makers}, new bodies: {})",
+                window.bodies.len()
+            ));
+        }
+        bodies.extend(window.bodies.iter().map(String::as_str));
+    }
+    let held: BTreeSet<&str> = held.iter().filter_map(Value::as_str).collect();
+    if !bodies.is_subset(&held) {
+        return Err(CONSUMED.into());
+    }
+    if bodies.len() != producers.len() || bodies != held {
+        return Err(
+            "its target bodies cannot be matched one to one with the features that name them"
+                .into(),
+        );
     }
     Ok(())
 }

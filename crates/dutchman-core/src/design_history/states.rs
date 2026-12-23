@@ -370,7 +370,10 @@ impl<'a> OutputIndex<'a> {
 /// The bodies a feature can have made when no stored state isolates it: those in the first
 /// stored state from its end on that the last stored state before it does not hold.
 pub(super) struct BodyWindow {
+    /// Without a readable state before the feature, every body of that first state.
     pub(super) bodies: Vec<String>,
+    /// The features between the two states that can change a body, in timeline order.
+    pub(super) changers: Rc<Vec<String>>,
     /// The feature at whose end, or after whose end, that first state stands.
     pub(super) stored_after: String,
 }
@@ -382,6 +385,16 @@ struct Stop<'s> {
     scope: &'s DesignScope,
     position: &'s Position,
     closer: &'s str,
+    /// How many of [`Windows::steps`] end at or before it.
+    ended: usize,
+}
+
+/// A feature of the timeline, as [`StateIndex::windows`] meets it.
+struct PassedStep<'s> {
+    /// The rank of the position right after it.
+    rank: usize,
+    scope: &'s DesignScope,
+    id: &'s str,
 }
 
 /// Where the window of one feature starts: the last stop before the feature's end, and the first
@@ -390,11 +403,17 @@ struct Span {
     run: usize,
     before: Option<usize>,
     next: usize,
+    /// How many of [`Windows::steps`] end at or before its start.
+    ended: usize,
 }
 
 /// The stored states that bound the [`BodyWindow`]s of some features.
 #[derive(Default)]
 pub(super) struct Windows<'s> {
+    /// Every feature of the timelines, by rank.
+    steps: Vec<PassedStep<'s>>,
+    /// The body-changing ones of each range of `steps` asked for: many windows share one.
+    changers: RefCell<BTreeMap<(usize, usize), Rc<Vec<String>>>>,
     stops: Vec<Stop<'s>>,
     spans: BTreeMap<&'s str, Span>,
     /// For each stop, one no later than the first from it on that can bound a window: every
@@ -1605,32 +1624,47 @@ impl<'a> StateIndex<'a> {
         let mut scope = None;
         let mut run = 0_usize;
         let mut last = None;
+        // How many steps end at or before the start of a window that begins here.
+        let mut start = 0_usize;
         let mut previous = "";
-        for (_, id, place) in order {
+        for (rank, id, place) in order {
             if scope != Some(&place.scope.definition) {
                 scope = Some(&place.scope.definition);
                 run = run.saturating_add(1);
                 last = None;
+                start = windows.steps.len();
             }
-            for (position, closer) in [(&place.before, previous), (&place.after, id)] {
+            for (position, closer, ends) in
+                [(&place.before, previous, false), (&place.after, id, true)]
+            {
                 let next = windows.stops.len();
-                if position == &place.after && named.contains(id) {
+                if ends {
+                    windows.steps.push(PassedStep {
+                        rank: *rank,
+                        scope: place.scope,
+                        id,
+                    });
+                }
+                if ends && named.contains(id) {
                     windows.spans.insert(
                         id,
                         Span {
                             run,
                             before: last,
                             next,
+                            ended: start,
                         },
                     );
                 }
                 if self.evaluations.at(place.scope, position).is_some() {
                     last = Some(next);
+                    start = windows.steps.len();
                     windows.stops.push(Stop {
                         run,
                         scope: place.scope,
                         position,
                         closer,
+                        ended: start,
                     });
                 }
             }
@@ -1689,7 +1723,7 @@ impl<'a> StateIndex<'a> {
             passed.push(at);
             at = known?;
             if let Some(after) = held(stop) {
-                break Some((stop.closer, after));
+                break Some((stop, after));
             }
             passed.push(at);
             at = at.saturating_add(1);
@@ -1700,11 +1734,65 @@ impl<'a> StateIndex<'a> {
                 *entry = at;
             }
         }
-        let (closer, after) = found?;
+        let (stop, after) = found?;
         Some(BodyWindow {
             bodies: after.difference(&before).cloned().collect(),
-            stored_after: closer.to_owned(),
+            changers: self.window_changers(windows, span.ended, stop.ended),
+            stored_after: stop.closer.to_owned(),
         })
+    }
+
+    /// The features of `windows.steps[from..to]` that can change a body.
+    fn window_changers(&self, windows: &Windows<'_>, from: usize, to: usize) -> Rc<Vec<String>> {
+        Rc::clone(
+            windows
+                .changers
+                .borrow_mut()
+                .entry((from, to))
+                .or_insert_with(|| {
+                    let steps = windows.steps.get(from..to).unwrap_or_default();
+                    Rc::new(
+                        steps
+                            .iter()
+                            .filter(|step| !self.outputs.bodyless.contains(step.id))
+                            .map(|step| step.id.to_owned())
+                            .collect(),
+                    )
+                }),
+        )
+    }
+
+    /// The features that can change a body between the stored state `feature`'s input is read
+    /// from and `feature` itself. The nearest earlier state stands for the input when none is
+    /// stored right before the feature, so a body these features add is missing from it.
+    /// No state is resolved for it.
+    pub(super) fn changers_since_input(
+        &self,
+        windows: &Windows<'_>,
+        feature: &str,
+    ) -> Option<Vec<String>> {
+        let place = self.outputs.places.get(feature)?;
+        let rank = self.outputs.positions.get(&place.before)?;
+        let states = self
+            .scope_evaluations
+            .get(place.scope.definition.as_str())
+            .unwrap_or(&self.input_evaluations);
+        let (stored, _) = states.range(..=*rank).next_back()?;
+        let from = windows.steps.partition_point(|step| step.rank <= *stored);
+        let to = windows.steps.partition_point(|step| step.rank <= *rank);
+        Some(
+            windows
+                .steps
+                .get(from..to)
+                .unwrap_or_default()
+                .iter()
+                .filter(|step| {
+                    std::ptr::eq(step.scope, place.scope)
+                        && !self.outputs.bodyless.contains(step.id)
+                })
+                .map(|step| step.id.to_owned())
+                .collect(),
+        )
     }
 
     /// Complete new-body inventory at an import, including unchanged final bodies.

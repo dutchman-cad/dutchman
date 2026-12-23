@@ -1153,101 +1153,234 @@ fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
     assert!(unstored.contains("without a stored result"), "{unstored}");
 }
 
-/// Producers `p0`, `p1`, ... in timeline order before `consumer`, none with a single known
-/// body; `windows` states what each can have made.
-fn unknown_producers(windows: &[&[&str]], held: &[&str]) -> Plan<'static> {
-    // The plan borrows the design; a test can leave this one allocated.
-    let design = Box::leak(Box::new(
+/// `p0`, `p1`, ... each state a new body before `consumer`. No stored state separates them; the
+/// first one after them shows `bodies` as new, and the consumer's input holds `held`.
+fn unknown_producers(count: usize, bodies: &[&str], held: &[&str]) -> Plan<'static> {
+    let mut plan = Plan::new(leaked(
         json!({"scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}),
-    ));
-    let mut plan = Plan::new(design).unwrap();
-    for (at, bodies) in windows.iter().enumerate() {
-        let id = format!("p{at}");
+    ))
+    .unwrap();
+    let ids: Vec<String> = (0..count).map(|at| format!("p{at}")).collect();
+    for (at, id) in ids.iter().enumerate() {
         plan.positions.insert(id.clone(), at);
-        plan.target_windows.insert(
-            id.clone(),
-            crate::design_history::states::BodyWindow {
-                bodies: bodies.iter().map(|body| (*body).to_owned()).collect(),
-                stored_after: id,
-            },
-        );
+        plan.features.insert(id.clone(), leaked(new_body_feature()));
+        plan.target_windows
+            .insert(id.clone(), window(bodies, &ids, ids.last().unwrap()));
     }
-    plan.positions.insert("consumer".into(), windows.len());
-    plan.positions.insert("later".into(), windows.len() + 1);
+    plan.positions.insert("consumer".into(), count);
+    plan.positions.insert("later".into(), count + 1);
+    plan.target_gaps.insert("consumer".into(), Vec::new());
     plan.input_topologies = vec![json!({"id":"input","input_of":"consumer","bodies":held})];
     plan
 }
 
-fn every_body(plan: &Plan, producers: &[&str]) -> Result<(), String> {
+/// The plan borrows the design; a test can leave a value allocated.
+fn leaked(value: Value) -> &'static Value {
+    Box::leak(Box::new(value))
+}
+
+fn window(
+    bodies: &[&str],
+    changers: &[String],
+    stored_after: &str,
+) -> crate::design_history::states::BodyWindow {
+    crate::design_history::states::BodyWindow {
+        bodies: bodies.iter().map(|body| (*body).to_owned()).collect(),
+        changers: std::rc::Rc::new(changers.to_vec()),
+        stored_after: stored_after.to_owned(),
+    }
+}
+
+fn new_body_feature() -> Value {
+    json!({"definition":{"operation":{"kind":"extrude",
+        "value":{"output":{"boolean":{"kind":"new_body"}}}}}})
+}
+
+fn named_by(producers: &[&str]) -> Value {
     let picks: Vec<_> = producers
         .iter()
         .map(|id| json!({"target":{"kind":"feature_result","value":id}}))
         .collect();
-    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
-    crate::design_history::ops::all_input_bodies(&selection, "consumer", plan)
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+}
+
+fn every_body(plan: &Plan, producers: &[&str]) -> Result<(), String> {
+    crate::design_history::ops::all_input_bodies(&named_by(producers), "consumer", plan)
+}
+
+fn assert_refused(plan: &Plan, producers: &[&str], reason: &str) {
+    let error = every_body(plan, producers).unwrap_err();
+    assert!(error.contains(reason), "{error}");
 }
 
 #[test]
 fn producers_that_cannot_be_told_apart_select_every_body_only_together() {
     let two: &[&str] = &["a", "b"];
-    let plan = unknown_producers(&[two, two], two);
+    let plan = unknown_producers(2, two, two);
     every_body(&plan, &["p0", "p1"]).unwrap();
+    every_body(&plan, &["p1", "p0"]).unwrap();
     // The bodies stay unassigned: a consumer of single bodies is still refused.
-    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-        {"target":{"kind":"feature_result","value":"p0"}},
-        {"target":{"kind":"feature_result","value":"p1"}}]}});
-    assert!(input_bodies(&selection, "consumer", &plan).is_err());
+    assert!(input_bodies(&named_by(&["p0", "p1"]), "consumer", &plan).is_err());
+    // One name whose only body a later stored state shows.
+    every_body(&unknown_producers(1, &["a"], &["a"]), &["p0"]).unwrap();
 
-    // The first pick gives way when the second can only take its body.
-    let mut narrow = unknown_producers(&[two, &["a"]], two);
-    every_body(&narrow, &["p0", "p1"]).unwrap();
-    narrow
-        .target_producers
-        .insert("p1".into(), vec!["a".into()]);
-    every_body(&narrow, &["p0", "p1"]).unwrap();
-
-    let refused = |plan: &Plan, producers: &[&str], reason: &str| {
-        let error = every_body(plan, producers).unwrap_err();
-        assert!(error.contains(reason), "{error}");
-    };
-    refused(&plan, &["p0"], "named by 1 features and its input holds 2");
-    refused(&plan, &["p0", "p0"], "names one feature twice");
-    refused(&plan, &["p0", "later"], "does not come earlier");
-    let same = unknown_producers(&[&["a"], &["a"]], two);
-    refused(&same, &["p0", "p1"], "cannot be matched one to one");
-    let three: &[&str] = &["a", "b", "c"];
-    let plan_of_three = unknown_producers(&[three, three, three], three);
-    refused(
-        &plan_of_three,
+    assert_refused(&plan, &["p0"], "without a stored result");
+    assert_refused(&plan, &["p0", "p0"], "names one feature twice");
+    assert_refused(&plan, &["p0", "later"], "does not come earlier");
+    let three = unknown_producers(3, &["a", "b", "c"], &["a", "b", "c"]);
+    assert_refused(
+        &three,
         &["p0", "p1"],
         "named by 2 features and its input holds 3",
     );
+    // One feature made two bodies, of which one is gone: the names do not say which is meant.
+    assert_refused(
+        &unknown_producers(2, &["a", "b", "c"], two),
+        &["p0", "p1"],
+        "(features: 2, new bodies: 3)",
+    );
+    assert_refused(
+        &unknown_producers(2, &["a"], &["a"]),
+        &["p0", "p1"],
+        "(features: 2, new bodies: 1)",
+    );
+    assert_refused(
+        &unknown_producers(2, &["a", "gone"], two),
+        &["p0", "p1"],
+        "consumed it",
+    );
+    assert_refused(
+        &unknown_producers(2, &[], two),
+        &["p0", "p1"],
+        "made no new body",
+    );
+}
 
-    let gone = unknown_producers(&[two, &["consumed"]], two);
-    refused(&gone, &["p0", "p1"], "consumed it");
-    let mut known_gone = unknown_producers(&[two, two], two);
-    known_gone
-        .target_producers
-        .insert("p1".into(), vec!["consumed".into()]);
-    refused(&known_gone, &["p0", "p1"], "consumed it");
-
-    let none = unknown_producers(&[two, &[]], two);
-    refused(&none, &["p0", "p1"], "made no new body");
-    let mut unstored = unknown_producers(&[two, two], two);
+#[test]
+fn a_producer_without_a_stored_state_before_the_consumer_is_refused() {
+    let two: &[&str] = &["a", "b"];
+    let mut unstored = unknown_producers(2, two, two);
     unstored.target_windows.remove("p1");
-    refused(&unstored, &["p0", "p1"], "without a stored result");
+    assert_refused(&unstored, &["p0", "p1"], "without a stored result");
     // A state stored only from the consumer on says nothing about the producer.
-    let mut late = unknown_producers(&[two, two], two);
-    if let Some(window) = late.target_windows.get_mut("p1") {
-        window.stored_after = "consumer".into();
+    let mut late = unknown_producers(2, two, two);
+    for id in ["p0", "p1"] {
+        late.target_windows.insert(
+            id.into(),
+            window(two, &["p0".to_owned(), "p1".to_owned()], "consumer"),
+        );
     }
-    refused(&late, &["p0", "p1"], "without a stored result");
+    assert_refused(&late, &["p0", "p1"], "without a stored result");
+}
+
+#[test]
+fn a_known_producer_counts_beside_one_that_is_not() {
+    let two: &[&str] = &["a", "b"];
+    let mut plan = unknown_producers(1, &["b"], two);
+    plan.positions = [("known", 0), ("p0", 1), ("consumer", 2)]
+        .map(|(id, at)| (id.to_owned(), at))
+        .into();
+    plan.target_producers
+        .insert("known".into(), vec!["a".into()]);
+    every_body(&plan, &["known", "p0"]).unwrap();
+    // Both names mean one body, so the other input body has no name.
+    plan.target_producers
+        .insert("known".into(), vec!["b".into()]);
+    assert_refused(&plan, &["known", "p0"], "cannot be matched one to one");
+    plan.target_producers
+        .insert("known".into(), vec!["gone".into()]);
+    assert_refused(&plan, &["known", "p0"], "consumed it");
+}
+
+#[test]
+fn a_body_added_after_the_stored_input_state_stops_the_match() {
+    let two: &[&str] = &["a", "b"];
+    let mut plan = unknown_producers(2, two, two);
+    plan.target_gaps
+        .insert("consumer".into(), vec!["between".into()]);
+    plan.features
+        .insert("between".into(), leaked(new_body_feature()));
+    assert_refused(&plan, &["p0", "p1"], "after the last stored state");
+    plan.features.insert(
+        "between".into(),
+        leaked(json!({"definition":{"operation":{"kind":"fillet","value":{}}}})),
+    );
+    every_body(&plan, &["p0", "p1"]).unwrap();
+    // Without the place of the input state nothing is known about the features before it.
+    plan.target_gaps.clear();
+    assert_refused(&plan, &["p0", "p1"], "after the last stored state");
+}
+
+#[test]
+fn an_unnamed_feature_that_can_change_the_bodies_stops_the_match() {
+    let two: &[&str] = &["a", "b"];
+    let between = |feature: Value| {
+        let mut plan = unknown_producers(3, two, two);
+        plan.features.insert("p1".into(), leaked(feature));
+        plan
+    };
+    let operation = |kind: &str| json!({"definition":{"operation":{"kind":kind,"value":{}}}});
+    for kind in ["fillet", "chamfer", "thread"] {
+        every_body(&between(operation(kind)), &["p0", "p2"]).unwrap();
+    }
+    for kind in ["combine", "hole", "stored", "native"] {
+        assert_refused(
+            &between(operation(kind)),
+            &["p0", "p2"],
+            "another feature that can add or remove a body",
+        );
+    }
+    assert_refused(
+        &between(new_body_feature()),
+        &["p0", "p2"],
+        "another feature that can add or remove a body",
+    );
+    let mut suppressed = new_body_feature();
+    suppressed["suppressed"] = json!({"kind":"literal","value":true});
+    every_body(&between(suppressed), &["p0", "p2"]).unwrap();
+    // A suppression that is not read is no proof that the feature does nothing.
+    let mut bound = new_body_feature();
+    bound["suppressed"] = json!({"kind":"parameter","value":"switch"});
+    assert_refused(
+        &between(bound.clone()),
+        &["p0", "p2"],
+        "another feature that can add or remove a body",
+    );
+    let mut named = unknown_producers(2, two, two);
+    named.features.insert("p1".into(), leaked(bound));
+    assert_refused(&named, &["p0", "p1"], "does not state a new body");
+}
+
+/// The state after `p0` can't be read, so the window of `p1` starts without a known body.
+#[test]
+fn windows_that_end_together_are_judged_by_the_longest() {
+    let two: &[&str] = &["a", "b"];
+    let mut plan = unknown_producers(2, two, two);
+    plan.target_windows
+        .insert("p1".into(), window(two, &["p1".to_owned()], "p1"));
+    every_body(&plan, &["p0", "p1"]).unwrap();
+    every_body(&plan, &["p1", "p0"]).unwrap();
+}
+
+#[test]
+fn one_name_for_fewer_bodies_than_the_input_holds_is_refused_by_the_count() {
+    let mut plan = unknown_producers(1, &["a", "b"], &["a", "b", "c"]);
+    plan.target_producers
+        .insert("p0".into(), vec!["a".into(), "b".into()]);
+    assert_refused(
+        &plan,
+        &["p0"],
+        "named by 1 features and its input holds 3 bodies",
+    );
+    // Where its bodies are all there are, the number it made is the reason.
+    plan.input_topologies[0]["bodies"] = json!(["a", "b"]);
+    assert_refused(&plan, &["p0"], "made 2 bodies");
 }
 
 #[test]
 fn a_producer_that_made_no_body_is_named_in_plain_words() {
-    let mut plan = unknown_producers(&[&[]], &["a"]);
+    let mut plan = unknown_producers(1, &[], &["a"]);
     plan.target_producers.insert("p0".into(), Vec::new());
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
         {"target":{"kind":"feature_result","value":"p0"}}]}});
@@ -1257,7 +1390,7 @@ fn a_producer_that_made_no_body_is_named_in_plain_words() {
 
 #[test]
 fn a_combine_says_what_is_wrong_with_the_feature_that_names_its_body() {
-    let mut plan = unknown_producers(&[&[]], &["a"]);
+    let mut plan = unknown_producers(1, &[], &["a"]);
     plan.target_producers.insert("p0".into(), Vec::new());
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
         {"target":{"kind":"feature_result","value":"p0"}}]}});
