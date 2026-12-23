@@ -2109,7 +2109,7 @@ const SOLIDWORKS_SPLIT: &str = "sldprt:design:feature#split";
 
 /// A plan with a body maker, two datum planes and a sketch around the feature `split`. The
 /// split's input state holds one body with a flat and a round face.
-fn split_plan(design: &Value) -> Plan {
+fn split_plan(design: &Value) -> Plan<'_> {
     let mut plan = Plan::new(design).unwrap();
     for (id, position) in [
         ("maker", 0),
