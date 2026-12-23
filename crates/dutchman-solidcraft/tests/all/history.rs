@@ -21470,6 +21470,13 @@ fn cc0_spreadsheet_formulas_keep_their_decoded_parameter_dependencies() {
     assert!(params
         .iter()
         .any(|p| p["name"] == "Length" && p["expr"] == "plate_w / 2"));
+    let pad = doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "extrude")
+        .unwrap();
+    assert_eq!(pad["extent"]["distance"], "Length");
     assert!(!params.iter().any(|p| p["name"] == "A1"));
     assert!(
         !report
@@ -21479,6 +21486,131 @@ fn cc0_spreadsheet_formulas_keep_their_decoded_parameter_dependencies() {
         "{:?}",
         report.losses()
     );
+}
+
+/// The synthetic plate whose every size comes from a spreadsheet.
+fn spreadsheet_plate() -> (Model, Report) {
+    let input =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spreadsheet_drives.FCStd");
+    let mut report = Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::FreeCadDocument, &input, &mut report).unwrap();
+    (model, report)
+}
+
+#[test]
+fn every_size_a_freecad_spreadsheet_drives_is_written_as_its_expression() {
+    let _integration_test = crate::parallel_test();
+    let (model, read) = spreadsheet_plate();
+    let (doc, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let expression = |name: &str| {
+        doc["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap_or_else(|| panic!("no parameter {name}: {}", doc["params"]))["expr"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    for (alias, expected) in [
+        ("Width", "60 mm"),
+        ("Depth", "Width * 2 / 3"),
+        ("Thick", "0.5 in"),
+        ("Bore", "6 mm"),
+        ("Count", "3"),
+        ("Pitch", "(Width - 2 * Margin) / (Count - 1)"),
+        ("Margin", "10 mm"),
+        ("Lean", "30 deg"),
+        ("Drill", "Thick - 2.7 mm"),
+        ("Sizes_C1", "Depth / 2"),
+    ] {
+        assert_eq!(expression(alias), expected, "{alias}");
+    }
+    let feature = |name: &str| {
+        doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("no feature {name}: {}", doc["features"]))
+    };
+    let drives = |field: &Value| expression(field.as_str().unwrap());
+    assert_eq!(drives(&feature("Plate")["extent"]["distance"]), "Thick");
+    assert_eq!(drives(&feature("Drilled")["diameter"]), "Bore");
+    assert_eq!(drives(&feature("Drilled")["depth"]), "Drill");
+    assert_eq!(drives(&feature("Row")["pattern"]["count1"]), "Count");
+    assert_eq!(drives(&feature("Row")["pattern"]["spacing1"]), "Pitch");
+    let dimensions = |name: &str| -> Vec<String> {
+        feature(name)["sketch"]["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|constraint| constraint.get("param"))
+            .map(drives)
+            .collect()
+    };
+    assert_eq!(dimensions("Outline"), ["Width", "Depth"]);
+    // The last one is half of the other sketch's dimension, which `Depth` drives.
+    let spots = dimensions("Spots");
+    assert_eq!(spots[..2], ["Bore", "Margin"]);
+    let height = spots[2].strip_suffix(" / 2").unwrap();
+    assert_eq!(expression(height), "Depth");
+
+    let named = |parameter: &str| {
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.subject == format!("parameter {parameter}"))
+    };
+    for parameter in ["Area", "Weight", "Root", "Slot"] {
+        assert!(named(parameter), "{parameter}: {:?}", report.losses());
+    }
+    assert!(
+        !read
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("freecad/expression-binding")),
+        "{:?}",
+        read.losses()
+    );
+}
+
+/// Every volume is what FreeCAD gave for the same edit (`spreadsheet_drives.py` prints them).
+#[test]
+fn a_changed_spreadsheet_parameter_gives_the_size_freecad_gives() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let target = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+    if !dutchman_solidcraft::VersionGate::DrivenSizes.supported(target) {
+        return;
+    }
+    let (model, _) = spreadsheet_plate();
+    let bytes = written(&model).0;
+    let check = |design: &[u8], expected: f64, edit: &str| {
+        let found = volumes(&cli, design);
+        assert_eq!(found.len(), 1, "{edit}");
+        assert!(
+            (found[0] - expected).abs() < 0.01,
+            "{edit}: {found:?}, FreeCAD gives {expected}"
+        );
+    };
+    check(&bytes, 29_631.769_983_530_75, "as converted");
+    for (name, value, expected) in [
+        ("Width", "90 mm", 67_731.769_983_530_76),
+        ("Depth", "50 mm", 37_251.769_983_530_765),
+        ("Thick", "0.75 in", 44_333.143_923_072_785),
+        ("Bore", "8 mm", 28_972.035_526_276_904),
+        ("Count", "4", 29_349.026_644_707_67),
+        ("Drill", "5 mm", 30_055.884_991_765_386),
+    ] {
+        let edited = with_param(&bytes, name, value);
+        check(&edited, expected, &format!("{name} = {value}"));
+    }
 }
 
 #[test]
