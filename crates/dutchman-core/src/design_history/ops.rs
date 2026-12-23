@@ -175,7 +175,8 @@ pub(super) fn project(
         }
         Some("primitive") => {
             let value = payload(operation);
-            let (row, mut dependencies) = super::primitive::project(value, binder)?;
+            let source = plan.features.get(feature).unwrap_or(&Value::Null);
+            let (row, mut dependencies) = super::primitive::project(value, source, binder)?;
             // A primitive attached to a datum carries the resolved frame; the edge says the
             // datum is used.
             if let Some(placement) = value.get("placement") {

@@ -498,6 +498,11 @@ an extrude that re-applies to a base body cadmpeg gives only as the design ends 
 face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
 SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
 
+### Cylinder and cone history
+
+A Fusion cylinder or cone without a sweep angle is a full one and stays an editable feature.
+When some of its values could not be read, the angle is unknown, so the step stops with that reason.
+
 ### Draft history
 
 A Fusion fixed-plane Draft keeps editable history when its drafted faces and its one neutral

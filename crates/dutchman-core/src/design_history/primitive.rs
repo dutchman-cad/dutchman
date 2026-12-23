@@ -3,7 +3,28 @@ use super::json::{kind, payload, vector, xyz};
 use super::parameters::Binder;
 use serde_json::{json, Value};
 
-pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
+/// The sweep of a cylinder or cone, in radians. cadmpeg states an angle only to bound a partial
+/// one, so an absent angle is a full turn. On a feature marked `unstated`, an absent operand is
+/// one the reader could not read, so it proves nothing about the sweep.
+fn sweep(body: &Value, feature: &Value, binder: &Binder<'_>) -> Result<f64, String> {
+    match body.get("angle") {
+        Some(angle) => binder
+            .number(angle)
+            .map_err(|reason| format!("its sweep angle is not readable: {reason}")),
+        None if feature.get("unstated").is_some() => Err(
+            "its sweep angle is not known: the reader could not read every value of this feature"
+                .into(),
+        ),
+        None => Ok(std::f64::consts::TAU),
+    }
+}
+
+/// Projects the primitive `value`, the operation of `feature`.
+pub(super) fn project(
+    value: &Value,
+    feature: &Value,
+    binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
     super::ops::refuse_stated(
         value,
         &[
@@ -85,8 +106,8 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
             json!({"kind":"block","value":{"dimensions":size,"placement":placement,"op":op}})
         }
         "cylinder" | "cone" => {
-            let mut solid =
-                json!({"kind":label,"height":number("height")?,"angle":number("angle")?});
+            let angle = sweep(body, feature, binder)?;
+            let mut solid = json!({"kind":label,"height":number("height")?,"angle":angle});
             if let Some(fields) = solid.as_object_mut() {
                 if label == "cylinder" {
                     fields.insert(
