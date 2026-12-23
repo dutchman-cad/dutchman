@@ -47,22 +47,30 @@ fn connector(kind: &str, path: &[&str], at: [f64; 3], along: [f64; 3]) -> Value 
     };
     let back = crate::placement::inverse(&placed);
     let (at, along) = (super::moved(&back, at), super::turned(&back, along));
-    let direction = if kind == "plane" {
-        "normal"
+    let (direction, relation) = if kind == "plane" {
+        ("normal", "coincident")
     } else {
-        "direction"
+        ("direction", "axis_of")
     };
     json!({"kind": kind, "after": [], "resolved_in": {},
         "resolved": {"origin": xyz(at), direction: xyz(along)},
-        "inputs": [{"reference": {"kind": "picks", "value": {"at": {"kind": "current"},
+        "inputs": [{"role": {"subject": "whole", "relation": {"kind": relation}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "current"},
             "picks": {"kind": "named", "value": [pick(path)]}}}}]})
 }
 
 fn plane(part: &str, at: [f64; 3], normal: [f64; 3]) -> Value {
     connector("plane", &[part], at, normal)
 }
+/// The axis of something round: a cylinder, a cone, or a circular edge.
 fn axis(part: &str, at: [f64; 3], along: [f64; 3]) -> Value {
     connector("axis", &[part], at, along)
+}
+/// A straight edge.
+fn edge(part: &str, at: [f64; 3], along: [f64; 3]) -> Value {
+    let mut edge = axis(part, at, along);
+    edge["inputs"][0]["role"]["relation"]["kind"] = json!("coincident");
+    edge
 }
 
 /// A pick the reader has only a name for.
@@ -410,6 +418,47 @@ fn options_whose_effect_is_not_known_are_never_guessed() {
     };
     assert_eq!(made(spaced(false)).0, "revolute");
     assert!(reasons(spaced(true))[1].contains("a flipped dimension is not supported yet"));
+}
+
+#[test]
+fn a_coincident_mate_of_round_edges_is_not_read_as_a_free_slide() {
+    let at = [40.0, 5.0, 0.0];
+    let along_the_axis = || faces("Coincident2", [0.0, 5.0, 0.0], Y);
+    // Two straight edges on one line still slide along it.
+    let edges = coincident("Coincident1", edge("base", at, Z), edge("arm", at, Z));
+    let (kind, _, along) = made(vec![edges, along_the_axis()]);
+    assert_eq!(kind, "slider");
+    lined_up(along, Z);
+
+    // Two circular edges may not, so with the same plane mate they make no slider.
+    let mut unstated = axis("arm", at, Z);
+    unstated["inputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("role");
+    for (a, b) in [
+        (axis("base", at, Z), axis("arm", at, Z)),
+        (edge("base", at, Z), axis("arm", at, Z)),
+        (axis("base", at, Z), edge("arm", at, Z)),
+        (edge("base", at, Z), unstated),
+    ] {
+        let circles = coincident("Coincident1", a, b);
+        let reasons = reasons(vec![circles.clone(), along_the_axis()]);
+        assert_eq!(reasons.len(), 2);
+        assert!(reasons[0]
+            .contains("a coincident mate between round edges or faces is not supported yet"));
+        assert!(reasons[1].contains("is not certain"), "{}", reasons[1]);
+
+        // Parts the other mates already hold rigid stay a joint.
+        let held = rows(vec![
+            circles,
+            faces("C1", [0.0; 3], X),
+            along_the_axis(),
+            faces("C3", [0.0; 3], Z),
+        ]);
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[1]["operands"]["value"]["kind"]["kind"], "fixed");
+    }
 }
 
 #[test]

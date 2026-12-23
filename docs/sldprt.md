@@ -236,8 +236,8 @@ exactly the freedom that joint has:
 | Three planes facing different ways, or any other set that leaves nothing free | Rigid |
 
 It reads coincident, concentric, distance, angle, parallel, and perpendicular mates between two
-planes, and coincident, concentric, parallel, and perpendicular mates between two axes, when
-cadmpeg resolves their geometry. The joint's frames are taken where the file places the parts,
+planes, concentric, parallel, and perpendicular mates between two axes, and coincident mates
+between two straight edges, when cadmpeg resolves their geometry. The joint's frames are taken where the file places the parts,
 so no part moves.
 
 Every other mate is named in the report with its reason ([#487](https://github.com/dutchman-cad/dutchman/issues/487)):
@@ -247,6 +247,8 @@ Every other mate is named in the report with its reason ([#487](https://github.c
   doesn't write those as joints yet.
 - cadmpeg gives only the stored names of what a mate picks, or the mate is of a kind not listed
   above, such as tangent, width, or limit mates.
+- It is a coincident mate between round edges or faces, which can also stop the slide along
+  their axis.
 - The mate locks a concentric mate's rotation, flips its dimension, picks a part inside a
   sub-assembly, does not hold where the file places the parts, or is suppressed.
 

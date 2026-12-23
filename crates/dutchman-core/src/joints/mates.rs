@@ -369,6 +369,7 @@ fn relation<'a>(
         (false, false) => false,
         _ => return Err("a plane mated with an axis is not supported yet".to_owned()),
     };
+    let straight = a.straight && b.straight;
     let (a, b) = (a.line, b.line);
     let value = kind.get("value");
     let stated = |name: &str| value.and_then(|value| value.get(name));
@@ -386,6 +387,13 @@ fn relation<'a>(
             };
             let gap = dot(apart, a.along).abs();
             (parallel && (gap - distance).abs() <= TOUCHING).then_some(Relation::Plane(a))
+        }
+        // Round edges and faces have an axis too, but putting one on another can also stop the
+        // slide along it, which only two straight edges are sure to leave.
+        ("coincident", false) if !straight => {
+            return Err(
+                "a coincident mate between round edges or faces is not supported yet".to_owned(),
+            );
         }
         ("coincident" | "concentric", false) => {
             let gap = length(reject(apart, a.along));
@@ -448,6 +456,9 @@ fn options(joint: &Value, family: &str) -> Result<(), String> {
 struct Side<'a> {
     part: Part<'a>,
     plane: bool,
+    /// It lies on what it picks, as on a straight edge, rather than being the axis of
+    /// something round.
+    straight: bool,
     line: Line,
 }
 
@@ -510,10 +521,12 @@ fn side<'a>(
             (Some(id), placed(id, occurrences)?)
         }
     };
+    let relation = input.pointer("/role/relation/kind").and_then(Value::as_str);
     let along = unit(turned(&placed, line.along)).ok_or("the direction it picks has no length")?;
     Ok(Side {
         part,
         plane,
+        straight: relation == Some("coincident"),
         line: Line {
             at: moved(&placed, line.at),
             along,
