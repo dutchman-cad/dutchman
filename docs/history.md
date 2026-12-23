@@ -824,6 +824,17 @@ faces, unresolved trims, planar faces with holes and other surface kinds retain
 a named unsupported reason. SolidCraft 0.52 starts at a level on a curved starting
 face rather than following its surface. Straight polygon selections retain their
 existing picks.
+An end face can carry an offset that moves it along the extrude direction (Onshape and
+FreeCAD state theirs that way). SolidCraft's To Object offset moves the face along its own normal,
+so at a slanted flat face Dutchman writes the offset times the cosine of the angle between
+that normal and the extrude direction. A positive offset lengthens the extrude, whichever
+way the face points. A face perpendicular to the direction keeps its offset unchanged. A
+curved face moved this way has no equal SolidCraft offset, so the extrude is kept only when
+SolidCraft's result matches the source's stored or finished body, and otherwise stops with a
+named reason. Like every rebuilt feature, a flat end is compared with the source's body
+when there is one and SolidCraft is available; a result that differs is not kept as a
+complete history. Without either, the report says that the rebuilt history was not checked.
+
 An extrusion parallel to its terminal cylinder axis has no unique intersection depth; it
 retains the original geometry with `history/terminal-cylinder-axis`.
 Older targets preserve the original geometry with a named version reason.

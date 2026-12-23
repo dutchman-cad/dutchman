@@ -406,7 +406,11 @@ pub(super) fn extrude_selected(
         if body.get("offset").is_none() {
             Ok(json!({"termination":{"kind":"to_shape","target":face}}))
         } else {
-            Ok(json!({"termination":{"kind":"to_face","face":face,"offset":offset}}))
+            // The writer needs to know what the length is measured along.
+            Ok(
+                json!({"termination":{"kind":"to_face","face":face,"offset":offset,
+                "offset_kind":body.pointer("/offset/kind")}}),
+            )
         }
     };
     if kind(start) == Some("at_origin") {
@@ -589,6 +593,21 @@ mod object_tests {
                 row["side"]["termination"]["target"],
                 json!({"face":"synthetic"})
             );
+        }
+        let mut moved = object.clone();
+        moved["value"]["offset"] =
+            json!({"kind":"translated","value":{"kind":"literal","value":-2.5}});
+        for (start, end, side) in [
+            (json!({"kind":"at_origin"}), moved.clone(), "side"),
+            (moved.clone(), json!({"kind":"at_origin"}), "side"),
+            (moved.clone(), object.clone(), "second"),
+            (object.clone(), moved, "first"),
+        ] {
+            let span = json!({"kind":"between","start":start,"end":end});
+            let (row, _) = extrude_selected(&span, &binder, |v| Ok(v.clone())).unwrap();
+            let termination = &row[side]["termination"];
+            assert_eq!(termination["offset"], -2.5);
+            assert_eq!(termination["offset_kind"], "translated");
         }
         let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":{
             "kind":"to_geometry","value":{"target":{},"far":true}}});

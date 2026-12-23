@@ -15107,6 +15107,220 @@ fn solidcraft_rebuilds_a_slanted_face_end_with_the_expected_volume() {
     }
 }
 
+/// The definition of the extrude `slanted_face_extent` ends at a face.
+fn ended_definition(wire: &mut Value) -> &mut Value {
+    let feature = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == "Face extent")
+        .unwrap();
+    &mut feature["definition"]["value"]["value"]
+}
+
+/// A 4 x 4 profile on a plane `degrees` from level, from its first corner at `origin`, with the
+/// given direction kind and extent.
+fn tilted_extrude(degrees: f64, origin: [f64; 3], direction: &str, extent: &Value) -> Model {
+    let mut model = slanted_face_extent(false, false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let [x, y, z] = origin;
+    let sketch = wire["model"]["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|sketch| sketch["id"] == "test:slanted:sketch#2")
+        .unwrap();
+    // The profile's second axis is normal x u_axis = (0, cos, -sin).
+    sketch["placement"]["frame"] = json!({
+        "origin": {"x": x, "y": y, "z": z},
+        "normal": {"x": 0.0, "y": sin, "z": cos},
+        "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}
+    });
+    let definition = ended_definition(&mut wire);
+    definition["direction"] = json!({"kind": direction});
+    definition["extent"] = extent.clone();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+/// An end at the cube's top face, z = 10, moved by `offset` along the side's travel.
+fn moved_top(offset: f64) -> Value {
+    json!({"termination": {"kind": "to_face", "offset": offset,
+        "face": {"kind": "faces", "value": ["synthetic:cube:face#top"]}}})
+}
+
+struct MovedEnd {
+    label: String,
+    model: Model,
+    /// SolidCraft's offset along the face's normal, in millimeters.
+    offset: f64,
+    volume: f64,
+}
+
+/// Extrudes to the cube's top face from above it and from inside the cube, with a translated
+/// offset of either sign, and with or without a blind second side of 1.5 mm.
+///
+/// The profile is 4 x 4 = 16 mm2. Its center is 2 mm along (0, cos, -sin) from its corner, so
+/// it lies 2 sin below the corner's height h. The mean travel to z = 10 is therefore
+/// (h - 2 sin - 10) / cos from above, and (10 - h + 2 sin) / cos from below. The offset runs
+/// along the travel, so it adds to that length as it is.
+fn moved_ends() -> Vec<MovedEnd> {
+    let mut cases = Vec::new();
+    for (degrees, above, below) in [
+        (0.0, [3.0, 3.0, 14.0], [3.0, 3.0, 8.0]),
+        (30.0, [3.0, 6.0, 14.0], [3.0, 1.0, 8.0]),
+        (60.0, [3.0, 8.0, 14.0], [3.0, -2.0, 8.0]),
+    ] {
+        let (sin, cos) = f64::to_radians(degrees).sin_cos();
+        for from_above in [true, false] {
+            let (origin, travel, along, against) = if from_above {
+                let travel = (above[2] - 2.0 * sin - 10.0) / cos;
+                (above, travel, "reversed_profile_normal", "profile_normal")
+            } else {
+                let travel = (10.0 - below[2] + 2.0 * sin) / cos;
+                (below, travel, "profile_normal", "reversed_profile_normal")
+            };
+            for offset in [0.5, -0.5] {
+                let blind = json!({"termination": {"kind": "blind", "length": 1.5}});
+                let end = moved_top(offset);
+                for (direction, extent, back) in [
+                    (along, json!({"kind": "one_sided", "side": end}), 0.0),
+                    (
+                        along,
+                        json!({"kind": "two_sided", "first": end, "second": blind}),
+                        1.5,
+                    ),
+                    (
+                        against,
+                        json!({"kind": "two_sided", "first": blind, "second": end}),
+                        1.5,
+                    ),
+                ] {
+                    cases.push(MovedEnd {
+                        label: format!("{degrees} degrees, {direction}, {extent}"),
+                        model: tilted_extrude(degrees, origin, direction, &extent),
+                        // SolidCraft moves the plane along its normal: d of that is
+                        // d / cos of travel, so d = offset * cos.
+                        offset: offset * cos,
+                        volume: 16.0 * (travel + offset + back),
+                    });
+                }
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+fn translated_offsets_are_written_along_the_end_faces_normal() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.52.0".parse().unwrap()));
+    for case in moved_ends() {
+        let (document, report) = convert(&case.model, &writer);
+        let line = history_line(&report);
+        assert!(
+            line.starts_with("4 of 4 features rebuilt"),
+            "{}: {line}",
+            case.label
+        );
+        let text = document["features"][3]["extent"]["to_offset"]
+            .as_str()
+            .unwrap();
+        let written: f64 = text.strip_suffix(" mm").unwrap().parse().unwrap();
+        assert!(
+            (written - case.offset).abs() < 1e-9,
+            "{}: {text}",
+            case.label
+        );
+        if case.label.starts_with("0 degrees") {
+            assert!(text == "0.5 mm" || text == "-0.5 mm", "{text}");
+        }
+    }
+}
+
+#[test]
+fn solidcraft_rebuilds_translated_offsets_with_the_expected_volume() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.52.0".parse().unwrap()
+    {
+        return;
+    }
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.52.0".parse().unwrap()));
+    for case in moved_ends() {
+        let (bytes, _) = written_with(&case.model, &writer);
+        let actual = volumes(&cli, &bytes);
+        assert_eq!(actual.len(), 2, "{}: {actual:?}", case.label);
+        for expected in [case.volume, 1000.0] {
+            assert!(
+                actual.iter().any(|v| (v - expected).abs() < 1e-4),
+                "{}: {actual:?} has no {expected}",
+                case.label
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wrong_translated_length_does_not_pass_the_source_body_check() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.52.0".parse().unwrap()
+    {
+        return;
+    }
+    // The source's finished body is the plain 10 mm cube, 1000 mm3. A bar joined from inside it
+    // and stopping 0.5 mm short of the top leaves it alone; one running 0.5 mm past the top
+    // adds 16 * 0.5 = 8 mm3.
+    for (offset, matches) in [(-0.5, true), (0.5, false)] {
+        let extent = json!({"kind": "one_sided", "side": moved_top(offset)});
+        let mut model = tilted_extrude(30.0, [3.0, 1.0, 6.0], "profile_normal", &extent);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        ended_definition(&mut wire)["op"] = json!("join");
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &replaying(&cli)
+                .target_version(Some("0.52.0".parse().unwrap()))
+                .verification(Verification::With(cli.clone())),
+        );
+        let line = history_line(&report);
+        assert_eq!(
+            line.starts_with("4 of 4 features rebuilt"),
+            matches,
+            "{offset}: {line}"
+        );
+    }
+}
+
+#[test]
+fn a_translated_offset_from_a_curved_face_needs_the_source_body() {
+    let _integration_test = crate::parallel_test();
+    for kind in ["cone", "sphere", "torus"] {
+        let mut model = analytic_terminal_band(kind);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]
+            ["termination"]["offset"] = json!(0.5);
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(&model, &trim_extent_writer());
+        assert_partial(&document, &report, 1);
+        let line = history_line(&report);
+        assert!(
+            line.contains("curved face moved along the extrude direction is not supported yet"),
+            "{kind}: {line}"
+        );
+        assert!(!document.to_string().contains("_translated_result"));
+        assert!(!document.to_string().contains("_curved_offset"));
+    }
+}
+
 #[test]
 fn a_two_sided_extrude_can_end_at_a_face_along_the_positive_normal() {
     let _integration_test = crate::parallel_test();

@@ -23,6 +23,13 @@ pub(super) const SHAPE_RESULT: &str = "_shape_result";
 /// A face on an imported base needs a result proof as well as an input-face proof.
 pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 
+/// A translated offset from a curved end face has no SolidCraft equal: SolidCraft offsets the
+/// surface along its normals. The extrude is kept only when its result matches the source's.
+pub(super) const TRANSLATED_RESULT: &str = "_translated_result";
+
+/// Marks an extent holding such an offset until the feature is built. Never written.
+const CURVED_OFFSET: &str = "_curved_offset";
+
 /// A work plane or point end after earlier geometry, until the start height turns it into a
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
@@ -290,6 +297,10 @@ pub(crate) fn map(
         ctx,
         sketch.normal,
     )?;
+    let curved_offset = extent.remove(CURVED_OFFSET).is_some();
+    if curved_offset && outside_proof {
+        return Err(CURVED_TRANSLATION.to_owned());
+    }
     if face_profile
         && (extent.contains_key("to")
             || extent.contains_key(PLANE_END)
@@ -619,6 +630,12 @@ pub(crate) fn map(
             chain: false,
         });
     }
+    if curved_offset {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
+            fields.insert(TRANSLATED_RESULT.to_owned(), Value::Bool(true));
+        }
+    }
     if reduced {
         if let Some(fields) = out.as_object_mut() {
             fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
@@ -741,7 +758,21 @@ fn map_split(
             }
         }
     }
+    // The source's result is the one after both sides, so the last feature carries the check.
+    for key in [SHAPE_RESULT, TRANSLATED_RESULT] {
+        let mark = a
+            .get(TRANSLATED_RESULT)
+            .is_some()
+            .then(|| a.get(key).cloned())
+            .flatten();
+        if let (Some(mark), Some(fields)) = (mark, b.as_object_mut()) {
+            fields.insert(key.to_owned(), mark);
+        }
+    }
     if let Some(fields) = a.as_object_mut() {
+        if fields.remove(TRANSLATED_RESULT).is_some() {
+            fields.remove(SHAPE_RESULT);
+        }
         let label = name(feature).unwrap_or("Extrude");
         fields.insert("name".to_owned(), json!(format!("{label} (first side)")));
     }
@@ -871,7 +902,10 @@ fn extent(
         }
         Some("symmetric") => {
             let side = side(feature, extent.get("side"), ctx, normal, travel)?;
-            if matches!(side, Side::ToObject(..) | Side::ToPlane(_)) {
+            if matches!(
+                side,
+                Side::ToObject(..) | Side::ToCurvedObject(..) | Side::ToPlane(_)
+            ) {
                 return Err("a symmetric extrude to an object is not supported yet".to_owned());
             }
             out.insert("direction".to_owned(), json!("symmetric"));
@@ -1025,7 +1059,10 @@ fn same_side_span(extent: Option<&Value>, forward: bool) -> Result<Option<(f64, 
 enum Side {
     Blind(f64),
     ThroughAll,
+    /// Through this point of a face, with SolidCraft's offset from it.
     ToObject([f64; 3], Option<f64>),
+    /// Through this point of a curved face, with an offset the source measures along the travel.
+    ToCurvedObject([f64; 3], f64),
     /// A parallel work plane or point after earlier geometry, through this point.
     ToPlane([f64; 3]),
 }
@@ -1064,14 +1101,14 @@ fn side(
                     );
                 }
             }
-            let point = match super::faces::end_pick(
+            let (point, surface) = match super::faces::end_pick(
                 ctx,
                 feature,
                 selection,
                 normal,
                 crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version),
             ) {
-                Ok(point) => point,
+                Ok(end) => end,
                 Err(why) => {
                     let historical = selection
                         .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
@@ -1104,16 +1141,28 @@ fn side(
                         };
                         return Err(why);
                     };
-                    super::face_profile::cylinder_end(feature, value, ctx, travel).inspect_err(
-                        |_| {
+                    let point = super::face_profile::cylinder_end(feature, value, ctx, travel)
+                        .inspect_err(|_| {
                             ctx.curved_end = true;
-                        },
-                    )?
+                        })?;
+                    (point, super::faces::EndSurface::Curved)
                 }
             };
             // ToShape carries only a face selection in CADIR; it has no offset or flip.
             // Keep the same face proof and replay checks as a ToFace termination.
-            Ok(Side::ToObject(point, number(termination.get("offset"))))
+            let offset = number(termination.get("offset"));
+            let translated =
+                termination.get("offset_kind").and_then(Value::as_str) == Some("translated");
+            match (offset.filter(|_| translated), surface) {
+                (Some(offset), super::faces::EndSurface::Flat(face)) => {
+                    translated_offset(offset, face, travel)
+                        .map(|offset| Side::ToObject(point, Some(offset)))
+                }
+                (Some(offset), super::faces::EndSurface::Curved) if offset != 0.0 => {
+                    Ok(Side::ToCurvedObject(point, offset))
+                }
+                _ => Ok(Side::ToObject(point, offset)),
+            }
         }
         Some("to_plane") => {
             let plane = termination.get("plane").ok_or("its terminating plane is missing")?;
@@ -1154,6 +1203,34 @@ fn side(
     }
 }
 
+/// Why a translated offset from a curved face stops the extrude.
+pub(super) const CURVED_TRANSLATION: &str = "an extrude ending at a curved face moved along the extrude direction is not supported yet: SolidCraft offsets a curved face along its own normals, and the source's finished body does not prove the same result";
+
+/// SolidCraft's To Object offset for a flat face the source moves by `offset` along `travel`,
+/// the way this side of the extrude runs.
+///
+/// SolidCraft moves the face along its normal instead, on the side `travel` points to whichever
+/// way the face looks. A plane moved by `d` along its normal is met `d / cos` farther along the
+/// travel, with `cos` the positive cosine between the two, so the same end needs `offset * cos`.
+/// The sign never changes: a positive offset lengthens the extrude from either side of the face.
+fn translated_offset(
+    offset: f64,
+    face_normal: Option<[f64; 3]>,
+    travel: [f64; 3],
+) -> Result<f64, String> {
+    if offset == 0.0 {
+        return Ok(offset);
+    }
+    let cos = face_normal
+        .map(|normal| dot(normal, travel).abs())
+        .filter(|cos| cos.is_finite())
+        .ok_or("its end face has an offset and no resolved direction; it is not supported yet")?;
+    if cos >= super::faces::PARALLEL_FACE {
+        return Ok(offset);
+    }
+    Ok(offset * cos)
+}
+
 fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
     match side {
         Side::Blind(length) => {
@@ -1165,6 +1242,10 @@ fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
             if let Some(offset) = offset {
                 out.insert("to_offset".to_owned(), json!(mm(offset)));
             }
+        }
+        Side::ToCurvedObject(point, offset) => {
+            put(out, Side::ToObject(point, Some(offset)), key);
+            out.insert(CURVED_OFFSET.to_owned(), Value::Bool(true));
         }
         Side::ThroughAll => {
             out.insert(key.to_owned(), json!("0 mm"));
@@ -1466,6 +1547,30 @@ mod tests {
             Some(json!({"name": "#ff8000", "color": [255, 128, 0], "opacity": 0.25}))
         );
         assert_eq!(look(&json!({"r": 2.0, "g": 0.5, "b": 0.0})), None);
+    }
+
+    #[test]
+    fn translated_offsets_follow_the_travel_from_either_side_of_the_face() {
+        for degrees in [30.0_f64, 60.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            for face in [[0.0, sin, cos], [0.0, -sin, -cos]] {
+                for travel in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+                    for offset in [2.0, -2.0] {
+                        let written = translated_offset(offset, Some(face), travel).unwrap();
+                        // cos 30 = 0.8660254, cos 60 = 0.5.
+                        assert!((written - offset * cos).abs() < 1e-12, "{written}");
+                    }
+                }
+            }
+        }
+        for face in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+            assert_eq!(
+                translated_offset(-0.3, Some(face), [0.0, 0.0, 1.0]),
+                Ok(-0.3)
+            );
+        }
+        assert_eq!(translated_offset(0.0, None, [0.0, 0.0, 1.0]), Ok(0.0));
+        assert!(translated_offset(1.0, None, [0.0, 0.0, 1.0]).is_err());
     }
 
     #[test]
