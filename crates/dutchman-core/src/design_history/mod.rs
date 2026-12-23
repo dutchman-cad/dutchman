@@ -298,15 +298,30 @@ pub struct Projected {
     pub stated: BTreeMap<String, StatedFeature>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread copied a design into JSON rows.
+    static DESIGN_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
 /// An absent or unreadable timeline alone is insufficient evidence.
 pub fn without_design_history(ir: &CadIr) -> bool {
+    // Almost every design has an ordered timeline: answer that without copying any row.
+    if !matches!(
+        ir.design.containers.as_slice(),
+        [cadmpeg_ir::design::container::Container::Unordered { .. }]
+    ) {
+        return false;
+    }
     history_design(ir).is_ok_and(|design| states_no_history(&design))
 }
 
 /// The design layer as the history readers see it. An evaluation is there for what it
 /// evaluates only: its stored records are read typed, and their JSON is many times their size.
 pub(crate) fn history_design(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    #[cfg(test)]
+    DESIGN_COPIES.with(|copies| copies.set(copies.get().saturating_add(1)));
     let source = &ir.design;
     // Every field is named, so that an arena cadmpeg adds cannot be left out unnoticed.
     let mut design = serde_json::to_value(cadmpeg_ir::document::Design {
