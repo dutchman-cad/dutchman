@@ -2120,3 +2120,123 @@ fn changed_bodies_need_both_states_and_the_same_bodies_on_each_side() {
         assert!(error.contains(reason), "{case}: {error}");
     }
 }
+
+/// A loft between two sketches whose sections name only their sketch, and the solid stored
+/// right after it. Each sketch holds the solid's outline, a smaller ring inside it, one side
+/// drawn twice and one drawn past its corners.
+fn loft_between_nested_rings(change: impl FnOnce(&mut Value)) -> Result<Value, String> {
+    let line = |n: u32, k: usize, a: [f64; 2], b: [f64; 2]| {
+        json!({"id": format!("test:design:sketch-entity#{n}{k}"), "sketch": sketch_id(n),
+            "definition": {"kind": "free", "value": {"kind": "line", "value": {
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}}},
+            "roles": [], "native_options": {}, "source_settings": {}})
+    };
+    let nested = |n: u32, height: f64| {
+        let (mut sketch, mut entities) = square_sketch(n, n);
+        sketch["plane"]["resolved"]["origin"]["z"] = json!(height);
+        let corners = [[3.0, 3.0], [7.0, 3.0], [7.0, 7.0], [3.0, 7.0]];
+        for k in 0..4 {
+            entities.push(line(n, 4 + k, corners[k], corners[(k + 1) % 4]));
+        }
+        entities.push(line(n, 8, [10.0, 0.0], [0.0, 0.0]));
+        entities.push(line(n, 9, [0.0, -2.0], [0.0, 9.0]));
+        (sketch, entities)
+    };
+    let section = |n: u32| {
+        json!({"form": {"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named",
+            "value": [{"target": {"kind": "native", "value": {"within": {"kind": "sketch",
+                "value": sketch_id(n)}}},
+                "native": {"codec": "test", "value": {"kind": "integer", "value": 7}}}]}}})
+    };
+    let sketch_step = |n: u32| {
+        feature(
+            n,
+            &format!("Sketch step {n}"),
+            json!({"kind": "sketch", "value": sketch_id(n)}),
+        )
+    };
+    let loft = json!({"kind": "loft", "value": {"sections": [section(1), section(2)],
+        "cross": [], "guides": [], "shape": {},
+        "output": {"body": {"kind": "solid"}, "boolean": {"kind": "new_body"}},
+        "native_options": {}, "source_settings": {}}});
+    let base = design_only(
+        vec![
+            sketch_step(1),
+            sketch_step(2),
+            feature(3, "Transition", loft),
+        ],
+        vec![nested(1, 0.0), nested(2, 10.0)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&base).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 3, &elsewhere(&base))]);
+    change(&mut wire["design"]);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let mut report = crate::Report::default();
+    let rows = crate::design_history::project(&ir, &mut report);
+    rows.and_then(|(rows, _)| {
+        rows["features"]
+            .as_array()?
+            .iter()
+            .find(|row| row["name"] == "Transition")
+            .map(|row| row["definition"]["value"].clone())
+            .filter(|definition| definition["kind"] == "loft")
+    })
+    .ok_or_else(|| format!("{report:?}"))
+}
+
+#[test]
+fn loft_sections_that_name_only_their_sketch_follow_the_stored_end_faces() {
+    let row = loft_between_nested_rings(|_| {}).unwrap();
+    for (section, n) in row["value"]["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([1, 2])
+    {
+        let profile = &section["value"];
+        assert_eq!(profile["kind"], "sketch_regions", "{row}");
+        assert_eq!(profile["value"]["sketch"], sketch_id(n));
+        let regions = profile["value"]["regions"].as_array().unwrap();
+        assert_eq!(regions.len(), 1, "{row}");
+        assert_eq!(regions[0]["kind"], "trimmed");
+        assert_eq!(regions[0]["hole_boundaries"], json!([]));
+        let mut curves: Vec<&str> = regions[0]["outer_boundary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["entity"].as_str().unwrap())
+            .collect();
+        curves.sort_unstable();
+        // The side drawn twice counts once, under the first of its two ids.
+        let sides = [0, 1, 2, 3].map(|k| format!("test:design:sketch-entity#{n}{k}"));
+        assert_eq!(curves, sides, "{row}");
+    }
+}
+
+#[test]
+fn loft_sections_without_a_matching_stored_end_face_stay_refused() {
+    let refused = |change: fn(&mut Value)| loft_between_nested_rings(change).unwrap_err();
+    // No stored result, or one that is not current: the sketch alone names no region.
+    for reason in [
+        refused(|design| design["evaluations"] = json!([])),
+        refused(|design| design["evaluations"][0]["status"] = json!("stale")),
+    ] {
+        assert!(reason.contains("multiple regions"), "{reason}");
+        assert!(!reason.contains("stored result does not name"), "{reason}");
+    }
+    // The second section's plane is off the solid's end face.
+    let reason = refused(|design| {
+        design["sketches"][1]["plane"]["resolved"]["origin"]["z"] = json!(12.0);
+    });
+    assert!(
+        reason.contains("no end face in the sketch's plane"),
+        "{reason}"
+    );
+    // A side of the outline is not drawn.
+    let reason = refused(|design| {
+        let entities = design["sketch_entities"].as_array_mut().unwrap();
+        entities.retain(|entity| entity["id"] != "test:design:sketch-entity#12");
+    });
+    assert!(reason.contains("stored result does not name"), "{reason}");
+}

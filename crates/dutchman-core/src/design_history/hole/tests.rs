@@ -569,9 +569,26 @@ fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
     assert!(check(targets(&[body]), vec![before.clone(), before])
         .unwrap_err()
         .contains("ambiguous"));
-    assert!(check(targets(&[body]), vec![state(json!([body, other]))])
-        .unwrap_err()
-        .contains("some input bodies"));
+    // Only some of the bodies there: the hole names the ones it drills.
+    let (some, _) = check(targets(&[body]), vec![state(json!([body, other]))]).unwrap();
+    assert_eq!(
+        some["value"]["targets"],
+        json!({"kind":"bodies","value":[body]})
+    );
+    assert!(projected["value"].get("targets").is_none());
+    // One source record that lists several of them.
+    let third = "test:geometry:body#third";
+    let mut listed = targets(&[body]);
+    listed["picks"]["value"] = json!([{"target":{"kind":"native","value":{}},
+        "native":{"codec":"test","value":{"kind":"integer","value":7}},
+        "resolved":[{"kind":"body","value":third},{"kind":"body","value":body}]}]);
+    let (several, _) = check(listed.clone(), vec![state(json!([body, other, third]))]).unwrap();
+    assert_eq!(
+        several["value"]["targets"],
+        json!({"kind":"bodies","value":[body, third]})
+    );
+    // A listed body that the input does not hold.
+    assert!(check(listed, vec![state(json!([body, other]))]).is_err());
     // Two picks of one body are one target.
     let (repeated, _) = check(targets(&[body, body]), vec![state(json!([body]))]).unwrap();
     assert_eq!(repeated, projected);
@@ -884,6 +901,40 @@ fn a_point_pick_with_resolved_and_witness_projects_from_its_target() {
         json!({"kind": "sketch_entities", "value": {"sketch": sketch_id(2),
             "entities": ["test:design:sketch-entity#22"]}})
     );
+}
+
+#[test]
+fn a_hole_that_starts_on_its_own_sketch_plane_keeps_its_points() {
+    let point =
+        json!({"target": {"kind": "sketch_entity", "value": "test:design:sketch-entity#21"}});
+    let start = |sketch: String, entity: &str| {
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "sketch_frame", "value": {"sketch": sketch, "entity": entity}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [42]}}}]}})
+    };
+    let drilled = |start: Option<Value>| {
+        let point = point.clone();
+        hole(bore(4.0), |hole| {
+            entity_points(point)(hole);
+            if let Some(start) = start {
+                hole["start"] = start;
+            }
+        })
+    };
+    let plain = hole_row(drilled(None));
+    assert_eq!(plain["kind"], "hole");
+    assert_eq!(
+        hole_row(drilled(Some(start(sketch_id(2), "xy_plane")))),
+        plain
+    );
+    // Another sketch's plane, and another part of this sketch's frame.
+    for other in [
+        start(sketch_id(1), "xy_plane"),
+        start(sketch_id(2), "xz_plane"),
+    ] {
+        let why = refusal(drilled(Some(other)));
+        assert!(why.contains("not the plane its points lie in"), "{why}");
+    }
 }
 
 #[test]

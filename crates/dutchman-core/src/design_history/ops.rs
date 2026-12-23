@@ -771,6 +771,16 @@ fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<V
         }
         _ => {}
     }
+    input_subset(targets, feature, plan)
+}
+
+/// The bodies `targets` names, as members of the feature's own input state, when they are only
+/// some of the bodies there. `None` when they are proven to be every body.
+pub(super) fn input_subset(
+    targets: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Option<Value>, String> {
     let Err(whole) = all_input_bodies(targets, feature, plan) else {
         return Ok(None);
     };
@@ -1603,7 +1613,20 @@ pub(super) fn native_sketch_profile(
             .and_then(|id| sketches.resolve(id))
             .ok_or("reading this profile sketch reference is not supported yet")?;
         carrier(sketch, feature, plan, sketches)?;
-        let region = sketches.native_region(sketch, pick.get("witness"))?;
+        let region = match sketches.native_region(sketch, pick.get("witness")) {
+            Ok(region) => region,
+            // The solid the feature made still shows which outline of the sketch it took.
+            Err(reason) => match plan.made_flats.get(feature) {
+                Some(flats) if picks.len() == 1 && pick.get("witness").is_none() => {
+                    sketches.outlined_region(sketch, flats).map_err(|why| {
+                        format!(
+                            "{reason}; the feature's stored result does not name one either: {why}"
+                        )
+                    })?
+                }
+                _ => return Err(reason),
+            },
+        };
         let row =
             json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}});
         // Several source names can lie in one region; state it once.

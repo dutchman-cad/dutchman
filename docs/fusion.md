@@ -12,7 +12,10 @@ sections and rails, circular pipes, and pattern placements decode for history ma
 More extrude profiles and face ends, fillet edge selections, body moves, and component
 placements resolve. Mapping still depends on the resolved operands each feature needs.
 A loft section reported as a native profile has no resolved boundary or point for the writer
-to use. It remains a named loss, with the original shape retained. Resolved historical face
+to use. When the loft makes a new solid and the file keeps the model right after it, the solid's
+flat end face in the section's sketch plane shows which outline was lofted: Dutchman takes the
+whole lines, arcs, and circles of the sketch that run along that face's one edge loop. Otherwise the
+section remains a named loss, with the original shape retained. Resolved historical face
 boundaries and terminal points already have editable sketch representations; Dutchman does
 not interpret native selection identifiers. A profile picked inside a sketch that does not name
 its boundary curves converts only when the whole sketch proves one region; otherwise the
@@ -459,6 +462,12 @@ history; independently resolved reference sketches remain available.
 Holes placed at picked sketch points use the point that the pick names. Other details the file
 stores with the pick, such as the shapes it resolved to, do not stop the hole. A pick that also
 names a region is not supported yet and receives a named refusal.
+A hole that starts on the plane of the sketch holding its points keeps those points; a start on
+another sketch's plane or axis is not supported yet.
+
+A hole that names only some of the bodies it could drill is written with those bodies, on
+SolidCraft 0.60 or newer; older targets retain the original geometry. One body pick can list
+several bodies, when each is a body the model holds just before the feature.
 
 Closed-edge blends need an exact historical curve carrier in addition to their
 sample positions and adjacent face identities. When that carrier is missing, the

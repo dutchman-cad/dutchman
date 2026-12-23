@@ -270,6 +270,30 @@ impl Selections<'_> {
     }
 }
 
+/// Whether a loft makes a new solid from a section that names a sketch and neither its region
+/// nor a body face. The solid's own end face can then show the region.
+pub(super) fn reads_made_solid(operation: &Value) -> bool {
+    kind(operation) == Some("loft")
+        && operation
+            .pointer("/value/output/boolean/kind")
+            .and_then(Value::as_str)
+            == Some("new_body")
+        && operation
+            .pointer("/value/output/body/kind")
+            .and_then(Value::as_str)
+            == Some("solid")
+        && super::json::rows(payload(operation), "sections")
+            .filter_map(|section| section.pointer("/form/picks/value")?.as_array())
+            .flatten()
+            .any(|pick| {
+                pick.get("resolved").is_none()
+                    && pick
+                        .pointer("/target/value/within/kind")
+                        .and_then(Value::as_str)
+                        == Some("sketch")
+            })
+}
+
 /// Onshape states its default end condition, which constrains nothing beyond the section.
 fn drop_default_conditions(operation: &mut Value) {
     for section in operation
