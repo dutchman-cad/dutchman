@@ -1460,6 +1460,64 @@ fn what_is_installed_is_read_from_the_record_and_nothing_is_started() {
 }
 
 #[test]
+fn a_record_that_does_not_help_leaves_the_version_open() {
+    let (_dir, modules) = folder();
+    let m = module("widget", "1.2.0");
+    let world = world_serving(&[&m]);
+    world.answer("widget", "1.2.0", 1);
+    install(
+        &world,
+        &ready(&list_of(&[&m]), "widget", &modules, false),
+        &modules,
+    )
+    .unwrap();
+    let file = modules.join(INSTALLED_FILE);
+    let good: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let problem = |record: &[u8]| {
+        std::fs::write(&file, record).unwrap();
+        let found = found_in(&modules);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let widget = found.first().unwrap();
+        assert_eq!(widget.version, None);
+        widget.problem.clone().unwrap()
+    };
+    let mut odd = good.clone();
+    odd["modules"][0]["version"] = json!("newest");
+    assert!(problem(odd.to_string().as_bytes()).contains("not recorded"));
+    let mut other = good;
+    other["schema"] = json!("dutchman.modules-installed/99");
+    assert!(problem(other.to_string().as_bytes()).contains("did not install"));
+    assert!(problem(b"{ not json").contains("did not install"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_listed_and_an_unreadable_program_is_not_called_changed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, modules) = folder();
+    let m = module("widget", "1.2.0");
+    let world = world_serving(&[&m]);
+    world.answer("widget", "1.2.0", 1);
+    install(
+        &world,
+        &ready(&list_of(&[&m]), "widget", &modules, false),
+        &modules,
+    )
+    .unwrap();
+    let program = modules.join(program_file("widget"));
+    std::os::unix::fs::symlink(&program, modules.join(program_file("linked"))).unwrap();
+    assert_eq!(found_in(&modules).len(), 1);
+
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Someone who may read everything, such as root in a container, can't see this case.
+    if std::fs::File::open(&program).is_err() {
+        let found = found_in(&modules);
+        let problem = found.first().unwrap().problem.clone().unwrap();
+        assert!(problem.contains("could not check"), "{problem}");
+    }
+}
+
+#[test]
 fn the_starting_content_of_the_list_follows_its_own_rules() {
     let example = include_str!("../../../../packaging/module-list/example/example-module.json");
     let entry: Value = serde_json::from_str(example).unwrap();

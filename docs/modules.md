@@ -129,8 +129,8 @@ and a warning, with the reason given, for each one you have that was withdrawn. 
 connection, it shows the copy of the list saved last time and says how old it is.
 
 `list` starts none of your modules. It knows the version of a module from the record made when you
-installed it. For a program you put there yourself, or one that changed since, it shows the name and
-says that the version is not known.
+installed it. For a program you put there yourself, one that changed since, or one it can't read, it
+shows the name and says that the version is not known.
 
 `install` shows who made the module, its repository, license, standing, and version, and the
 warning above, then asks (the answer is no unless you type `y`). Without a terminal it needs
@@ -394,10 +394,10 @@ Dutchman already uses cannot be module names: its own tools (`electronics`, `pri
 - **A name** is looked up in the per-user modules folder (see above), then beside the Dutchman
   program, then on `PATH`. The person named it, so any of these is fine.
 - **A path** is used as it is.
-- **Listing**: Dutchman starts programs on its own only in the per-user modules folder, and only
-  regular files named `dutchman-<valid name>`, at most 200, sorted by name. Anything else in that
-  folder is left alone. It never runs `info` on a program anywhere else, because that program might
-  start a server.
+- **Listing** starts no program. It looks only in the per-user modules folder, and only at regular
+  files named `dutchman-<valid name>`, at most 200, sorted by name. It leaves out links, folders, and
+  anything else. A program there may start a server when it is run, so Dutchman runs `info` only when
+  you install or name a module.
 
 ### `info --json`
 

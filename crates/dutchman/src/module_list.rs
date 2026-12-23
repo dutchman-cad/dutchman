@@ -671,15 +671,19 @@ pub fn found_in(folder: &Path) -> Vec<Seen> {
         .into_iter()
         .map(|(name, path)| {
             let record = records.iter().find(|record| record.name == name);
-            let same = record.is_some_and(|record| {
-                module_package::sha256_file(&path, MAX_PROGRAM)
-                    .is_ok_and(|(hash, _)| hash == record.sha256)
-            });
+            let hash = record.map(|_| module_package::sha256_file(&path, MAX_PROGRAM));
+            let unreadable = matches!(hash, Some(Err(_)));
+            let same = record.is_some_and(
+                |record| matches!(&hash, Some(Ok((hash, _))) if *hash == record.sha256),
+            );
             let version = record
                 .filter(|_| same)
                 .and_then(|record| semver::Version::parse(&record.version).ok());
             let problem = match (record, same) {
                 (None, _) => Some("we did not install it, so we do not know its version"),
+                (Some(_), false) if unreadable => {
+                    Some("we could not check its program, so we do not know its version")
+                }
                 (Some(_), false) => {
                     Some("it changed since we installed it, so we do not know its version")
                 }
